@@ -45,8 +45,8 @@
 # entry lets one build of it run at a time. A source state with changes of its
 # own is built in its checkout only: no other tree holds it.
 #
-# The programs of scripts/build-xtask.sh are kept the same way beside it, each under its own name
-# (<store>/<program>/<entry>/<program>, its stamp .<program>.pin).
+# The xtask of scripts/build-xtask.sh is kept the same way beside it, under its own name
+# (<store>/xtask/<entry>/xtask, its stamp .xtask.pin).
 #
 # This file is PURE FUNCTION DEFINITIONS, as the one that sources it is.
 #

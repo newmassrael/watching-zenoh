@@ -165,13 +165,12 @@ impl OneThreadDeliveries {
 
     /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
     /// which a callback that steps its session again is.
+    // One call of `f` for both answers: a hand-out's body, laid here, is then the callback's own loop.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
-        if self.delivering.load(Ordering::Relaxed) {
-            return f(false);
-        }
+        let outer = !self.delivering.load(Ordering::Relaxed);
         self.delivering.store(true, Ordering::Relaxed);
-        let _delivering = Delivering(self);
-        f(true)
+        let _delivering = outer.then(|| Delivering(self));
+        f(outer)
     }
 
     /// Run `f`, the hand-out of a read's record, as a delivery ([`Self::within`]).

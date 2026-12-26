@@ -27,6 +27,17 @@
 //! lost once its lease, capped by the transport's own, has wholly passed since the millisecond it
 //! was last heard in. A group judges each of its members so, at its own lapse
 //! (`MulticastDispatcher::sweep_one`).
+//!
+//! # Lines
+//!
+//! A row is many cache lines long, and a message or a step that finds nothing to do reads a few
+//! words of it. In the compiler's order those words lie wherever their size and alignment put
+//! them, a line for each few bytes. So each part of a row is laid out as declared (`repr(C)`), the
+//! words every message reads at one end of it and what a link's making, its loss or a rare message
+//! reads at the other, and the parts stand so that the ends every message reads meet. A field goes
+//! to the end its readers are at; the fields smaller than a word stand in one run, so the order
+//! costs the row no byte. Where a run every message reads must not grow past a line or two, its
+//! length is asserted beside the part (`offset_of!`).
 
 #[cfg(feature = "session-unicast")]
 use core::cell::UnsafeCell;
@@ -65,13 +76,14 @@ pub struct RxHead {
 
 /// What a transport keeps for one peer it receives from, a link's peer and a group's member
 /// alike (the module's doc).
+///
+/// Laid out as declared (`repr(C)`), the gates each frame is judged by last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
     /// The peer's zenoh id; `None` while the row holds no peer.
     zid: Option<SessionZid>,
     /// The peer's role, as its Init or JOIN stated it; `None` while the row holds no peer.
     whatami: Option<WhatAmI>,
-    /// The gates of the peer's channels, one pair per conduit.
-    gates: RxConduitWords<W>,
     /// The millisecond the peer was last heard in, on the session's monotonic clock.
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
@@ -80,6 +92,8 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
     /// The protocol patch level the peer's fragment chains are read under
     /// ([`crate::extpatch::negotiate_patch`]).
     patch: W,
+    /// The gates of the peer's channels, one pair per conduit.
+    gates: RxConduitWords<W>,
 }
 
 impl<W: WordCell> PeerCommon<W> {

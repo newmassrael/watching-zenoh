@@ -1617,8 +1617,8 @@ pub(crate) fn frame_head_in_place(
     let mut cursor = SceCursor::new(unit);
     let mut view = TransportFrameHeaderView::default();
     let mut hook = crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_FRAME);
-    let read = hook.judged(&mut cursor, |cursor, hook| {
-        TransportFrameHeaderView::decode_with(cursor, &mut view, hook)
+    let read = hook.read(&mut cursor, |reader, hook| {
+        TransportFrameHeaderView::read_into_with(reader, &mut view, hook)
     });
     hook.admitted(read)?;
     let head = FrameHead {
@@ -2521,8 +2521,8 @@ struct ControlVisit<'a, 'r> {
 }
 
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
-impl<'a>
-    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ChainAdmission<'a>>
+impl<'a, 'h>
+    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ReadHook<'h, 'a>>
     for ControlVisit<'a, '_>
 {
     type Out = Visited;
@@ -2532,7 +2532,7 @@ impl<'a>
     fn visit_codec_zenoh_transport_oam(
         &mut self,
         view: wz_codecs::transport_oam::TransportOamView<'a>,
-        _: &mut crate::ext_admit::ChainAdmission<'a>,
+        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
     ) -> Visited {
         refuse_reserved_oam(&view)?;
         self.read.facts = ControlFacts::Unhandled;
@@ -2543,7 +2543,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_init(
             &mut self,
             view: wz_codecs::transport_init::TransportInitView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-init-body")]
             {
@@ -2561,7 +2561,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_open(
             &mut self,
             view: wz_codecs::transport_open::TransportOpenView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-open-body")]
             {
@@ -2580,7 +2580,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_close(
             &mut self,
             view: wz_codecs::transport_close::TransportCloseView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-close")]
             {
@@ -2604,7 +2604,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_keep_alive(
             &mut self,
             view: wz_codecs::transport_keep_alive::TransportKeepAliveView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             let _ = view;
             #[cfg(feature = "codec-keep-alive")]
@@ -2623,7 +2623,7 @@ impl<'a>
     fn visit_codec_zenoh_transport_frame_header(
         &mut self,
         _: wz_codecs::transport_frame_header::TransportFrameHeaderView<'a>,
-        _: &mut crate::ext_admit::ChainAdmission<'a>,
+        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
     ) -> Visited {
         Ok(())
     }
@@ -2632,7 +2632,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_fragment_header(
             &mut self,
             _: wz_codecs::transport_fragment_header::TransportFragmentHeaderView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             Ok(())
         }
@@ -2646,7 +2646,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_join(
             &mut self,
             view: wz_codecs::transport_join::TransportJoinView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-join")]
             {
@@ -2667,7 +2667,7 @@ impl<'a>
         &mut self,
         _: wz_codecs::transport_message::TransportMessageUnknownTag,
         _: wz_codecs::transport_oam::TransportOamView<'a>,
-        _: &mut crate::ext_admit::ChainAdmission<'a>,
+        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
     ) -> Visited {
         Ok(())
     }

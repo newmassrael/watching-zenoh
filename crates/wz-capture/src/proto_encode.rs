@@ -171,7 +171,8 @@
 //!
 //! ## Bounds
 //!
-//! The output is at most [`MAX_ENCODED_BYTES`]; work is linear in the text of
+//! The output is at most [`MAX_ENCODED_BYTES`], and with bytes its caller lends at
+//! most [`MAX_MESSAGE_BYTES`]; work is linear in the text of
 //! the values and of the schema, except that a message with `n` fields keeps a
 //! table of its `2n` spellings. Recursive messages are fine here: the values are
 //! finite, so unlike the declarations the recursion ends where the JSON does.
@@ -182,13 +183,17 @@
 //! the values text, and returns the bytes: everything a door that wraps a body in
 //! a protection header needs from this module, and nothing about a header. That
 //! door passes the same four arguments and reads the bytes it gets back as its
-//! payload. [`encode_tree`] is the same writer for a door whose values arrive as
+//! payload. A program that builds many messages of one schema, or lends the bytes of
+//! a large field, keeps an [`EncodeSchema`] and asks it for each message's [`Plan`],
+//! which is what [`encode_message`] does with a schema it reads for the one call.
+//! [`encode_tree`] is the same writer for a door whose values arrive as
 //! one member of a larger JSON text and so are already a tree
 //! ([`crate::e2e_body`] is that door's reader).
 
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
@@ -198,14 +203,27 @@ use wz_session_core::json5_lex::{Json5Error, Lexer};
 
 use wz_app_frame::proto_write::{self, Narrowing, PackedRefusal, Wire};
 
+use crate::proto_decode::SchemaSet;
+pub use crate::proto_judged::Plan;
 use crate::proto_judged::{Base64, Judged, Value, UNTAGGED};
 use crate::proto_nanopb::IntSize;
 use crate::proto_parse::{Label, OptionValue, ScalarKind, Syntax};
 use crate::proto_range::{value_range, RangeRefusal, RangeSource, ValueRange};
-use crate::proto_schema::{FieldKind, Fld, Linker, MapValueKind, Msg, ProtoDiagnostic, ProtoFile};
+use crate::proto_schema::{
+    FieldKind, Fld, LinkedNames, LinkedTypes, Linker, MapValueKind, Msg, ProtoDiagnostic, ProtoFile,
+};
 
-/// The most bytes a message may encode to.
+/// The most bytes a message may encode to, those lent to it not counted.
 pub const MAX_ENCODED_BYTES: usize = 4 * 1024 * 1024;
+
+/// The most bytes a message may encode to with those lent to it: a frame of 64 MiB
+/// and as much again as [`MAX_ENCODED_BYTES`] around it.
+pub const MAX_MESSAGE_BYTES: usize = 68 * 1024 * 1024;
+
+/// The key of the object that stands for lent bytes: `{"@lent":0}`. It is read only
+/// where a `bytes` value belongs, where an object is no value, so no field and no
+/// map key of that name is taken for it.
+pub const LENT_KEY: &str = "@lent";
 
 /// How deeply the values may nest. A message inside a message is one level for
 /// the object, and a repeated or map field adds one more for the array or the
@@ -279,12 +297,10 @@ pub fn encode_message(
     root_file: usize,
     values: &str,
 ) -> Result<Vec<u8>, EncodeError> {
-    let linker = Linker::read(files, root_file).map_err(EncodeError::Schema)?;
-    let root = linker
-        .root_message(root_message, root_file)
-        .map_err(EncodeError::Schema)?;
+    let schema = EncodeSchema::read(files, root_file).map_err(EncodeError::Schema)?;
+    let root = schema.root(root_message)?;
     let tree = read_values(values)?;
-    write_linked(&linker, root, &tree)
+    Ok(schema.judge(root, &tree, None)?.plan().into_own())
 }
 
 /// Build the wire bytes of the message `root_message` from `values`, a tree the
@@ -312,26 +328,9 @@ pub fn encode_tree(
     root_file: usize,
     values: &Json5Value,
 ) -> Result<Vec<u8>, EncodeError> {
-    let linker = Linker::read(files, root_file).map_err(EncodeError::Schema)?;
-    let root = linker
-        .root_message(root_message, root_file)
-        .map_err(EncodeError::Schema)?;
-    write_linked(&linker, root, values)
-}
-
-/// The bytes of message `root` of a linked schema, from a tree.
-fn write_linked(
-    linker: &Linker<'_, '_>,
-    root: usize,
-    tree: &Json5Value,
-) -> Result<Vec<u8>, EncodeError> {
-    let mut encoder = Encoder {
-        schema: linker,
-        tables: (0..linker.msgs.len()).map(|_| None).collect(),
-    };
-    let mut judged = Judged::default();
-    encoder.message(root, tree, "", &mut judged)?;
-    Ok(judged.to_vec())
+    let schema = EncodeSchema::read(files, root_file).map_err(EncodeError::Schema)?;
+    let root = schema.root(root_message)?;
+    Ok(schema.judge(root, values, None)?.plan().into_own())
 }
 
 /// The values text as a tree, or where it stops being JSON.
@@ -574,15 +573,163 @@ struct Place<'p> {
     range: Result<ValueRange, RangeRefusal>,
 }
 
-/// The spellings a message's fields answer to, built the first time the message
-/// is written.
+/// The spellings a message's fields answer to.
 type Spellings = BTreeMap<String, Vec<usize>>;
 
-struct Encoder<'l, 'f, 'a> {
-    schema: &'l Linker<'f, 'a>,
-    /// Per message, filled on first use: building it can fail on a malformed
-    /// `json_name`, which only matters to a message the values reach.
-    tables: Vec<Option<Spellings>>,
+/// A schema read once, to build any number of messages from: it borrows nothing of
+/// the files, and nothing in it changes, so threads may share it.
+#[derive(Debug)]
+pub struct EncodeSchema {
+    set: SchemaSet,
+    names: LinkedNames,
+    root_file: usize,
+    /// Per message. A malformed `json_name` is kept and not told: it matters only
+    /// to a message the values reach.
+    spellings: Vec<Result<Spellings, ProtoDiagnostic>>,
+}
+
+impl EncodeSchema {
+    /// Read `files` from `root_file` as [`encode_message`] reads them.
+    ///
+    /// # Errors
+    ///
+    /// The diagnostic [`encode_message`] gives for the same files.
+    pub fn read(files: &[ProtoFile<'_>], root_file: usize) -> Result<Self, ProtoDiagnostic> {
+        let mut linker = Linker::read(files, root_file)?;
+        let names = linker.take_names();
+        let set = SchemaSet::from_linked(linker);
+        let spellings = set
+            .linked_messages()
+            .iter()
+            .map(|message| spellings(message, &names))
+            .collect();
+        Ok(Self {
+            set,
+            names,
+            root_file,
+            spellings,
+        })
+    }
+
+    fn root(&self, root_message: &str) -> Result<usize, EncodeError> {
+        self.names
+            .root_message(root_message, self.root_file)
+            .map_err(EncodeError::Schema)
+    }
+
+    /// Judge the message `root_message` whose fields are the JSON object `values`,
+    /// as [`encode_message`] does, and give its plan.
+    ///
+    /// `lent` is the length of each run of bytes the caller lends. A `bytes` value
+    /// may name one, from zero, as `{"@lent":0}` in place of base64, and each must be
+    /// named exactly once; the plan writes them where they are named.
+    ///
+    /// # Errors
+    ///
+    /// An [`EncodeError`] for the first problem found: those of [`encode_message`] in
+    /// its order, lent bytes no value names after them.
+    pub fn plan(
+        &self,
+        root_message: &str,
+        values: &str,
+        lent: &[usize],
+    ) -> Result<Plan, EncodeError> {
+        let root = self.root(root_message)?;
+        let tree = read_values(values)?;
+        Ok(self.judge(root, &tree, Some(lent))?.plan())
+    }
+
+    /// Judge the message `root` from a tree. `lent` is absent for a caller that has
+    /// no way to lend.
+    fn judge<'v>(
+        &self,
+        root: usize,
+        tree: &'v Json5Value,
+        lent: Option<&[usize]>,
+    ) -> Result<Judged<'v>, EncodeError> {
+        let mut encoder = Encoder {
+            schema: self,
+            lent: lent.map(|lengths| Loans {
+                lengths,
+                named: vec![false; lengths.len()],
+            }),
+        };
+        let mut judged = Judged::default();
+        encoder.message(root, tree, "", &mut judged)?;
+        encoder.all_named()?;
+        Ok(judged)
+    }
+}
+
+/// The spellings the fields of `message` answer to.
+fn spellings(message: &Msg, names: &LinkedNames) -> Result<Spellings, ProtoDiagnostic> {
+    let mut table: Spellings = BTreeMap::new();
+    for (i, f) in message.fields.iter().enumerate() {
+        let json = json_name(message, f, names)?;
+        for spelling in [f.name.clone(), json] {
+            let entry = table.entry(spelling).or_default();
+            if !entry.contains(&i) {
+                entry.push(i);
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// The JSON name `f` answers to besides its own name.
+fn json_name(message: &Msg, f: &Fld, names: &LinkedNames) -> Result<String, ProtoDiagnostic> {
+    match f.options.iter().find(|o| o.name == "json_name") {
+        None => Ok(default_json_name(&f.name)),
+        Some(o) => match &o.value {
+            OptionValue::Str(name) => Ok(name.clone()),
+            _ => Err(ProtoDiagnostic::at(
+                names.name_of(message.file),
+                o.value_pos,
+                String::from("the option `json_name` takes a string"),
+            )),
+        },
+    }
+}
+
+/// The bytes a caller lends, and which of them a value has named.
+struct Loans<'n> {
+    lengths: &'n [usize],
+    named: Vec<bool>,
+}
+
+struct Encoder<'s, 'n> {
+    schema: &'s EncodeSchema,
+    lent: Option<Loans<'n>>,
+}
+
+impl Loans<'_> {
+    /// The lent bytes the object `entries` names, or why it names none.
+    fn named_by(&mut self, entries: &[(String, Json5Value)]) -> Result<Value<'static>, String> {
+        let [(key, Json5Value::Number(text))] = entries else {
+            return Err(format!(
+                "an object here is `{LENT_KEY}` and a number, and nothing else"
+            ));
+        };
+        if key != LENT_KEY {
+            return Err(format!(
+                "an object here holds `{LENT_KEY}` alone, not `{key}`"
+            ));
+        }
+        let at = decimal(text)
+            .and_then(|number| integer_value(&number).ok())
+            .and_then(|number| usize::try_from(number).ok());
+        let known = at.and_then(|at| Some((at, *self.lengths.get(at)?, self.named.get_mut(at)?)));
+        let Some((at, bytes, named)) = known else {
+            return Err(format!(
+                "`{text}` is the number of no lent bytes: {} are lent, numbered from 0",
+                self.lengths.len()
+            ));
+        };
+        if core::mem::replace(named, true) {
+            return Err(format!("the lent bytes {at} are named a second time"));
+        }
+        Ok(Value::Lent { at, bytes })
+    }
 }
 
 /// How a value is written: under which tag, and whether at its default.
@@ -601,9 +748,9 @@ struct Member<'v> {
     value: &'v Json5Value,
 }
 
-impl Encoder<'_, '_, '_> {
-    fn msg(&self, idx: usize) -> &Msg {
-        &self.schema.msgs[idx]
+impl<'s> Encoder<'s, '_> {
+    fn msg(&self, idx: usize) -> &'s Msg {
+        &self.schema.set.linked_messages()[idx]
     }
 
     fn value_error(
@@ -622,60 +769,42 @@ impl Encoder<'_, '_, '_> {
     }
 
     fn schema_error(&self, file: usize, pos: crate::proto_lex::Pos, reason: String) -> EncodeError {
-        EncodeError::Schema(ProtoDiagnostic::at(self.schema.name_of(file), pos, reason))
+        EncodeError::Schema(ProtoDiagnostic::at(
+            self.schema.names.name_of(file),
+            pos,
+            reason,
+        ))
+    }
+
+    /// Whether every run of lent bytes was named: one that was not is a mistake its
+    /// caller would find on the wire.
+    fn all_named(&self) -> Result<(), EncodeError> {
+        let left = |lent: &Loans<'_>| lent.named.iter().position(|named| !named);
+        match self.lent.as_ref().and_then(left) {
+            None => Ok(()),
+            Some(at) => Err(self.value_error(
+                "",
+                None,
+                None,
+                format!("no value names the lent bytes {at}"),
+            )),
+        }
     }
 
     fn field_name(&self, msg: usize, f: &Fld) -> String {
         format!("{}.{}", self.msg(msg).full_name, f.name)
     }
 
-    /// The option `name` of a field, if the field sets it.
-    fn option<'g>(f: &'g Fld, name: &str) -> Option<&'g crate::proto_parse::FieldOption> {
-        f.options.iter().find(|o| o.name == name)
-    }
-
-    /// The JSON name `f` answers to besides its own name.
-    fn json_name(&self, msg: usize, f: &Fld) -> Result<String, EncodeError> {
-        match Self::option(f, "json_name") {
-            None => Ok(default_json_name(&f.name)),
-            Some(o) => match &o.value {
-                OptionValue::Str(name) => Ok(name.clone()),
-                _ => Err(self.schema_error(
-                    self.msg(msg).file,
-                    o.value_pos,
-                    String::from("the option `json_name` takes a string"),
-                )),
-            },
-        }
-    }
-
-    fn ensure_table(&mut self, msg: usize) -> Result<(), EncodeError> {
-        if self.tables[msg].is_some() {
-            return Ok(());
-        }
-        let mut table: Spellings = BTreeMap::new();
-        for (i, f) in self.msg(msg).fields.iter().enumerate() {
-            let json = self.json_name(msg, f)?;
-            for spelling in [f.name.clone(), json] {
-                let entry = table.entry(spelling).or_default();
-                if !entry.contains(&i) {
-                    entry.push(i);
-                }
-            }
-        }
-        self.tables[msg] = Some(table);
-        Ok(())
-    }
-
     /// Match every member of the object to the field it names.
     fn resolve<'v>(
-        &mut self,
+        &self,
         msg: usize,
         entries: &'v [(String, Json5Value)],
         path: &str,
     ) -> Result<Vec<Member<'v>>, EncodeError> {
-        self.ensure_table(msg)?;
-        let table = self.tables[msg].as_ref();
+        let table = self.schema.spellings[msg]
+            .as_ref()
+            .map_err(|refused| EncodeError::Schema(refused.clone()))?;
         let message = self.msg(msg);
         let mut members: Vec<Member<'v>> = Vec::with_capacity(entries.len());
         for (key, value) in entries {
@@ -691,8 +820,7 @@ impl Encoder<'_, '_, '_> {
                     ),
                 ));
             }
-            let found = table.and_then(|t| t.get(key.as_str()));
-            let field = match found.map(Vec::as_slice) {
+            let field = match table.get(key.as_str()).map(Vec::as_slice) {
                 Some([only]) => *only,
                 Some(several) => {
                     let names: Vec<&str> = several
@@ -822,17 +950,25 @@ impl Encoder<'_, '_, '_> {
 
         // Ascending field number, whatever the order written.
         members.sort_by_key(|m| self.msg(msg).fields[m.field].number);
-        let before = judged.len();
+        let (before, own_before) = (judged.len(), judged.own());
         for m in &members {
             self.field(msg, m, path, judged)?;
-            if judged.len() - before > MAX_ENCODED_BYTES {
-                return Err(self.value_error(
-                    &child(path, m.key),
-                    None,
-                    None,
-                    format!("the message encodes to more than {MAX_ENCODED_BYTES} bytes"),
-                ));
-            }
+            let own = judged.own() - own_before;
+            let past = match &self.lent {
+                None if own > MAX_ENCODED_BYTES => {
+                    format!("the message encodes to more than {MAX_ENCODED_BYTES} bytes")
+                }
+                Some(_) if own > MAX_ENCODED_BYTES => format!(
+                    "the message encodes to more than {MAX_ENCODED_BYTES} bytes, the lent ones \
+                     not counted"
+                ),
+                Some(_) if judged.len() - before > MAX_MESSAGE_BYTES => format!(
+                    "the message encodes to more than {MAX_MESSAGE_BYTES} bytes, the lent ones \
+                     counted"
+                ),
+                _ => continue,
+            };
+            return Err(self.value_error(&child(path, m.key), None, None, past));
         }
         Ok(())
     }
@@ -855,7 +991,7 @@ impl Encoder<'_, '_, '_> {
                 f.label,
                 proto_write::has_presence(message, f),
                 self.field_name(msg, f),
-                NARROWING.field_range(self.schema, message, f),
+                NARROWING.field_range(&self.schema.set, message, f),
                 message.file,
             )
         };
@@ -904,7 +1040,22 @@ impl Encoder<'_, '_, '_> {
         judged: &mut Judged<'v>,
     ) -> Result<(), EncodeError> {
         let leaf = match kind {
-            FieldKind::Scalar(scalar) => self.scalar(scalar, value, place)?,
+            FieldKind::Scalar(scalar) => match (&mut self.lent, scalar, value) {
+                (Some(lent), ScalarKind::Bytes, Json5Value::Object(entries)) => {
+                    lent.named_by(entries).map_err(|reason| {
+                        self.value_error(
+                            place.path,
+                            Some(place.field),
+                            Some(format!(
+                                "{}, or lent bytes as {{\"{LENT_KEY}\":N}}",
+                                Self::expected_scalar(scalar, place.range)
+                            )),
+                            reason,
+                        )
+                    })?
+                }
+                _ => self.scalar(scalar, value, place)?,
+            },
             FieldKind::Enum(e) => Value::Wire(self.enum_value(e, value, place)?),
             FieldKind::Message(inner) => {
                 let opened = judged.open(slot.number);
@@ -1028,11 +1179,11 @@ impl Encoder<'_, '_, '_> {
                 format!("expected an object, found {}", describe(json)),
             ));
         };
-        let key_range = NARROWING.map_entry_range(self.schema, file, key);
+        let key_range = NARROWING.map_entry_range(&self.schema.set, file, key);
         let (value_kind, entry_value_range) = match value {
             MapValueKind::Scalar(s) => (
                 FieldKind::Scalar(s),
-                NARROWING.map_entry_range(self.schema, file, s),
+                NARROWING.map_entry_range(&self.schema.set, file, s),
             ),
             MapValueKind::Enum(e) => (FieldKind::Enum(e), Err(RangeRefusal::Enum)),
             MapValueKind::Message(m) => (FieldKind::Message(m), Err(RangeRefusal::NotAnInteger)),
@@ -1372,7 +1523,7 @@ impl Encoder<'_, '_, '_> {
         value: &Json5Value,
         place: &Place<'_>,
     ) -> Result<Wire<'static>, EncodeError> {
-        let info = &self.schema.enums[e];
+        let info = &self.schema.set.linked_enums()[e];
         let names: Vec<&str> = info.values.iter().map(|(n, _)| n.as_str()).collect();
         let expected = format!(
             "enum `{}`: the name of one of its values ({}), or an integer",

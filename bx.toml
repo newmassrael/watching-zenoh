@@ -1470,11 +1470,11 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# programs of the three actions below it, laid in its copy; it compiles nothing). The landing queue derives it on every
-# candidate that changes what it reads, so a commit carries the sources alone and two branches never
+# programs of the two actions below it, laid in its copy; it compiles nothing). The landing queue derives
+# it on every candidate that changes what it reads, so a commit carries the sources alone and two branches never
 # meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
 # it again. A branch that wants the new code before that, to build against it, runs
-# `bx --actions -- regen-codegen`, which takes the generators the fleet keeps; `bx --action` makes
+# `bx --actions -- regen-codegen`, which takes the programs the fleet keeps; `bx --action` makes
 # both again.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
@@ -1506,7 +1506,6 @@ inputs = [
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
-    "products/codec-gen",
     "products/sce-codegen",
     "products/xtask",
     "rust-toolchain.toml",
@@ -1528,24 +1527,18 @@ rewrites = ["out/**"]
 cache = true
 memory = { floor_mb = 2048, want_mb = 2048 }
 
-# THE THREE PROGRAMS regen-codegen runs, each a product made once in the fleet for its inputs and laid
-# at products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside
-# that run, once per machine and one after the other, they were 5 to 10 minutes of a landing after a
-# move of the SCE pin, and the memory their compile peaks at (12.6 GB) was reserved by every
-# regeneration, which itself peaks at 1.05 GB. bx runs a chain in one place, one action after another,
-# so on the day the pin moves the fleet still waits for both once (153 and 180 s in the first such
-# run, given 10 cores, which needed 10.8 GB). A build that links the host's C library is not
-# byte-reproducible across copies, so one traced run is kept, as `wz-verify`'s is.
+# THE TWO PROGRAMS regen-codegen runs, each a product made once in the fleet for its inputs and laid at
+# products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside that
+# run, the generator was minutes of a landing after a move of the SCE pin, and the memory its compile
+# peaks at was reserved by every regeneration, which itself peaks at 1.05 GB; the xtask, in an account
+# that held none of its crates compiled, was 734 and 846 s of a landing on 2026-12-26, where the
+# generation is under a minute. A build that links the host's C library is not byte-reproducible across
+# copies, so one traced run is kept, as `wz-verify`'s is.
 #
-# `codec-gen` is compiled from the xtask's `forge` module; cargo reads the manifests and compiles the
-# libraries of the xtask's other path crates too, and the xtask's `main.rs`, which moves with every
-# list of documents, is not among them. cargo opens the crate those crates' tests link too, which no
-# program is built from, so it is declared by both; it has no dependency, which keeps the crates of
-# tests, and what moves with them, out (derive_outputs_gate.py, `cargo_findings`).
-#
-# `xtask` is what writes the tree, compiled without SCE's library. It was compiled inside
-# regen-codegen: in an account that held none of its crates compiled, 734 and 846 s of a landing on
-# 2026-12-26, where the generation itself is under a minute.
+# The xtask is what writes the tree. It links no part of SCE, so a move of the pin does not make it
+# again. cargo opens the crate its crates' tests link too, which the program is not built from, so it is
+# declared; it has no dependency, which keeps the crates of tests, and what moves with them, out
+# (derive_outputs_gate.py, `cargo_findings`).
 [actions.sce-codegen]
 run = "bash scripts/build-sce.sh --product products/sce-codegen"
 inputs = [
@@ -1565,43 +1558,10 @@ reproducible = false
 network = "pinned"
 memory = { floor_mb = 14336, want_mb = 14336 }
 
-[actions.codec-gen]
-run = "bash scripts/build-xtask.sh codec-gen --product products/codec-gen"
-inputs = [
-    ".cargo/**",
-    ".gitmodules",
-    "Cargo.toml",
-    "crates/wz-codegen-build/Cargo.toml",
-    "crates/wz-codegen-build/src/**",
-    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
-    "crates/wz-switchboard-codegen/**",
-    "crates/wz-switchboard-schema/**",
-    "crates/wz-test-panics/**",
-    "rust-toolchain.toml",
-    "scripts/build-xtask.sh",
-    "scripts/lib/artifact-root-bin/**",
-    "scripts/lib/artifact-root.sh",
-    "scripts/lib/sce-codegen-store.sh",
-    "scripts/lib/vendored-oracle.sh",
-    "vendor/sce/**",
-    "xtask/Cargo.lock",
-    "xtask/Cargo.toml",
-    "xtask/src/bin/codec_gen.rs",
-    "xtask/src/codec_set.rs",
-    "xtask/src/forge.rs",
-    "xtask/src/lib.rs",
-]
-products = ["products/codec-gen"]
-cache = true
-reproducible = false
-network = "pinned"
-memory = { floor_mb = 14336, want_mb = 14336 }
-
 [actions.xtask]
-run = "bash scripts/build-xtask.sh xtask --product products/xtask"
+run = "bash scripts/build-xtask.sh --product products/xtask"
 inputs = [
     ".cargo/**",
-    ".gitmodules",
     "Cargo.toml",
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-codegen-build/src/**",
@@ -1615,7 +1575,6 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
-    "vendor/sce/**",
     "xtask/Cargo.lock",
     "xtask/Cargo.toml",
     "xtask/src/**",
@@ -2543,11 +2502,6 @@ inputs = [
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-switchboard-codegen/Cargo.toml",
     "crates/wz-switchboard-schema/Cargo.toml",
-    "vendor/sce/.cargo/config.toml",
-    "vendor/sce/Cargo.toml",
-    "vendor/sce/*/Cargo.toml",
-    "vendor/sce/backends/rust/*/Cargo.toml",
-    "vendor/sce/rust-toolchain.toml",
     "xtask/Cargo.toml",
     "xtask/Cargo.lock",
     "scripts/lib/bx_patterns.py",
@@ -2773,9 +2727,8 @@ priority = "measurement"
 #   own ("The store" in scripts/lib/sce-codegen-store.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
-# - .cache/watching-zenoh/oracles/{codec-gen,xtask}: the programs of scripts/build-xtask.sh, kept
-#   beside sce-codegen by the same rules. Unshared, every slot compiled SCE's library again in the
-#   landing's regeneration.
+# - .cache/watching-zenoh/oracles/xtask: the xtask of scripts/build-xtask.sh, kept beside sce-codegen
+#   by the same rules.
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
 #   its own and published by rename; a valid entry is never removed.
@@ -2796,7 +2749,7 @@ priority = "measurement"
 #   renamed in whole, and keeping one prunes the store (32 entries of 32 MB, seven days). Unshared,
 #   a slot without it compiled the gates again inside the landing's filing of a round.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/oracles/xtask",
+          ".cache/watching-zenoh/oracles/xtask",
           ".cache/watching-zenoh/rocksdb-engine",
           ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/oracles/zenohd",
           ".cache/watching-zenoh/plan-store", ".cache/wz-verify-store"]

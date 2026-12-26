@@ -3767,11 +3767,13 @@
 
 # The Pushes of one publisher handed as runs where the reads are a team's (`read-team`), which
 # begin a run in a list of the rows, and where a session may name a namespace its records are asked
-# of (`routing-namespace`) and names none.
+# of (`routing-namespace`) and names none. A let-go is owed past the session's lock where a periodic
+# job is (`ticker`), so the run begun while one is lies here too.
 "wz-capi-coop:tests::push_runs:::496f3f71" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::496f3f71 listen" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 read-team" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 routing-namespace" = ""
+"wz-capi-coop:tests::push_runs:::496f3f71 ticker" = ""
 
 # The Pushes of one publisher handed as runs in a build of one thread, whose link's read keeps one
 # Push. Its build is the one-thread leg's of `tests::app_step::`.
@@ -8569,13 +8571,11 @@
 # build that lets groups share a port turns on: a link keeps its own group's datagram and
 # counts the one it drops, over unicast datagrams on the loopback address. The others of the
 # feature (two links on one port, a socket that joined another group) need a multicast route
-# and are ignored here (Layer M runs them). One build for the two rows.
+# and are ignored here (Layer M runs them): the two links on one port, no test of which a row
+# would run, are SKIPS rows of nondefault-tests-gate.sh.
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::a_link_|"
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3 host-multicast" = ""
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
 
 # The kernel's filter of a member's own datagrams (`group-own-source-filter`), in the same build.
 "wz-runtime-posix:net::tests:::dad002a1" = "wz-runtime-posix|hook|net::tests::|"
