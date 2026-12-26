@@ -157,7 +157,7 @@ What section 7 counted came short: at `e9f28af64ac` encoding-text is 278 against
 | `store_split` called with the encoding in memory: the call, its registers saved, the encoding written and read, the length asked twice | about 26 | a schema the words hold is written there by `z_encoding_from_substr` itself |
 | registers saved for the ways a text seldom goes | 14 | those ways are one body the door ends in, handed what the door read |
 | the struct nulled before it is written | 5 | nulled where it is refused |
-| a name's bounds, taken from the next name's start | 9 | the table states each name's length, a byte, so a name is one entry and one bound |
+| a name's bounds, taken from the next name's start | 9 | a name's length lies in the six bits its start leaves of the entry, so a name is one entry and one bound and the table is no byte more |
 | the last word of a name compared twice | 6 | the words before it alone |
 | the drop: the words after the handle cleared, the default id told by a range | 6 | the handle's word alone, and nothing for an encoding of no schema |
 
