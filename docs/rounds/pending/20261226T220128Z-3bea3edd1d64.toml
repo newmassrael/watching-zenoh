@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four gates and two lanes stayed red after their landings with no owner. Each of the causes repaired here is one text that a later commit left behind: a test's expectation in a build without a feature, a module's doc over another module, a crate's path in a comment below it, a constant named after its crate was deleted, and a citation upstream spells otherwise.
+'''
+changes = '''
+- A peer of a build that answers no Interest is expected to hand on no client's put, and the policy case stands only where the build has the policy
+- The group's asking tests carry their own doc again; the namespace module below the cooperative engine's tests keeps the one in its file
+- The session core's prose names the storage's replica exchange without a path of the storage crate
+- The Frame check of zenoh's receive is cited by the needle the pinned file holds
+- A size note no longer names a constant that went with its deleted crate
+'''
+verification = '''
+- The router leg of wz-capi-c without default features, red on main before the change, passes its 7 tests; clippy of that form passes
+- The static gates, the four gates of wz-verify allowed to a lane, the selftest of capability_cost_gate and the landing preflight pass
+- The gates the repairs answer (doc_merge, layer_direction, prose_named_identifier, the citation leg of Z) were read from their source and not run
+'''
+carry = '''
+- completeness_gate stays red until a hosted run of Z and one of C1cc pass whole: their layers have no test record yet
+'''
