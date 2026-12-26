@@ -10290,6 +10290,7 @@ mod facts_lock {
         feature = "keyexpr-declare-on-use",
         feature = "session-keeps-keyexprs",
         feature = "declare-keyexpr",
+        feature = "declare-undeclare",
         not(feature = "tx-lend-only")
     ))]
     #[test]

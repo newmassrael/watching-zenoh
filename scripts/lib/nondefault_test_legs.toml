@@ -9405,6 +9405,15 @@
 "wz-session-core:declared_keyexprs:::9e6965aa session-keeps-keyexprs" = ""
 "wz-session-core:declared_keyexprs:::9e6965aa session-unicast" = ""
 
+# The ids a link's peer was told, where the session keeps the table and a link may be under
+# `on-use` (`keyexpr-declare-on-use`): a row for each in the link itself, so none takes memory.
+"wz-session-core:declared_keyexprs:::deab63d0" = "wz-session-core|hook|declared_keyexprs::|"
+"wz-session-core:declared_keyexprs:::deab63d0 declare-keyexpr" = ""
+"wz-session-core:declared_keyexprs:::deab63d0 declare-undeclare" = ""
+"wz-session-core:declared_keyexprs:::deab63d0 keyexpr-declare-on-use" = ""
+"wz-session-core:declared_keyexprs:::deab63d0 session-keeps-keyexprs" = ""
+"wz-session-core:declared_keyexprs:::deab63d0 session-unicast" = ""
+
 # A lane of copied samples keeps the link's peer of each (`delivery_lane::copied::`).
 "wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
 "wz-session-core:delivery_lane::copied:::59875b29 link-peer" = ""
@@ -10448,6 +10457,17 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 session-unicast" = ""
+
+# A link under `on-use` with no row left to note a declaration it told, in the build whose session
+# keeps the table (`session-keeps-keyexprs`).
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole|"
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee keyexpr-declare-on-use" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee session-keeps-keyexprs" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee storage-profile" = ""
 
 # What a retraction names on a link under `on-use` (`keyexpr-declare-on-use`), in the heap
 # session's build with every declaration kind, where the link holds the key expressions it
