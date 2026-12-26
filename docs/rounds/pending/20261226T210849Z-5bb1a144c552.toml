@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+TP-FRAG-18 judges a message that its sender gives up between two of its Fragments, and an implementation that never gives one up has nothing there to judge.
+The PICS now asks whether it does, so such an implementation is not selected in place of ending inconclusive.
+'''
+changes = '''
+- The PICS item T-GIVES-UP, answered yes for zenoh, zenoh-c and wz's three libraries, and no for zenoh-pico. It selects TP-FRAG-18.
+- zenoh-pico is excluded from TP-FRAG-18; its reason and its record there go.
+- A hello-reply of the test management protocol has one field more. The protocol's version stays 5: the lower tester reads that field, not the upper tester, and no case needs it to be there. The rule of tmp.toml on the version says so.
+- out/wz-conformance-ut is generated again from this source at the landing.
+'''
+verification = '''
+- zenoh-pico's answer: its congestion control says whether a put waits for another writer ("ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);", vendor/zenoh-pico/src/transport/common/tx.c), and its write of the socket waits until the peer reads ("return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);", vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c).
+- The suite's own tests 166 passed, the interpreter with the made faults 79, the records 4; the eighteen static gates and the preflight of the tip: no finding. No Rust source changed, so clippy was not run. The live run, Windows and the image sizes were not run.
+'''
+carry = '''
+- Two cells of the table are still inconclusive: TP-PUSH-4 on zenoh-pico and TP-REQ-7 on wz-zenoh-c.
+'''
