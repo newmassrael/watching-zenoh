@@ -450,12 +450,12 @@ Built, OC-3a, OC-4, OC-5a and OC-7 in one: nostd +176, pdef +224, api +304, ship
 the endpoints 61 to 119, the write of a key 95. OC-3b and OC-5b are the first of what is deleted for
 it, and OC-2 is to follow. Their instructions are not measured.
 
-Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, static RAM 0 **M** (a4aae40753f
-on e04440d8fa3); ship and the instructions are not measured. The growth is `stated_zid`, 582 for the
+Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, ship +20, static RAM 0 **M**
+(a4aae40753f on e04440d8fa3); the instructions are not measured. The growth is `stated_zid`, 582 for the
 387 of the two bodies laid in it.
 
 **To be paid back by the end of OC**: what the two landings above added, nostd +352, pdef +400, api
-+320, and ship +264 with the second landing's part unread. OC is finished only with each image at or
++320, ship +284. OC is finished only with each image at or
 below where it was before OC-1. The bodies that pay it are not named yet.
 
 ## 8. The steps
