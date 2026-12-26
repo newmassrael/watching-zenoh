@@ -1044,6 +1044,16 @@ impl LinkKeyForms {
         links: Vec<(String, KeyWireForm)>,
         holds_dictionary: bool,
     ) -> Result<Self, KeyIdsRefused> {
+        Self::judge(session, &links, holds_dictionary)?;
+        Ok(Self { session, links })
+    }
+
+    /// Whether [`Self::new`] takes the same, with nothing made of it.
+    fn judge(
+        session: KeyWireForm,
+        links: &[(String, KeyWireForm)],
+        holds_dictionary: bool,
+    ) -> Result<(), KeyIdsRefused> {
         check_open(session, holds_dictionary)?;
         for (at, (locator, form)) in links.iter().enumerate() {
             check_open(*form, holds_dictionary)?;
@@ -1054,7 +1064,7 @@ impl LinkKeyForms {
                 });
             }
         }
-        Ok(Self { session, links })
+        Ok(())
     }
 
     /// The form of the link to `locator`: the one stated for it, or the session's. A link whose
@@ -1152,6 +1162,12 @@ impl KeyIdsAtOpen {
     /// keys otherwise than by the dictionary the peer's answers named whole, and refuses nothing.
     pub fn forms_under(&self, policy: &SessionPolicy) -> Result<LinkKeyForms, KeyIdsRefused> {
         self.forms(policy.key_wire_form())
+    }
+
+    /// Whether [`Self::forms_under`] of `policy` makes the forms, with none made: what an open asks
+    /// before it hands the statements to the engine that makes them.
+    pub fn check_under(&self, policy: &SessionPolicy) -> Result<(), KeyIdsRefused> {
+        LinkKeyForms::judge(policy.key_wire_form(), &self.links, self.holds_dictionary())
     }
 
     /// Whether a session opened under `limits` may be handed the dictionary: refused as
@@ -2624,6 +2640,41 @@ mod tests {
                 Some(KeyIdsRefused::SharedWithoutDictionary),
                 "{keyexprs:?}: a form refused is refused under either value"
             );
+        }
+    }
+
+    /// What an open asks of the statements before it hands them on is what the forms are refused
+    /// for: a form with no dictionary, the session's or a link's, and a link stated twice. Turned
+    /// red by a check that reads the session's form alone.
+    #[test]
+    fn the_check_of_an_open_refuses_what_its_forms_are_refused_for() {
+        let link = |form| ("tcp/192.0.2.7:7447".to_string(), form);
+        let of = |ids: Option<KeyIds>, links| KeyIdsAtOpen { ids, links };
+        for (at_open, session, taken) in [
+            (of(None, vec![]), KeyWireForm::Declared, true),
+            (of(None, vec![]), KeyWireForm::Shared, false),
+            (of(Some(dictionary()), vec![]), KeyWireForm::Shared, true),
+            (
+                of(None, vec![link(KeyWireForm::Shared)]),
+                KeyWireForm::Declared,
+                false,
+            ),
+            (
+                of(
+                    None,
+                    vec![link(KeyWireForm::Literal), link(KeyWireForm::Literal)],
+                ),
+                KeyWireForm::Declared,
+                false,
+            ),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_key_wire_form(session)
+                .expect("a host build allows every key-wire form");
+            let checked = at_open.check_under(&policy);
+            assert_eq!(checked.is_ok(), taken, "{at_open:?} under {session:?}");
+            assert_eq!(checked.err(), at_open.forms_under(&policy).err());
         }
     }
 

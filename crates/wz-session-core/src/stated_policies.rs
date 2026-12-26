@@ -339,7 +339,7 @@ mod tests {
             config
         };
         // The document read of a config: its profile where no door named one, and its policies.
-        let read = |mut config: StatedPolicies, profile: Option<&SessionPolicy>, profiled| {
+        let read = |mut config: StatedPolicies, profile: Option<&SessionPolicy>, profiled: bool| {
             if let Some(profile) = profile.filter(|_| !profiled) {
                 config.start_from(profile);
             }

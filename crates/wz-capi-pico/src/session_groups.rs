@@ -398,6 +398,15 @@ fn composed<'c>(
         )
 }
 
+/// Whether `cfg` has a row for [`admit_at_open`] to judge: a config whose tables state something else
+/// joins no group of a row, and its open asks nothing more of them.
+#[inline(always)]
+pub(crate) fn states_a_row(cfg: &ConfigState) -> bool {
+    !(door_rows(cfg).is_empty()
+        && cfg.policies.document_groups().is_empty()
+        && cfg.policies.document_listened_groups().is_empty())
+}
+
 /// The groups a session opened from `cfg` joins beyond `listened`, the group its listen key names,
 /// in the order of their slots, or the code `z_open` answers, judged before anything is bound or
 /// dialled: `Z_ERR_CONFIG_INVALID_VALUE` for more groups, `listened` among them, than the
@@ -548,8 +557,11 @@ mod tests {
         key: Option<&str>,
         limits: &SessionLimits,
     ) -> Result<Vec<String>, ZResult> {
-        admit_at_open(cfg, key, limits, |_| false)
-            .map(|groups| groups.into_iter().map(|group| group.endpoint).collect())
+        let admitted = admit_at_open(cfg, key, limits, |_| false);
+        if !states_a_row(cfg) {
+            assert_eq!(admitted.as_ref().map(Vec::len).ok(), Some(0), "no row");
+        }
+        admitted.map(|groups| groups.into_iter().map(|group| group.endpoint).collect())
     }
 
     /// The default states the session's own of every member, no further than the program's
