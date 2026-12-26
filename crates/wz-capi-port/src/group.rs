@@ -488,25 +488,4 @@ mod tests {
         assert_eq!(params.link_rx, LinkRxConf::default());
         assert_eq!(params.policy, policy);
     }
-
-    /// The join of `endpoint`, under any profile: only its endpoint is read here.
-    fn join_of(endpoint: &str) -> GroupJoin {
-        GroupJoin {
-            endpoint: endpoint.into(),
-            profile: GroupProfile {
-                lease_ms: 10_000,
-                join_interval_ms: 100,
-                max_sessions: None,
-                seq_num_res: SnResolution::Bits32,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-            },
-            is_shm: false,
-            declarations: GroupDeclarations::Entities,
-            slot: LinkSlot::group(0),
-            loopback: None,
-        }
-    }
 }

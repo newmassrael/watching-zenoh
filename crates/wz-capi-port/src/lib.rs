@@ -73,7 +73,6 @@ use wz_test_panics as _;
 extern crate alloc;
 
 #[cfg(feature = "shared-sinks")]
-use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
