@@ -59,7 +59,8 @@ SOURCE = "crates/wz-session-core/src/lib.rs"
 RECORDS = ("deploy/test-sets/C1ay.txt", "deploy/test-sets/removed.toml",
                   "deploy/test-sets/pending/C1ay.000000000000.txt",
                   "deploy/test-sets/pending/gone/C1ay.000000000000.txt",
-                  "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt")
+                  "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt",
+                  "deploy/test-sets/times/C1bnl.txt", "deploy/test-sets/pending/times/C1bnl.000000000000.txt")
 #: The units that read the records on purpose: the static legs that hold the tables' form, the
 #: completeness criterion that counts a suite's recorded tests, and the paths a landing's filing of
 #: them writes, each a part of C0 named by its first leg; the part whose gate lists deploy/ for its
