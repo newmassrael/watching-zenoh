@@ -12427,6 +12427,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let deadline = {
             #[cfg(feature = "alloc")]
             match () {
+                // It asks one way, which is this one (`DispatchStage::made`).
+                () if R::SENDS_END_IN_CALL => PushDeadline::new(droppable, conf),
                 #[cfg(wz_chain_to_end)]
                 () if stage.has(DispatchStage::TO_END) => {
                     PushDeadline::to_the_end(droppable, conf, stage.has(DispatchStage::COVERS))
