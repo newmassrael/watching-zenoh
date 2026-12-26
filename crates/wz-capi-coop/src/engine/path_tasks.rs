@@ -34,6 +34,8 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
+#[cfg(feature = "time-base")]
+use core::task::{RawWaker, RawWakerVTable, Waker};
 
 #[cfg(feature = "link-dispatch")]
 use wz_heap::Block;
@@ -43,6 +45,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
+use super::own_msg::OwnMsg;
 use super::start_refusal;
 #[cfg(feature = "task-deadlines")]
 use super::wait_by;
@@ -182,6 +185,38 @@ impl PathTask {
             #[cfg(feature = "link-dispatch")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).drained)));
         }
+    }
+}
+
+#[cfg(feature = "time-base")]
+impl PathTask {
+    /// What a lease task's waker does with its one word, the task's place: a wake owes the task a
+    /// turn, a clone is the same word, and a drop lets go of nothing.
+    const RINGS: RawWakerVTable = RawWakerVTable::new(
+        |task| RawWaker::new(task, &Self::RINGS),
+        Self::ring_raw,
+        Self::ring_raw,
+        |_| {},
+    );
+
+    /// A waker that owes this lease task a turn before its wait's bound ([`PathHeld::rung`]).
+    ///
+    /// # Safety
+    /// The task outlives the waker and every clone of it.
+    unsafe fn ringer(&self) -> Waker {
+        let raw = RawWaker::new(core::ptr::from_ref(self).cast(), &Self::RINGS);
+        // SAFETY: the word is the task's place, which stands while a waker of it does (the
+        // caller's contract), and a task is shared across threads.
+        unsafe { Waker::from_raw(raw) }
+    }
+
+    /// # Safety
+    /// `task` is the place of a task a waker was made of ([`Self::ringer`]).
+    unsafe fn ring_raw(task: *const ()) {
+        // SAFETY: the caller's contract, and `Self::ringer`'s that the task stands.
+        let task = unsafe { &*task.cast::<Self>() };
+        lock(&task.held).rung = true;
+        task.woken.notify_all();
     }
 }
 
@@ -721,6 +756,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         task.on.store(os::current_word(), Ordering::Release);
+        // A program's time passes at no pace of the host's: each word that it moved owes a turn,
+        // and the wait's bound, which is the host's, at most makes one early.
+        #[cfg(feature = "time-base")]
+        let moves = core::pin::pin!(self
+            .program_time()
+            .map(|(time_base, _)| wz_node_time::time_base::TimeBaseWatch::new(&time_base)));
+        #[cfg(feature = "time-base")]
+        if let Some(moves) = moves.as_ref().as_pin_ref() {
+            // SAFETY: the watch lets go of the waker as this returns, and the session, borrowed
+            // for that long, keeps its tasks.
+            moves.watch(unsafe { task.ringer() });
+        }
         while let Some(next_in_ms) = self
             .runs_in(run)
             .then(|| self.path_lease_turn(task.path))
@@ -743,7 +790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// tick of the session's lease; `None` once the session is closed.
     pub(crate) fn path_lease_turn(&self, path: u8) -> Option<u64> {
         let lease = OnLease::new();
-        let tick_ms = self.planned_with(Some(&lease), |core, legs| {
+        let tick_ms = self.planned_with(Some(&OwnMsg::Lease(&lease)), |core, legs| {
             let config = &core.engine.config;
             let tick_ms = config
                 .keep_alive
@@ -774,6 +821,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn path_lease_turn_on(&self, door: usize) -> Option<u64> {
         let task = self.paths.tasks.get(self.task_at(door)?)?;
         self.path_lease_turn(task.path)
+    }
+
+    /// The body of the session's lease task `door` ([`Self::run_lease`]) in the run under way, on
+    /// the calling thread, until the session is closed.
+    #[cfg(all(feature = "time-base", feature = "model"))]
+    pub(crate) fn run_lease_on(&self, door: usize) {
+        let index = self.task_at(door).expect("a path task of the session");
+        self.run_lease(index, self.run_now());
     }
 }
 

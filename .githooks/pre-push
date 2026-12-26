@@ -879,8 +879,8 @@ fi
 # grades: pushed-range
 # preflight: no -- it compiles, in the fleet and for minutes (scripts/lib/land_compiles.py)
 # Only what compiles enters main (owner, 2026-12-26). The library that ships, where the landing moved what it is
-# built by, and the packages it changed, each with `cargo check` in its default form, in the fleet
-# (`[checks.land-compiles]` of bx.toml, `land_compiles.py`). It is the one compile a landing waits for: no test, no lint
+# built by, and the packages it changed, each with `cargo check` in its default form, and the session core's library with
+# every feature off, where what it is made of moved, in the fleet (`[checks.land-compiles]` of bx.toml, `land_compiles.py`). It is the one compile a landing waits for: no test, no lint
 # and no other form is asked here, and those run after it.
 #
 # It is the last gate and is not asked where one above refused or could not judge: it takes minutes and they take

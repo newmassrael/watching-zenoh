@@ -14142,6 +14142,181 @@
         "a document with no dictionary is still read at each open; that is OD-21",
         "the instruction counts of a prepare are estimates until the tip is measured"
       ]
+    },
+    "Round 7948": {
+      "decision_summary": "An item of the session core whose uses each stand under a feature, and which stands under none, is used by nobody in a build with no feature on. That is an error of the compiler there and in no default build, so main held one for hours on 2026-12-26 and the packages that ask the core for little did not compile. The builds a landing waits for now hold the core's library with every feature off, asked for where what that build compiles moved. A red one returns the item, as the others do.",
+      "changes_bullets": [
+        "scripts/lib/land_compiles.py: BARE, the build compile:wz-session-core.bare beside the plain ones",
+        ".githooks/pre-push gate 1p, bx.toml and docs/agent-reference.md: their words say which builds are asked"
+      ],
+      "verification_bullets": [
+        "land_compiles.py --selftest: rc 0, 47 cases",
+        "cargo check of the core's library with no default feature, on the tip: rc 0, 22 processor seconds",
+        "the fourteen static gates and the four of tools/wz-verify a lane runs, and land_preflight.py --tip: rc 0",
+        "not run: a landing whose core fails that build, and the selftests of postsubmit_forms.py and push_verdict_gate.py, which the change does not touch"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two more sets of features of the core, the token group and the slot group, are asked for before a landing if their measured cost fits the day's."
+      ]
+    },
+    "Round 7949": {
+      "decision_summary": "The message an operation sends beside its session's plans is one of a closed list, matched where it is written, and no longer a table of calls made for each kind.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/own_msg.rs: OwnMsg, the list, with a reply's and a Final's own doors to a link and a group",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: every plan write takes the list; replay::Answer and Noted are gone",
+        "docs/size/steps/session2-stack.md: section 9.22",
+        "docs/zenoh-logic-as-sce-kinds: a row of S7 for the new file"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests:: with the full set of features at f1522f9ff27: 1,836 passed, 2 failed, both red on main 7933103f61e6 too and owned by another lane: keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock and the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once",
+        "the narrow form with neither plans nor a group, at f1522f9ff27: 755 passed",
+        "the one-thread form whose faces have a send place each, at 1f9f2eb6cd2: 1,009 passed, 6 ignored",
+        "clippy of wz-capi-coop with all features and targets at 1f9f2eb6cd2: rc 0",
+        "the tip after it writes documents alone; the static gates 0; land_preflight rc 0",
+        "not run: the images, and the 192 bytes of the library's data are read from the tables the build held before the step and not from a build of the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images of S2V-1 and the library's data are to be read and written in its register row."
+      ]
+    },
+    "Round 7950": {
+      "decision_summary": "The threads that send a session's keep-alives turn by the time the session's program tells, where it tells one. They waited on the host's clock, so a program whose time ran faster than the host's, a simulation or a replay, found its peers' leases of the session run out between two keep-alives, against what the time base promises. A callback that blocks past the lease is now judged on one thread: the callback makes the turns itself in the engine's simulated world. The test it replaces blocked a callback on the library's threads and waited, for ever, for a keep-alive its world had no reason to send.",
+      "changes_bullets": [
+        "wz-capi-coop engine/lease_task.rs: the thread watches the word of a session's time base and reads that session's clock; a session on the host's clock waits as before",
+        "wz-capi-coop engine/path_tasks.rs: a path's lease task is rung by the same word",
+        "wz-node-time TimeBaseWatch::hold: the hold another watch of the same time base is made of",
+        "wz-capi-coop tests: a search of the program's words beside each thread's turns, and the callback that blocks past the lease, on one thread",
+        "wz-capi-c: blocked_callback goes; lease_expiry holds that a session the library drives sends its keep-alives beside its read; the world loses its wait for a session's own threads",
+        "nondefault_test_legs.toml: the legs of lease_turn and path_lease take model and time-base, the leg of blocked_callback goes"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, tests::lease_turn in its leg's features: 11 passed",
+        "wz-capi-coop, tests::path_lease with link-tasks, model, time-base: 2 passed",
+        "wz-capi-c, session::coop_engine::tests::lease_expiry in its leg's features: 3 passed, 1 ignored",
+        "each thread left on the host's clock: red, a tick of the program's time ended silent",
+        "the lease thread's word lowered after the time is read: red, in a sampled schedule",
+        "the next turn owed past the tick: red, the blocked callback's session silent for 800 ms",
+        "the C library's open with no lease task: red",
+        "cargo clippy, warnings denied, all targets: wz-capi-coop and wz-capi-c in their default and their legs' features, wz-node-time with time-base: exit 0",
+        "not run: the wz-zenoh crate, which starts the same thread; Layers C1cq and C1bnl; land_preflight.py --tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the clocks of the pico C ABI's tests that meet a listener of the host, and of the four that share a session between threads, are still the host's"
+      ]
+    },
+    "Round 7951": {
+      "decision_summary": "Three test cases judged a client by how many messages reached the lower tester after it had sent a Close. TP-CLOSE-3, TP-CLOSE-4 and TP-CLOSE-5 allowed one, as crossing the Close, and failed two. A client's declaration may be two Frames, both written before it read the Close, and a tester that reads them late saw two: TP-CLOSE-5 failed on wz-zenoh for that in one live run, with no fault in the library. Nothing on the link tells when a node read a Close, so no count can. The cases now take whatever comes before the link ends. They fail a client that leaves the link standing, and one that sends anything after a Close of its own, whose order the link does show.",
+      "changes_bullets": [
+        "The component of each of the three cases, and the end of its purpose: a message after the client's own Close is a fail, and no other message is counted.",
+        "Two made peers: CrossesClose, two of whose messages cross the Close, passes; SpeaksClosed, which speaks after its own Close, fails.",
+        "The reason of TP-FRAG-18 on wz's library for zenoh-pico is set in shorter lines."
+      ],
+      "verification_bullets": [
+        "The live run of every case on six libraries exits 0: every answer is the one tabled.",
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 75 passed; the records: 4 passed.",
+        "clippy -D warnings of wz-conformance-run; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A client that goes on speaking for a while after it read a Close, and then ends the link without a Close of its own, passes: the link shows no difference between that and messages that crossed.",
+        "TP-CLOSE-1 on wz-zenoh stays the case that can show a session closed with no Close. No order of the lower tester's messages or of the upper tester's commands brings that about each time: it takes two threads of the library at once, which a search of their schedules decides."
+      ]
+    },
+    "Round 7952": {
+      "decision_summary": "Read a group's beacon terms and paced fragments on the cooperative engine",
+      "changes_bullets": [
+        "A group's beacon is held to the terms its profile states and to the interval it states",
+        "A group's fragments are held to leave in bursts apart by the gap, under datagram-fragment-pacing",
+        "The simulated group holds a sender for its room, as the host's group does",
+        "A leg runs the pacing tests of a build with groups"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, fragment-pacing, group and app-transport: the two new tests pass on the tip",
+        "Both turned red by their own defect: a link never handed its pacer, and a lease other than the profile's",
+        "Clippy of wz-capi-coop: default, all features, and fragment-pacing with group"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A routing namespace on a session that joins a group is refused by name and is not built: upstream decorates the face whatever its transport",
+        "The tokio engine's tests of the front half stay until their bodies go; their twins are read"
+      ]
+    },
+    "Round 7953": {
+      "decision_summary": "A peer of a region with two gateways loses nothing while the newer one is handed the region and hears a publication that says its time or its source once: the older gateway learns of the newer by the newer one's answer, and the peer drops what comes again by another link",
+      "changes_bullets": [
+        "The handover (wz_router_core::gateway_handover): the peer declares to a new gateway at once and asks it behind the declarations; only its answer lets the older gateways' lists name the new link, and what the peer itself sends goes to the new gateway only from then on. The rule before it, which held the declarations back until the older gateway answered or a second passed, lost a put in the gap and is deleted with its module (handled_lists) and the router's half of it (behind_gateways). No time bounds a step.",
+        "The receiver (wz_router_core::heard_again): a peer linked to a gateway and to another node keeps the names of the last 256 publications, 8 KiB taken once as the session opens and only by a peer that gossips. A name is the key, the kind and the timestamp, or the source with the payload; one that comes again by another link is dropped, one by the same link is handed on.",
+        "One rule for a session and for a node's router; a session that becomes a node hands over where it stood.",
+        "A publication that carries neither a time nor a source is heard twice while its hearer is linked to fewer of the region's gateways than its sender, as upstream's is: nothing on the wire says that the two copies are one. The design note promises no more, and a test shows it.",
+        "docs/upstream-parity.md lists the departure: the original loses or doubles in that gap.",
+        "A gossiping session of one lock did not build on main: the trait that holds a face's owed mark was not built in it."
+      ],
+      "verification_bullets": [
+        "The tests named ran and pass on the landed tree: the cooperative engine's two_gateways, replay, gossip and repeat, 122; the eight of two_gateways under 128 seeds each; the session core's reading of a routed and a repeated push and its names, 35. The router core's ring, handover and local publish, 29, before the last merge of main.",
+        "clippy -D warnings: the cooperative engine with every feature and with gossip, push, query, queryable and liveliness alone, on the landed tree; the router core, the session core and the tokio runtime with every feature, before the last merge of main.",
+        "The landing preflight passes on the tip; eighteen static gates passed before the last merge. No lane was run, and no mutant.",
+        "Size, before the last merge of main and against its merge base: 0 bytes of code and of RAM in nostd, pdef, api and ship."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A publication with neither a time nor a source is heard twice while its hearer is linked to fewer of the region's gateways than its sender, as upstream's is."
+      ]
+    },
+    "Round 7954": {
+      "decision_summary": "A get whose request no link took answers the failed send whatever queryables its own session has, and asks none of them.\n\nA session whose local-queryable policy is on asks its own queryables once its links were asked. It asked them whether or not a link had taken the request, and each one asked counted as a leg issued, so the count hid the refusal: the get answered Z_OK, and the program read its own answer as the whole of the network's. zenoh-pico's get delivers to its own session only when the send succeeded, and answers the send's error with the query unregistered otherwise.\n\nThe leg to the session's own queryables is now owed only while the get stands. In the hold that settles a get no link took, that leg goes back with the links', so the get ends refused there, its callback told so and dropped before the call returns, and the row of the Final its own queryables would have owed is free for the next get.\n\nA get that one of two links took is as before: it stands, and the session's own are asked. A get for the session alone sends nothing and is not touched.",
+      "changes_bullets": [
+        "wz-capi-coop: Session::issue_order gives the leg of the session's own queryables back in the last settling round where no link took the get, and enters that round for a get refused under the take",
+        "tests: a_get_no_link_took_is_refused_and_asks_no_queryable_of_the_session, a_get_one_of_two_links_took_asks_the_sessions_own_queryables (wz-capi-coop), a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session (wz-capi-pico)",
+        "the simulated world loses the writes of a datagram socket as it loses a datagram end's (Sim::lose_writes_to), so a second face can lose its writer",
+        "the test leg wz-capi-pico:*:24b1f6a5 is built with local-queryable too, so a listed leg runs the wz-capi-pico test"
+      ],
+      "verification_bullets": [
+        "red on a1071b41b6f (the tests alone): wz-capi-pico send_failure_world:: 10 passed, 1 failed (each of its five failures answered (0,1,1), not (-100,0,1)); wz-capi-coop 8 passed, 2 failed (Ok(2) where Err(Unavailable) is due). The two-link test failed there by the simulated world, not by the engine: it holds the case the fix must leave alone",
+        "on 25df5622146, wz-capi-coop tests::local_query:: with listen and local-queryable: 23 passed",
+        "on 6a8b87d56dc, the same tests in the one-thread form of the leg 8dc7a778: 24 passed; not run again after the two-link test came to count by atomics",
+        "on 25df5622146, wz-capi-pico in the form of the leg 24b1f6a5, with its filters send_failure_world, locality, query, get, querier, entity_settings and config_policy: 129 passed",
+        "clippy with all targets, exit 0 each, on 25df5622146: wz-capi-coop and wz-capi-pico in their default form, wz-capi-coop with every feature, and the router_role form 240be29a; on 6a8b87d56dc: wz-capi-pico in the form of Layer C1bf's host",
+        "sizes against fb28b0110a: nostd, api and pdef +0 flash and +0 RAM",
+        "18 static and ported gates: exit 0; the door's preflight onto main 9f2a0c69adc: exit 0",
+        "not run: whole suites; anything on Windows; the size of the shipped library"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7955": {
+      "decision_summary": "Since the tokio engine left the zenoh package, its default names the cooperative engine, whose host form states single-context: each runtime's cells are reached by one context at a time, under the session's lock. The gate of the crate layers reads that as a choice a library makes for its program, and refuses it for zenoh and for zenoh-ext. Neither can leave the choice to its program. Upstream's program opens a session with zenoh's defaults, and an engine without the feature would take a critical section that program does not link; upstream's zenoh-ext turns zenoh's defaults on by its own default, so a program that names zenoh with none of them counts on that. Both are held as findings of debt D1, which four rows held already.",
+      "changes_bullets": [
+        "deploy/crate_layers.toml: two accepted rows, zenoh -> default and zenoh-ext -> default, each with why the choice stands there and what repays it.",
+        "docs/design/crate-layers-and-hooks.md: D1 counts six findings, names who turns the feature on, and names the cells the repayment makes generic."
+      ],
+      "verification_bullets": [
+        "On the commit of the first row alone the gate of the crate layers, run by the coordinating session, took zenoh's row and named zenoh-ext as its one finding left, with 32 accepted and none stale. The second row holds that finding; the gate was not run on the tip that has both. The door's --tip on that tip: rc 0. Upstream's default was read in its manifest at the pinned version. No code changed; nothing was built and no test was run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt D1: the section the runtime's cells are guarded by becomes a type each runtime is made with, named by its owner, through the tasks' cells, the timers, the held gates and the links, and single-context is removed; the six rows of D1 go with it. It is taken up once the tokio engine is gone."
+      ]
     }
   },
   "inventory_entries": {

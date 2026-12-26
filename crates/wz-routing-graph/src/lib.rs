@@ -1049,6 +1049,12 @@ impl LinkstateNetwork {
         }
     }
 
+    /// Number self's entry anew where nothing of it changed: a neighbour that was told it with less
+    /// than it holds ([`Self::build_new_link_bootstrap`]) reads one that says more only as newer.
+    pub fn renumber(&mut self) {
+        self.graph[self.idx].sn += 1;
+    }
+
     /// The nodes of this net that advertise themselves as region gateways,
     /// self included (`zenoh/src/net/routing/hat/router/mod.rs`
     /// @ `.filter_map(|n| n.is_gateway.then_some(n.zid))`).
@@ -1781,10 +1787,25 @@ impl LinkstateNetwork {
     /// pin's bootstrap "carries none" and registered that as a divergence: the
     /// pin's own send overwrites the bootstrap's locator choice with the gate,
     /// so it carries them exactly as wz's full list does.
+    ///
+    /// Without `own_links` a peer's `Gossip` leaves self's links out: a new gateway is linked that
+    /// `new_link` is not to be told of yet.
     pub fn build_new_link_bootstrap(
         &self,
         new_link: LinkId,
+        own_links: bool,
     ) -> Result<LinkstateListOwned, CodecError> {
+        if self.object == NetObject::Gossip && !own_links {
+            let others = if self.is_single_hop_gossip() {
+                Details::ZidOnly
+            } else {
+                Details::Full
+            };
+            return into_list(self.graph.node_indices().map(|idx| {
+                let own = idx == self.idx;
+                self.make_link_state(idx, if own { Details::ZidOnly } else { others })
+            }));
+        }
         if self.is_single_hop_gossip() {
             let to_gateway = self
                 .links
@@ -1883,6 +1904,15 @@ impl LinkstateNetwork {
         }
         entries.push(self.make_link_state(self.idx, Details::LinksOnly));
         into_list(entries)
+    }
+
+    /// [`Self::build_link_added_delta`] without self's links, for a link that is not to be told them
+    /// yet.
+    pub fn build_neighbour_delta(&self, neighbour: &Zid) -> Result<LinkstateListOwned, CodecError> {
+        into_list(
+            self.get_idx(neighbour)
+                .map(|idx| self.make_link_state(idx, Details::ZidOnly)),
+        )
     }
 
     /// R2893 (open-debt item 751, rule 8d) — what self's EXISTING links are
@@ -3690,7 +3720,7 @@ mod tests {
         );
         network.ensure_node(near); // `near` has announced itself; `quiet` has not
         let bootstrap = network
-            .build_new_link_bootstrap(quiet_link)
+            .build_new_link_bootstrap(quiet_link, true)
             .expect("within the bound");
         assert_eq!(bootstrap.link_states.len(), 1, "announced neighbours only");
         let entry = &bootstrap.link_states[0];
@@ -3721,7 +3751,7 @@ mod tests {
             "the Gossip graph adds the neighbour"
         );
         assert!(gossip
-            .build_new_link_bootstrap(gossip_link)
+            .build_new_link_bootstrap(gossip_link, true)
             .expect("within the bound")
             .link_states
             .iter()
@@ -3826,12 +3856,12 @@ mod tests {
         };
         let to_gateway = links_of(
             &gossip
-                .build_new_link_bootstrap(to_router)
+                .build_new_link_bootstrap(to_router, true)
                 .expect("within the bound"),
         );
         let to_sibling = links_of(
             &gossip
-                .build_new_link_bootstrap(to_peer)
+                .build_new_link_bootstrap(to_peer, true)
                 .expect("within the bound"),
         );
         assert_eq!(to_gateway.len(), 3, "every node, to a gateway");

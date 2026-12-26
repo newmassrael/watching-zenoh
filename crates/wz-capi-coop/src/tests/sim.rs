@@ -1799,10 +1799,13 @@ pub(super) fn answer_inside_the_write() {
 
 /// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
 /// borrow of the simulation reaches: inside a callback of the session.
-#[cfg(all(
-    feature = "queryable",
-    feature = "query-replies-with-final",
-    any(feature = "threads", feature = "listen", feature = "group")
+#[cfg(any(
+    all(
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        any(feature = "threads", feature = "listen", feature = "group")
+    ),
+    all(feature = "push", feature = "lease-beside-read", feature = "model")
 ))]
 pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
@@ -2764,6 +2767,8 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
+    /// It sent nothing of the datagram and sends no more to its address (`Sim::lose_writes_to`).
+    WriterGone,
     /// It sent nothing of the datagram and sends the next.
     #[cfg(any(
         feature = "group",
@@ -2892,6 +2897,9 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         if self.net.state().host_is_full(self.local.ip()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
+        if self.net.state().writes_lost.contains(&to) {
+            return Err(SocketRefused::WriterGone);
+        }
         self.net.deliver(self.local, to, bytes);
         Ok(())
     }
@@ -2909,7 +2917,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
 
     fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
         match error {
-            SocketRefused::Address(AddressHeld) => None,
+            SocketRefused::Address(AddressHeld) | SocketRefused::WriterGone => None,
             #[cfg(any(
                 feature = "group",
                 all(
@@ -5412,10 +5420,10 @@ impl Sim {
         queue.insert(at, last);
     }
 
-    /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
-    /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
-    /// good: a session learns of it only from the drop of its first write after, which closes its
-    /// link's gate to the sends that follow.
+    /// From now on every write of a datagram end or socket to `peer` is dropped as one whose writer
+    /// is gone (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends
+    /// fail for good: a session learns of it only from the drop of its first write after, which
+    /// closes its link's gate to the sends that follow.
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }
@@ -5719,6 +5727,63 @@ impl Sim {
     /// (`Self::beside_withheld_room`).
     pub(super) fn clock(&self) -> SetClock {
         self.clock.clone()
+    }
+
+    /// A time base whose program tells the world's time ([`Self::clock`]), and says it moved on only
+    /// where the test has it say so (`TimeBaseHold::advanced`).
+    #[cfg(all(
+        feature = "threads",
+        feature = "model",
+        feature = "time-base",
+        any(feature = "link-tasks", feature = "lease-beside-read")
+    ))]
+    pub(super) fn program_time(&self) -> wz_node_time::time_base::TimeBaseHold {
+        use wz_node_time::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};
+
+        struct Tells(SetClock);
+
+        impl ProgramTime for Tells {
+            fn now_ns(&self) -> u64 {
+                self.0.now_us() * 1000
+            }
+        }
+
+        TimeBaseHold::new(
+            Box::leak(Box::new(TimeBaseStorage::new())),
+            Box::new(Tells(self.clock())),
+        )
+        .expect("a storage of its own")
+    }
+
+    /// Move the program's `time` ([`Self::program_time`]) eight ticks of `tick_ms` on, on a thread of
+    /// a run of [`every_schedule`], each in two words one after the other, so the second may be said
+    /// while the thread that sends the keep-alives answers the first: the stand-in hears the session
+    /// for each tick, though the host's time moved a millisecond in it. The first tick may have
+    /// spoken in the bring-up, and owes nothing.
+    #[cfg(all(
+        feature = "threads",
+        feature = "model",
+        feature = "time-base",
+        any(feature = "link-tasks", feature = "lease-beside-read")
+    ))]
+    pub(super) fn heard_in_program_time(
+        &self,
+        time: &wz_node_time::time_base::TimeBaseHold,
+        tick_ms: u64,
+    ) {
+        for tick in 0..8 {
+            let left = self.addressed_to(STAND_IN_AT);
+            for part_ms in [tick_ms / 2, tick_ms - tick_ms / 2] {
+                self.advance_ms(part_ms);
+                time.advanced();
+            }
+            // The model's clock moves only once every other thread of the run sleeps.
+            wz_host_sync::sleep_ms(1);
+            assert!(
+                tick == 0 || self.addressed_to(STAND_IN_AT) > left,
+                "tick {tick} of the program's time ended silent"
+            );
+        }
     }
 
     /// Turn the world until `done`, the clock standing still: how a test whose sessions are all
