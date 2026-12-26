@@ -7282,7 +7282,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The face is not moved from `at` until it is dropped there.
+    /// without being dropped. The face is not moved from `at` until it is dropped there. The bytes
+    /// of the room of its link's session (`Self::session`) are zero, or as a face made there before
+    /// left them: they are kept as they lie, and the session made there reads which
+    /// (`kernel_params`).
     // Out of line where the rows are made by two callers, the open's and a row made again later
     // (`make_face_row`): one body rather than a copy of the row's fields in each, measured 532 B
     // less in the peer image. A build with neither listen nor group makes the dial role's row
@@ -8027,7 +8030,7 @@ where
     // The join's parameters, written in the kernel's place of the row, which the last join's
     // session left holding nothing.
     // SAFETY: the row's place holds no session (above), and is this join's alone while the look
-    // that makes it holds the place.
+    // that makes it holds the place; its bytes are zero or a session's (`DirectFace::init_at`).
     let params = params.write(&state.engine, unsafe {
         kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
     });
@@ -17868,7 +17871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // there on the way.
         let key = state.engine.link_key()?;
         // SAFETY: the room holds no session (above), and the row's place is this making's alone
-        // while the caller holds it.
+        // while the caller holds it; its bytes are zero or a session's (`DirectFace::init_at`).
         let params = state.engine.link_params(key, unsafe {
             kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
         });
