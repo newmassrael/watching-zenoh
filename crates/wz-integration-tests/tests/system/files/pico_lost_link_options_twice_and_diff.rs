@@ -15,17 +15,19 @@
 //! program declares until that second code comes, which stands until a dial succeeds and none does,
 //! and only then states a congestion control the enum does not name.
 
-use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
-    wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
+    read_captured, wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
+    ChildGuard,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 use super::one_dialled_peer::session_of;
+use super::pico_close_unread_twice_and_diff::says;
 use super::pico_node_lists_twice_and_diff::compiled;
 
 const PROGRAM: &str = r#"
@@ -94,25 +96,28 @@ fn said(dir: &Path, libdir: &Path, library: &str) -> String {
     let exe = compiled(dir, libdir, library, PROGRAM);
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
     let address = listener.local_addr().expect("the port the kernel chose");
-    let mut program = Command::new(&exe)
+    let mut capture = tempfile::tempfile().expect("the program's capture");
+    let child = Command::new(&exe)
         .arg(format!("tcp/{address}"))
         .env("LD_LIBRARY_PATH", libdir)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(capture.try_clone().expect("a second handle of the capture"))
         .spawn()
         .unwrap_or_else(|why| panic!("spawn {}: {why}", exe.display()));
-    let link = session_of(&mut program, &listener)
+    let mut program = ChildGuard::wrap("the program that declares", child);
+    let link = session_of(program.child_mut(), &listener)
         .unwrap_or_else(|status| panic!("the program on {library} never dialled ({status})"));
-    let mut stdout = BufReader::new(program.stdout.take().expect("its output is piped"));
-    let mut text = String::new();
-    stdout.read_line(&mut text).expect("its output is text");
+    says(&mut program, &mut capture, "open=");
     // The listener first: a client that dials again finds nobody.
     drop(listener);
     drop(link);
-    stdout
-        .read_to_string(&mut text)
-        .expect("its output is text");
-    let status = program.wait().expect("the program is this test's child");
+    let status = until("the program's end", || {
+        program
+            .child_mut()
+            .try_wait()
+            .expect("the program is this test's child")
+    });
+    let text = read_captured(&mut capture);
     assert!(
         status.success(),
         "the program on {library} failed ({status}):\n{text}"
