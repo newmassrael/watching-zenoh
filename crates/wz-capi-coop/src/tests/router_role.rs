@@ -110,7 +110,7 @@ fn route_on_a_told_clock(sim: &Sim, config: crate::tests::Stated) {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         );

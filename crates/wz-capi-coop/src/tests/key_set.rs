@@ -50,7 +50,7 @@ fn opened(
         .select_key_set(key_set)
         .expect("a host build allows both values");
     let storage = crate::arena::OpenStorage {
-        memory: &crate::arena::AllocatorMemory,
+        memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
         plan: crate::arena::PlanFrom::config(),
     };
     config

@@ -238,7 +238,7 @@ pub(in crate::engine) fn reserve_session<
 >(
     links: M,
     plan: &OpenRows,
-    memory: &'static dyn ArenaMemory,
+    memory: crate::arena::AnyMemory,
     asks: ReserveAsks<'_, C>,
 ) -> Result<OpenReserved<L, C, Abi>, OpenError> {
     let ReserveAsks {

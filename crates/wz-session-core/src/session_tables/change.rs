@@ -20,7 +20,7 @@ use crate::locality::Locality;
 use crate::row_callback::ListenerKind;
 use crate::wire_id::EntityId;
 
-use super::told::{told_entity, untold_entity};
+use super::told::told_entity;
 use super::{retraction_names, DeclaredRow, Retracting, RowCallbacks, SessionTables};
 
 /// A change of the facts of a standing entity ([`SessionTables::change_entity`]): each fact
@@ -128,7 +128,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Err(ChangeRefused::NotOfKind);
         }
         let (origin, complete) = (found.stated.origin.get(), found.stated.complete.get());
-        let untold = untold_entity(found);
+        let untold = found.stated.is_untold();
         let now_origin = change.origin.unwrap_or(origin);
         let now_complete = change.complete.unwrap_or(complete);
         #[cfg(feature = "declaration-aggregation")]

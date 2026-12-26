@@ -58,6 +58,7 @@
 
 use core::cell::Cell;
 use core::fmt;
+use core::hint::cold_path;
 // Chosen by what the target has and not by the profile, since the module is built on every core:
 // one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
 // for every core with no 64-bit atomic, and so for that one. Only a word the heap profile keeps
@@ -119,6 +120,21 @@ use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 use row_fact::RowFact;
 use told::{Quota, RowTold, Telling, ToldOn, ToldTable};
+
+/// What `$answer` answers, or the call ends with `$refusal`, made of why it was refused. The refusal
+/// is said cold where it is branched to: its lines lie behind the body that runs, which a closure
+/// handed the refusal cannot say of its caller's branch.
+macro_rules! or_refuse {
+    ($answer:expr, $why:pat => $refusal:expr) => {
+        match $answer {
+            Ok(answer) => answer,
+            Err($why) => {
+                cold_path();
+                return Err($refusal);
+            }
+        }
+    };
+}
 
 /// The markers that keep one table's handles from being taken by another.
 pub mod kind {
@@ -1108,6 +1124,11 @@ impl<Key: KeyBacking> EntityKey<Key> {
     /// The key.
     pub fn as_str(&self) -> &str {
         self.key.as_str()
+    }
+
+    /// The key to ask of others, with what its row read of it as it was declared.
+    pub fn asked(&self) -> AskedKey<'_> {
+        AskedKey::known(self.key.as_str(), self.facts)
     }
 
     /// The declaration the key is named by on the wire, if any.
@@ -4359,6 +4380,9 @@ pub struct KeyexprDeclared {
     /// named on it moves it to the wire no more: read where the hold was taken, with no second look
     /// at the row.
     pub told: bool,
+    /// Whether every node holds it already, by the dictionary ([`ToldOn::held_by_all`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub in_dictionary: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
     /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
     /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
@@ -5537,10 +5561,14 @@ fn admit_key<P: Storage>(
         .filter(|own| own.held().is_some() && KeyBacking::as_str(*own) == text);
     let key = match own {
         Some(own) => own.clone(),
-        None => KeyMaker::key(keys, text).map_err(unkept)?,
+        None => or_refuse!(KeyMaker::key(keys, text), why => unkept(why)),
     };
-    let id = match ids.as_ref() {
-        Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
+    let id = match ids.as_ref().map(|ids| ids.next()) {
+        Some(Some(next)) => next,
+        Some(None) => {
+            cold_path();
+            return Err(RegisterError::IdsExhausted);
+        }
         None => 0,
     };
     // The one hold the row takes, none where the caller handed it the hold, which counts it
@@ -5555,6 +5583,7 @@ fn admit_key<P: Storage>(
         .map(|(handle, at)| (handle, at, unsafe { at.as_ref() }));
     if let Some((handle, _, facts)) = held.filter(|_| handed.is_none()) {
         if facts.count().hold(handle) == Err(RowHoldRefused::Full) {
+            cold_path();
             return Err(RegisterError::KeyexprHoldsFull);
         }
     }
@@ -5592,6 +5621,14 @@ impl RowFacts {
     /// The facts of a row that reads none of them but its origin.
     fn of_origin(origin: Locality) -> Self {
         Self::new(origin, false, false)
+    }
+
+    /// Whether its entity is told to no peer: a subscriber's under an aggregate.
+    fn is_untold(&self) -> bool {
+        #[cfg(feature = "declaration-aggregation")]
+        return self.untold.get();
+        #[cfg(not(feature = "declaration-aggregation"))]
+        false
     }
 
     /// The facts of a row hearing or answering `origin`, `complete` and with `history`.
@@ -6094,6 +6131,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     id: row.id(),
                     new: false,
                     told: true,
+                    #[cfg(feature = "shared-key-ids")]
+                    in_dictionary: row.in_dictionary,
                     at: row.held_at(),
                 });
             }
@@ -6104,44 +6143,52 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         id: row.id(),
                         new: false,
                         told: !holds_local || row.told(),
+                        #[cfg(feature = "shared-key-ids")]
+                        in_dictionary: row.in_dictionary,
                         at: row.held_at(),
                     })
                 }
-                Err(RowHoldRefused::Full) => return Err(RegisterError::TableFull),
-                Err(RowHoldRefused::Released) => {}
+                Err(RowHoldRefused::Full) => {
+                    cold_path();
+                    return Err(RegisterError::TableFull);
+                }
+                Err(RowHoldRefused::Released) => cold_path(),
             },
             None => {}
         }
-        let mut room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
-        if let Some(evicted) =
-            evicted.filter(|_| RETIRES && matches!(room, Err(RegisterError::TableFull)))
-        {
-            *evicted = self.evict_retired_keyexpr();
-            if evicted.is_some() {
-                // The row taken out let go of its key: the text is looked up again.
-                lookup = KeyMaker::lookup(&self.keys, key);
-                room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
+        let room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
+        if let Err(why) = room {
+            cold_path();
+            match evicted.filter(|_| RETIRES && why == RegisterError::TableFull) {
+                Some(evicted) => *evicted = self.evict_retired_keyexpr(),
+                None => return Err(why),
             }
+            // The row taken out, where one was, let go of its key: the text is looked up again.
+            lookup = KeyMaker::lookup(&self.keys, key);
+            self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
         }
-        room?;
         // A key longer than its row can state is refused as one longer than a row keeps.
-        let key_len =
-            <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
+        let Some(key_len) = <P::KeyLen as KeyLength>::of(key.len()) else {
+            cold_path();
+            return Err(RegisterError::KeyexprTooLong);
+        };
         let table = self.address();
-        let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
-        let MintedId {
+        let kept = or_refuse!(KeyMaker::key_found(&self.keys, lookup), why => unkept(why));
+        let Some(MintedId {
             id,
             #[cfg(feature = "shared-key-ids")]
             in_dictionary,
-        } = self
-            .mint_expr(key, usable)
-            .ok_or(RegisterError::IdsExhausted)?;
+        }) = self.mint_expr(key, usable)
+        else {
+            cold_path();
+            return Err(RegisterError::IdsExhausted);
+        };
         // The first hold is taken on the row where it is put, with no second look at the table.
         let lend = self.keyexprs_lend();
-        let vacant = self
-            .keyexprs
-            .vacant_in(lend)
-            .ok_or(RegisterError::TableFull)?;
+        let Some(vacant) = self.keyexprs.vacant_in(lend) else {
+            cold_path();
+            return Err(RegisterError::TableFull);
+        };
         let head = vacant.head();
         // SAFETY: the head of the slot just taken, whose row is put next.
         unsafe { KeyexprHead::put(head, id, key_len, links, table) };
@@ -6164,6 +6211,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             new: true,
             told: !holds_local || row.told(),
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary,
             at: row.held_at(),
         })
     }
@@ -6593,7 +6642,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            if found.is_some() && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
+            let free = !reused || {
+                cold_path();
+                keyexpr_row_by_id(self.keyexprs(), id).is_none()
+            };
+            if found.is_some() && free {
                 return Some(MintedId {
                     id,
                     #[cfg(feature = "shared-key-ids")]
@@ -6758,6 +6811,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (vacant, admitted, schema) = match self.admit(quota, bound, spends, key, form, &what) {
             Ok(admitted) => admitted,
             Err(why) => {
+                cold_path();
                 what.leave();
                 return Err(why);
             }
@@ -6903,14 +6957,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<AdmittedRow<'_, P>, RegisterError> {
         let filter = quota.is_filter();
         let schema = match what {
-            RowWrite::Filter(ask, ..) => ask
-                .schema
-                .map(|bytes| KeyMaker::bytes(&self.keys, bytes))
-                .transpose()
-                .map_err(unkept)?,
+            RowWrite::Filter(ask, ..) => or_refuse!(
+                ask.schema
+                    .map(|bytes| KeyMaker::bytes(&self.keys, bytes))
+                    .transpose(),
+                why => unkept(why)
+            ),
             RowWrite::Listener(..) => None,
         };
-        self.room(quota, bound)?;
+        or_refuse!(self.room(quota, bound), why => why);
         let keyexprs = self.keyexprs_lend();
         let vacant = if filter {
             let lend = self.write_filters_lend();
@@ -6924,15 +6979,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .vacant_in(lend)
                 // SAFETY: as above, as an entity's.
                 .map(|vacant| unsafe { vacant.retyped() })
-        }
-        .ok_or(RegisterError::TableFull)?;
-        let admitted = admit_key::<P>(
-            &self.keys,
-            self.keyexprs.lend_ref(keyexprs),
-            spends.then_some(&mut self.next_entity),
-            key,
-            form,
-        )?;
+        };
+        let Some(vacant) = vacant else {
+            cold_path();
+            return Err(RegisterError::TableFull);
+        };
+        let ids = spends.then_some(&mut self.next_entity);
+        let admitted = or_refuse!(
+            admit_key::<P>(&self.keys, self.keyexprs.lend_ref(keyexprs), ids, key, form),
+            why => why
+        );
         Ok((vacant, admitted, schema))
     }
 
