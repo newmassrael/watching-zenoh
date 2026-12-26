@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two tests of a session told its own liveliness tokens open with their program's permit, so the test that counts the permits of zenoh-pico's C ABI reads them as it reads every other. Each held its permit, but only after the items of its body, where the count reads a test's first statement and found none.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/it/files/liveliness_own_tokens.rs: the permit is the first statement of a_callback_told_an_own_token_by_a_get_may_call_its_session and of an_advanced_subscriber_detects_a_publisher_of_its_own_session
+'''
+verification = '''
+- wz_capi_pico_it with the peer, app-transport, advanced, liveliness-get, config-policy and object-pool features: the count of permits and the two tests, 3 passed
+- land_preflight.py --tip: rc 0
+'''
+carry = '''
+- Clippy was not run on this change: two lines moved within their tests, in the order other tests of the directory already have.
+'''
