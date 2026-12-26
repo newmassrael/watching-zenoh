@@ -1543,16 +1543,17 @@ pub(crate) struct ConfigState {
 
 impl ConfigState {
     /// Whether the config states, beside its keys' values, anything the open has a question about
-    /// (`crate::session::read_asked`): a table, a set, a catalogue, a TLS key, or a row of its
+    /// (`crate::session::read_asked`): a group, a set, a catalogue, a TLS key, or a row of its
     /// document that is one of these. What it states of its transport, its time, its entropy and
-    /// its drive the open takes as it is, and its policies are asked by value.
+    /// its drive the open takes as it is, its key ids and its links' settings it admits either way,
+    /// and its policies are asked by value.
     #[cfg(feature = "app-transport")]
     #[inline(always)]
     pub(crate) fn states_beside_its_keys(&self) -> bool {
         // Every member is named, so one added is judged here.
         let Self {
             policies,
-            transport: _,
+            transport,
             #[cfg(any(
                 feature = "key-wire-forms",
                 feature = "link-settings",
@@ -1578,13 +1579,9 @@ impl ConfigState {
             made_of_null: _,
             entries: _,
         } = self;
-        let asks = policies.document_asks_at_open();
-        #[cfg(any(
-            feature = "key-wire-forms",
-            feature = "link-settings",
-            feature = "session-groups"
-        ))]
-        let asks = asks | self.beside().is_some();
+        let asks = policies.document_asks_at_open(transport.is_some());
+        #[cfg(feature = "session-groups")]
+        let asks = asks | crate::session_groups::door_states_a_row(self);
         #[cfg(feature = "entity-link-table")]
         let asks = asks | !link_sets.is_empty();
         #[cfg(feature = "key-set-closed")]

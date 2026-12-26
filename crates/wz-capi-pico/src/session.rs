@@ -1691,6 +1691,28 @@ impl TablesAtOpen {
     }
 }
 
+/// The tables `cfg` states, admitted, but for the groups they join; none where it states none, whose
+/// key-wire form is then judged with no key id.
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
+#[inline(always)]
+fn tables_at_open(
+    cfg: &ConfigState,
+    open: &OpenConfig<'_>,
+    policy: &SessionPolicy,
+    limits: &SessionLimits,
+) -> Result<Option<TablesAtOpen>, OpenRefused> {
+    if cfg.states_tables() {
+        return TablesAtOpen::admitted(cfg, open, policy, limits).map(Some);
+    }
+    #[cfg(feature = "key-wire-forms")]
+    crate::key_ids::admit_none(policy).map_err(OpenRefused::KeyIds)?;
+    Ok(None)
+}
+
 /// What the tables hand the open, each empty where the config states no table.
 impl OpenReading<'_, '_> {
     /// The key ids, taken.
@@ -1912,10 +1934,29 @@ struct AskedAtOpen<'cfg> {
 
 impl<'cfg> AskedAtOpen<'cfg> {
     /// The answers [`read_asked`] gives a config [`asks_at_open`] finds nothing to ask of, which
-    /// opens under `policy`.
+    /// opens under `policy`: its key ids alone are admitted, and its key-wire form judged.
     #[inline(always)]
-    fn nothing(policy: &'cfg SessionPolicy) -> Self {
-        Self {
+    fn unasked(
+        cfg: &'cfg ConfigState,
+        open: &OpenConfig<'cfg>,
+        policy: &'cfg SessionPolicy,
+        limits: &SessionLimits,
+    ) -> Result<Self, OpenRefused> {
+        // Read by the tables, which a build may not have.
+        let _ = (open, limits);
+        #[cfg(not(feature = "key-wire-forms"))]
+        crate::key_ids::admit_at_open(cfg, policy).map_err(OpenRefused::KeyIds)?;
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        let tls = {
+            let mut tls = SessionTls::from(crate::tls_config::unstated());
+            tls.refuse_empty_roots(policy.tls_empty_roots_refused());
+            tls
+        };
+        Ok(Self {
             policy,
             scouts: false,
             group: None,
@@ -1924,23 +1965,23 @@ impl<'cfg> AskedAtOpen<'cfg> {
                 feature = "transport-link-tls",
                 feature = "transport-link-quic"
             ))]
-            tls: crate::tls_config::unstated().into(),
+            tls,
             #[cfg(any(
                 feature = "key-wire-forms",
                 feature = "link-settings",
                 feature = "session-groups"
             ))]
-            tables: None,
+            tables: tables_at_open(cfg, open, policy, limits)?,
             #[cfg(feature = "gossip")]
             gossip: None,
-        }
+        })
     }
 }
 
 /// Whether `cfg` states anything the open has a question about past its mode, its zid and its
 /// endpoints' own texts: everything [`read_asked`] could refuse, or answer other than
-/// [`AskedAtOpen::nothing`] does. A client that dials `tcp/` endpoints and states no table, no
-/// material and no policy those questions read has none. Each is a word the config or the policy
+/// [`AskedAtOpen::unasked`] does. A client that dials `tcp/` endpoints and states no set, no group,
+/// no material and no policy those questions read has none, the key ids it states judged either way. Each is a word the config or the policy
 /// already holds, joined without a branch, so the open of such a config runs none of the questions.
 ///
 /// A question added to [`read_asked`] is named here too:
@@ -1979,11 +2020,9 @@ fn asks_at_open(
 #[cfg(feature = "app-transport")]
 #[inline(always)]
 const fn asks_of_policy(policy: &SessionPolicy) -> bool {
-    use wz_session_core::policy::{KeySet, KeyWireForm, ZidDerivation};
-    !matches!(policy.key_wire_form(), KeyWireForm::Declared)
-        | matches!(policy.key_set(), KeySet::Closed)
+    use wz_session_core::policy::{KeySet, ZidDerivation};
+    matches!(policy.key_set(), KeySet::Closed)
         | matches!(policy.zid_derivation(), ZidDerivation::AddressPorts)
-        | policy.tls_empty_roots_refused()
 }
 
 /// The questions [`read_open_in`] asks of a config between its endpoints and its persistence, in
@@ -2106,16 +2145,7 @@ fn read_asked<'cfg>(
         feature = "session-groups"
     ))]
     #[cfg_attr(not(feature = "session-groups"), allow(unused_mut))]
-    let mut tables = if cfg.states_tables() {
-        Some(or_refuse!(
-            TablesAtOpen::admitted(cfg, open, policy, limits),
-            |refused| refused
-        ))
-    } else {
-        #[cfg(feature = "key-wire-forms")]
-        or_refuse!(crate::key_ids::admit_none(policy), OpenRefused::KeyIds);
-        None
-    };
+    let mut tables = or_refuse!(tables_at_open(cfg, open, policy, limits), |refused| refused);
     // With neither locator pico scouts for a node (`vendor/zenoh-pico/src/net/session.c` @
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -2237,14 +2267,15 @@ fn read_open_in<'r, 'cfg>(
     // listener follow the listener the policy takes, and a material the reading refuses is
     // answered before a resolution the build refuses, either way.
     endpoints.fill(open, resolved.is_ok_and(SessionPolicy::listen_port_zero));
-    // A config that states nothing the open would have to judge has its answer in the build.
+    // A config that states nothing the open would have to judge past its key ids has its other
+    // answers in the build.
     let asked = match resolved {
-        Ok(policy) if !asks_at_open(cfg, open, endpoints, policy) => AskedAtOpen::nothing(policy),
-        resolved => or_refuse!(
-            read_asked(cfg, open, endpoints, zid.is_some(), resolved, stated.limits),
-            |refused| refused
-        ),
+        Ok(policy) if !asks_at_open(cfg, open, endpoints, policy) => {
+            AskedAtOpen::unasked(cfg, open, policy, stated.limits)
+        }
+        resolved => read_asked(cfg, open, endpoints, zid.is_some(), resolved, stated.limits),
     };
+    let asked = or_refuse!(asked, |refused| refused);
     let AskedAtOpen {
         policy,
         scouts,
@@ -4059,11 +4090,13 @@ mod read_open_tests {
             resolved,
             stated.at().limits,
         );
-        let plain = super::AskedAtOpen::nothing(policy);
+        if asks {
+            return (true, answered.map(|_| ()));
+        }
+        let plain = super::AskedAtOpen::unasked(cfg, &open, policy, stated.at().limits);
+        assert_eq!(plain.as_ref().err(), answered.as_ref().err());
         let answered = answered.map(|answer| {
-            if asks {
-                return;
-            }
+            let Ok(plain) = &plain else { return };
             assert!(core::ptr::eq(answer.policy, plain.policy));
             assert_eq!(answer.scouts, plain.scouts);
             assert_eq!(answer.group, plain.group);
@@ -4095,9 +4128,9 @@ mod read_open_tests {
     }
 
     /// A config the open asks nothing of past its endpoints is answered as the asking body answers
-    /// it, and refused by no question there: under each value of each policy the build takes, one
-    /// at a time. A value a question reads makes the open ask. Turned red by a question of
-    /// `read_asked` that reads a policy `asks_of_policy` leaves out.
+    /// it, one that names keys by a dictionary it has not refused by both: under each value of each
+    /// policy the build takes, one at a time. A value a question reads makes the open ask. Turned
+    /// red by a question of `read_asked` that reads a policy `asks_of_policy` leaves out.
     #[test]
     #[cfg(all(
         feature = "app-transport",
@@ -4127,7 +4160,8 @@ mod read_open_tests {
                 let (asks, answered) = asked(&cfg);
                 if !asks {
                     unasked += 1;
-                    assert_eq!(answered, Ok(()), "{policy} = {value}");
+                    let judged = matches!(answered, Ok(()) | Err(OpenRefused::KeyIds(_)));
+                    assert!(judged, "{policy} = {value}: {answered:?}");
                 }
             }
         }
@@ -4172,8 +4206,69 @@ mod read_open_tests {
         {
             let mut tables = plain();
             let _ = tables.beside_mut();
-            assert!(asked(&tables).0, "a table of the config's");
+            assert!(
+                !asked(&tables).0,
+                "tables that state nothing the open judges"
+            );
         }
+    }
+
+    /// `cfg` with the document `text` read into it.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "link-tcp",
+        feature = "config-document"
+    ))]
+    fn documented(text: &core::ffi::CStr) -> ConfigState {
+        let mut cfg = plain();
+        let mut loaned = crate::abi::z_loaned_config_t {
+            handle: core::ptr::from_mut(&mut cfg).cast(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        // SAFETY: the handle is of a live config, reached by nothing else, and the text a string.
+        let code =
+            unsafe { crate::config_policy::zext_config_apply_document(&mut loaned, text.as_ptr()) };
+        assert_eq!(code, crate::result::Z_OK, "{text:?}");
+        cfg
+    }
+
+    /// A document makes the open ask only for the rows a question reads: a set and a group, and the
+    /// program's transport where the config is handed none. A document of the rest, its key ids
+    /// among it, is answered on the plain way as the asking body answers it. Turned red by a row left
+    /// out of `DocumentTables::asks_at_open`, or by one that asks for nothing.
+    #[test]
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "link-tcp",
+        feature = "config-document"
+    ))]
+    fn a_document_asks_for_the_rows_the_open_judges_alone() {
+        let always = super::asks_of_policy(&super::OPENING_POLICY);
+        let plain = [
+            c"{ zext: {} }",
+            c"{ zext: { transport: \"system\", \"owned-address\": \"192.0.2.7\" } }",
+            #[cfg(feature = "shared-key-ids")]
+            c"{ zext: { \"key-ids\": { dictionary: [ { id: 3, key: \"asked/one\" } ] } } }",
+        ];
+        for text in plain {
+            assert_eq!(asked(&documented(text)), (always, Ok(())), "{text:?}");
+        }
+        let judged = [
+            c"{ zext: { transport: \"application\" } }",
+            #[cfg(feature = "session-groups")]
+            c"{ zext: { groups: [ { endpoint: \"udp/239.10.0.1:7450#iface=lo\" } ] } }",
+            #[cfg(feature = "entity-link-table")]
+            c"{ zext: { \"link-sets\": [ { links: [1] } ] } }",
+        ];
+        for text in judged {
+            assert!(asked(&documented(text)).0, "{text:?}");
+        }
+        assert_eq!(
+            asked(&documented(judged[0])).1,
+            Err(OpenRefused::NoTransport(
+                crate::result::Z_ERR_CONFIG_INVALID_VALUE
+            ))
+        );
     }
 
     /// The reading refuses a config at the first of its steps that refuses it, in `z_open`'s

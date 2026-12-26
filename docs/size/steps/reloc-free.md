@@ -1538,11 +1538,12 @@ the whole line is gone.
   and the refusals stay.
 - **SF1, the open asks a config only what it states.** Between a config's endpoints and its
   persistence the open asked some fifteen questions, each a branch past a refusal, of every config.
-  One reading without a branch answers whether any has something to judge: an endpoint that is not
-  `tcp/`, a listener, a role that is not a client's, a table, a set, a catalogue, a key of TLS, a
-  document's transport or address, or a policy whose value a question reads. A config that states
-  none takes the constant answers. Every other goes through the one body that holds the questions,
-  cold, in the order and with the codes they had. The two are held to one answer by a test that
+  One reading answers whether any has something to judge: an endpoint that is not `tcp/`, a
+  listener, a role that is not a client's, a group, a set, a catalogue, a key of TLS, a document
+  that asks for the program's transport where none is handed, or a policy whose value a question
+  reads. A config that states none takes the constant answers, and has the key ids it states
+  admitted, so a config under a profile and its dictionary takes that way too. Every other goes
+  through the one body that holds the questions, cold, in the order and with the codes they had. The two are held to one answer by a test that
   states each value of each policy in turn. A build without the program's transport asks always.
   `read_open_in` runs 45 to 54 lines of a prepare (M), about 33 so (E).
 

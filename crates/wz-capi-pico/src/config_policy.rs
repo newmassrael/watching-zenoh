@@ -182,7 +182,7 @@ impl PolicyStatements {
     /// states nothing.
     #[cfg(feature = "app-transport")]
     #[inline(always)]
-    pub(crate) fn document_asks_at_open(&self) -> bool {
+    pub(crate) fn document_asks_at_open(&self, _program_transport: bool) -> bool {
         false
     }
 
@@ -478,11 +478,12 @@ impl PolicyStatements {
     }
 
     /// Whether the document `zext_config_apply_document` was handed states what the open has a
-    /// question about (`crate::session::read_asked`). Its profile and its limits are composed with
-    /// no question of their own, and what it states of gossip is a peer's.
+    /// question about (`crate::session::read_asked`), the config handed a transport of the program's
+    /// or not (`program_transport`). Its profile and its limits are composed with no question of
+    /// their own, its address answers a policy's, and what it states of gossip is a peer's.
     #[cfg(feature = "app-transport")]
     #[inline(always)]
-    pub(crate) fn document_asks_at_open(&self) -> bool {
+    pub(crate) fn document_asks_at_open(&self, program_transport: bool) -> bool {
         #[cfg(feature = "config-document")]
         {
             // Every row is named, so one added is judged here.
@@ -490,7 +491,7 @@ impl PolicyStatements {
                 profile: _,
                 limits: _,
                 transport,
-                owned_address,
+                owned_address: _,
                 #[cfg(feature = "gossip")]
                     gossip: _,
                 #[cfg(any(
@@ -501,18 +502,22 @@ impl PolicyStatements {
                 ))]
                 tables,
             } = &self.document;
-            let asks = transport.is_some() | owned_address.is_some();
+            let asks =
+                transport.is_some_and(|transport| transport.refusal(program_transport).is_some());
             #[cfg(any(
                 feature = "key-wire-forms",
                 feature = "entity-link-table",
                 feature = "session-groups",
                 feature = "config-e2e"
             ))]
-            let asks = asks | tables.is_some();
+            let asks = asks || tables.as_ref().is_some_and(DocumentTables::asks_at_open);
             asks
         }
         #[cfg(not(feature = "config-document"))]
-        false
+        {
+            let _ = program_transport;
+            false
+        }
     }
 
     /// What the `zext/transport` of the document `zext_config_apply_document` was handed states the
@@ -638,6 +643,43 @@ struct DocumentTables {
     /// clones share.
     #[cfg(feature = "config-e2e")]
     e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
+}
+
+#[cfg(all(
+    feature = "app-transport",
+    feature = "config-document",
+    any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    )
+))]
+impl DocumentTables {
+    /// Whether a row of them is one the open has a question about: a set or a group. The key ids are
+    /// admitted whether or not the open asks, and `zext/e2e` was judged as the document was read.
+    #[inline(always)]
+    fn asks_at_open(&self) -> bool {
+        // Every table is named, so one added is judged here.
+        let Self {
+            #[cfg(feature = "key-wire-forms")]
+                key_ids: _,
+            #[cfg(feature = "entity-link-table")]
+            link_sets,
+            #[cfg(feature = "session-groups")]
+            groups,
+            #[cfg(feature = "session-groups")]
+            listened_groups,
+            #[cfg(feature = "config-e2e")]
+                e2e: _,
+        } = self;
+        let asks = false;
+        #[cfg(feature = "entity-link-table")]
+        let asks = asks | !link_sets.is_empty();
+        #[cfg(feature = "session-groups")]
+        let asks = asks | !groups.rows().is_empty() | !listened_groups.rows().is_empty();
+        asks
+    }
 }
 
 /// The limits of a runtime the `zext/limits` of a runtime's document states, each once, in the
