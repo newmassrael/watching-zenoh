@@ -111,8 +111,7 @@ use core::ptr::NonNull;
 /// A face of the session, named for as long as the session holds it.
 pub(super) type FaceId = u64;
 
-/// The dial role's face, as `wz-capi-core`'s registry names it: accepted faces take the ids
-/// beneath it.
+/// The dial role's face: accepted faces take the ids beneath it.
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
@@ -2924,6 +2923,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             super::link_sets::face_link(set),
         );
         Some((set, &self.state.app.tables))
+    }
+
+    /// Have the next query of face `face` asked by `proven`, the zid the link it came in on proved
+    /// (`QueryPeer::set_requester`). Said ahead of each query, as a face several links carry has
+    /// one set of tables and each link proves its own peer or none.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn ask_as(
+        &mut self,
+        face: HeldFace,
+        proven: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
+    ) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.peer.queries.set_requester(proven);
+        }
     }
 
     /// The query of the Request of face `face` that `record` lends, read over the frame, the face's

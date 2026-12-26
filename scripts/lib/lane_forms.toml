@@ -26,8 +26,9 @@
 "base loopback" = "alloc,pubsub-put"
 
 # The pico ABI as a client that dials a listener, with no policy doors: its own put and get reach
-# its own subscribers and queryables by its `local-subscriber` and `local-queryable` policies.
-"base pico-client" = "os-host,link-udp,link-tcp,query,liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool"
+# its own subscribers and queryables by its `local-subscriber` and `local-queryable` policies. The
+# last four are the doors of the simulated world its test dials in.
+"base pico-client" = "os-host,link-udp,link-tcp,query,liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool,app-transport,time-base,session-step,config-drive"
 
 # The tokio crate over a unicast handshake. `transport-unicast` is on because each consumer plane
 # hangs off the unicast session; the multicast transport without it is the transport axis. The
@@ -36,15 +37,21 @@
 # run as zenoh-pico's default build, which no subset here is about.
 "base tokio-unicast" = "transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer,zenoh-session-rules"
 
-# What the two crates of the tokio engine are tested and linted with in Layers C1, C1cap and C2, asked by
-# name: no other member turns them on. Smallest such list: without any one of them a crate resolves to
-# fewer. Each crate's names go with it (docs/design/tokio-engine-exit.md, 3.11).
-"forms c1-kept" = "what Layer C1 tests the tokio engine's crates with"
-"forms c1-kept workspace" = "wz-capi-core/session-extshm,wz-capi-core/transport-link-serial,wz-capi-core/transport-qos,wz-runtime-tokio/adminspace-introspection-handlers,wz-runtime-tokio/adminspace-read,wz-runtime-tokio/adminspace-router-linkstate,wz-runtime-tokio/metrics-gzip,wz-runtime-tokio/pubsub-ts-stack,wz-runtime-tokio/session-extqos,wz-runtime-tokio/tracing-spans,wz-runtime-tokio/transport-lowlatency"
+# What the tokio engine's crate, and the session core beside it, are tested and linted with in
+# Layers C1, C1cap and C2, asked by name: no other member turns them on. Smallest such list: without
+# any one of them a crate resolves to fewer. A crate's names go with it
+# (docs/design/tokio-engine-exit.md, 3.11).
+"forms c1-kept" = "what Layer C1 tests the tokio engine's crate with"
+"forms c1-kept workspace" = "wz-runtime-tokio/access-acl,wz-runtime-tokio/access-downsampling,wz-runtime-tokio/access-extauth-usrpwd,wz-runtime-tokio/access-qos-overwrite,wz-runtime-tokio/access-quota,wz-runtime-tokio/adminspace-introspection-handlers,wz-runtime-tokio/adminspace-read,wz-runtime-tokio/adminspace-router-linkstate,wz-runtime-tokio/locator-iface,wz-runtime-tokio/metrics-gzip,wz-runtime-tokio/pubsub-ts-stack,wz-runtime-tokio/reply-source-info,wz-runtime-tokio/router-connect-reconcile,wz-runtime-tokio/router-multicast-faces,wz-runtime-tokio/routing-gossip,wz-runtime-tokio/routing-interest-pending-gc,wz-runtime-tokio/routing-namespace,wz-runtime-tokio/routing-token-tables,wz-runtime-tokio/scouting-responder,wz-runtime-tokio/session-extcompression,wz-runtime-tokio/session-extqos,wz-runtime-tokio/session-extshm,wz-runtime-tokio/time-hlc,wz-runtime-tokio/timestamp-wall-clock,wz-runtime-tokio/tracing-spans,wz-runtime-tokio/transport-link-quic-datagram,wz-runtime-tokio/transport-link-serial,wz-runtime-tokio/transport-link-tls,wz-runtime-tokio/transport-link-unixsock,wz-runtime-tokio/transport-link-ws,wz-runtime-tokio/transport-lowlatency,wz-runtime-tokio/transport-multilink,wz-session-core/held-slab,wz-session-core/held-tick,wz-session-core/listener-sets"
 
 # wz-capture as Layer C1's selection resolves it, which its shard tests (C1cap).
 "forms c1cap-capture" = "wz-capture under Layer C1's selection"
 "forms c1cap-capture wz-capture" = "compression,default,dissect,filter-regex,filter-wildcards,fixtures,keyexpr-relation,network-codecs,reassembly"
+
+# What the crates of Layer C1p32's `linked-crates` leg are tested with at 32 bits, asked by name for
+# the same reason and the smallest such list.
+"forms c1p32-linked" = "what Layer C1p32 tests the crates either engine links with"
+"forms c1p32-linked workspace" = "wz-capi-port/admission-retry,wz-runtime-tokio/access-acl,wz-runtime-tokio/access-downsampling,wz-runtime-tokio/access-extauth-usrpwd,wz-runtime-tokio/access-qos-overwrite,wz-runtime-tokio/access-quota,wz-runtime-tokio/liveliness-get,wz-runtime-tokio/locator-iface,wz-runtime-tokio/reply-source-info,wz-runtime-tokio/router-connect-reconcile,wz-runtime-tokio/router-multicast-faces,wz-runtime-tokio/routing-gossip,wz-runtime-tokio/routing-interest-pending-gc,wz-runtime-tokio/routing-namespace,wz-runtime-tokio/routing-token-tables,wz-runtime-tokio/scouting-active,wz-runtime-tokio/scouting-responder,wz-runtime-tokio/session-extcompression,wz-runtime-tokio/time-hlc,wz-runtime-tokio/timestamp-wall-clock,wz-runtime-tokio/transport-link-quic-datagram,wz-runtime-tokio/transport-link-tls,wz-runtime-tokio/transport-link-unixsock,wz-runtime-tokio/transport-link-ws,wz-runtime-tokio/transport-multilink,wz-session-core/carries-accept-pending-close,wz-session-core/carries-keyexpr-declare-on-interest,wz-session-core/carries-link-admission,wz-session-core/carries-listen-in-background,wz-session-core/carries-scout-wildcard-ask,wz-session-core/held-slab,wz-session-core/held-tick,wz-session-core/listener-sets"
 
 # The zenoh-c ABI crate's `cfg` surface is two independent axes, and its advanced and shared
 # memory modules sit behind different combinations of them: an arm no build compiles is one

@@ -3457,11 +3457,16 @@ const ENDED_LEFT: u64 = 1 << 32;
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
 /// held it to hand out once the tables are let go: no other take of the ended gets picks them
 /// ([`SessionTables::take_get`]), so what a get held is handed by the thread that ended it,
-/// whatever gets another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
-/// say whether it holds one get or more.
+/// whatever gets another thread ends meanwhile.
 #[must_use = "the gets named are handed out by no one else"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EndedGets(core::num::NonZeroU32);
+pub struct EndedGets {
+    /// The claim's number, which each row of it keeps, over two bits that say whether it holds one
+    /// get or more.
+    word: core::num::NonZeroU32,
+    /// The get of a claim of one, so its take walks no row; `None` for a claim of more.
+    one: Option<PendingGetHandle>,
+}
 
 impl EndedGets {
     /// The bits of a claim's word that count its gets: none yet, one, or more than one.
@@ -3809,6 +3814,12 @@ pub struct HistoryQueryables {
     pub declared: usize,
 }
 
+impl HistoryQueryables {
+    /// Whether the build lays out rows for them at all: no open of one that does not keeps any. This
+    /// crate's own tests place tables of more rows than their build's, so they read what those keep.
+    pub const LAID_OUT: bool = TableRows::BUILD.history_queryables != 0 || cfg!(test);
+}
+
 /// A share of the rows kept for history caches past those the session's open kept, or any share
 /// where it kept none ([`SessionTables::share_history_queryables`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4114,6 +4125,10 @@ impl SubscriberBounds {
 
     /// The rows the open kept for history caches, and the share of them the caches take now.
     const fn history(self) -> (usize, usize) {
+        // What an open kept is told from the build's rows, which says nothing of there being none.
+        if !HistoryQueryables::LAID_OUT {
+            return (0, 0);
+        }
         let build = TableRows::BUILD.history_queryables;
         (
             under(build, self.under_history),
@@ -5082,6 +5097,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The claim the gets that end now are of, as its word ([`EndedGets`]): what a hold that may
     /// have ended one reads with no walk ([`Self::take_ended_gets`]).
     ending: u32,
+    /// The get that ended last, for the claim that holds it alone.
+    last_ended: Option<PendingGetHandle>,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -5435,13 +5452,19 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    // The declaration of the entity's own key keeps the text already.
-    let own = named.map(|(_, at)| {
-        &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
-            .row()
-            .key
-    });
-    let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
+    // Where the policy's keys are shared ones and the declaration of the entity's own key keeps the
+    // text, the row takes that key, with no search of them.
+    let own = named
+        .map(|(_, at)| {
+            &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
+                .row()
+                .key
+        })
+        .filter(|own| own.held().is_some() && KeyBacking::as_str(*own) == text);
+    let key = match own {
+        Some(own) => own.clone(),
+        None => KeyMaker::key(keys, text).map_err(unkept)?,
+    };
     let id = match ids.as_ref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
@@ -5556,6 +5579,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             get_bounds: GetBounds::UNBOUND,
             get_due: 0,
             ending: 0,
+            last_ended: None,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
             rows: Default::default(),
@@ -8552,38 +8576,50 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         mark: impl FnOnce(&ReplyCallback<F>),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        let mut mark = Some(mark);
-        self.retire_marked(handle, &mut |callback| {
-            if let Some(mark) = mark.take() {
-                mark(callback);
-            }
-        })
+        let lend = self.pending_gets_lend();
+        #[cfg(feature = "storage-profile")]
+        let held = self.held_lend();
+        let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
+        Self::retire_entry(
+            entry,
+            #[cfg(feature = "storage-profile")]
+            self.held.lend(held),
+            mark,
+        )
     }
 
-    /// [`Self::cancel_get`], its mark lent.
-    // Out of line and over a lent mark: a cancellation, the hand-out of an ended get and a walk
-    // that ends many each inlined the retirement with its own mark.
-    #[inline(never)]
-    fn retire_marked(
-        &mut self,
+    /// The live get `handle` names, found once in `gets`, the pending gets' table alone, so what
+    /// the row's get holds back is let go of beside it.
+    fn get_entry<'t>(
+        gets: &'t mut PendingGetsKept<F, P>,
+        lend: SlotsLend<PendingGet<F, P>, PENDING_GET_ROWS, P>,
         handle: PendingGetHandle,
-        mark: &mut dyn FnMut(&ReplyCallback<F>),
+    ) -> Option<Entry<'t, kind::PendingGet, PendingGet<F, P>>> {
+        <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(gets)?
+            .lend(lend)
+            .into_entry(handle)
+    }
+
+    /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
+    /// still holds back in `held` ([`Self::cancel_get`]).
+    // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
+    #[inline]
+    fn retire_entry(
+        mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
+        #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
+        mark: impl FnOnce(&ReplyCallback<F>),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
-        let mut held = row.held.get();
+        let mut chain = row.held.get();
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
         let removed = entry.remove();
         #[cfg(feature = "storage-profile")]
-        {
-            let lend = self.held_lend();
-            self.held.lend(lend).let_go(&mut held);
-        }
+        held.let_go(&mut chain);
         removed
     }
 
@@ -8636,6 +8672,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.give_fate(GetFate::Answered);
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
+        self.last_ended = Some(handle);
         Some(LegEnded::Over)
     }
 
@@ -8787,6 +8824,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
+        self.last_ended = Some(handle);
         true
     }
 
@@ -8802,17 +8840,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         self.ending = (claim | EndedGets::COUNT).wrapping_add(1);
-        core::num::NonZeroU32::new(claim).map(EndedGets)
+        let one = if claim & EndedGets::COUNT == 1 {
+            self.last_ended
+        } else {
+            None
+        };
+        core::num::NonZeroU32::new(claim).map(|word| EndedGets { word, one })
     }
 
     /// Leave the gets that ended since the last claim to the thread that takes what was left
     /// ([`Self::take_left_gets`]), whichever it is: for a hold whose thread hands out none itself.
     /// Whether any was left.
     pub fn leave_ended_gets(&mut self) -> bool {
-        let Some(EndedGets(claim)) = self.take_ended_gets() else {
+        let Some(claim) = self.take_ended_gets() else {
             return false;
         };
-        self.renumber_ended(EndedGets::number(claim.get()), ENDED_LEFT)
+        self.renumber_ended(EndedGets::number(claim.word.get()), ENDED_LEFT)
     }
 
     /// Take every get left ([`Self::leave_ended_gets`]) that no thread took yet, as

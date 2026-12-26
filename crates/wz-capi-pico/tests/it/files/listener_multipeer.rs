@@ -50,7 +50,7 @@ use wz_capi_pico::{
     z_owned_session_t, z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_loan,
     z_string_data, z_string_len, z_subscriber_move, z_undeclare_subscriber,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
-    z_view_string_t, zp_config_insert, Z_EINVAL, Z_OK,
+    z_view_string_t, zp_config_insert, Z_ERR_NULL, Z_OK,
 };
 
 use crate::streams::Streams;
@@ -488,7 +488,7 @@ fn declare_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
     // `**/c/*` is in canon form, and a zenoh-pico peer's canonizer does not end on it. It is made
     // and declared as any other key, as zenoh-pico makes and declares it: the subscriber hears a
     // put it matches and holds its closure until it is undeclared. The CONTROL is a declaration of
-    // no key, refused with Z_EINVAL, whose moved closure is consumed all the same, per pico's
+    // no key, refused with Z_ERR_NULL, whose moved closure is consumed all the same, per pico's
     // z_move consume-on-all-paths contract.
     let world = World::new();
     let streams = Streams::new();
@@ -528,7 +528,7 @@ fn declare_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
                 z_closure_sample_move(&mut closure),
                 std::ptr::null(),
             ),
-            Z_EINVAL,
+            Z_ERR_NULL,
             "CONTROL: no key"
         );
         assert_eq!(

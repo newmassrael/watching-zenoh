@@ -61,7 +61,7 @@ basis is read from that key, and a `basis` written there as well is refused as a
 | axis option | `upstream_on` names an original | `upstream_switch_map.py` |
 | policy value | `[policy.original_default]` names an original that runs it | `wz_config.py --check` (the notes), the presets' parity tests (the behaviour) |
 | limit | `[limit.upstream] zenoh` names a key of upstream's configuration, or `[limit.pico] bound` names a zenoh-pico constant; a `[limit.upstream] cite` alone is none, since it may cite what upstream lacks | `wz_config.py --check`, the citation gate |
-| feature | an `[[upstream_switch]]` row of class `maps` anchors `<package>/<feature>`; or the manifest is one of `wz-capi-core`, `wz-capi-pico`, `wz-capi-c`, whose `[features]` `wz_config.py` holds to the capability graph, and the feature is a capability with a basis | `upstream_switch_map.py`, `wz_config.py --check` |
+| feature | an `[[upstream_switch]]` row of class `maps` anchors `<package>/<feature>`; or the manifest is one of `wz-capi-pico`, `wz-capi-c`, whose `[features]` `wz_config.py` holds to the capability graph, and the feature is a capability with a basis | `upstream_switch_map.py`, `wz_config.py --check` |
 
 The owed table (below) names the items that have no basis; it never states one.
 

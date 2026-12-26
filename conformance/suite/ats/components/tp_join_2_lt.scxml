@@ -8,7 +8,10 @@
   group and declares a subscriber on a/b. The lower tester sends a Join of another batch size than
   T-BATCH-MCAST and a Push on a/b, then a Join of the implementation's own parameters and another Push
   on a/b. The first sample indicated must be that of the second Push: it shows that the first gave none,
-  with no wait on a time. A group may lose a datagram, so no sample at all is no verdict.
+  with no wait on a time. The second Join and its Push are sent again each second until a sample comes,
+  as a member announces itself again and again: an implementation may leave its group at the Join it
+  refuses and join it anew, and what is sent meanwhile is lost to it. A group may lose a datagram, so
+  no sample at all is no verdict.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -30,6 +33,7 @@
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="GroupPort"/>
   <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_again" duration="1s"/>
   <sce:test-timer id="t_settle" duration="20s"/>
   <datamodel>
     <data id="X_GROUP_LOCATOR" sce:type="string[255]" sce:module-parameter="true"/>
@@ -118,27 +122,40 @@
             sce:template-args="zid resolution T_BATCH_MCAST sn"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="sn key member"/>
+      <sce:start-timer timer="t_again"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
+    <transition sce:timeout="t_again">
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendJoin"
+            sce:template-args="zid resolution T_BATCH_MCAST sn"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
+            sce:template-args="sn key member"/>
+      <sce:start-timer timer="t_again"/>
+    </transition>
     <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber keyexpr member"
                 target="resetting">
+      <sce:stop-timer timer="t_again"/>
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
     </transition>
     <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber keyexpr stranger"
                 target="resetting">
+      <sce:stop-timer timer="t_again"/>
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail" reason="'a Push gave a sample after a Join of another batch size'"/>
     </transition>
     <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_again"/>
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
     </transition>
     <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_again"/>
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the first sample is of neither Push'"/>
     </transition>
     <transition sce:timeout="t_answer" target="resetting">
+      <sce:stop-timer timer="t_again"/>
       <sce:setverdict value="inconclusive" reason="'the Push after the Join of its own parameters gave no sample'"/>
     </transition>
   </state>

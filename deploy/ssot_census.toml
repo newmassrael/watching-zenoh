@@ -81,21 +81,6 @@ register = ["OL-1", "WS-F"]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:SessionState"
-count = 2
-bytes = 2043
-linked = { api = 25413, client = 3627, peer = 8240 }
-images = ["api", "client", "peer"]
-folds = ["decl", "group", "interest", "session"]
-sites = [
-  "crates/wz-capi-core/src/drive.rs:1123",
-  "crates/wz-session-core/src/session_state.rs:127",
-]
-source = "crates/wz-session-core/src/session_state.rs"
-register = ["OL-8b", "S1R-3", "S1R-6", "WS-1f", "WW-R1"]
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:ByteBuf"
 count = 2
 bytes = 445
@@ -424,7 +409,7 @@ why = "one compound name in 3 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:OpenError"
-count = 6
+count = 5
 bytes = 12786
 linked = { api = 214, client = 0, peer = 128 }
 images = ["api", "client", "peer"]
@@ -432,7 +417,6 @@ folds = ["session"]
 sites = [
   "crates/wz-app-frame/src/e2e_frame.rs:171",
   "crates/wz-capi-coop/src/engine.rs:2521",
-  "crates/wz-capi-core/src/drive.rs:331",
   "crates/wz-eth-lan865x/src/lib.rs:179",
   "crates/wz-runtime-tokio/src/session_open.rs:4907",
   "crates/wz-tls-record/src/lib.rs:342",
@@ -597,20 +581,6 @@ sites = [
 source = ""
 register = []
 why = "one compound name in 2 crates, 1 member(s) in common"
-
-[[type_twin]]
-key = "name:AlignerService"
-count = 2
-bytes = 482
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/storage_aligner_service.rs:147",
-  "crates/wz-storage-host/src/aligner.rs:55",
-]
-source = "crates/wz-runtime-tokio/src/storage_aligner_service.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:AskedKey"
@@ -862,7 +832,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capture/src/payload.rs:5310",
-  "crates/wz-runtime-tokio/src/node_declaration.rs:23",
+  "crates/wz-open-plan/src/node_declaration.rs:23",
 ]
 source = "crates/wz-capture/src/payload.rs"
 register = []
@@ -923,34 +893,6 @@ sites = [
   "crates/wz-session-lwip/src/session_host.rs:43",
 ]
 source = "crates/wz-runtime-coop/src/locator_text.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:DigestPublisher"
-count = 2
-bytes = 206
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/storage_replication_service.rs:82",
-  "crates/wz-storage-host/src/replication.rs:40",
-]
-source = "crates/wz-runtime-tokio/src/storage_replication_service.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:DigestSubscriber"
-count = 2
-bytes = 575
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/storage_replication_service.rs:285",
-  "crates/wz-storage-host/src/replication.rs:120",
-]
-source = "crates/wz-runtime-tokio/src/storage_replication_service.rs"
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
@@ -1043,35 +985,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:FaceEntry"
-count = 2
-bytes = 1161
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-core/src/faces.rs:1745",
-  "crates/wz-runtime-coop/src/faces/wait.rs:265",
-]
-source = "crates/wz-runtime-coop/src/faces/wait.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:FaceKept"
-count = 2
-bytes = 365
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-allow = "two concepts named alike: the types share no member"
-sites = [
-  "crates/wz-capi-coop/src/engine/push/receive.rs:52",
-  "crates/wz-capi-core/src/engine_port.rs:1208",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:FaceLink"
 count = 2
 bytes = 191
@@ -1117,32 +1030,17 @@ why = "one compound name in 3 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:FilterAsk"
-count = 3
+count = 2
 bytes = 1384
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-capi-core/src/faces.rs:427",
   "crates/wz-session-control/src/change.rs:138",
   "crates/wz-session-core/src/session_tables.rs:4834",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = ["L3-1"]
 why = "one compound name in 3 crates, 1 member(s) in common"
-
-[[type_twin]]
-key = "name:FilterMatch"
-count = 2
-bytes = 265
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-coop/src/engine/filter_scope.rs:53",
-  "crates/wz-capi-core/src/faces.rs:1230",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
 
 [[type_twin]]
 key = "name:FixedLinks"
@@ -1226,20 +1124,6 @@ sites = [
   "crates/wz-zenoh/src/api/session.rs:340",
 ]
 source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:GossipPolicy"
-count = 2
-bytes = 183
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/gossip.rs:18",
-  "crates/wz-router-core/src/gossip.rs:121",
-]
-source = "crates/wz-router-core/src/gossip.rs"
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
@@ -1333,20 +1217,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:Handing"
-count = 2
-bytes = 341
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "peer"]
-sites = [
-  "crates/wz-capi-coop/src/scout.rs:426",
-  "crates/wz-capi-core/src/scouting_node.rs:309",
-]
-source = ""
-register = []
-why = "one name in 2 crates, 3 members in common"
-
-[[type_twin]]
 key = "name:HeapCells"
 count = 2
 bytes = 244
@@ -1376,12 +1246,11 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:HeldLink"
-count = 3
+count = 2
 bytes = 310
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 sites = [
-  "crates/wz-capi-core/src/fan_undo.rs:105",
   "crates/wz-capi-pico/src/connectivity.rs:435",
   "crates/wz-package-face/src/lib.rs:82",
 ]
@@ -1907,20 +1776,6 @@ sites = [
 source = "crates/wz-session-core/src/session_actions.rs"
 register = ["LO-2", "LO-3", "WW-E"]
 why = "one compound name in 3 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:LinkTx"
-count = 2
-bytes = 1365
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-core/src/drive.rs:1403",
-  "crates/wz-session-core/src/transport_tx.rs:710",
-]
-source = "crates/wz-session-core/src/transport_tx.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:LivelinessSubscriber"
@@ -2460,21 +2315,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:PendingGets"
-count = 2
-bytes = 213
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-folds = ["query"]
-sites = [
-  "crates/wz-capi-core/src/pending_gets.rs:69",
-  "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs:394",
-]
-source = "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:PluginsConfig"
 count = 2
 bytes = 182
@@ -2516,35 +2356,6 @@ sites = [
 source = ""
 register = []
 why = "one compound name in 2 crates, 1 member(s) in common"
-
-[[type_twin]]
-key = "name:PubKeyIdentity"
-count = 2
-bytes = 263
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/node_auth.rs:55",
-  "crates/wz-open-plan/src/pubkey_identity.rs:39",
-]
-source = "crates/wz-open-plan/src/pubkey_identity.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:PutKey"
-count = 2
-bytes = 1115
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["codec", "publisher"]
-sites = [
-  "crates/wz-capi-coop/src/engine/push/put.rs:122",
-  "crates/wz-capi-core/src/faces.rs:1052",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:QosFilter"
@@ -3208,20 +3019,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:SessionLinks"
-count = 2
-bytes = 314
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/drive.rs:3384",
-  "crates/wz-session-core/src/lifecycle_wire.rs:318",
-]
-source = "crates/wz-session-core/src/lifecycle_wire.rs"
-register = ["ONE-link", "WS-3"]
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:SessionPhase"
 count = 2
 bytes = 1226
@@ -3335,20 +3132,6 @@ sites = [
 source = ""
 register = []
 why = "one compound name in 2 crates, 2 member(s) in common"
-
-[[type_twin]]
-key = "name:ShmReader"
-count = 2
-bytes = 106
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/faces.rs:3280",
-  "crates/wz-zenoh-shm/src/reader.rs:41",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:SocketConfig"
@@ -3631,20 +3414,6 @@ sites = [
 source = "crates/wz-command-seal/src/lib.rs"
 register = []
 why = "one name in 2 crates, 5 members in common"
-
-[[type_twin]]
-key = "name:WatchesUpTo"
-count = 2
-bytes = 591
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/faces.rs:1829",
-  "crates/wz-router-core/src/router_forward.rs:4999",
-]
-source = "crates/wz-router-core/src/router_forward.rs"
-register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
 
 [[type_twin]]
 key = "name:WeakSession"
@@ -5578,20 +5347,6 @@ register = []
 why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:Admission=Resolution"
-count = 2
-bytes = 409
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/faces.rs:1797",
-  "crates/wz-runtime-tokio/src/link_collision.rs:36",
-]
-source = ""
-register = []
-why = "3 members, the same set, in 2 crates"
-
-[[type_twin]]
 key = "shape:Basis=BasisWord"
 count = 2
 bytes = 209
@@ -6064,12 +5819,11 @@ why = "one compound name in 2 crates, 5 member(s) in common"
 
 [[type_twin]]
 key = "name:StartWindow"
-count = 3
+count = 2
 bytes = 616
 sites = [
   "crates/wz-ap-demo/src/runner.rs:757",
   "crates/wz-capi-coop/src/start_window.rs:23",
-  "crates/wz-capi-core/src/drive.rs:2992",
 ]
 source = ""
 register = []
@@ -6912,119 +6666,6 @@ sites = [
 source = "crates/wz-capi-coop/src/scout/autoconnect.rs"
 register = []
 why = "3 field(s) copied by start"
-
-[[second_form]]
-key = "form:wz-capi-core::drive::LinkTx~wz-capi-core::drive::OpenStance"
-count = 2
-bytes = 1365
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/drive.rs:1392",
-  "crates/wz-capi-core/src/drive.rs:4517",
-]
-source = "crates/wz-capi-core/src/drive.rs"
-register = []
-why = "4 field(s) copied by open_blocking, open_router_blocking"
-
-[[second_form]]
-key = "form:wz-capi-core::drive::OpenStance~wz-capi-core::faces::SessionResources"
-count = 2
-bytes = 6901
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/drive.rs:4517",
-  "crates/wz-capi-core/src/faces.rs:3285",
-]
-source = "crates/wz-capi-core/src/drive.rs"
-register = []
-why = "13 field(s) copied by open_blocking"
-
-[[second_form]]
-key = "form:wz-capi-core::drive::OpenStance~wz-open-plan::open_plan::OpenPlan"
-count = 2
-bytes = 13639
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/drive.rs:4517",
-  "crates/wz-open-plan/src/open_plan.rs:1718",
-]
-source = "crates/wz-open-plan/src/open_plan.rs"
-register = []
-why = "21 field(s) copied by into_arguments"
-
-[[second_form]]
-key = "form:wz-capi-core::drive::ResolvedGroup~wz-capi-port::group::GroupJoin"
-count = 2
-bytes = 493
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-folds = ["group"]
-sites = [
-  "crates/wz-capi-core/src/drive.rs:4135",
-  "crates/wz-capi-port/src/group.rs:28",
-]
-source = "crates/wz-capi-port/src/group.rs"
-register = ["NH-coop", "ONE-session-7"]
-why = "4 field(s) copied by resolve"
-
-[[second_form]]
-key = "form:wz-capi-core::faces::Inner~wz-capi-core::faces::TakenEntries"
-count = 2
-bytes = 403
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/faces.rs:1991",
-  "crates/wz-capi-core/src/faces.rs:2717",
-]
-source = "crates/wz-capi-core/src/faces.rs"
-register = []
-why = "4 field(s) copied by of"
-
-[[second_form]]
-key = "form:wz-capi-core::faces::WireCalls~wz-capi-core::faces::WireLegs"
-count = 2
-bytes = 402
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/faces.rs:584",
-  "crates/wz-capi-core/src/faces.rs:594",
-]
-source = "crates/wz-capi-core/src/faces.rs"
-register = []
-why = "3 field(s) copied by fan_out"
-
-[[second_form]]
-key = "form:wz-capi-core::faces::multicast::McastFaceEntry~wz-capi-core::faces::multicast::McastFaceParts"
-count = 2
-bytes = 2520
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/faces/multicast.rs:104",
-  "crates/wz-capi-core/src/faces/multicast.rs:145",
-]
-source = "crates/wz-capi-core/src/faces/multicast.rs"
-register = []
-why = "9 field(s) copied by mcast_face_up"
-
-[[second_form]]
-key = "form:wz-capi-core::open_plan::OpenArguments~wz-open-plan::open_plan::OpenPlan"
-count = 2
-bytes = 653
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/open_plan.rs:185",
-  "crates/wz-open-plan/src/open_plan.rs:1718",
-]
-source = "crates/wz-open-plan/src/open_plan.rs"
-register = []
-why = "5 field(s) copied by into_arguments"
 
 [[second_form]]
 key = "form:wz-capi-dissect::WzDissectSelectedPackets~wz-capture::selected_packets::SelectedPacketsSummary"
@@ -8498,6 +8139,7 @@ why = "3 field(s) copied by of_endpoint, over, port_pace"
 [[second_form]]
 key = "form:wz-session-core::link_life::PaceRule~wz-session-core::link_settings::RetryStated"
 count = 3
+allow = "one states the waits an endpoint names and leaves the rest out, the other is the whole rule its tries run by"
 bytes = 1695
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
@@ -9911,20 +9553,6 @@ images = ["api", "client", "peer"]
 sites = [
   "crates/wz-session-core/src/encoded_push.rs:40",
   "crates/wz-session-core/src/lent_push.rs:38",
-]
-source = ""
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
-key = "const:GROUP_TICK_MS=50"
-count = 2
-bytes = 24
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-capi-coop/src/engine/group.rs:702",
-  "crates/wz-capi-core/src/drive.rs:4588",
 ]
 source = ""
 register = []

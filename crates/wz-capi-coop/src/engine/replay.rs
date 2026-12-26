@@ -1370,7 +1370,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
+    // Laid out in `announce`, which each declaration runs, and in the one body that tells a
+    // declaration again.
     #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
     fn hand_declared(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         // The router tells the faces' peers what the session declares.
         #[cfg(feature = "router")]
@@ -1519,8 +1522,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Owed::Retraction(_) => told == *whole,
             });
             let read: &super::CoopTables<Abi> = tables;
-            let change = read.owed_as::<Delta<'_>>(at, told, told_face, Telling::AsMade);
-            let Some(change) = change else {
+            // Read where it is made: a change moved out of the answer is written twice.
+            let said = read.owed_as::<Delta<'_>>(at, told, told_face, Telling::AsMade);
+            let Some(change) = &said else {
                 // A row that tells this face nothing is no row it is held as told.
                 match key.take() {
                     Some(_) => pairs = false,
@@ -1529,7 +1533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             if key.is_none() && pairs {
-                match (&change, made.row(next)) {
+                match (change, made.row(next)) {
                     (Delta::Keyexpr(id, text), Some(Owed::Declared(_))) => {
                         key = Some(KeyMessage::Declared(*id, text));
                         continue;
@@ -1542,7 +1546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let paired = key.is_some();
-            let wrote = match (&change, peer_asks.asked(named, &change)) {
+            let wrote = match (change, peer_asks.asked(named, change)) {
                 _ if matches!(key, Some(KeyMessage::Declared(..)))
                     && !change.goes_with_its_key() =>
                 {
@@ -1550,7 +1554,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Untold,
-                _ => offer.change(read, &change, key.as_ref()),
+                _ => offer.change(read, change, key.as_ref()),
             };
             key = None;
             match wrote {

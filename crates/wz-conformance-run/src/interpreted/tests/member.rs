@@ -13,6 +13,8 @@ pub(super) struct Member {
     writer: Implementation,
     /// Whether it took the lower tester as a member.
     joined: bool,
+    /// Until when it is out of its group, and has nothing of what is sent to it.
+    away: Option<Instant>,
 }
 
 impl Member {
@@ -20,6 +22,7 @@ impl Member {
         Member {
             writer,
             joined: false,
+            away: None,
         }
     }
 
@@ -67,12 +70,20 @@ impl Member {
     fn receives(&mut self, message: &[u8], now: Instant) {
         const JOIN_IN_SECONDS: u8 = 0x67;
         const FRAME: u8 = 0x25;
+        /// How long it is out of a group it left: less than its peer waits to announce itself again.
+        const AWAY_US: Instant = 500_000;
+        if self.away.is_some_and(|until| now < until) {
+            return;
+        }
         match message[0] {
             JOIN_IN_SECONDS => {
                 assert_eq!(message[1..3], [9, 0x71], "a peer's");
                 assert_eq!(message[3..11], *b"member-1");
-                self.joined |=
-                    message[11..14] == SIZES || self.writer.fault == Fault::TakesAnyMember;
+                let same = message[11..14] == SIZES;
+                self.joined |= same || self.writer.fault == Fault::TakesAnyMember;
+                if !same && self.writer.fault == Fault::LeavesGroup {
+                    self.away = Some(now + AWAY_US);
+                }
             }
             FRAME if self.joined => self.writer.takes(&message[2..], now),
             FRAME => {}

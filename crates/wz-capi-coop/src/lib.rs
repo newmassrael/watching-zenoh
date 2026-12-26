@@ -317,6 +317,9 @@ mod advertised;
 // The runtime admin space a session of this engine answers.
 #[cfg(feature = "admin-space")]
 pub mod admin_space;
+// The session lifecycle queries a session of this engine answers.
+#[cfg(feature = "session-close-ingress")]
+pub mod lifecycle;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;

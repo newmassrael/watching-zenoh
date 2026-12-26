@@ -637,6 +637,20 @@ fn demo_main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        let material = match crate::coop_demo::mesh_material(rest) {
+            Ok(material) => material,
+            Err(e) => {
+                eprintln!("wz-ap-demo: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let lifecycle = match crate::coop_mesh::MeshLifecycle::from_args(rest) {
+            Ok(lifecycle) => lifecycle,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
         return run_coop_mesh_mode(crate::coop_mesh::CoopMesh {
             listen: crate::args::split_endpoint_list(listen),
             connect: parse_pair(rest, "--connect")
@@ -654,6 +668,8 @@ fn demo_main() -> ExitCode {
                 retry: connect_retry,
                 timeout: connect_timeout,
             },
+            material,
+            lifecycle,
             uncarried: crate::coop_mesh::uncarried_flags(rest),
         });
     }

@@ -522,20 +522,6 @@ wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look
 wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 23 wz-capi-coop:cfc0c69d
 wz-capi-coop:tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers:71cd7497 21 wz-capi-coop:9005f861
 wz-capi-coop:tls::tests:::b3d6faca 39 wz-capi-coop:4f557e22
-wz-capi-core:*:262a6fb0 56 wz-capi-core:4c84d218
-wz-capi-core:0246deb8 26
-wz-capi-core:47698830 29
-wz-capi-core:71fb0e11 26
-wz-capi-core:773670bd 35
-wz-capi-core:9dc0f183 33
-wz-capi-core:b10f2e62 18
-wz-capi-core:drive:::67d9b8f3 55 wz-capi-core:511af954
-wz-capi-core:drive::multicast_face_tests:::a128c2a0 58 wz-capi-core:1b07ee88
-wz-capi-core:drive::router_node:::896e84c3 55 wz-capi-core:c0faa221
-wz-capi-core:faces:::1396b1d4 26 wz-capi-core:59a68b84
-wz-capi-core:faces::declared_key_put_tests:::ae7c9025 51 wz-capi-core:8abefe35
-wz-capi-core:faces::face_reception_tests:::e5734ccf 51 wz-capi-core:30903654
-wz-capi-core:faces::shm_owner_release_tests:::9834b8ee 38 wz-capi-core:18042aea
 wz-capi-pico:*:09c7a5f1 34 wz-capi-pico:49c3d4d5
 wz-capi-pico:*:1261f942 38 wz-capi-pico:445fa6f8
 wz-capi-pico:*:13415961 29 wz-capi-pico:4794a531
@@ -1079,7 +1065,6 @@ wz-runtime-tokio:ce6f6a2f 25
 wz-runtime-tokio:d5444f7e 15
 wz-runtime-tokio:f8d7dc85 27
 wz-runtime-tokio:face_pump::tests:::02dad6f1 66 wz-runtime-tokio:1518e00e
-wz-runtime-tokio:lifecycle_seal:::feee384c 39 wz-runtime-tokio:5f4757e9
 wz-runtime-tokio:multicast_glue:4c31cf14 51 wz-runtime-tokio:05ba8304
 wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 53 wz-runtime-tokio:4bf74d27
 wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 40 wz-runtime-tokio:4f60a7a1

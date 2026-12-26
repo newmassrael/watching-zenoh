@@ -1,12 +1,12 @@
 # Census cost in seconds on a hosted runner, read by `census_shard_plan --units` to deal the
-# census's units to its shards. A row is a crate (its whole census), `<crate>:population` (its
-# listings at default features and with every feature) or a leg's name (--list-legs). A unit
-# weighs the sum of its keys' rows; a key with no row takes its crate's row over the crate's
-# number of keys, and a crate with no row the median of the crate rows. The weights decide
-# balance only, and what they do not cover is named on the census job's stderr.
+# census's units to its shards. A row is a crate or `<crate>:population`, its one unit (its
+# listings at default features and with every feature). A unit with no row of its own takes the
+# largest one measured, its crate's row where none is, and the median of the crate rows where it
+# has none. The weights decide balance only, and what they do not cover is named on the census
+# job's stderr.
 #
-# A key's time is no row here: the census prints a `test-sets timed` line for each population and
-# leg it listed, the verification run files those into the layer's time record
+# A unit's time is no row here: the census prints a `test-sets timed` line for each population it
+# listed, the verification run files those into the layer's time record
 # (deploy/test-sets/times/C1cn.txt, scripts/lib/test_sets.py), and the census job hands the plan
 # that record over this table (`WZ_CENSUS_TIMES`, `census_weights` in nondefault-tests-census.sh).
 # A row here is read only for a crate or key the record does not hold, so the table is not
@@ -28,7 +28,6 @@ wz-app-schema                   12
 wz-auth                         30
 wz-capi-c                      734   # interval: its census failed
 wz-capi-coop                  1625   # at least: cancelled at the timeout
-wz-capi-core                   204   # interval: its census failed
 wz-capi-pico                  1584   # at least: cancelled at the timeout
 wz-capi-pico-ext                 0
 wz-capi-port                    48

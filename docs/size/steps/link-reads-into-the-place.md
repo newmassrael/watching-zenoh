@@ -119,7 +119,7 @@ a program is promised. What it says beyond the table of section 2:
 4. **The mark.** A commit raises the link's mark in the transport's word (`ReadyWord`) where a
    received call raises it, after the bytes and under the same lock, and a read lowers it only when
    neither place holds anything unread. A step that looks at the mark alone
-   (`Session::stands_quiet`) would else leave a committed message until its next deadline.
+   (`Session::door`) would else leave a committed message until its next deadline.
 5. **Nothing is allocated after the open**, and nothing is called back from either function but
    `drop(context)`.
 

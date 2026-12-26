@@ -1037,6 +1037,12 @@ fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {
             engine.history_queryables().map(|state| state.share),
             Some(0)
         );
+        engine.close();
+        assert_eq!(
+            engine.share_history_queryables(0),
+            Err(crate::HistoryShareRefused::Closed),
+            "a closed session says so, in a build that keeps no row too"
+        );
     });
 }
 

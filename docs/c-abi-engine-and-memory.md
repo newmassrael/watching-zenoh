@@ -29,8 +29,8 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   a C library carries every symbol it exports), so this is not the library's figure. It shows
   that the engine's logic, without `std` and without a heap, is smaller than zenoh-pico's.
 - **Two engines keep two copies of the rules, and they drift.** The session, transport and
-  routing rules are implemented twice behind the port: once in the tokio engine (`wz-capi-core`
-  over `wz-runtime-tokio`), once in the cooperative engine (`wz-capi-coop` over the shared
+  routing rules are implemented twice behind the port: once in the tokio engine
+  (`wz-runtime-tokio`), once in the cooperative engine (`wz-capi-coop` over the shared
   session code). `docs/capi-pico-on-coop-engine.md` records the cost: the mutual-dial race is
   held on each engine by its own rule, and a cooperative node against a tokio peer that races it
   is not held (the two keep different rules, and a race can close both links until the next

@@ -13201,30 +13201,64 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     );
 }
 
-/// A walk of a claim of one get ends at that get, its cursor past every row, while one of a claim
-/// of more goes on past the get it found. The CONTROL is the walk that finds nothing, whose claim
-/// of one get left. Turned red by a claim of one that walks on, or a claim of more that stops.
+/// The take of a claim of one get reads that get's row by its handle and no other row, so its
+/// cursor ends past every row wherever the get lies, and a second take is none; a claim of more
+/// walks from one of its gets to the next. A get of a claim of one that left before its take, its
+/// slot another get's by then, is taken by none, and the other stands unmarked. Turned red by a
+/// claim of one that names no get (its cursor stops past the row it found), or by a take that
+/// reads the row in the get's place whatever its generation.
 #[test]
-fn a_walk_of_a_claim_of_one_get_reads_no_row_past_it() {
+fn a_claim_of_one_get_is_taken_by_its_name() {
     let mut tables = of_build::<Calls>();
-    let gets: Vec<_> = (0..3)
+    let gets: Vec<_> = (0..4)
         .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
         .collect();
-    assert!(tables.time_out_get(gets[0]));
+    let take = |tables: &mut Tables, claim, cursor: &mut usize| {
+        tables
+            .take_get(
+                GetsPicked::Claim(claim),
+                cursor,
+                crate::policy::HeldRepliesAtDeadline::Discard,
+                &mut Ender::default(),
+            )
+            .map(|taken| (taken.handle, taken.end, taken.more))
+    };
+    assert!(tables.time_out_get(gets[2]));
     let one = tables.take_ended_gets().expect("a get ended");
-    for get in [gets[1], gets[2]] {
+    for get in [gets[0], gets[3]] {
         assert!(tables.time_out_get(get));
     }
     let more = tables.take_ended_gets().expect("two gets ended");
-    let step = |tables: &Tables, claim| {
-        let mut cursor = 0;
-        let found = tables.next_to_end(GetsPicked::Claim(claim), &mut cursor);
-        (found.map(|(get, _)| get), cursor == usize::MAX)
-    };
-    assert_eq!(step(&tables, one), (Some(gets[0]), true));
-    assert_eq!(step(&tables, more), (Some(gets[1]), false));
-    assert!(tables.cancel_get(gets[0], |_| {}).is_some());
-    assert_eq!(step(&tables, one).0, None, "CONTROL: the claim's get left");
+    let mut cursor = 0;
+    assert_eq!(
+        take(&mut tables, one, &mut cursor),
+        Some((gets[2], GetFate::TimedOut, false))
+    );
+    assert_eq!(cursor, usize::MAX);
+    assert_eq!(take(&mut tables, one, &mut cursor), None);
+    let mut cursor = 0;
+    assert_eq!(
+        take(&mut tables, more, &mut cursor),
+        Some((gets[0], GetFate::TimedOut, true))
+    );
+    assert_eq!(cursor, 1, "CONTROL: a claim of more walks on");
+    assert_eq!(
+        take(&mut tables, more, &mut cursor),
+        Some((gets[3], GetFate::TimedOut, false))
+    );
+    assert!(tables.time_out_get(gets[1]));
+    let gone = tables.take_ended_gets().expect("the last get ended");
+    assert!(tables.cancel_get(gets[1], |_| {}).is_some());
+    let after: Vec<_> = (4..8)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert_eq!(take(&mut tables, gone, &mut 0), None);
+    for get in after {
+        assert_eq!(
+            tables.kept_pending_get(get).map(GetRow::fate),
+            Some(GetFate::Standing)
+        );
+    }
 }
 
 /// The gets two holds leave for another thread are taken together by the first that asks, and by it
@@ -18604,6 +18638,47 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     let (found, standing) = finds::of(|| tables.entity_of(row).is_some());
     assert!(standing);
     assert_ne!(found, 0, "CONTROL: a row found by its handle is counted");
+}
+
+/// Where the policy's keys are shared ones, an entity whose own declaration covers its whole key
+/// takes the key that declaration keeps: its text is looked for once, by the declaration. One whose
+/// declaration covers a part of it has a text of its own, looked for besides, and its row keeps the
+/// whole of it. Turned red by an admission that searches for a text the declaration keeps, or by one
+/// that takes the declaration's key whatever its text (`admit_key`).
+#[test]
+fn an_entity_takes_the_key_its_own_declaration_keeps() {
+    use crate::bounded::{KeyFound, KeyMaker};
+    use crate::slot_map::finds;
+
+    type Key = <Built as Storage>::Key;
+    let mut tables = of_build::<Calls>();
+    let unheld = <<Built as Storage>::Keys as KeyMaker<Key>>::lookup(&tables.keys, "demo/none");
+    // A policy whose keys are each their own text searches for none.
+    let shared = usize::from(KeyFound::<Key>::held_by_none(&unheld));
+    let mut searches_of = |key: &'static str, cut| {
+        let ask = Asked {
+            key,
+            stated: own_stated(cut, None, false),
+            links: None,
+        };
+        let entity = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
+        let (searches, made) = finds::of_texts(|| declare_in(&mut tables, ask, entity));
+        let row = made.expect("declared").entity.row;
+        let row = tables.entity_row(row).expect("stands");
+        assert_eq!(text(&row.key.key), key);
+        searches
+    };
+    assert_eq!(searches_of("demo/whole", own_key::OwnPrefix::Whole), shared);
+    assert_eq!(
+        searches_of("demo/whole", own_key::OwnPrefix::Whole),
+        shared,
+        "of a key declared already"
+    );
+    assert_eq!(
+        searches_of("demo/part/**", own_key::OwnPrefix::NonWild),
+        2 * shared,
+        "a text apart from its declaration's"
+    );
 }
 
 /// A row's undeclaration looks for a row twice: the row going, its word's whole generation read
