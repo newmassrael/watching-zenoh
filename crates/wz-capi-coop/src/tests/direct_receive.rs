@@ -21,9 +21,12 @@ use std::sync::atomic::Ordering;
 #[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
 use std::sync::{Arc, Mutex};
 
+use wz_capi_port::SessionDrive;
 #[cfg(feature = "push")]
 use wz_capi_port::SubscriberSink;
-use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
+#[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
+use wz_capi_port::WireKey;
+#[cfg(any(feature = "push", feature = "queryable"))]
 use wz_session_core::locality::Locality;
 #[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
@@ -2130,43 +2133,29 @@ fn a_keep_alive_asked_for_leaves_on_the_link_at_once() {
     });
 }
 
-/// A read that runs the bookkeeping for what the router declared on a key one of the session's
-/// write filters meets, the link up and its replay told whole, owes the link no turn of the
-/// replay, and holds no face's send place for one: a droppable publish on another thread would
-/// find that place held and be dropped. CONTROL: the look ran the bookkeeping, which nothing owed
-/// before the router declared. Turned red by a look that holds every face's send place for a
-/// replay turn that is not due (`replays` in `Session::look`).
+/// A read that runs the bookkeeping it is owed whatever the time (`Ledger::owe`), the link up and
+/// its replay told whole, owes the link no turn of the replay, and holds no face's send place for
+/// one: a droppable publish on another thread would find that place held and be dropped. CONTROL:
+/// the read ran the bookkeeping, which nothing owed before. Turned red by a look that holds every
+/// face's send place for a replay turn that is not due (`replays` in `Session::look`).
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         sim.reads_until(&engine, "the declarations to be told", || {
             engine.declarations_synced()
         });
-        engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/held",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares");
-        // What the filter's own declaration owes the session is served first.
         sim.rest(&engine);
         let holds = || engine.takes.replay_holds.load(Ordering::SeqCst);
         let (services, before) = (engine.services(), holds());
         sim.rest(&engine);
         assert_eq!(engine.services(), services, "CONTROL: nothing is owed yet");
-        router.send(Command::DeclareSubscriber(1, "demo/**"));
-        sim.reads_until(
-            &engine,
-            "CONTROL: the bookkeeping of the declaration",
-            || engine.services() > services,
-        );
+        engine.owe_bookkeeping();
+        sim.reads_until(&engine, "CONTROL: the bookkeeping owed", || {
+            engine.services() > services
+        });
         assert_eq!(
             holds() - before,
             0,
@@ -3310,31 +3299,21 @@ fn a_clients_read_looks_at_its_face_only_where_an_event_of_its_life_came() {
     });
 }
 
-/// A client's bookkeeping, owed by what the router declared on a key one of the session's write
-/// filters meets, is served by its read's own entry with no look at the face's life: the reads
-/// that come to it step the face, each with no look. CONTROL: the bookkeeping ran, which nothing
-/// owed before the router declared. Turned red by a client whose bookkeeping is a look's
-/// (`Session::look` asking the ledger), which looks at the face at every read the ledger is owed.
+/// A client's bookkeeping, owed whatever the time (`Ledger::owe`), is served by its read's own
+/// entry with no look at the face's life: the reads that come to it step the face, each with no
+/// look. CONTROL: the bookkeeping ran, which nothing owed before. Turned red by a client whose
+/// bookkeeping is a look's (`Session::look` asking the ledger), which looks at the face at every
+/// read the ledger is owed.
 #[cfg(not(any(feature = "listen", feature = "group")))]
 #[test]
 fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         sim.reads_until(&engine, "the declarations to be told", || {
             engine.declarations_synced()
         });
-        engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/books",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares");
         sim.rest(&engine);
         let _ = SessionDrive::read(&*engine, false);
         let looks = || {
@@ -3342,12 +3321,12 @@ fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
                 + engine.takes.walk_looks.load(Ordering::SeqCst)
         };
         let (services, before) = (engine.services(), looks());
-        router.send(Command::DeclareSubscriber(1, "demo/**"));
-        sim.reads_until(
-            &engine,
-            "CONTROL: the bookkeeping of the declaration",
-            || engine.services() > services,
-        );
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(engine.services(), services, "CONTROL: nothing is owed yet");
+        engine.owe_bookkeeping();
+        sim.reads_until(&engine, "CONTROL: the bookkeeping owed", || {
+            engine.services() > services
+        });
         assert_eq!(
             looks() - before,
             0,

@@ -45,7 +45,8 @@ The bar is 2,987, so about 200 is to spare (E), which is thin: it is judged by a
 | ODT-1 | the take that asks for a lost link before the declaration, and the take that lends the handle its key after it | `write_row_owner`, `EntityHandle::keyless`, `EntityFacts::lends_key` |
 | ODT-2 | a declaration announced while no face is up and no group is joined; the deadline written again by a hold that moved the verdicts alone | `let_go_at`, `publish_verdicts_at` |
 | ODT-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot` |
-| ODT-4 | four layers of the door, each with a copy of what is asked | `declare_stated`, `declare_entity`, `declare_read`, `declare_by` |
+| ODT-4 | four layers of the door, each with a copy of what is asked; a row written by one body in each table | `door::declare_on`, `door::declare_read`, `SessionTables::write_listener`, `SessionTables::put_entity_filter` |
+| ODT-5 | the engine's own layers between the door and the row | `decided_apart`, `planned_whole` as bodies apart |
 
 **ODT-1.** Whether the session's link is lost is asked at the start of the take that writes the row, and
 the key is lent to the handle's row by the owner the declaration states. An option that is refused is
@@ -61,3 +62,19 @@ use only after it has. A slot is added to a table only when none is free, so the
 row's as it is added, at the generation it would have been taken at. A let go asks once whether what the
 deadline is read off moved: moved, it is written with no second compare, and not moved, a let go that
 moved the verdicts alone writes them and does not read it.
+
+**ODT-4.** The door reads the session and the key, asks the entity's facts and hands the engine the
+declaration in one frame. A composite, which read both before its first part, declares its parts by one body
+apart. The tables write a row of either kind by one body: the slot, the key, its id and its hold are
+taken in that body's frame, and a refusal is answered there. What a key's text says of itself is read
+for the row that keeps it, once, and not for a write filter's nor for a refused one.
+
+In the nostd image a subscriber's row is written by 229 instructions over 23 code lines, where the
+admission and the write apart were 286 over 27, counted by hand along the path in the two images
+(callees not counted). The bytes grow: +176 there, +248, +632 and +580 in the other three, static RAM
+0. The write branches on the row's kind twice and counts the rows of each table in a loop of its own,
+and a library with composites holds the ask of an entity twice, in the door and in the body of a
+part. ODT-5 is to pay for them.
+
+**ODT-5.** The engine judges a declaration, then writes it, then tells it, each in a body of its own that is
+handed what the one before read. What is left in the engine's frame is what the row needs.

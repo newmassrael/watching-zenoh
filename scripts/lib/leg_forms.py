@@ -192,6 +192,13 @@ LAND_FIRST = 30
 SHIPPED_LIBRARY = "wz-capi-pico-lib"
 SHIPPED_PROGRAM = "scripts/lib/pico_windows_package.py"
 SHIPPED = ("linux-x86-glibc", "windows-x86-msvc", "linux-x86_64-glibc", "windows-x86_64-msvc")
+#: The package behind the library a C program compiled against zenoh-pico's own build of its header is linked to, the
+#: build of it that is so (`scripts/lib/wz-builds.sh`), and the row of `row_table.LANE_FORMS_DERIVED` that says its
+#: features. No row of the legs' table names that set, so no form did: two imports that every build but one with the
+#: publishers' settings leaves unused stood on main for four hours (2026-12-25), until a lane that links it was run.
+REFERENCE_PACKAGE = "wz-capi-pico"
+REFERENCE_BUILD = "pico_build_coop_reference"
+REFERENCE_ROW = ("pico-header-arms", "reference")
 #: What part of what the dependents of a changed package build together its widest forms are taken to hold, and no more:
 #: a pair of a feature of a dependent and one of the package is held by the forms that turn both on. Of the 71 dependents
 #: of the session core at 74feb83c2f1 six of the 98 forms hold 93 in 100, the one with most of its features 27, and the
@@ -264,7 +271,7 @@ class Form:
     words: tuple[str, ...] = ()
     #: the words of the program that makes the build, where cargo's words are its to say (`shipped_forms`)
     run: tuple[str, ...] = ()
-    #: the package's library and programs alone, by its default features (`land_compiles.py`)
+    #: the package's library and programs alone, by its default features or, of a `label`, by `words` (`land_compiles.py`)
     plain: bool = False
 
     @property
@@ -283,7 +290,7 @@ class Form:
         """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
         if self.plain:
-            return [self.verb, "--manifest-path", manifest, "-p", self.package]
+            return [self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
         if self.words:
             return ([self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
                     + (["--", "-D", "warnings"] if self.lint else []))
@@ -300,7 +307,7 @@ class Form:
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
         if self.plain:
-            return lane_graph.Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -317,9 +324,9 @@ class Form:
     def unit_id(self) -> str:
         """The form's name as a unit of `LAND_SET` and as a row of deploy/red-lanes.json: its
         package and the CRC of its command, so two forms of one package never share it. A `plain` one is of another set
-        and is its package's only one there."""
+        and named there by its package, and by its label where it has one."""
         if self.plain:
-            return f"{COMPILE_UNIT}:{self.package}"
+            return f"{COMPILE_UNIT}:{self.package}" + (f".{self.label}" if self.label else "")
         return f"{FORM_UNIT}:{self.package}.{zlib.crc32(self.command().encode()):08x}"
 
 
@@ -1194,6 +1201,31 @@ def word_of(links: str) -> str:
 INCLUDED = re.compile(r'\binclude!\(\s*"([^"]+)"\s*\)')
 
 
+class Programs(NamedTuple):
+    """Build scripts compiled, each a file of `at` named by all it was compiled from, and what each said, by that name
+    and what it was given."""
+    at: Path
+    said: dict[tuple, tuple[int, str, str]]
+
+
+#: Those of `asked_once`, None outside it.
+_PROGRAMS: Programs | None = None
+
+
+@contextlib.contextmanager
+def asked_once() -> Iterator[Programs]:
+    """A scope in which a build script of one content is compiled once and run once for what it is given, whatever tree
+    it is of: a selftest asks the same few of some hundred trees."""
+    global _PROGRAMS
+    before = _PROGRAMS
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as at:
+        _PROGRAMS = Programs(Path(at), {})
+        try:
+            yield _PROGRAMS
+        finally:
+            _PROGRAMS = before
+
+
 @dataclass
 class Scripts:
     """The build scripts of one tree, each compiled once and run once for what it is given."""
@@ -1202,8 +1234,9 @@ class Scripts:
     work: Path
     target: frozenset[str]
     host: str
-    #: Of each script its program and its package's directory, or None for one that says nothing of a form
-    _built: dict[str, tuple[Path, Path] | None | Unread] = field(default_factory=dict)
+    #: Of each script its program, its package's directory and the name of what it was compiled from, or None for one that
+    #: says nothing of a form
+    _built: dict[str, tuple[Path, Path, str] | None | Unread] = field(default_factory=dict)
     _words: dict[str, frozenset[str]] = field(default_factory=dict)
     _sets: dict[str, bool] = field(default_factory=dict)
     _ran: dict[tuple, tuple[frozenset[str], dict[str, str]] | Unread] = field(default_factory=dict)
@@ -1229,7 +1262,7 @@ class Scripts:
             self._sets[d] = any("rustc-cfg" in text for text in texts)
         return self._sets[d]
 
-    def build(self, d: str, build_deps: bool) -> tuple[Path, Path] | None:
+    def build(self, d: str, build_deps: bool) -> tuple[Path, Path, str] | None:
         if d not in self._built:
             try:
                 self._built[d] = self._build(d, build_deps)
@@ -1240,7 +1273,7 @@ class Scripts:
             raise got
         return got
 
-    def _build(self, d: str, build_deps: bool) -> tuple[Path, Path] | None:
+    def _build(self, d: str, build_deps: bool) -> tuple[Path, Path, str] | None:
         root = f"{d}/build.rs"
         files = self.files(d)
         for src, ctx in files if build_deps else ():
@@ -1251,19 +1284,23 @@ class Scripts:
             return None
         apart = ["--cfg", SCRIPT_ALONE] if build_deps else []
         home = self.work / str(len(self._built))
+        # Its package's manifest too, which a script may read for what it states.
+        texts = {f"{d}/Cargo.toml": self.sources.tree.text(f"{d}/Cargo.toml") or ""}
         for src, _ctx in files:
-            place = home / str(src.path)
-            place.parent.mkdir(parents=True, exist_ok=True)
-            place.write_text(src.text, encoding="utf-8")
+            texts[str(src.path)] = src.text
             for name in INCLUDED.findall(src.text):
                 path = posixpath.normpath(posixpath.join(posixpath.dirname(str(src.path)), name))
                 if self.sources.has(path):
-                    (home / path).parent.mkdir(parents=True, exist_ok=True)
-                    (home / path).write_text(self.sources.source(path).text, encoding="utf-8")
-        # Its package's manifest, which a script may read for what it states.
-        (home / d / "Cargo.toml").write_text(self.sources.tree.text(f"{d}/Cargo.toml") or "", encoding="utf-8")
+                    texts[path] = self.sources.source(path).text
+        for path, text in texts.items():
+            (home / path).parent.mkdir(parents=True, exist_ok=True)
+            (home / path).write_text(text, encoding="utf-8")
         program = home / "build-script"
         (home / "out").mkdir(parents=True, exist_ok=True)
+        of = hashlib.sha256(json.dumps([root, apart, texts], sort_keys=True).encode("utf-8", "surrogateescape")).hexdigest()
+        if _PROGRAMS is not None and (_PROGRAMS.at / of).exists():
+            os.link(_PROGRAMS.at / of, program)
+            return program, home / d, of
         try:
             done = subprocess.run(["rustc", "--edition", "2021", "--cap-lints", "allow", "--crate-name",
                                    "build_script_build", *apart, "-o", str(program), str(home / root)],
@@ -1273,7 +1310,9 @@ class Scripts:
         if done.returncode:
             said = next((x for x in done.stderr.splitlines() if x.startswith("error")), "rustc failed")
             raise Unread(f"rustc alone does not build it{', without its build dependencies' if build_deps else ''}: {said}")
-        return program, home / d
+        if _PROGRAMS is not None:
+            os.link(program, _PROGRAMS.at / of)
+        return program, home / d, of
 
     def run(self, d: str, build_deps: bool, features: frozenset[str], env: tuple[str, ...],
             stated: tuple[tuple[str, str], ...]) -> tuple[frozenset[str], dict[str, str]]:
@@ -1295,7 +1334,7 @@ class Scripts:
         built = self.build(d, build_deps)
         if built is None:
             return frozenset(), {}
-        program, home = built
+        program, home, of = built
         given = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
         given.update({"CARGO_MANIFEST_DIR": str(home), "OUT_DIR": str(program.parent / "out"), "PROFILE": "debug",
                       "TARGET": self.host, "HOST": self.host, "CARGO_PKG_VERSION": "0.0.0", "CARGO_PKG_NAME": home.name})
@@ -1308,14 +1347,21 @@ class Scripts:
                       if "/" not in f and ":" not in f})
         given.update(stated)
         given.update(tuple(w.split("=", 1)) for w in env)  # type: ignore[arg-type]
-        done = subprocess.run([str(program)], cwd=home, env=given, capture_output=True, text=True, check=False)
-        if done.returncode:
-            said = next((x for x in done.stderr.splitlines() if x.strip() and not x.startswith("thread ")),
-                        f"exit {done.returncode}")
+        # Where it stands is no part of what it was given: what it finds there is what it was compiled from.
+        key = (of, *sorted((k, v) for k, v in given.items() if k not in ("CARGO_MANIFEST_DIR", "OUT_DIR")))
+        if _PROGRAMS is not None and key in _PROGRAMS.said:
+            status, out, err = _PROGRAMS.said[key]
+        else:
+            done = subprocess.run([str(program)], cwd=home, env=given, capture_output=True, text=True, check=False)
+            status, out, err = done.returncode, done.stdout, done.stderr
+            if _PROGRAMS is not None:
+                _PROGRAMS.said[key] = status, out, err
+        if status:
+            said = next((x for x in err.splitlines() if x.strip() and not x.startswith("thread ")), f"exit {status}")
             raise Unread(f"it refused the form: {said.strip()[:160]}")
         cfgs: set[str] = set()
         says: dict[str, str] = {}
-        for line in done.stdout.splitlines():
+        for line in out.splitlines():
             m = re.match(r"cargo::?(?:metadata=)?([A-Za-z0-9_-]+)=(.*)$", line)
             if m and m.group(1) == "rustc-cfg":
                 cfgs.add(m.group(2).strip())
@@ -1864,7 +1910,9 @@ def unit(form: Form, tree: GitTree) -> dict:
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def rustc(*args: str) -> str:
+    """What the compiler says of itself, asked once a process."""
     try:
         done = subprocess.run(["rustc", *args], capture_output=True, text=True, check=False)
     except OSError as err:
@@ -1953,18 +2001,33 @@ def planned_forms(tree, spaces, root: str, keys: Iterable[str], lint: bool) -> d
     return out
 
 
+def reference_tokens(tree) -> tuple[str, ...]:
+    """The features of `REFERENCE_PACKAGE` in the build a C program of zenoh-pico's own header is linked to, as a form
+    holds them; none in a tree that has no such table. The row names them as the library's package does, through its
+    dependency."""
+    text = tree.text(row_table.LANE_FORMS_DERIVED)
+    if text is None:
+        return ()
+    return ("-default", *(name.split("/", 1)[1] for name in row_table.form(row_table.parse(text), *REFERENCE_ROW).split(",")))
+
+
 def forms_of(tree, spaces, root: str, keys: Iterable[str], listed, lint: bool
              ) -> tuple[dict[str, Form], dict[str, list[Form]], list[Form]]:
     """The plain build of each package of `keys` in the workspace `root`, its configurations of Layer C1bf
-    (`planned_forms`), and all its forms: those and one for each feature set its legs name; `lint` says whether a lane
-    lints that workspace."""
+    (`planned_forms`), and all its forms: those and one for each feature set its legs name, and the reference build
+    (`reference_tokens`) of the package that has one; `lint` says whether a lane lints that workspace."""
     packages, keys = spaces[root].packages, set(keys)
     plain = {k: Form(root, k, packages[k].name, (), (), lint) for k in sorted(keys)}
     legs_of: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    # Once a package: the legs name each of a few many times, and to find one reads every package of every lock.
+    of_package = {name: [k for r, k in lane_graph.resolve(spaces, name) if r == root and k in keys]
+                  for name in {leg.package for leg in listed if leg.tokens}}
     for leg in listed:
-        for r, k in lane_graph.resolve(spaces, leg.package):
-            if r == root and k in keys and leg.tokens:
-                legs_of.setdefault((k, leg.tokens), []).append(leg.name)
+        for k in of_package[leg.package] if leg.tokens else ():
+            legs_of.setdefault((k, leg.tokens), []).append(leg.name)
+    for k in sorted(keys):
+        if packages[k].name == REFERENCE_PACKAGE and (tokens := reference_tokens(tree)):
+            legs_of.setdefault((k, tokens), []).append(REFERENCE_BUILD)
     largest = planned_forms(tree, spaces, root, keys, lint)
     return plain, largest, [*plain.values(), *itertools.chain(*largest.values()),
                             *(Form(root, k, packages[k].name, tokens, tuple(legs), lint)
@@ -2557,6 +2620,7 @@ def widest_cases() -> None:
     assert widest(above, space, {key_of["app"]}, [engine], [], {}) == []
 
 
+@asked_once()
 def selftest() -> None:
     legs = row_table.legs_text(["engine|hook|group|group::|", "engine|hook|team|reader::|",
                                 "engine|hook|group,team|host::|", "engine|hook|spare||",
@@ -2793,6 +2857,22 @@ def selftest() -> None:
                 for tokens in ((), ("team",), ("@env:ENGINE_LOCKS=off", "team"))}
     assert said == {(): frozenset(), ("team",): frozenset({"owners"}),
                     ("@env:ENGINE_LOCKS=off", "team"): frozenset()}, said
+    # Of another tree with the same scripts nothing is compiled or run again; a feature runs both again, and a text of the
+    # one script compiles and runs that one. Red if a script is told by less than it was compiled from and given.
+    def told_once(tree: MemoryTree, tokens: tuple[str, ...]) -> frozenset[str]:
+        with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+            space = lane_graph.workspaces(tree)["w"]
+            key = space.find("engine")[0]
+            reading = Reader(tree, space, Scripts(tree, Sources(tree), Path(work), frozenset({"unix"}), "host"))
+            return reading.script(Form("w", key, "engine", tokens), key)[0]
+
+    other = MemoryTree({**FIXTURE, "w/engine/src/said.rs": FIXTURE["w/engine/src/said.rs"].replace("is_some", "is_none")})
+    counted = []
+    with asked_once() as programs:
+        for tree, tokens in ((before, ("team",)), (MemoryTree({**FIXTURE, "w/x.txt": ""}), ("team",)), (before, ()), (other, ("team",))):
+            counted.append((told_once(tree, tokens), len(list(programs.at.iterdir())), len(programs.said)))
+    owned = frozenset({"owners"})
+    assert counted == [(owned, 2, 2), (owned, 2, 2), (frozenset(), 2, 4), (frozenset(), 3, 5)], counted
     # An optional dependency another package of the build asks for states nothing to this one's
     # script, though a `?` item of this one's names it.
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
@@ -3148,6 +3228,20 @@ def selftest() -> None:
     assert {f.run for f in every_form(MemoryTree({**ships, row_table.LEGS_TABLE: crowd_legs})) if f.run} == {f.run for f, _ in report.forms if f.run}
     of_tool = forms(MemoryTree(ships), MemoryTree({**ships, tool: stood[tool]}), {tool: moved[tool]}, crowd_legs)
     assert of_tool.forms and not of_tool.shipped and not any(form.run for form, _ in of_tool.forms), of_tool.lines()
+    # The build a C program of zenoh-pico's own header links is a form of its package. Red if it is left out of every
+    # form, or held to other features than its row says.
+    arms = '# arms\n\n"forms pico-header-arms" = "the arms"\n"forms pico-header-arms reference" = "abi/std,abi/team"\n'
+    arm = {path.replace("w/engine/", "w/pico/"): text for path, text in FIXTURE.items() if path.startswith("w/engine/")}
+    arm["w/pico/Cargo.toml"] = arm["w/pico/Cargo.toml"].replace('name = "engine"', f'name = "{REFERENCE_PACKAGE}"')
+    arm = {**FIXTURE, **arm, row_table.LEGS_TABLE: legs, "w/Cargo.toml": FIXTURE["w/Cargo.toml"].replace('"tool"', '"tool", "pico"'),
+           "w/Cargo.lock": FIXTURE["w/Cargo.lock"] + f'\n[[package]]\nname = "{REFERENCE_PACKAGE}"\nversion = "0.1.0"\n'}
+    of_arm = [f for f in every_form(MemoryTree({**arm, row_table.LANE_FORMS_DERIVED: arms})) if REFERENCE_BUILD in f.legs]
+    assert [(f.package, f.tokens) for f in of_arm] == [(REFERENCE_PACKAGE, ("-default", "std", "team"))], of_arm
+    assert held_by(of_arm[0]) == f"leg {REFERENCE_BUILD}", held_by(of_arm[0])
+    assert not [f for f in every_form(MemoryTree(arm)) if REFERENCE_BUILD in f.legs]
+    # Red if this tree's table, its package or its build is no longer the one named here.
+    of_arm = [f for f in every_form(ours) if REFERENCE_BUILD in f.legs]
+    assert len(of_arm) == 1 and "multi-thread" in of_arm[0].features and f"{REFERENCE_BUILD}()" in (ours.text("scripts/lib/wz-builds.sh") or ""), of_arm
     # A tree whose program cannot check it so has no such form to fail.
     assert not shipped_forms(MemoryTree({**ships, SHIPPED_PROGRAM: ""}), "w", lane_graph.workspaces(MemoryTree(ships))["w"])
     # Red if this tree has no such build, one is of no platform of the declaration, or its target is not installed with the

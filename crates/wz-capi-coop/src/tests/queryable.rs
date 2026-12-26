@@ -216,7 +216,7 @@ fn a_query_no_queryable_matches_is_ended_by_its_own_dispatch() {
 /// one, as upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
 /// `query.eid = eid;`). The queryable asked is the second, so an id counted from the first or
 /// from zero is not it. Turned red by a row its tables do not tell its id before it is written
-/// (`write_listener` in `wz_session_core::session_tables`), or a call that hands its callback
+/// (`write_row` in `wz_session_core::session_tables`), or a call that hands its callback
 /// another id than its row's (`ask` in `engine/query.rs`).
 #[test]
 fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {

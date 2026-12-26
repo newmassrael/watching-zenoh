@@ -102,8 +102,9 @@ RUN_CI = ROOT / "scripts" / "run-ci.sh"
 TESTS = ROOT / "crates" / "wz-integration-tests" / "tests"
 
 #: An ARMING: the env prefix on a `cargo test`, which is how `run-ci.sh` turns
-#: an adjudicator's skip into a failure on every runner.
-ARMING = re.compile(r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b")
+#: an adjudicator's skip into a failure on every runner. The command may go on
+#: past the prefix on the next line.
+ARMING = re.compile(r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1(?:\s|\\\n)+cargo\b")
 
 #: Every occurrence of the same assignment, armings included. The difference
 #: between this and the one above is what the prose test has to account for.

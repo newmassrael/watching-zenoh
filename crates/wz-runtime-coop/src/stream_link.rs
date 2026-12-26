@@ -2688,7 +2688,8 @@ fn carried<F: Carry, T>(value: T) -> F::Hold<T> {
 pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     socket: ErasedSocket<P, C, AnySide>,
     flow: OpeningFlow<P>,
-    /// Whether a datagram link keeps a frame its socket had no room for ([`Self::of_group`]).
+    /// Whether a datagram link keeps a frame its socket had no room for ([`Self::holding`],
+    /// [`Self::of_group`]).
     #[cfg(feature = "multicast-send-hold")]
     holds: bool,
     /// Whether the link sends to a group and reads nothing ([`Self::of_group`]).
@@ -2776,6 +2777,17 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             holds,
             #[cfg(feature = "group")]
             reads_nothing: true,
+            ..self
+        }
+    }
+
+    /// The same opening, of a datagram link that keeps a frame its socket had no room for and
+    /// offers it again: one over the program's transport, whose send answers at once and whose
+    /// session may be driven by the program's own steps, so no sender can wait there.
+    #[cfg(feature = "app-link")]
+    pub(crate) fn holding(self) -> Self {
+        Self {
+            holds: true,
             ..self
         }
     }

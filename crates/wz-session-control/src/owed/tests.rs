@@ -9,6 +9,7 @@ use std::vec::Vec;
 use super::*;
 use wz_session_core::bounded::{Static, ZeroEmpty};
 use wz_session_core::caps;
+use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
@@ -45,7 +46,7 @@ impl RowCallbacks for Kept {
 
 type Tables = SessionTables<Kept, Static>;
 
-const LINK: FaceLink = FaceLink::UNNAMED;
+const FACE: ToldFace = ToldFace::of(FaceLink::UNNAMED);
 
 /// Mark the declaration `row` names owed to every face that came up, as the engine marks one none
 /// of their links took.
@@ -168,7 +169,7 @@ fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> Writ
     write_owed(
         tables,
         at,
-        LINK,
+        FACE,
         Telling::AsMade,
         budget,
         None,
@@ -334,7 +335,7 @@ fn write_first(tables: &mut Tables, at: usize, row: DeclaredRow, link: &mut Link
     write_owed(
         tables,
         at,
-        LINK,
+        FACE,
         Telling::Again,
         usize::MAX,
         Some(row),
@@ -421,7 +422,7 @@ fn a_declaration_written_ahead_waits_for_room_behind_the_retractions() {
 fn a_declaration_that_went_is_written_nothing_ahead() {
     let (mut tables, _) = tables();
     let second = second_subscriber(&mut tables);
-    assert!(tables.owes_row(0, LINK, second), "CONTROL: owed");
+    assert!(tables.owes_row(0, FACE, second), "CONTROL: owed");
     let Some(Undone::Gone(gone)) = tables.undeclare(second, None, Going::Told, false) else {
         panic!("declared");
     };
@@ -456,7 +457,7 @@ fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
         write_owed(
             &mut tables,
             1,
-            LINK,
+            FACE,
             Telling::AsMade,
             usize::MAX,
             Some(row),
