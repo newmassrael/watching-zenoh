@@ -13348,13 +13348,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn reaches_node(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
         let facts = FaceRec::facts(face);
         let peer = facts.and_then(|facts| facts.peer.as_ref());
-        // A gated publisher's put passes over the links whose gate was closed as it was decided,
-        // read in the gates' own table.
         #[cfg(feature = "link-history-gate")]
-        let passes = self
-            .engine
-            .history_gates
-            .passes(reach.gate(), facts.map(|facts| facts.generation));
+        let passes = history_gates::passes_gate(self, reach.gate(), face);
         #[cfg(not(feature = "link-history-gate"))]
         let passes = true;
         passes && reach.reaches_peer(|| peer)
@@ -19580,12 +19575,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// decision and after it ([`Self::planned_told`]), those whose links had no room for it noted
     /// (`Self::note_owing`) and standing behind what the operation sends of its own
     /// (`Legs::stand_behind`). Whether a link refused the declaration the operation fails whole.
-    /// Where the operation declares nothing and no face may be owed anything, nothing is to write,
-    /// to note or to stand behind, and no face is walked: every send asks this twice. Nor is a face
-    /// noted where each took what the operation declares, its word saying already that it owes
-    /// nothing.
+    /// Where the operation has no row left to tell and no face may be owed anything, nothing is to
+    /// write, to note or to stand behind: every operation asks this twice, so it is asked where it
+    /// stands and calls nothing.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    #[inline(never)]
+    #[inline(always)]
     fn tell_faces_owed(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -19604,10 +19598,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.assert_goings_handed();
             return false;
         }
+        self.write_faces_owed(core, legs)
+    }
+
+    /// [`Self::tell_faces_owed`] of an operation with rows to tell, or whose faces may be owed
+    /// something. No face is noted where each took what the operation declares, its word saying
+    /// already that it owes nothing.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    #[inline(never)]
+    fn write_faces_owed(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
         let refused = core.tell_rows(legs);
         #[cfg(test)]
         core.assert_goings_handed();
-        if quiet && self.owes_no_face(core) {
+        if self.owes_no_face(core) {
             return refused;
         }
         #[cfg(test)]
@@ -20256,13 +20263,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Run the callback of the queryable `entity`, a call begun on it, on `query`, answered by
     /// `row`, unless the queryable was undeclared since. What its replies are built from
     /// lies in the query's row (`Self::answering`), so a reply by the row the callback is handed is
-    /// made the same from any thread. The caller ends the call.
+    /// made the same from any thread. `link` is the generation of the link the query came over.
+    /// The caller ends the call.
     #[cfg(feature = "queryable")]
     fn ask_queryable(
         &self,
         entity: &EntityLatched<Abi>,
         query: &impl wz_session_core::query_sink::ShownQuery,
         row: wz_capi_port::QueryRow,
+        #[cfg(feature = "link-history-gate")] link: u64,
     ) {
         if entity.retired() {
             return;
@@ -20270,7 +20279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A gated publisher's history holds the gate of the query's link closed while it answers,
         // and opens it as it returns (`history_gates`).
         #[cfg(feature = "link-history-gate")]
-        let held = self.history_began(entity, row.generation);
+        let held = self.history_began(entity, link);
         query::ask::<Abi>(entity, query, row);
         #[cfg(feature = "link-history-gate")]
         if let Some(held) = held {
@@ -20283,12 +20292,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::answer`]). A peer's query and the session's own get are held by their arrival alone
     /// (`Self::run_peer_queryable`).
     #[cfg(all(feature = "queryable", feature = "router"))]
-    fn run_queryable(&self, entity: &EntityLatched<Abi>, query: &QueryRef<'_>, generation: u64) {
+    fn run_queryable(
+        &self,
+        entity: &EntityLatched<Abi>,
+        query: &QueryRef<'_>,
+        generation: u64,
+        #[cfg(feature = "link-history-gate")] link: u64,
+    ) {
         let row = wz_capi_port::QueryRow {
             generation,
             rid: query.rid,
         };
-        self.ask_queryable(entity, query, row);
+        self.ask_queryable(
+            entity,
+            query,
+            row,
+            #[cfg(feature = "link-history-gate")]
+            link,
+        );
         // The router's query is not answered on a link of the session's, so no reply to it holds a
         // link's replies.
         self.answer(generation, query.rid, query::Release::Hold, false);
@@ -21084,6 +21105,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             unsafe { taken.held.give_back() };
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
+                core::hint::cold_path();
                 self.let_go_when_joined(joined, |tables| {
                     tables.release_get(taken.handle).map(get_callback::<Abi>)
                 });
@@ -21093,6 +21115,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !taken.more {
                 break;
             }
+            // Most ends are of one get.
+            core::hint::cold_path();
             core = match picked {
                 GetsPicked::Each => self.lock_called(),
                 GetsPicked::Owner(_) | GetsPicked::One(_) | GetsPicked::Claim(_) => {

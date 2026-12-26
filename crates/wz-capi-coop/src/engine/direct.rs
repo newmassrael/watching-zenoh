@@ -427,6 +427,13 @@ pub(crate) trait RecordActions {
     #[cfg(feature = "interceptors")]
     fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer>;
 
+    /// Whom the face's records are asked by: the zid the key of the link they came in on proved,
+    /// `None` for a link whose peer only claims its zid, and for a group, whose members prove none.
+    #[cfg(feature = "session-close-ingress")]
+    fn proven_peer(
+        &self,
+    ) -> Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>;
+
     /// What the face's tables read of the shared memory its peer names, as the face's link's
     /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
     #[cfg(feature = "transport-shm")]
@@ -490,6 +497,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(feature = "interceptors")]
     fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
         Some(*self)
+    }
+
+    #[cfg(feature = "session-close-ingress")]
+    fn proven_peer(
+        &self,
+    ) -> Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]> {
+        self.verified_peer_zid()
     }
 
     #[cfg(feature = "transport-shm")]
@@ -598,6 +612,16 @@ where
                 .governed()
                 .map(|peer| peer as &dyn super::ingress::FacePeer),
             #[cfg(not(feature = "access-acl-multicast"))]
+            FaceSink::Group(_) => None,
+        }
+    }
+
+    #[cfg(feature = "session-close-ingress")]
+    fn proven_peer(
+        &self,
+    ) -> Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]> {
+        match self {
+            FaceSink::Link(link) => link.proven_peer(),
             FaceSink::Group(_) => None,
         }
     }
@@ -2436,6 +2460,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         let mut hand = held.0.hand();
         let mut arriving = super::queries::Arriving::of(self.engine, &self.records);
+        #[cfg(feature = "session-close-ingress")]
+        hand.ask_as(face, self.records.answer.proven_peer());
         let mut pinned = hand.pin_request(face, record, room, &mut arriving);
         match &mut pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
@@ -5688,6 +5714,16 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
     Some(unsafe { read.rx().link() })
 }
 
+/// The session of the link `actions` reach while it stands, as [`stands_of`] reads it: a face's
+/// place keeps an ended link's actions until the next link takes it, and that link is none the
+/// session has.
+#[cfg(feature = "session-close-ingress")]
+fn standing<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkHandle<C, D>,
+) -> Option<&LinkActions<C, D>> {
+    actions.is_established().then_some(&**actions)
+}
+
 /// Whether the session of the link the row `read` holds stands: its handshake completed and no
 /// Close, of either end, left it since, whatever the link still drains. Read off the read's own
 /// handle on its actions, so a look lends nothing of the face's send place. `false` while no pump
@@ -5816,12 +5852,15 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(feature = "group")]
     fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>>;
 
-    #[cfg(all(
-        any(wz_send_waits, wz_in_place),
-        any(
-            feature = "router",
-            all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-            wz_plans
+    #[cfg(any(
+        feature = "session-close-ingress",
+        all(
+            any(wz_send_waits, wz_in_place),
+            any(
+                feature = "router",
+                all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
+                wz_plans
+            )
         )
     ))]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U>;
@@ -5948,12 +5987,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
     // with its place waited for, as is what a plan's decision left a face owed.
-    #[cfg(all(
-        any(wz_send_waits, wz_in_place),
-        any(
-            feature = "router",
-            all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-            wz_plans
+    #[cfg(any(
+        feature = "session-close-ingress",
+        all(
+            any(wz_send_waits, wz_in_place),
+            any(
+                feature = "router",
+                all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
+                wz_plans
+            )
         )
     ))]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
@@ -7825,6 +7867,19 @@ pub(super) struct DirectWords<
 /// One row lays it out (`PeerRow`): the parts the session's lock guards, the read slot, the send
 /// place, the rooms of the link's session and body, and the engine's words.
 pub(super) type DirectFace<L, C, Abi> = PeerRow<super::FaceRec<C, L, Abi>>;
+
+/// The generation of the link `face` holds (`SessionRowOwn::generation`), as the router reads it
+/// of the face a query came by; zero, no link's, for a face that holds none.
+#[cfg(all(feature = "router", feature = "link-history-gate"))]
+pub(super) fn link_generation<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    face: &DirectFace<L, C, Abi>,
+) -> u64 {
+    face.generation()
+}
 
 /// Lend `f` the send part of the group whose row is `row`, the one its send place holds
 /// (`RowTx::Group`), the place taken under `key` as `take` says: whether it was lent.
@@ -9789,7 +9844,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces a read turns, in the order of the face table's rows (`PumpRows::faces`): the
     /// dial role's, whose life dials the session's endpoints whether or not it holds a link, then
     /// each past it whose row holds a face; where no row lies past the dial role's, that one.
-    #[cfg(any(feature = "router", all(test, feature = "std")))]
+    #[cfg(any(
+        feature = "router",
+        feature = "session-close-ingress",
+        all(test, feature = "std")
+    ))]
     #[inline(always)]
     pub(super) fn turned(&self) -> impl Iterator<Item = &DirectFace<L, C, Abi>> {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -9800,6 +9859,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.direct.walked()
         }
+    }
+
+    /// Order closed every link of the session that stands and whose peer is `peer_zid`, once each, and have each
+    /// one ordered read at once: its session ends as its own read finds the order. Called with
+    /// nothing of the session held.
+    #[cfg(feature = "session-close-ingress")]
+    pub(crate) fn order_closed(
+        &self,
+        peer_zid: &[u8],
+    ) -> wz_session_core::lifecycle_query::CloseOrder {
+        use wz_session_core::lifecycle_query::{order_close_over, CloseOrder};
+        // Where every face shares the session's lock, a face's link is lent under it.
+        #[cfg(wz_one_lock)]
+        let _session = self.live();
+        let mut order = CloseOrder::default();
+        for face in self.turned() {
+            // Judged and ordered in one lend, so the order reaches no link placed in between.
+            let Some(on_face) =
+                face.lend_actions(|actions| order_close_over(standing(actions), peer_zid))
+            else {
+                continue;
+            };
+            order.newly_ordered = order.newly_ordered.saturating_add(on_face.newly_ordered);
+            order.already_ordered = order
+                .already_ordered
+                .saturating_add(on_face.already_ordered);
+            if on_face.newly_ordered > 0 {
+                self.wake_face(face);
+            }
+        }
+        order
+    }
+
+    /// The links of the session that stand and whose peer is `peer_zid`, by whether each was
+    /// ordered closed.
+    /// Called with nothing of the session held.
+    #[cfg(feature = "session-close-ingress")]
+    pub(crate) fn links_with(
+        &self,
+        peer_zid: &[u8],
+    ) -> wz_session_core::lifecycle_query::SessionLinks {
+        use wz_session_core::lifecycle_query::{count_links_over, SessionLinks};
+        #[cfg(wz_one_lock)]
+        let _session = self.live();
+        let mut links = SessionLinks::default();
+        for face in self.turned() {
+            if let Some(on_face) =
+                face.lend_actions(|actions| count_links_over(standing(actions), peer_zid))
+            {
+                links.open = links.open.saturating_add(on_face.open);
+                links.closing = links.closing.saturating_add(on_face.closing);
+            }
+        }
+        links
     }
 
     /// The number of the next take of a publish that reads which faces are up
@@ -15338,7 +15451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).
-    #[cfg(any(not(wz_told_at_once), wz_face_joins))]
+    #[cfg(any(not(wz_told_at_once), wz_face_joins, feature = "session-close-ingress"))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
         face.words.read.due.pump.lower(at_us);
@@ -18904,7 +19017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Mark `face` due and wake the reader, so the face's turn is made.
-    #[cfg(any(wz_plans, wz_request_places))]
+    #[cfg(any(wz_plans, wz_request_places, feature = "session-close-ingress"))]
     fn wake_face(&self, face: &DirectFace<L, C, Abi>) {
         self.arm_pump_earlier(face, 0);
         // On one thread no reader waits beside this call.
@@ -18924,8 +19037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// set the last take kept (`handed::FacesUp`) until a change of a link moves the generation it
     /// is kept at. A reach that takes every face up (`Reach::takes_every_face`) is that set and
     /// reads no face; one that states a set, a filter, a node or a gate judges the faces the set
-    /// names alone. The one walk below does both: over the kept set's places, or over every place
-    /// of the table where the set is to be read again.
+    /// names alone. Where the set is to be read again, `Self::read_faces_up` reads it.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
@@ -18933,13 +19045,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: Reach<'_>,
     ) -> DroppedOn {
         let take = self.next_put();
-        let every = reach.takes_every_face();
         let generation = core.engine.transport.links.generation();
         let kept = core.engine.faces_up.kept(generation);
-        #[cfg(test)]
-        if kept.is_none() {
-            self.takes.faces_up_reads.fetch_add(1, Ordering::Relaxed);
-        }
         // Every change of a face's link moves the generation: a test build reads the faces anew
         // at every take, and finds them as the kept set holds them.
         #[cfg(all(test, feature = "std"))]
@@ -18953,35 +19060,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 "the faces up moved under a generation that stands"
             );
         }
-        if let (true, Some(up)) = (every, kept) {
+        let up = match kept {
+            Some(up) => up,
+            None => self.read_faces_up(core, generation),
+        };
+        if reach.takes_every_face() {
             return up.stamped(take);
         }
-        let mut up = DroppedOn::none(generation);
         let mut reached = DroppedOn::none(take);
-        let places = core.faces.places();
         let mut from = 0;
-        while let Some(at) = match &kept {
-            Some(kept) => kept.next_from(from),
-            None => (from < places).then_some(from),
-        } {
+        while let Some(at) = up.next_from(from) {
             from = at.saturating_add(1);
-            let Some(face) = core.faces.face(at) else {
-                continue;
-            };
-            if kept.is_none() {
-                if FaceRec::up(face).is_none() {
-                    continue;
-                }
-                up.insert(at);
-            }
-            if every || core.reaches_face(&reach, face) {
+            if core
+                .faces
+                .face(at)
+                .is_some_and(|face| core.reaches_face(&reach, face))
+            {
                 reached.insert(at);
             }
         }
-        if kept.is_none() {
-            core.engine.faces_up.keep(up);
-        }
         reached
+    }
+
+    /// The faces of the table whose link is up, read and kept at `generation` for the takes after
+    /// this one (`Self::faces_reached`).
+    // Apart from the walk of the kept set, which every take makes: this one follows a change of a
+    // link alone.
+    #[cfg(wz_reached_faces)]
+    #[cold]
+    #[inline(never)]
+    fn read_faces_up(&self, core: &EngineState<L, C, Abi>, generation: u64) -> DroppedOn {
+        #[cfg(test)]
+        self.takes.faces_up_reads.fetch_add(1, Ordering::Relaxed);
+        let mut up = DroppedOn::none(generation);
+        for at in 0..core.faces.places() {
+            if core
+                .faces
+                .face(at)
+                .is_some_and(|face| FaceRec::up(face).is_some())
+            {
+                up.insert(at);
+            }
+        }
+        core.engine.faces_up.keep(up);
+        up
     }
 
     /// Narrow `reached`, the faces a take kept a put for, to those the nodes `asked` names are at,

@@ -91,6 +91,7 @@
 "pico_upstream_windows_run.py" = "5612"
 "pico_windows_fuzz.py" = "5323"
 "pico_windows_recorded.py" = "7038"
+"pin_door.py" = "7981"
 "pinned_cc.py" = "6040"
 "pinning_layout.py" = "5489"
 "policy_fold_gate.py" = "6323"

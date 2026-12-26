@@ -392,7 +392,7 @@ impl ReplyBody<'_> {
         if let Some(info) = self.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-            out.source(info.view());
+            out.source(info);
         }
         if let Some(attachment) = &self.attachment {
             // The attachment is under the id of the arm it rides.
