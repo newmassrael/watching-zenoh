@@ -1632,3 +1632,20 @@ What goes: the call between them with its eight arguments, and the call through 
 subscribers at once holds the same reading in that caller. Memory: none.
 
 Not measured.
+
+## 26. The rows pinned in the body that calls them: DRX-28
+
+Every producer that pins under its own hold (a Push, a put of the session's own, a token, a verdict) went through
+`pin_and_call`, a body between it and the hand-out that made the room of the calls, asked for the first pin, let the hold go
+and called `call_pinned`. The hand-out already pins again where a room was full, so it takes the first pin too: the producer
+hands it the hold.
+
+| one token handed out (81988fb4501f, one thread) | before (M) | after (E) |
+|---|---:|---:|
+| `pin_and_call` | 36 instructions, 3 lines | 0 |
+| `call_pinned` | | 14 more, 1 line more |
+
+Memory: the frame of `pin_and_call` no longer lies under a callback; its room of the calls lies in the producer's frame.
+A walk whose rows its caller pins says so and is handed out as before.
+
+Not measured.
