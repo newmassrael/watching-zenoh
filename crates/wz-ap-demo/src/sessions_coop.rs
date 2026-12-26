@@ -338,9 +338,10 @@ async fn serve_session(
         ));
     }
     let end = watch_nodes(lines, &session, &spec.driver, link.reach(), stop).await;
-    let closing = session.clone();
+    // The last handle goes with the close: a session let go of closes itself, which blocks, and
+    // the sessions share one thread that may not.
     match ZRuntime::Application
-        .spawn_blocking(move || closing.close().wait())
+        .spawn_blocking(move || session.close().wait())
         .await
     {
         Ok(Ok(())) => {}
