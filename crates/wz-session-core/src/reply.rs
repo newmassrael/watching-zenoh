@@ -4990,7 +4990,7 @@ mod tests {
                 zid: stamp,
             }),
             attachment: Some(crate::byte_run::ReplyRun::from(b"align")),
-            source_info: Some(&source),
+            source_info: Some(source),
         }
     }
 
