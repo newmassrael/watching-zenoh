@@ -241,7 +241,8 @@ impl HeldEncoding {
 
     /// Keep `encoding`, whose schema splits at `split`, in the room at `at`, written there rather than
     /// made on the stack and moved in, and write the state that reads it there. Refused with nothing
-    /// written when the schema is longer than the room, so a held encoding keeps the one it had.
+    /// written when the schema is longer than the room, so a held encoding keeps the one it had. An
+    /// empty schema is none, and the wire word's flag says which was kept.
     ///
     /// One body out of line for the encoding placed and the schema set, so that neither holds a
     /// copy of the write of the room.
@@ -255,18 +256,23 @@ impl HeldEncoding {
         encoding: EncodingRef<'_>,
         split: Split,
     ) -> Result<(), NoRoom> {
+        let schema = encoding.schema.filter(|schema| !schema.is_empty());
         // A schema past the room is refused before the room is borrowed: a unique borrow of it ends
         // the state's read of the schema it holds, which a refused set leaves as it was.
         let bound = wz_session_core::bounded::room::<
             { wz_session_core::caps::MAX_ENCODING_SCHEMA_BYTES },
         >();
-        if encoding.schema.is_some_and(|schema| schema.len() > bound) {
+        if schema.is_some_and(|schema| schema.len() > bound) {
             return Err(NoRoom);
         }
         // SAFETY: the caller's; a kept encoding has no drop, so its room is written over whatever
         // it held, and is left holding a whole one.
         let room = &mut *core::ptr::addr_of_mut!((*at).kept)
             .cast::<core::mem::MaybeUninit<BoundedEncoding>>();
+        let encoding = EncodingRef {
+            packed_id: with_schema_flag(encoding.packed_id, schema.is_some()),
+            schema,
+        };
         BoundedEncoding::write_into(room, encoding).map_err(|_| NoRoom)?;
         Self::read_own_room(at, split);
         Ok(())
@@ -600,11 +606,6 @@ unsafe fn store_split(
     split: Split,
 ) -> ZResult {
     let schema = encoding.schema.unwrap_or_default();
-    let has_schema = !schema.is_empty();
-    let encoding = EncodingRef {
-        packed_id: with_schema_flag(encoding.packed_id, has_schema),
-        schema: has_schema.then_some(schema),
-    };
     let handle = match mark_for(encoding, split) {
         Some(mark) => {
             // SAFETY: the mark's length is within the words, which the caller's `dst` holds; the
@@ -873,12 +874,12 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
         } else {
             core::slice::from_raw_parts(schema.cast::<u8>(), len)
         };
-        // The encoding the set makes, whichever holds it: the id it had, the null encoding read as
-        // the default, with the schema flag following the bytes; empty bytes take the schema away.
+        // The encoding the set makes: the id it had, the null encoding read as the default; empty
+        // bytes take the schema away, whichever holds it.
         let read = encoding_view(encoding).unwrap_or(NULL_READS_AS);
         let set = EncodingRef {
-            packed_id: with_schema_flag(read.packed_id, !bytes.is_empty()),
-            schema: (!bytes.is_empty()).then_some(bytes),
+            packed_id: read.packed_id,
+            schema: Some(bytes),
         };
         // A loan a program may write through is its owned encoding itself (`z_encoding_loan_mut`
         // reinterprets the owned struct), so the handle it holds is the owned encoding's.
