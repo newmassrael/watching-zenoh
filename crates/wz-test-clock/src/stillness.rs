@@ -34,6 +34,8 @@ pub struct Thread {
     pub process: i32,
     pub tid: i32,
     pub image: Image,
+    /// Whether it is over, and only its parent's look at how it ended is left of it.
+    has_ended: bool,
     /// How often it was given the processor.
     runs: u64,
 }
@@ -42,6 +44,14 @@ pub struct Thread {
 /// has anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Image([u64; 3]);
+
+impl Image {
+    /// Whether it is that of a thread that has given its memory up, which is ending or has ended.
+    /// The kernel no longer lets anyone but root see what else such a thread has.
+    fn is_given_up(&self) -> bool {
+        self.0[0] == 0
+    }
+}
 
 /// What the kernel says of a thread that runs, or of what is on its way to one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +170,12 @@ fn runs_at(of: &str) -> io::Result<Option<u64>> {
     runs_of(&text).ok_or_else(|| unread(&path, &text)).map(Some)
 }
 
+/// Whether the thread `of` is ending or has ended.
+fn is_ending(of: &str) -> io::Result<bool> {
+    let stat = stat_at(of)?;
+    Ok(stat.is_none_or(|stat| matches!(stat.state, 'Z' | 'X') || stat.image.is_given_up()))
+}
+
 /// Whether the thread `of`, given the processor `runs` times, waits in a system call. The kernel
 /// refuses to say it of a thread that is ending or taking another program, which runs.
 fn waits_at(of: &str, runs: u64) -> io::Result<bool> {
@@ -258,7 +274,8 @@ impl Watch {
                     return Ok(Err(Moving::Threads));
                 };
                 let has_ended = matches!(stat.state, 'Z' | 'X');
-                if !has_ended && (stat.state != 'S' || !waits_at(&of, runs)?) {
+                let sleeps = stat.state == 'S' && !stat.image.is_given_up();
+                if !has_ended && !(sleeps && waits_at(&of, runs)?) {
                     let which = format!("thread {tid} ({}) of process {process}", stat.name);
                     return Ok(Err(Moving::Thread(which)));
                 }
@@ -266,6 +283,7 @@ impl Watch {
                     process,
                     tid,
                     image: stat.image,
+                    has_ended,
                     runs,
                 });
             }
@@ -273,9 +291,9 @@ impl Watch {
         Ok(Ok(threads))
     }
 
-    /// Whether a socket of `processes`, or one a process has let go of, waits for its peer's
-    /// acknowledgement.
-    fn awaits_an_acknowledgement(&self, processes: &[i32]) -> io::Result<bool> {
+    /// Whether a socket of the processes of `threads`, or one a process has let go of, waits for its
+    /// peer's acknowledgement.
+    fn awaits_an_acknowledgement(&self, threads: &[Thread]) -> io::Result<bool> {
         let sent = fs::read_to_string("/proc/net/snmp")?;
         let sent = segments_sent(&sent).ok_or_else(|| unread("/proc/net/snmp", &sent))?;
         // What waits for an acknowledgement was sent, and nothing was since none did.
@@ -291,9 +309,19 @@ impl Watch {
             return Ok(true);
         }
         let waiting: HashSet<String> = waiting.iter().map(|i| format!("socket:[{i}]")).collect();
-        for process in processes.iter().filter(|_| !waiting.is_empty()) {
-            for fd in numbers_in(format!("/proc/{process}/fd"))? {
-                let of = fs::read_link(format!("/proc/{process}/fd/{fd}"));
+        // The threads of a process have its descriptors in common, and one that has ended has none.
+        let mut holders: Vec<&Thread> = threads.iter().filter(|thread| !thread.has_ended).collect();
+        holders.dedup_by_key(|thread| thread.process);
+        for Thread { process, tid, .. } in holders.into_iter().filter(|_| !waiting.is_empty()) {
+            let directory = format!("/proc/{process}/task/{tid}/fd");
+            let fds = match numbers_in(directory.clone()) {
+                Ok(fds) => fds,
+                // One that began to end since it was seen to wait: to be looked at anew.
+                Err(_) if is_ending(&format!("/proc/{process}/task/{tid}"))? => return Ok(true),
+                Err(error) => return Err(error),
+            };
+            for fd in fds {
+                let of = fs::read_link(format!("{directory}/{fd}"));
                 if of.is_ok_and(|of| of.to_str().is_some_and(|of| waiting.contains(of))) {
                     return Ok(true);
                 }
@@ -315,7 +343,7 @@ impl Watch {
         if self.packets_queued()? != Some(0) {
             return Ok(Err(Moving::Packet));
         }
-        if self.awaits_an_acknowledgement(&processes)? {
+        if self.awaits_an_acknowledgement(&threads)? {
             return Ok(Err(Moving::Acknowledgement));
         }
         let after = self.all_waiting(&self.processes()?)?;
@@ -341,6 +369,18 @@ mod tests {
         };
         assert_eq!(stat_of(&text), Some(stat));
         assert_eq!(stat_of("77 (a) S 1 2\n"), None);
+    }
+
+    /// Turned red by a thread that is ending asked for what the kernel then hides.
+    #[test]
+    fn a_thread_that_gave_its_memory_up_is_ending() {
+        let of = |code: u32| {
+            let fields: String = (4..=52).map(|_| format!(" {code}")).collect();
+            let stat = stat_of(&format!("77 (a) S{fields}\n"));
+            stat.unwrap().image.is_given_up()
+        };
+        assert!(of(0));
+        assert!(!of(4096));
     }
 
     #[test]

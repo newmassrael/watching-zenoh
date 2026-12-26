@@ -141,6 +141,14 @@ fn an_exchange_with_another_process_takes_no_time() {
     assert_eq!(printed("peers"), told);
 }
 
+/// Turned red by a process that has ended, whose descriptors the kernel shows to nobody, read as one
+/// that hides them.
+#[test]
+fn a_process_nobody_waited_for_yet_holds_nothing_up() {
+    let told = ["exchanges 0", "after its work 2 - 0"];
+    assert_eq!(printed("peers-beside-an-ended"), told);
+}
+
 /// Turned red by a child whose waits do not move its parent's clock.
 #[test]
 fn a_child_is_on_its_parents_clock() {

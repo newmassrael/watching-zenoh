@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -288,6 +289,17 @@ static void peers(void) {
     wait(NULL);
 }
 
+// The same beside a process that has ended and that nobody has waited for.
+static void peers_beside_an_ended(void) {
+    pid_t ended = fork();
+    if (ended == 0) {
+        _exit(0);
+    }
+    siginfo_t how;
+    must(waitid(P_PID, (id_t)ended, &how, WEXITED | WNOWAIT) == 0, "waitid");
+    peers();
+}
+
 static void child(void) {
     if (fork() == 0) {
         execl(self, self, "sleeps", (char *)NULL);
@@ -320,6 +332,7 @@ int main(int count, char **arguments) {
         {"futexes", futexes},       {"order", order},
         {"busy", busy},             {"read-times", read_times},
         {"peers", peers},           {"child", child},
+        {"peers-beside-an-ended", peers_beside_an_ended},
         {"off-the-clock", off_the_clock}, {"spins", spins},
     };
     self = arguments[0];
