@@ -11343,6 +11343,92 @@
       "carry_forward_bullets": [
         "two gates still read the clone's origin/main for their verdict: publish_selector_paths --check and size_ledger_gate --check"
       ]
+    },
+    "Round 7814": {
+      "decision_summary": "A write that states a time, through a publisher not set to stamp, is refused at both C libraries where stamping is opt-in",
+      "changes_bullets": [
+        "Under entity-timestamp-opt-in on, a publisher that did not ask to stamp was to have a put or a delete that states a time refused. The wz C door sent it. wz-capi-c and wz-capi-pico now refuse it before anything is sent, with the code each already gives a statement it does not honour: Z_EUNAVAILABLE and ZEXT_ERR_UNSUPPORTED. No code is new, and z_put and z_delete of the session are as they were.",
+        "wz-capi-port names the refusal (StatementNotHonoured::StampedPut) and wz-capi-coop judges it in one place (Session::admit_stamped_put), by the live policy of the session. A build whose domain leaves on out asks nothing: the judgement is a constant there.",
+        "publication.h and docs/design/zext-publication-options.md say the refusal."
+      ],
+      "verification_bullets": [
+        "The test of wz-capi-c was red before the change, a put with a time answered 0 and not Z_EUNAVAILABLE, and passes after it. The test of wz-capi-pico passes, and is red under two defects put under it on a branch that did not land: the judgement asks nothing, and the publisher's own setting is ignored.",
+        "clippy -D warnings over every target: wz-capi-c and wz-capi-coop in the default form and with every feature, wz-capi-port with every feature, wz-capi-pico in the default form and in the form its tests name.",
+        "The four size images (nostd, pdef, api, ship) are +0 in flash and in RAM against 8f0e8893a5e.",
+        "The static gates and the landing preflight pass on the commit. No lane was run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Rust door (wz-zenoh) sends such a write still. An advanced publisher sends its own time through that same door, so the publisher is told once, where it is declared, that it stamps; that is the next item.",
+        "The sending half of the policy on the tokio engine goes with that engine."
+      ]
+    },
+    "Round 7815": {
+      "decision_summary": "Three tests of the gates' own suite went red on main without a gate being wrong. Two held the list of every gate that answers a change, so a gate that began to answer one, and a rule that came to ask for a module's main block, broke tests that no one who edits a gate runs by its name. The third held the number of units the verify lanes run. A fourth red was a usage line in the docs of wz-plan that the doc tests compiled. Correcting the lists would leave the next change to break them again.",
+      "changes_bullets": [
+        "The cases of what a gate says of a change stand in that gate's own test module, and the case is judged by that gate alone, so running a gate's tests by name runs them and another gate's change moves none.",
+        "One test holds every gate that answers a change to the reads it declares, over a small tree, whichever gates those are.",
+        "The test of the lanes' crates judges a plan of its own, and the usage line of wz-plan parity is a text block.",
+        "bx.toml says why the baselines of the pico C ABI are not among what an ABI filing rewrites: each is written from the history it held."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify, by name (change_, change::, code::tests, verify_plan): 32 passed, 0 failed.",
+        "cargo test -p wz-plan --doc parity: 0 failed; the usage line is compiled as no test.",
+        "cargo clippy -p wz-verify --all-targets with warnings denied: clean.",
+        "Not run: the whole suite of the gates' tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cases of the other gates that answer a change stand in their own modules already; none of them is judged through the commit hook's command."
+      ]
+    },
+    "Round 7816": {
+      "decision_summary": "A step a mark called for gathered its wait again: links_tell asked every link, and the rows it named went\nthrough a set to the pump's loop. The step's door had read the same marks already, over a look that still\nstood. The pump now takes the rows a mark names off the entries its seat holds, and asks nothing of a link.\nA mark of a port or of a dial is no row's: that step waits on the entries as they lie.",
+      "changes_bullets": [
+        "engine/direct.rs: Session::rows_named reads the marks in the seat, and next_named turns the rows of its bits",
+        "engine/direct.rs: pump_wait loses its marked arms; a port's or a dial's mark waits on the kept entries",
+        "tests/app_step.rs: no test is added; the ones of a marked link, of a port and of a dial marked beside it hold the new door",
+        "one-read.md 6.1 and the register row one-read-5e"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features direct_receive, app_step, face_routers, queryable, listen, group and the modules beside them: 1000 pass, 1 fail",
+        "wz-capi-coop direct_receive, one face with concurrent reads: 43 pass, 2 fail",
+        "Both failing tests fail on main since abcd721a547 and pass on its parent: a_look_with_no_replay_turn_due_holds_no_send_place_for_one, a_clients_bookkeeping_is_its_reads_own_entry_with_no_look",
+        "wz-runtime-coop --all-features, the modules of the links and the pump: 271 pass",
+        "clippy -D warnings, rc 0: wz-capi-coop default, all features and two more forms; wz-runtime-coop all features",
+        "Image nostd with one-read-5d2, against main 8829db3033a: -32 bytes, RAM 0; pdef, api and ship not read when this was written",
+        "Not measured: instructions and L1 misses of a message"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "receive-hand: a stream's bytes handed in are copied once, in received_meta",
+        "5f of one-read: a step with nothing to do reads one line of the session",
+        "the images' bytes of 5d (nostd 192, pdef 304, api 304, ship 288) and 5a (pdef 96, api 144), paid at the sum of 5e and 5f"
+      ]
+    },
+    "Round 7817": {
+      "decision_summary": "Seven router tests run where their peers have an address to tell\n\nSeven tests of the zenoh crate put two peers on either side of one router, or a peer in a group\non the loopback. A router does not carry between peers of the default mode: each learns from\ngossip where the other listens and dials it, and gossip leaves the loopback out, as upstream's\ndoes. In the stack a lane runs a test in, which has the loopback alone and no multicast on it, no\npeer had an address to tell and no group could be joined, so the seven failed there every time.\nEach now enters the multicast-loopback network, which has a device with an address and a group.\nThe door runs the test in a child and fails when the child fails, skips or runs no test.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/session.rs: seven tests of router_session enter the multicast-loopback network before their body runs; no body, wait or bound is changed."
+      ],
+      "verification_bullets": [
+        "cargo test -p zenoh --lib in the features of the forms row c1-zenoh, the seven by name: 7 ran and passed, among them the peer subscriber in each of the six start orders.",
+        "The same commit with only the network's name changed to isolated, the lane's own: 7 ran and 7 failed, with the lane's messages (heard 0 of 50, LinkFailed on the group).",
+        "cargo clippy -p zenoh --all-targets with -D warnings: the plain build, all features, and advanced-host.",
+        "Not run: the dependents' forms (wz-ap-demo all, wz ap-c), which compile none of these tests, and the whole C1zen lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The seven leave with the tokio engine's session module; their pairs are the simulated world's tests."
+      ]
     }
   },
   "inventory_entries": {

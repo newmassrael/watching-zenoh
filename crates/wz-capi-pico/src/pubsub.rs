@@ -2352,8 +2352,8 @@ impl PublisherBits {
         }
     }
 
-    /// Whether each write of the publisher carries the session's time.
-    #[cfg(feature = "publisher-settings")]
+    /// Whether each write of the publisher carries the session's time; none does in a build whose
+    /// publishers' settings are not changed, which never sets the bit.
     fn timestamps(self) -> bool {
         self.0 & TIMESTAMPS != 0
     }
@@ -5752,8 +5752,10 @@ impl Drop for Spent {
 /// is. `retry` and `stated` are as [`write_family`]'s. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
 /// null pointer `Z_ERR_NULL`. A retry the publisher's session does not let a publish state is
-/// `ZEXT_ERR_POLICY_OFF`. What is refused of what the write states is answered next, and then the
-/// write is sent ([`WriteFilter::publish_stated`]).
+/// `ZEXT_ERR_POLICY_OFF`. What is refused of what the write states is answered next, a time of its
+/// own among it where the publisher is not set to timestamp its writes and its session's
+/// `entity-timestamp-opt-in` is on (`ZEXT_ERR_UNSUPPORTED`), and then the write is sent
+/// ([`WriteFilter::publish_stated`]).
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher; `payload` and the options as their door
@@ -5815,6 +5817,17 @@ pub(crate) unsafe fn publisher_write(
         let beside = stated.and_then(WriteStatements::attachment);
         let mut brought = None;
         parts.bring(write.kind, beside, &mut brought);
+        // A time the write states is taken of a publisher set to timestamp its writes, or by a
+        // session that takes one of any publisher.
+        let unasked = || {
+            brought
+                .as_ref()
+                .is_some_and(|body| body.timestamp.is_some())
+                && !handle.publisher.bits(&handle.engine).timestamps()
+        };
+        if let Err(refused) = handle.engine.admit_stamped_put(unasked) {
+            return refused_code(FanoutError::NotHonoured(refused));
+        }
         let mut publish = |payload: &ByteBuf| {
             handle.publisher.publish_stated(
                 &handle.engine,
