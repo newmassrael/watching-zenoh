@@ -15258,6 +15258,23 @@
       "carry_forward_bullets": [
         "TP-FRAG-18 on wz-pico and TP-REQ-6 and TP-REQ-7 on wz-zenoh-c stay inconclusive. None of the three is a defect of the library."
       ]
+    },
+    "Round 8001": {
+      "decision_summary": "A build of the session core with every feature no longer compiled: the marks of the channels whose last chain has not left whole took the state each send reads and writes past the one line it is held to. The field was kept where it is, since moving it before the line adds eight bytes to every place whose tail had room for it. The four bytes it needed came out of the count of what a batch's loss loses, where a word was kept for one bit: whether the message being written is data. The assertion is unchanged.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: BatchLoss::writes (u32) is writes_data (bool)"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-session-core with every feature and with none named: rc 0",
+        "cargo check of wz-capi-coop with every feature: rc 0",
+        "cargo clippy of wz-session-core with every feature and target: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
