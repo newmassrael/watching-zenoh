@@ -162,6 +162,11 @@ fn main() {
     if no_plt {
         cmake_config.cflag(wz_cdylib_build::NO_PLT_C_FLAG);
     }
+    // Only this crate's Rust and the channel's C call this C.
+    let hidden = wz_cdylib_build::target_c_hides_its_symbols();
+    if hidden {
+        cmake_config.cflag(wz_cdylib_build::HIDDEN_C_FLAG);
+    }
     // The C's debug information names the directories of the build by the tokens the library's Rust
     // is remapped to, so the symbols the link writes hold no path of the build.
     let path_maps = wz_cdylib_build::target_c_path_map_flags();
@@ -234,6 +239,9 @@ fn main() {
     }
     if no_plt {
         channel.flag(wz_cdylib_build::NO_PLT_C_FLAG);
+    }
+    if hidden {
+        channel.flag(wz_cdylib_build::HIDDEN_C_FLAG);
     }
     for flag in &path_maps {
         channel.flag(flag);

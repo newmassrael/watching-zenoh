@@ -30,7 +30,6 @@
 
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::any::Any;
-#[cfg(feature = "query")]
 use core::hint::cold_path;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{Deref, DerefMut};
@@ -19651,6 +19650,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.owes_no_face(core) {
             return refused;
         }
+        cold_path();
         #[cfg(test)]
         self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
         let refused = refused || core.tell_owed_faces(legs);
@@ -21333,11 +21333,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A kind this build keeps no row of is refused at the entity, a key the session cannot
             // hold at the key first, as the key step reads the key before the entity.
             if !filter_built(*plane, destination) {
+                cold_path();
                 return Err(not_taken(Unnamed::NotBuilt));
             }
             // Writes to one node are sent where the build sends them, and refused by name
             // elsewhere: the filter would hold writes back by every node's answer.
             if node.is_some() && cfg!(not(feature = "publish-target")) {
+                cold_path();
                 return Err(DeclareRefusal::Entity(Declined::NotHonoured(
                     wz_capi_port::StatementNotHonoured::TargetPeer,
                 )));
@@ -21351,8 +21353,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is taken, and so is a rule this build reads not. Judged here, where every kind's
         // declaration passes.
         if !closing
-            && ((links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links))
+            && ((links.is_restricted() && {
+                cold_path();
+                self.refuses_links()
+            }) || link_sets::refuses_rule(links))
         {
+            cold_path();
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
         // What the tables refused or a declaration that failed whole once made took back, the
@@ -21389,6 +21395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     legs: &mut Legs<'_, C, L, Abi>|
          -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
             if stated.needs_link && links_lost(core) {
+                cold_path();
                 return Err(DeclareRefusal::Unlinked);
             }
             // What the row's making reads of the session, read before the tables are taken.
@@ -21397,9 +21404,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // tables read it of the session beside them (`TakeSide::stands_on`).
             #[cfg(feature = "open-plan")]
             let mut stands_on: Option<(aggregation::Side, String)> = None;
-            let set = links
-                .is_restricted()
-                .then(|| core.engine.entity_links(links));
+            let set = match links.is_restricted() {
+                false => None,
+                true => {
+                    cold_path();
+                    Some(core.engine.entity_links(links))
+                }
+            };
             // The row's callback of the program's, by its kind. The declaration states no
             // choice about the timestamp, so a subscriber takes the session's
             // `entity-timestamp-opt-in`, as the policy the session was opened under resolves
@@ -21450,12 +21461,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The declaration a full table evicted on the way is retracted first, whether the
             // entity was refused or not: what the step took besides was told to no peer yet.
             if let Some(evicted) = evicted.as_ref().filter(|_| RETIRES) {
+                cold_path();
                 core.tell_key_gone(evicted, legs);
             }
             // Read where the step answered it.
             let made = match &mut made {
                 Ok(made) => made,
-                Err(at) => return Err(step_refusal(*at)),
+                Err(at) => {
+                    cold_path();
+                    return Err(step_refusal(*at));
+                }
             };
             let declared = made.entity;
             let row = declared.row;
@@ -21538,6 +21553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // nothing of the entity told, and the program's callback is let go of after
                 // the lock. Refused at the key where the declaration it refused was made now, or
                 // told again.
+                cold_path();
                 let why = Declined::ExceedsCapacity;
                 Some((
                     told,
@@ -21572,6 +21588,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Taken back as the declaration failed whole, the rows from the `told`th on held
             // untold first, as no peer was told them.
             if let Some((told, why)) = failed {
+                cold_path();
                 #[cfg(not(wz_told_at_once))]
                 legs.unsaid();
                 let _ = core.undo(
@@ -21619,6 +21636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok((declared, key_first, entity_row(&core.app, row)))
         };
         let declared = if closing {
+            cold_path();
             None
         } else {
             self.planned_whole(key, |core, legs| decided_apart(take, core, legs))
@@ -21626,8 +21644,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The row it was made in and its id, and the word the port names it by.
         let ((entity, key_first, word), refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
-            Some((Err(why), _)) => return Err(why),
-            None => return Err(not_taken(Unnamed::Closed)),
+            Some((Err(why), _)) => {
+                cold_path();
+                return Err(why);
+            }
+            None => {
+                cold_path();
+                return Err(not_taken(Unnamed::Closed));
+            }
         };
         // A client's one link refused it at the plan's write, after the lock: it fails whole, as one
         // refused under the lock does, taken back as an undeclaration, which tells each destination
@@ -21636,6 +21660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it where no other does.
         let made = (entity.row, entity.id);
         if refused_at_write {
+            cold_path();
             self.undeclare_row(made.0);
             return Err(if key_first {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)

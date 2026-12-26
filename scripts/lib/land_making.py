@@ -344,7 +344,7 @@ def start(root: Path, commit: str, what: What, bx: str, submit: bool, after: lis
             cancel.unlink(missing_ok=True)
     argv = [str(Path(__file__).resolve()), "--make", commit, *what.argv(), "--bx", bx, *(["--submit"] if submit else []),
             *(["--kept", str(kept)] if kept is not None else []), *(word for item in after for word in ("--land-after", item))]
-    why = started(argv, root, at / f"{name}.log", ends=True)
+    why = started(argv, root, at / f"{name}.log")
     if why:
         print(f"land-making: the making of {commit[:12]} was started and {why}; its log is {at / name}.log", file=sys.stderr)
         return EXIT_NOT

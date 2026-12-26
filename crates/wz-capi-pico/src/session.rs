@@ -1227,6 +1227,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
     let handle = session_of(zs)?;
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
+        cold_path();
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
