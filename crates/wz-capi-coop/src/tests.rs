@@ -8440,6 +8440,13 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "threads",
+    feature = "model"
+))]
+mod close_told;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
