@@ -32,7 +32,7 @@ Read from the `LEGS` array by sourcing it, and from `cargo tree`; no leg was run
 
 How today's plan deals those keys, replaying `census_shard_plan.py`'s rule (heaviest first to the
 least loaded shard, ties by name, the median for a leg with no weight) over the leg keys and
-`c1bnl_leg_weights.tsv`: with 4 shards, 35 of the 45 multi-leg keys land in more than one shard,
+the table of leg weights there was then: with 4 shards, 35 of the 45 multi-leg keys land in more than one shard,
 44 builds of a key more than one per key; with 8 shards (the hosted matrix), 41 keys and 60 extra
 builds. On hosted runners each of those is a whole build on another machine.
 
@@ -217,27 +217,20 @@ out_dir>` and `ROCKSDB_STATIC=1` (its build script then links that `librocksdb.a
 only the bundled snappy). It keeps the batch's present engine and needs nothing new, but leaves
 two recipes, the hosted one and this one.
 
-## 7. The timing files
+## 7. The times
 
-Two tables in the format `census_shard_plan.read_weights` reads, so its own selftest keeps reading
-the first: `scripts/lib/c1bnl_leg_weights.tsv`, the run of each leg by its leg key, as before, and
-`scripts/lib/c1bnl_build_weights.tsv`, the build of each key by its key id. The gate prints
-`nondefault-tests: build <key id> -> <s>s` after a build and keeps printing `[<leg key>, <s>s]` after
-a leg (now the run alone), and `nondefault_legs.py weights-from-log <log>...` writes both tables from
-run logs, keeping their header comments and the rows the logs do not mention. A key's planning
-weight is its build plus its legs' runs; a leg with no row is planned at the median run and named,
-a key with no build row at the median build. Until the first refresh no build has a row, and the
-leg rows, measured with their builds, carry them (builds counted once per leg, so heavy keys are
-over-weighted; balance only).
+A key's planning weight is its build plus its legs' runs. The seconds are the layer's record of times
+(`deploy/test-sets/times/C1bnl.txt` and its pending files, `scripts/lib/test_sets.py`, "Timings"): a
+hosted shard prints a `test-sets timed` line after each build, under `build/<name of the key's first
+leg>`, and after each passed leg, under the leg's key, and a night's lines are filed from every shard's
+log whatever its verdict. Nothing is written by hand, and a commit that adds a leg writes no time.
 
-The weights decide balance and no verdict: a plan whose tables weigh under 90 percent of its keys or
-legs is said before and after the legs, and a run whose legs all pass passes (a shard dealt so much
-that it overruns its time fails by that). A run given `--times` (the gate's `WZ_LEGS_TIMES_DIR`, one
-file a shard) writes there every build and passed-leg line, and the hosted shard keeps that file as
-the artifact `c1bnl-times-<n>` whatever its verdict, so every run can refresh the tables:
-`weights-from-log` reads those files as it reads a log. What a commit can repay is held by
-`nondefault_legs.py --check`: the head of the leg table states how many legs may have no row
-(`# Legs with no row, at most: <n>`), the count is held to it both ways, and a refresh lowers it.
+The workflow writes the record's rows for its tier into a file (`test_sets.py --timed C1bnl`) and names
+it to the gate (`WZ_LEGS_SECONDS`, `leg_run.py --seconds`), as the census of Layer C1cn does. The gate
+never reads the record from the tree: it would be in the lane's digest, and each filing would run every
+unit of the lane again. A build or a leg with no time takes the median of its package's, else of all;
+with no file every piece weighs one. The run says how many it guessed. The weights decide balance and no
+verdict: a shard dealt so much that it overruns its time fails by that.
 
 A run given `--names` (the gate's `WZ_LEGS_NAMES_DIR`, one file a shard) writes there the tests each
 leg listed, read as it runs them: a block `leg <key>`, `test <name>` lines, `end <key> <count>`. The
@@ -278,7 +271,7 @@ becomes the one hosted legs already run).
    driver): the lock and the duplicate builds go.
 3. The engine (section 6, A or B).
 4. The exec driver behind `WZ_LEGS_DRIVER`, with `both`.
-5. The timing file and `--weights-from-log` (section 7).
+5. The times and the plan that reads them (section 7).
 
 The orchestration (plan, slots, pipeline, drivers, eviction calls, timing) is a new Python module
 beside the gate, `scripts/lib/nondefault_legs.py` with a `--selftest`; the gate keeps the tables

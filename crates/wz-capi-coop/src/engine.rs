@@ -55,8 +55,8 @@ use crate::arena::PlanAgain;
 use crate::arena::PlanFrom;
 use crate::arena::SessionArena;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen,
-    LentCounts, OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
+    AnyMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen, LentCounts,
+    OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
 };
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
@@ -8917,8 +8917,12 @@ struct UpFacts {
     #[cfg(feature = "shared-key-ids")]
     names_by_shared_ids: bool,
     /// Whether the link's peer is a client this session holds south of it
-    /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
-    #[cfg(feature = "interest-answer")]
+    /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks, and which
+    /// tells each declaration of its own unasked.
+    #[cfg(any(
+        feature = "interest-answer",
+        all(feature = "query", any(feature = "listen", feature = "group"))
+    ))]
     client_south: bool,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
     /// the session (`gossip`), in the region the admin space reports it in (`admin-space`) and
@@ -9046,7 +9050,10 @@ impl UpFacts {
             whatami: peer.whatami,
             #[cfg(feature = "shared-key-ids")]
             names_by_shared_ids: actions.names_by_shared_ids(),
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(
+                feature = "interest-answer",
+                all(feature = "query", any(feature = "listen", feature = "group"))
+            ))]
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
             remote_bound: peer.remote_bound,
@@ -11103,8 +11110,10 @@ fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: E
 }
 
 /// Whether the peer of `face`, whose link is up, told all it declares, so what it did not name it
-/// does not declare: it ended its initial declarations, or is a client, which tells each as it
-/// makes it and ends none. A router tells a declaration only where it is asked, so it is never one.
+/// does not declare: it ended its initial declarations, or is a client this session holds south of
+/// it, which tells each as it makes it and ends none. A router tells a declaration only where it is
+/// asked, so it is never one, and neither is a client that keeps this session south of itself: it
+/// tells what its north holds only where it is asked for it.
 #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
 fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
@@ -11113,10 +11122,7 @@ fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
         .peer
         .remote_subscribers()
         .initial_declarations_final()
-        || face
-            .facts
-            .get()
-            .is_some_and(|facts| facts.whatami == Some(WhatAmI::Client.to_wire()))
+        || face.facts.get().is_some_and(|facts| facts.client_south)
 }
 
 #[cfg(all(test, feature = "query", feature = "std"))]
@@ -11549,7 +11555,7 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
 /// names by a constant is then read there as one.
 trait OpenGround {
     /// The memory the block is reserved in.
-    fn memory(&self) -> &'static dyn ArenaMemory;
+    fn memory(&self) -> AnyMemory;
 
     /// The rows, or what they were refused under.
     fn rows<'r>(
@@ -11563,14 +11569,14 @@ trait OpenGround {
 /// The ground of an open whose rows its caller holds.
 #[cfg(any(feature = "runtime-plan", test))]
 struct LaidGround<'p> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     rows: Result<LaidOpen<'p>, ArenaRefused>,
 }
 
 #[cfg(any(feature = "runtime-plan", test))]
 impl OpenGround for LaidGround<'_> {
     #[inline(always)]
-    fn memory(&self) -> &'static dyn ArenaMemory {
+    fn memory(&self) -> AnyMemory {
         self.memory
     }
 
@@ -11602,7 +11608,7 @@ struct RegionAsks<'r, 'a> {
 /// The ground of an open by the region at `at` of `regions`.
 #[cfg(not(feature = "runtime-plan"))]
 struct RegionGround<S: ?Sized + 'static> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     regions: &'static S,
     at: usize,
 }
@@ -11610,7 +11616,7 @@ struct RegionGround<S: ?Sized + 'static> {
 #[cfg(not(feature = "runtime-plan"))]
 impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
     #[inline(always)]
-    fn memory(&self) -> &'static dyn ArenaMemory {
+    fn memory(&self) -> AnyMemory {
         self.memory
     }
 
@@ -11651,7 +11657,7 @@ impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
 /// (`Session::walked_then`).
 #[cfg(any(feature = "runtime-plan", test))]
 struct OpenWalk<'a> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     asked: &'a LaidFrom,
 }
 
@@ -29699,7 +29705,10 @@ mod up_facts_tests {
             whatami: None,
             #[cfg(feature = "shared-key-ids")]
             names_by_shared_ids: false,
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(
+                feature = "interest-answer",
+                all(feature = "query", any(feature = "listen", feature = "group"))
+            ))]
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
             remote_bound: None,

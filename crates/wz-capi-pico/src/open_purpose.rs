@@ -15,7 +15,7 @@ use crate::config::ConfigState;
 use crate::object_slot::Placed;
 use crate::process_pool::{Held, OpenRefusal};
 use crate::result::ZResult;
-use wz_capi_coop::arena::ArenaMemory;
+use wz_capi_coop::arena::AnyMemory;
 use wz_capi_coop::OpenError;
 use wz_session_core::process_limits::{held_rows, taken_rows, ProcessRows};
 
@@ -105,10 +105,10 @@ impl OpenPurpose {
     }
 
     /// The memory the open asks for its session: `memory`, or a plan's measure.
-    pub(crate) fn memory(self, memory: &'static dyn ArenaMemory) -> &'static dyn ArenaMemory {
+    pub(crate) fn memory(self, memory: AnyMemory) -> AnyMemory {
         #[cfg(feature = "config-plan")]
         if let Some(measure) = self.measure {
-            return measure;
+            return AnyMemory::of(measure);
         }
         memory
     }

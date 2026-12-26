@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
-use crate::arena::{AllocatorMemory, SessionArena};
+use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::RoomPlace;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
@@ -102,7 +102,8 @@ fn places(count: usize) -> RoomPlaces {
     let bytes =
         Arena::table_bytes::<Option<RoomPlace>>(count).expect("places the address space holds");
     let arena: &'static mut SessionArena = Box::leak(Box::new(
-        SessionArena::of_bytes(bytes, &AllocatorMemory).expect("the host has the memory"),
+        SessionArena::of_bytes(bytes, AnyMemory::of(&AllocatorMemory))
+            .expect("the host has the memory"),
     ));
     arena
         .arena_mut()

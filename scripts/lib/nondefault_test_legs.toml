@@ -6,7 +6,7 @@
 # `"<name> <token>" = ""` for each token of its feature list, so two changes that each add a token
 # to one leg meet in no line. Its feature list is its tokens in the order of their rows.
 #
-# `name` is the key `c1bnl_leg_weights.tsv` weighs the leg by: `<package>:<filter or *>:<word>`,
+# `name` is the key the leg's time is recorded by (deploy/test-sets/times): `<package>:<filter or *>:<word>`,
 # unique in the table. A leg keeps its name when its rows change. The legs that moved here kept the
 # key the gate derived for them, whose word is the CRC of the feature field they had.
 #
@@ -1740,6 +1740,20 @@
 "wz-capi-coop:tests:::3190dcc0 query" = ""
 "wz-capi-coop:tests:::3190dcc0 queryable" = ""
 "wz-capi-coop:tests:::3190dcc0 udp-listen" = ""
+
+# The engine's suite where one thread steps the dial role's one link, whose sends wait for its room,
+# beside a reader that waits for none (`reader-never-waits`): the one form that holds an answer and
+# has a link tell a spent wait as a refusal, and where a change waits for its link's room in its own
+# send (`at_once::send`) and a replay's turn with no room waits and keeps the link where a change of
+# the reader's own ends it (`at_once::resynced`).
+"wz-capi-coop:tests:::44e96b1d" = "wz-capi-coop|hook|tests::|"
+"wz-capi-coop:tests:::44e96b1d -default" = ""
+"wz-capi-coop:tests:::44e96b1d c-library-form" = ""
+"wz-capi-coop:tests:::44e96b1d connectivity" = ""
+"wz-capi-coop:tests:::44e96b1d push" = ""
+"wz-capi-coop:tests:::44e96b1d queryable" = ""
+"wz-capi-coop:tests:::44e96b1d reader-never-waits" = ""
+"wz-capi-coop:tests:::44e96b1d std" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
@@ -4432,19 +4446,6 @@
 "wz-capi-coop:tests::told_at_once:::34d2097d queryable" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d std" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d threads" = ""
-
-# What a session that keeps nothing of what its peers were told tells them where the reader waits
-# for no room (`reader-never-waits`), on the dial role's one link: a change waits for its link's
-# room in its own send (`at_once::send`), and a replay's turn with no room waits and keeps the
-# link where a change of the reader's own ends it (`at_once::resynced`).
-"wz-capi-coop:tests::told_at_once:::44e96b1d" = "wz-capi-coop|hook|tests::told_at_once::|"
-"wz-capi-coop:tests::told_at_once:::44e96b1d -default" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d c-library-form" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d connectivity" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d push" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d queryable" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d reader-never-waits" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d std" = ""
 
 # The told-at-once suite on the one link of one thread, whose sends end in their call.
 "wz-capi-coop:tests::told_at_once:::688f24e7" = "wz-capi-coop|hook|tests::told_at_once::|"

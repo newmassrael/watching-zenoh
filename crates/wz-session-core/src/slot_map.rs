@@ -441,6 +441,39 @@ impl ChainedMark<'_> {
     fn set_run(&mut self, run: u16) {
         self.0.generation = u32::from(run);
     }
+
+    /// The row hung under this one on `side`, in a table whose rows hang in a tree and spend on two
+    /// such rows the word a run is noted in: its place plus one in the half of the side, none as the
+    /// slot is taken.
+    fn kid(&self, side: Side) -> Option<u16> {
+        // Half of the word, a `u16`.
+        ((self.0.generation >> side.shift()) as u16).checked_sub(1)
+    }
+
+    /// Hang `kid` under this row on `side`, or nothing.
+    fn set_kid(&mut self, side: Side, kid: Option<u16>) {
+        // A place is below `MAX_CHAIN_SLOTS`.
+        let named = u32::from(kid.map_or(0, |kid| kid.wrapping_add(1)));
+        let kept = self.0.generation & !(u32::from(u16::MAX) << side.shift());
+        self.0.generation = kept | (named << side.shift());
+    }
+}
+
+/// A side of a row that another hangs under ([`ChainSlots::kid`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// The half of the row's word a run is noted in.
+    Low,
+    High,
+}
+
+impl Side {
+    const fn shift(self) -> u32 {
+        match self {
+            Self::Low => 0,
+            Self::High => u16::BITS,
+        }
+    }
 }
 
 /// The bytes of a slot's metadata, which lead the slot's cell where a table's set lends it its
@@ -897,6 +930,9 @@ struct ChainHead {
     /// The most slots made at once, before the table last made its first slot again
     /// ([`Self::start_again`]).
     touched: u16,
+    /// How many more slots the chains may take past what the table keeps for each of them
+    /// ([`ChainSlots::take_shared`]).
+    shared: u16,
 }
 
 impl ChainHead {
@@ -1057,9 +1093,34 @@ impl ChainSlots {
                 peak: 0,
                 refused: 0,
                 touched: 0,
+                shared: rows.min(MAX_SLOTS) as u16,
             });
         }
         Self { base: head }
+    }
+
+    /// Let the chains take at most `shared` slots past what the table keeps for each of them; every
+    /// slot of the table until this is said.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) fn share(self, shared: usize) {
+        self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
+    }
+
+    /// [`Self::take`] for a chain that holds what the table keeps for it: refused, counted, where
+    /// the slots the chains share are all taken, however many the others have left of their own.
+    pub(crate) fn take_shared(self) -> Option<u16> {
+        if self.with(|head| head.shared) == 0 {
+            self.with(|head| head.refused = head.refused.saturating_add(1));
+            return None;
+        }
+        let at = self.take()?;
+        self.with(|head| head.shared = head.shared.saturating_sub(1));
+        Some(at)
+    }
+
+    /// Count back a slot a chain took by [`Self::take_shared`], as it gives a slot back.
+    pub(crate) fn give_shared(self) {
+        self.with(|head| head.shared = head.shared.saturating_add(1));
     }
 
     /// The head, for `work` alone.
@@ -1146,6 +1207,18 @@ impl ChainSlots {
     /// counting ([`crate::row_pool`]), kept until the row is released.
     pub(crate) fn set_run(self, at: u16, run: u16) {
         let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
+    }
+
+    /// The row hung under the held one at `at` on `side`, in a table whose rows hang in a tree
+    /// ([`crate::row_pool`]).
+    pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
+        self.with(|head| head.held(at, |row| row.kid(side)))
+            .flatten()
+    }
+
+    /// Hang `kid` under the held row at `at` on `side`, or nothing.
+    pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.

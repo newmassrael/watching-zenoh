@@ -4145,7 +4145,7 @@ mod tests {
     use super::test_faces::{depart_in, let_go_if_spent_in};
     use super::test_faces::{put_in, TestFaces};
     use super::*;
-    use crate::arena::{AllocatorMemory, SessionArena};
+    use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows};
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
@@ -4227,6 +4227,7 @@ mod tests {
             PeerPoolRows {
                 aliases: 16,
                 remote_decls: 16,
+                shared_decls: 0,
                 interests: 16,
             },
         )
@@ -4249,8 +4250,8 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let mut arena =
-            SessionArena::of_bytes(1 << 20, &AllocatorMemory).expect("the host has the memory");
+        let mut arena = SessionArena::of_bytes(1 << 20, AnyMemory::of(&AllocatorMemory))
+            .expect("the host has the memory");
         let peers = test_peers(faces, pools);
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
         // the state, whose handles let go of what lies in it first (`Held`).
@@ -4349,6 +4350,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(1, pools);
@@ -4368,6 +4370,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let stride =
@@ -4431,6 +4434,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(3, pools);
@@ -4506,7 +4510,7 @@ mod tests {
             made.source
                 .pool_counts()
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used
         };
         assert_eq!(
@@ -4705,8 +4709,13 @@ mod tests {
                 "face {id} holds its peer's tokens"
             );
         }
-        let tokens_used =
-            |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
+        let tokens_used = |made: &Sets| {
+            made.source
+                .pool_counts()
+                .expect("shared pools")
+                .declarations
+                .used
+        };
         let mut places = std::vec::Vec::new();
         for id in [5, 6] {
             held.state.departed.lose_tokens(&mut held.state.faces, id);

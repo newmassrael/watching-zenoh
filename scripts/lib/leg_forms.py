@@ -747,9 +747,10 @@ class Sources:
                                for m in TRAIT.finditer(self.tree.text(p) or "")}
         return self._traits[d]
 
-    def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
+    def placed(self, d: str, besides: bool = True) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
-        under) of every source a target of the package in d loads."""
+        under) of every source a target of the package in d loads; without `besides` the targets beside
+        the library are not read."""
         out: list[tuple[str, bool, tuple[tuple, ...]]] = []
         prefix = f"{d}/" if d else ""
         lib = f"{prefix}src/lib.rs"
@@ -757,9 +758,11 @@ class Sources:
         roots |= {p for p in self.tree.under(d) if p in (lib, f"{prefix}src/main.rs")
                   or re.fullmatch(re.escape(prefix) + r"src/bin/(?:[^/]+\.rs|[^/]+/main\.rs)", p)}
         for root in sorted(roots):
+            beside = root != lib and not (lib not in roots and "/src/" in root)
+            if beside and not besides:
+                continue
             files, _ = surface.walk(PurePosixPath(root), lambda p: self.source(str(p)),  # type: ignore[arg-type]
                                     lambda p: self.has(str(p)))
-            beside = root != lib and not (lib not in roots and "/src/" in root)
             out += [(str(src.path), beside, ctx) for src, ctx in files]
         return out
 
@@ -2179,6 +2182,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             if p.member and len(p.dirs) == 1 and (switched := moved_features(tip, base, p.dirs[0])):
                 named.setdefault(root, {})[key] = switched
                 at.setdefault(root, set()).add(key)
+    owners = lane_graph.owners_in(spaces)
     for path, change in sorted(changed.items()):
         shift = Moved()
         said = cfg_features(sources.source(path), change.new) if path in tip.entries else set()
@@ -2187,7 +2191,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         if before is not None and before.has(path) and path in tip.entries:
             shift = moved_places(before.source(path), sources.source(path), change)
             shifts[path] = shift
-        for root, key in lane_graph.owners(spaces, path):
+        for root, key in owners(path):
             if not spaces[root].packages[key].member:
                 beyond_root.setdefault(root, set()).add(key)
                 continue
@@ -2354,14 +2358,15 @@ def users(tip, changed: dict[str, Change], listed: Iterable[row_table.Leg]) -> U
     spaces, sources = lane_graph.workspaces(tip), Sources(tip)
     under: dict[tuple[str, str], dict[frozenset[tuple], str]] = {}
     homes: dict[tuple[str, str], list[str]] = {}
+    owners = lane_graph.owners_in(spaces)
     for path in sorted(p for p in changed if p in tip.entries):
-        for root, key in lane_graph.owners(spaces, path):
+        for root, key in owners(path):
             if spaces[root].packages[key].member and len(spaces[root].packages[key].dirs) == 1:
                 homes.setdefault((root, key), []).append(path)
     for (root, key), paths in homes.items():
         # What a target beside the library loads, no other package builds.
-        for path, beside, ctx in sources.placed(spaces[root].packages[key].dirs[0]):
-            if beside or path not in paths:
+        for path, _, ctx in sources.placed(spaces[root].packages[key].dirs[0], besides=False):
+            if path not in paths:
                 continue
             src = sources.source(path)
             starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]

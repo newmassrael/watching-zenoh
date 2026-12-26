@@ -3552,15 +3552,27 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     qos: wz_session_core::sample::QosLevel,
     ask: RoomAsk,
 ) -> bool {
-    let ask = actions.set_room_ask(ask);
+    let before = actions.set_room_ask(ask);
     let reserve = actions.set_link_reserve(true);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
     actions.send_response_final(rid, qos);
-    let took = !actions.take_room_refused();
+    let took = !still_owed(actions, ask);
     actions.set_link_reserve(reserve);
-    actions.set_room_ask(ask);
+    actions.set_room_ask(before);
     took
+}
+
+/// Whether the owed answer just sent over `actions`, asking as `ask` says, found no room and is
+/// owed still. One sent past its wait (`RoomAsk::Spent`) is not: the session's expiry policy
+/// settled it, and a link that waits for its room in its sends (`wz_links_wait`) tells that expiry
+/// as a refusal too, which kept here would be sent again at every step, all behind it held back.
+#[cfg(wz_owes_answers)]
+fn still_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    ask: RoomAsk,
+) -> bool {
+    actions.take_room_refused() && !(cfg!(wz_links_wait) && ask == RoomAsk::Spent)
 }
 
 /// Send a reply held for its link's room as it was written, `written` and its `bytes`, over
@@ -3576,7 +3588,7 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
     let sent = actions.send_written_reply(written, bytes);
-    let took = !actions.take_room_refused();
+    let took = !still_owed(actions, ask);
     actions.set_room_ask(before);
     match sent {
         Err(_) if took => super::owed::Sent::Lost,
