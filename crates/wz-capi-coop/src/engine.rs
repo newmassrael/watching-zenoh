@@ -22661,8 +22661,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A leg of the session's own or of the router's keeps a get no link was asked standing past the
             // issue.
             let apart = false;
+            // Its own queryables are asked of no get a link refused under the take, so their leg keeps
+            // none of those standing.
             #[cfg(feature = "local-queryable")]
-            let apart = apart || own.is_some();
+            let apart = apart || (own.is_some() && unsent.is_none());
             #[cfg(feature = "router")]
             let apart = apart || routed.get().is_some();
             // The legs the get's row gives back: each no link took, and each its link's gate answered.
@@ -22741,14 +22743,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // (`Self::settle_issue`): in its first round, the legs it gives back. A face whose link
                 // ended under the write, which the session passes over, is not asked, as one whose link
                 // went before the walk is not: no refusal of its is the get's.
-                #[cfg(feature = "group")]
+                #[cfg(any(feature = "group", feature = "local-queryable"))]
                 let mut back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
                 // The Finals a group's leg taken back owed past the one its place states.
                 #[cfg(feature = "group")]
                 let mut members = 0;
                 #[cfg(not(feature = "group"))]
                 let members = 0;
-                #[cfg(not(feature = "group"))]
+                #[cfg(not(any(feature = "group", feature = "local-queryable")))]
                 let back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
                 if !back.less(&notes.passed()).is_empty() {
                     unsent = Some(unsent_refusal(send.refused.get()));
@@ -22874,14 +22876,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::get_legs::LegOwes::Final,
                     );
                 }
-                let stands = self.settle_issue(
-                    core,
-                    get,
-                    &back,
-                    members,
-                    ended,
-                    refuses(&get_outcome(issued, unsent)),
-                );
+                let refused = refuses(&get_outcome(issued, unsent));
+                // A get no link took asks none of the session's own queryables, as zenoh-pico asks
+                // them only once its send succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
+                // `if (ret == _Z_RES_OK && allow_local) {`): their leg goes back in the hold that
+                // refuses the get, with the plane's row of their Final.
+                #[cfg(feature = "local-queryable")]
+                if refused && !unsettled && own.take().is_some() {
+                    let _ = back.owe(
+                        registry::LOCAL_PLACE,
+                        wz_session_core::get_legs::LegOwes::Final,
+                    );
+                }
+                let stands = self.settle_issue(core, get, &back, members, ended, refused);
                 drop(guard);
                 // Cancelled, or past its deadline, since its first hold: no group was asked, the get
                 // being handed out by the hold that ended it.
