@@ -2,13 +2,14 @@ title = "a source is the parts its read judged, written and read by one body eac
 design = "docs/size/steps/rx-session.md"
 section = "2.23"
 status = "branch"
-branch = "sce-fit-a-1226"
+branch = "sce-pin2-1226"
 change = "I832adad754b2831b4484bba1862b3a8999b9a674"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "lc8-n-r-1223"
 measured = ["nostd=-145", "pdef=-33", "api=-121", "ship=-92"]
 # Sizes against 4a39051ba14, RAM 0, with the codec engine's own change of this branch in them.
-# Not measured: instructions. The cells that must not lose are listed in the section.
+# Not measured of this step alone: instructions. The cells that must not lose are listed in the section.
+# It lands with the pin and DRX-A4: the landing's round has the four images of the three together.
 deletes = ["SourceInfo::laid", "SourceRef::kept", "SourceRef::bytes", "SourceRef::eid_and_sn", "SourceRef::id_and_sn", "source_info::said"]
 after = ["rxs-S4"]
