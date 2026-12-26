@@ -14727,13 +14727,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // The lists the new link has the gossip owe are the faces' debts before the look lets go
         // of the session's lock, so no message decided once the link is seen up overtakes one.
+        // A link it lost may be the new gateway's the older ones' lists waited for.
         #[cfg(feature = "gossip")]
-        if brought_up {
-            self.gossip_owes_faces(core);
-        }
-        // A link the look lost may be the one an older gateway's answer was waited for on.
-        #[cfg(feature = "gossip")]
-        self.go_on_past_gateways(core);
+        self.gossip_owes_faces(core);
         // What the look hands out once its lock is let go of, read under it: the tokens a lost
         // link left to retract, the gets it ended with a link it lost, and
         // whether the engine's router holds the face's link.
@@ -14927,7 +14923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // An up link's life has no wake of its own, and the turn of a replay that another write
             // took leaves the next one to be armed here.
-            if super::replay::WAITS_ON_TIME && !replays && wake_us.is_none() {
+            if ReplayPacing::REACHABLE && !replays && wake_us.is_none() {
                 wake_us = place
                     .replay
                     .next_turn_ms()
@@ -16788,8 +16784,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         #[cfg(feature = "gossip")]
         {
-            core.engine.hear_handled(records.face.id(), declare);
-            self.go_on_past_gateways(core);
+            let next = tables(&core.app).next_entity_id();
+            if core.engine.hear_gateway(records.face.id(), declare, next) {
+                self.gossip_owes_faces(core);
+            }
         }
     }
 

@@ -98,12 +98,17 @@ impl RoomLink {
         }
     }
 
-    fn set_full(&self, full: bool) {
+    pub(super) fn set_full(&self, full: bool) {
         self.full.store(full, Ordering::SeqCst);
     }
 
     pub(super) fn sent(&self) -> usize {
         self.sent.load(Ordering::SeqCst)
+    }
+
+    /// Every frame the link was given, in the order it was given.
+    pub(super) fn frames(&self) -> Vec<Vec<u8>> {
+        self.frames.lock().clone()
     }
 
     /// Every byte the link was given, in the order it was given.

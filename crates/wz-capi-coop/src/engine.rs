@@ -3247,6 +3247,9 @@ pub struct Session<
     /// move it, so it outlives the tables.
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     rows_moved: push::rows_moved::RowsMoved,
+    /// What a message asks of the gateways of the session's region with nothing of it held.
+    #[cfg(feature = "gossip")]
+    gateways: gossip::gateways::GatewayWords,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -15004,8 +15007,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.start_link_replay(at, now_us / 1000, peer_hat);
         #[cfg(not(wz_initial_final))]
         self.start_replay(at, now_us / 1000);
-        #[cfg(feature = "gossip")]
-        gossip::wait_for_gateways(self, at, now_us / 1000);
     }
 
     #[cfg(feature = "listen")]
@@ -17305,6 +17306,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
             addr_of_mut!((*at).rows_moved).write(push::rows_moved::RowsMoved::new());
+            #[cfg(feature = "gossip")]
+            addr_of_mut!((*at).gateways).write(gossip::gateways::GatewayWords::default());
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(test)]
             addr_of_mut!((*at).takes).write(Takes::default());
@@ -17499,6 +17502,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     published: _,
                 #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
                     rows_moved: _,
+                #[cfg(feature = "gossip")]
+                    gateways: _,
                 arena_bytes: _,
                 #[cfg(feature = "memory-rows")]
                     plan_again: _,
@@ -20364,6 +20369,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
+        #[cfg(feature = "gossip")]
+        if let Some(passed) = self.passed_by(to) {
+            return self.request_handing_over(&leg, to, passed);
+        }
         #[cfg(not(wz_in_place))]
         let _ = self.send_by_passes(&leg, to, &SendWait::of(false), self.send_held());
         #[cfg(wz_in_place)]
@@ -20388,6 +20397,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
+        #[cfg(feature = "gossip")]
+        if let Some(passed) = self.passed_by(to) {
+            return self.request_handing_over(&leg, to, passed);
+        }
         let wait = SendWait::of(false);
         let sender = self.chain_sender();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
@@ -20484,6 +20497,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room_wait::EachPass::new(&mut pass),
             |()| (),
         );
+    }
+
+    /// The request of `leg` written to each face of `to` but `passed`, those it passes by, and to the ones
+    /// of these let in by then (`Self::send_handing_over`): one that is not is owed no answer, as a face
+    /// whose link went.
+    #[cfg(all(wz_request_after_take, feature = "gossip"))]
+    #[cold]
+    #[inline(never)]
+    fn request_handing_over(&self, leg: &RequestLeg<'_, '_>, to: &DroppedOn, passed: DroppedOn) {
+        let by = |at| LegAfterTake::<C, SinkOf<L>>::on_no_link(leg, at);
+        self.send_handing_over(to, passed, by, |faces| self.own_after_take(leg.send, faces));
     }
 
     /// The request `send` of a get, as the take's own pass sent it (`RequestNow`) where every face
@@ -22184,6 +22208,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     {
                         after = self.faces_reached(core, reach);
                     }
+                    // The legs are counted before any is written, so a new gateway is asked beside the
+                    // older ones: an answer may come by each, and none is lost to the time one is told
+                    // of the other.
                     #[cfg(not(wz_request_after_take))]
                     for (at, _) in core.up_wires_on(reach) {
                         let _ = reached.owe(at, leg);

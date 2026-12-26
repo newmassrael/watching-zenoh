@@ -285,9 +285,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         took
     }
 
-    /// Send the face `face`, whose link is `wire`, the topology list `gossip` owes it and, behind it,
-    /// the question whether it has handled it where the gossip asks one, under an entity id `number`
-    /// takes, `ended` as [`Self::send`] sets it: whether the face is owed either still.
+    /// Send the face `face`, whose link is `wire`, the topology list `gossip` owes it, `ended` as
+    /// [`Self::send`] sets it: whether the face is owed it still.
     // Out of line: a face owed no list pays no stack for the list's write under its changes'.
     #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
     #[inline(never)]
@@ -296,14 +295,29 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         gossip: &mut super::gossip::SessionGossip,
         face: super::FaceId,
         wire: &super::FaceLink<'_, C, L, Abi>,
-        number: impl FnOnce() -> Option<EntityId>,
         ended: &mut bool,
     ) -> bool {
-        let owed = gossip.tell(face, |list| {
+        gossip.tell(face, |list| {
             self.send(wire, Said::List(list), None, ended).is_some() || *ended
-        });
-        owed && gossip.ask_handled(face, number, |id| {
-            let took = self.send(wire, Said::AskHandled(id), None, ended);
+        })
+    }
+
+    /// Ask the face `face`, whose link is `wire` and which was told what the session declares, whether
+    /// it holds it, where `gossip` asks it, under an entity id `number` takes: whether the face is
+    /// owed the question still.
+    #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+    #[inline(never)]
+    fn ask_gateway<Abi: EngineCallbacks>(
+        &self,
+        gossip: &mut super::gossip::SessionGossip,
+        face: super::FaceId,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        number: impl FnOnce() -> Option<EntityId>,
+    ) -> bool {
+        gossip.ask_gateway(face, number, |id| {
+            // A stream whose sends ended is told nothing more: its receive ends the face.
+            let mut ended = false;
+            let took = self.send(wire, Said::AskGateway(id), None, &mut ended);
             took.or(ended.then_some(false))
         })
     }
@@ -459,10 +473,6 @@ pub(super) struct Replay {
     /// When the replay last told the peer a declaration, or began, in milliseconds on the
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
     last_progress_ms: u64,
-    /// Whether `next_turn_ms` is how long the replay waits at most for the older gateways to handle
-    /// the list that names its link (`Self::wait_for_gateways`).
-    #[cfg(feature = "gossip")]
-    behind_gateways: bool,
     /// Whether the peer is owed the `DeclareFinal` of the initial interest once it has been told
     /// everything: set when the link comes up, taken by the write that leaves nothing owed, and
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
@@ -548,11 +558,7 @@ impl Asks {
 /// (`Replays::replay_turn_ms`). Moved by the replays alone, as each begins and ends
 /// (`Replay::start`, `Replay::finish`, `Replay::discard`). No byte in a build that reaches no
 /// pace, whose replays wait on no time.
-pub(super) struct ReplaysUnderWay([u16; WAITS_ON_TIME as usize]);
-
-/// Whether a replay of the build can wait on a time: for the turn its pace sets, or for the older
-/// gateways of a session that gossips (`Replay::wait_for_gateways`).
-pub(super) const WAITS_ON_TIME: bool = ReplayPacing::REACHABLE || cfg!(feature = "gossip");
+pub(super) struct ReplaysUnderWay([u16; ReplayPacing::REACHABLE as usize]);
 
 // No replay under way at any pace, `Self::NONE`.
 wz_session_core::zero_empty!(ReplaysUnderWay(counts));
@@ -561,7 +567,7 @@ impl ReplaysUnderWay {
     /// No replay under way: a session's at its open, which leaves it zero (`ZeroEmpty`), and a
     /// router's once it quiets every replay.
     #[cfg(any(test, feature = "router"))]
-    pub(super) const NONE: Self = Self([0; WAITS_ON_TIME as usize]);
+    pub(super) const NONE: Self = Self([0; ReplayPacing::REACHABLE as usize]);
 
     fn begun(&mut self) {
         for count in &mut self.0 {
@@ -588,8 +594,6 @@ impl Default for Replay {
             under_way: false,
             next_turn_ms: None,
             last_progress_ms: 0,
-            #[cfg(feature = "gossip")]
-            behind_gateways: false,
             #[cfg(wz_initial_final)]
             initial_final: false,
             #[cfg(wz_initial_final)]
@@ -631,49 +635,11 @@ impl Replay {
     /// Tell the peer the declaration of `row` ahead of the turns of the replay under way.
     #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
     fn put_ahead(&mut self, row: DeclaredRow) {
-        if self.waits_for_gateways() {
-            return;
-        }
         self.ahead = match self.ahead {
             Ahead::Nothing => Ahead::Row(row),
             Ahead::Row(first) if first == row => self.ahead,
             Ahead::Row(_) | Ahead::Everything => Ahead::Everything,
         };
-    }
-
-    /// The replay just begun waits, `until_ms` at most, for the older gateways to handle the list
-    /// that names its link: its peer is told nothing the session declares before
-    /// (`wz_router_core::handled_lists`).
-    #[cfg(feature = "gossip")]
-    pub(super) fn wait_for_gateways(&mut self, until_ms: u64) {
-        if self.under_way {
-            self.behind_gateways = true;
-            self.next_turn_ms = Some(until_ms);
-        }
-    }
-
-    /// The gateways the replay waited for have handled the list: it goes on as its link has room.
-    /// Whether it waited.
-    #[cfg(feature = "gossip")]
-    pub(super) fn go_on_past_gateways(&mut self) -> bool {
-        let waited = core::mem::take(&mut self.behind_gateways);
-        if waited {
-            self.next_turn_ms = None;
-        }
-        waited
-    }
-
-    /// Whether the replay waits for the older gateways.
-    #[cfg(any(feature = "replay-cache", feature = "router"))]
-    pub(super) fn waits_for_gateways(&self) -> bool {
-        #[cfg(feature = "gossip")]
-        {
-            self.behind_gateways
-        }
-        #[cfg(not(feature = "gossip"))]
-        {
-            false
-        }
     }
 
     /// Whether the replay waits for the time of its next turn with nothing to tell before it: a
@@ -760,7 +726,7 @@ impl Replay {
     /// paced by `pacing`: all of them once the replay is finished, and in a replay that is not
     /// paced; a burst in a paced one's turn; `None` before that turn is due.
     fn budget(&self, now_ms: u64, pacing: Option<ReplayPacing>) -> Option<usize> {
-        if !WAITS_ON_TIME || !self.under_way {
+        if !ReplayPacing::REACHABLE || !self.under_way {
             return Some(usize::MAX);
         }
         #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
@@ -840,10 +806,6 @@ impl Replay {
     /// A turn at `now_ms` told the link something, where `told`: progress, which a refused turn's
     /// retries count from.
     fn progressed(&mut self, told: bool, now_ms: u64) {
-        #[cfg(feature = "gossip")]
-        {
-            self.behind_gateways = false;
-        }
         if told {
             self.last_progress_ms = now_ms;
         }
@@ -856,10 +818,6 @@ impl Replay {
         }
         self.under_way = false;
         self.next_turn_ms = None;
-        #[cfg(feature = "gossip")]
-        {
-            self.behind_gateways = false;
-        }
         #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
         {
             self.ahead = Ahead::Nothing;
@@ -905,7 +863,7 @@ impl Replay {
     /// that reaches no pace.
     pub(super) fn next_turn_ms(&self) -> Option<u64> {
         self.next_turn_ms
-            .filter(|_| WAITS_ON_TIME && self.under_way)
+            .filter(|_| ReplayPacing::REACHABLE && self.under_way)
     }
 
     /// Whether a turn is owed and due at `now_ms` (`Self::next_turn_ms`): never, in a build that
@@ -922,12 +880,6 @@ impl Replay {
             under_way.begun();
         }
         self.under_way = true;
-        // One begun again before the older gateways answered waits for them still.
-        #[cfg(feature = "gossip")]
-        let now_ms = match self.next_turn_ms {
-            Some(until_ms) if self.behind_gateways => until_ms,
-            _ => now_ms,
-        };
         self.next_turn_ms = Some(now_ms);
         self.last_progress_ms = now_ms;
         #[cfg(all(feature = "link-sets", feature = "liveliness"))]
@@ -1240,7 +1192,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// build that reaches no pace.
     #[inline(always)]
     fn replay_turn_ms(&self) -> Option<u64> {
-        if !WAITS_ON_TIME || self.replays_none() {
+        if !ReplayPacing::REACHABLE || self.replays_none() {
             return None;
         }
         self.paced_turn_ms()
@@ -1681,10 +1633,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return held;
         };
         held.ended = !place.replay.owes_end();
-        held.waits = place.replay.waits_for_gateways();
         #[cfg(feature = "gossip")]
         if let Some(gossip) = &self.engine.gossip {
-            held.question = gossip.question(place.id);
+            held.handover = gossip.handover(place.id);
+            // The answer to come does not speak of what was numbered since: the router asks anew.
+            let next = super::tables(&self.app).next_entity_id();
+            if super::gossip::numbered_after(held.handover.question(), next) {
+                held.handover.ask(0);
+            }
         }
         let asks = place.replay.asks();
         #[cfg(feature = "interest-answer")]
@@ -1897,8 +1853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .as_mut()
             .filter(|gossip| gossip.owes_list(face.id))
         {
-            let number = || tables.take_entity_id();
-            if reach.tell_list(gossip, face.id, &wire, number, &mut sends_ended) {
+            if reach.tell_list(gossip, face.id, &wire, &mut sends_ended) {
                 // The reader's to write once the link has room, or to end.
                 self.engine.transport.links.moved();
                 return out;
@@ -2081,7 +2036,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The write settles the tables' mark of the face by the declarations alone: a replay that
         // still owes a turn or its end keeps the face marked, so the next walk reaches it.
-        if !face.replay.finished() || face.replay.owes_end() {
+        let whole = face.replay.finished() && !face.replay.owes_end();
+        // A new gateway is asked behind all of them.
+        #[cfg(feature = "gossip")]
+        let whole = whole
+            && (ended != WriteEnd::Done
+                || out.end == TurnEnd::EndsLink
+                || !self.engine.gossip.as_mut().is_some_and(|gossip| {
+                    let number = || tables.take_entity_id();
+                    reach.ask_gateway(gossip, face.id, &wire, number)
+                }));
+        if !whole {
             tables.owe_face(at);
         }
         out
@@ -2331,10 +2296,10 @@ enum Said<'d, 't> {
     /// A topology list of the session's gossip.
     #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
     List(&'d [u8]),
-    /// The question under this Interest id whether the peer has handled the list before it
-    /// (`wz_router_core::handled_lists`).
+    /// The question under this Interest id whether the peer holds the declarations before it
+    /// (`wz_router_core::gateway_handover`).
     #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-    AskHandled(u64),
+    AskGateway(u64),
 }
 
 impl Said<'_, '_> {
@@ -2357,25 +2322,20 @@ impl Said<'_, '_> {
                 took
             }
             #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-            Self::AskHandled(id) => ask_handled(id, actions),
+            Self::AskGateway(id) => ask_gateway(id, actions),
         }
     }
 }
 
-/// Ask the peer behind `actions`, under the Interest `id`, whether it has handled the list it was
-/// told: whether the link took the question, or never takes it, which leaves the peer waited for no
-/// longer than `wz_router_core::handled_lists::HANDLED_WITHIN_MS`.
+/// Ask the peer behind `actions`, under the Interest `id`, whether it holds the declarations it was
+/// told: whether the link took the question. One it never takes is none the peer is waited for on.
 #[cfg(feature = "gossip")]
-fn ask_handled<C: ClockSource + 'static, D: ?Sized + DynSink>(
+fn ask_gateway<C: ClockSource + 'static, D: ?Sized + DynSink>(
     id: u64,
     actions: &LinkActions<C, D>,
 ) -> bool {
-    use wz_session_core::send_wire_error::SendWireError;
     let key = Some(wz_session_core::wz_root::LINK_BARRIER_KEY);
-    matches!(
-        actions.send_interest_liveliness_get(id, 0, key),
-        Ok(()) | Err(SendWireError::NotCarried | SendWireError::EgressRefused)
-    )
+    actions.send_interest_liveliness_get(id, 0, key).is_ok()
 }
 
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
@@ -2474,7 +2434,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         let _ = actions.take_room_refused();
         // The list and the question behind it are what the link's other sends are held behind.
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-        let list = matches!(self.said, Said::List(_) | Said::AskHandled(_));
+        let list = matches!(self.said, Said::List(_) | Said::AskGateway(_));
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
         if list {
             actions.hold_sends(false);
@@ -4030,15 +3990,15 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         super::send_through(wire, self.tx, &ControlMsg::LinkState(list))
     }
 
-    /// Ask the face whose link is `wire`, under the Interest `id`, whether it has handled its list, as
-    /// [`Self::list`] sends one: whether the link took it, `None` where it was not lent.
+    /// Ask the face whose link is `wire`, under the Interest `id`, whether it holds the declarations it
+    /// was told, as [`Self::list`] sends one: whether the link took it, `None` where it was not lent.
     #[cfg(all(feature = "gossip", wz_told_at_once))]
-    pub(super) fn ask_handled(
+    pub(super) fn ask_gateway(
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         id: u64,
     ) -> Option<bool> {
-        let ask = |actions: &LinkActions<C, SinkOf<L>>| ask_handled(id, actions);
+        let ask = |actions: &LinkActions<C, SinkOf<L>>| ask_gateway(id, actions);
         super::send_through(wire, self.tx, &ask)
     }
 
@@ -4315,11 +4275,15 @@ mod tests {
         first.start(0, &mut under_way);
         first.start(5, &mut under_way);
         second.start(5, &mut under_way);
-        assert_eq!(under_way.none(), !WAITS_ON_TIME);
+        assert_eq!(under_way.none(), !ReplayPacing::REACHABLE);
         first.finish(&mut under_way);
         first.finish(&mut under_way);
         first.discard(&mut under_way);
-        assert_eq!(under_way.none(), !WAITS_ON_TIME, "one is still under way");
+        assert_eq!(
+            under_way.none(),
+            !ReplayPacing::REACHABLE,
+            "one is still under way"
+        );
         second.discard(&mut under_way);
         assert!(under_way.none(), "both ended");
     }

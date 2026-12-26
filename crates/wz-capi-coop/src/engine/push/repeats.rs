@@ -676,9 +676,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.reached_alone(repeats, run, parts, call, reached_at);
             return Some(rest);
         }
-        let behind = push
-            .first(rest, frame, &mut sample)
-            .map(|(_, behind)| behind);
+        let first = push.first(rest, frame, &mut sample);
+        #[cfg(feature = "gossip")]
+        let first = first.filter(|(repeat, _)| !self.asks_name(repeat));
+        let behind = first.map(|(_, behind)| behind);
         #[cfg(wz_links_lent)]
         {
             sample.payload_cell = self.rx_shares.cell();
@@ -709,6 +710,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         behind
     }
 
+    /// Whether the Pushes read as `repeat` are asked one by one whether they came by another link first
+    /// (`EngineHalf::heard_again`), which the read of a whole Push asks.
+    #[cfg(feature = "gossip")]
+    #[inline(always)]
+    fn asks_name(&self, repeat: &FrameRepeat<'_>) -> bool {
+        self.gateways.hears_twice() && repeat.may_be_named()
+    }
+
     /// Hand the Pushes at the front of `left`, the first of which repeats the one `repeats` keeps, in
     /// one delivery of this thread's, `left` moved past each as it is handed: `None` where the read
     /// goes on with no repeat. What the stretch stands on was asked before its first Push, after
@@ -730,7 +739,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.link_peer = repeats.link_peer;
         }
-        let Some((frame, after)) = repeats.push.first(left, frame, &mut sample) else {
+        let first = repeats.push.first(left, frame, &mut sample);
+        #[cfg(feature = "gossip")]
+        let first = first.filter(|(repeat, _)| !self.asks_name(repeat));
+        let Some((frame, after)) = first else {
             cold_path();
             return None;
         };

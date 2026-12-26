@@ -14,8 +14,9 @@ use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
 use wz_codecs::push::{PushView, PushViewVariant};
 
 use crate::ext_nodeid::{read_two_z64_of, read_z64_of, NodeId, NODEID_EXT_HEADER};
+use crate::message_name::MessageName;
 use crate::push_routing_context::HOPLIMIT_EXT_HEADER;
-use crate::sample::{TimestampHint, TimestampZid};
+use crate::sample::{extract_source_info_in, TimestampHint, TimestampZid};
 use crate::wire::parts::WireexprOwnedVariant;
 use crate::wire::{PushOwned, PushOwnedVariant};
 use crate::wireexpr_resolve::{id_and_suffix, parts_name_a_declaration, ViewedParts};
@@ -112,6 +113,55 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
             },
             Self::Held(push) => crate::push_build::read_push_timestamp(push),
         }
+    }
+
+    /// What tells the Push from every other of its key ([`MessageName`]). A payload laid out in
+    /// slices is no part of a name.
+    pub fn name(&self) -> Option<MessageName<'a>> {
+        let (timestamp, source, payload) = match *self {
+            Self::Lent(push, _) => match &push.body {
+                PushViewVariant::CodecZenohMsgPut(put) => (
+                    put.timestamp
+                        .as_option()
+                        .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
+                    extract_source_info_in(put.source_info.as_option()),
+                    match &put.extensions_has_0x12 {
+                        MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } => {
+                            Some(payload.into_inner().as_slice())
+                        }
+                        _ => None,
+                    },
+                ),
+                PushViewVariant::CodecZenohMsgDel(del) => (
+                    del.timestamp
+                        .as_option()
+                        .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
+                    extract_source_info_in(del.source_info.as_option()),
+                    Some(&[][..]),
+                ),
+                _ => return None,
+            },
+            Self::Held(push) => match &push.body {
+                PushOwnedVariant::CodecZenohMsgPut(put) => (
+                    put.timestamp
+                        .as_option()
+                        .map(|ts| (ts.time, ts.zid.as_bytes().into_inner().as_slice())),
+                    extract_source_info_in(crate::put_payload::chain(put)),
+                    crate::put_payload::inline_bytes(put),
+                ),
+                PushOwnedVariant::CodecZenohMsgDel(del) => (
+                    del.timestamp
+                        .as_option()
+                        .map(|ts| (ts.time, ts.zid.as_bytes().into_inner().as_slice())),
+                    extract_source_info_in(
+                        crate::held_list::HeldList::entries(&del.extensions).unwrap_or_default(),
+                    ),
+                    Some(&[][..]),
+                ),
+                _ => return None,
+            },
+        };
+        MessageName::of(timestamp, source, payload)
     }
 
     /// Whether the payload is laid out in slices, which is whether it may name shared memory: a
@@ -280,6 +330,51 @@ mod tests {
             "relayed as it came, it is the Put that was sent"
         );
         assert_eq!(lent.qos(), held.qos());
+    }
+
+    /// A Put and a Del read where their frame lies and held whole have one name: their timestamp and
+    /// their source with their payload, each where they carry it. One that carries neither has none.
+    /// Turned red by a name read off one form alone.
+    #[cfg(all(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "pubsub-timestamp",
+        feature = "pubsub-source-info"
+    ))]
+    #[test]
+    fn a_push_read_where_it_lies_and_held_whole_has_one_name() {
+        use crate::metadata::PushMetadata;
+        let stamp = TimestampHint::new(7, &[0x01, 0x02]).expect("a short zid");
+        let source = crate::sample::SourceInfo::new(&[0x0A], 3, 9);
+        for (stamped, numbered) in [(true, true), (false, true), (false, false)] {
+            let meta = PushMetadata {
+                timestamp: stamped.then_some(&stamp),
+                source_info: numbered.then_some(&source),
+                ..PushMetadata::default()
+            };
+            let put = crate::push_build::build_push_literal_with_meta("demo/route", b"v", &meta);
+            let del = crate::push_build::build_push_del_literal_with_meta("demo/route", &meta);
+            for (push, body) in [(put, &b"v"[..]), (del, &[])] {
+                let push = push.expect("a literal push");
+                let wire = wire_of(&push);
+                let view = read_view(&wire);
+                for read in [
+                    RoutedPush::Lent(&view, tail(&wire, &view)),
+                    RoutedPush::Held(&push),
+                ] {
+                    let Some(MessageName { stamp, source }) = read.name() else {
+                        assert!(!stamped && !numbered);
+                        continue;
+                    };
+                    assert_eq!(stamp, stamped.then_some((7, &[0x01, 0x02][..])));
+                    let source = source.map(|(source, payload)| {
+                        assert_eq!(source.zid(), [0x0A]);
+                        (source.eid(), source.sn(), payload)
+                    });
+                    assert_eq!(source, numbered.then_some((3, 9, body)));
+                }
+            }
+        }
     }
 
     /// The tail of a Push is what follows its key expression on the wire, whatever the key's

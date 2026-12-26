@@ -681,6 +681,18 @@ impl<'l, 'a> Leg<'l, 'a> {
             Self::Kept(put) => put.beside,
         }
     }
+
+    /// The put passes by the face at place `at`, a new gateway's: an older one carries it, and
+    /// nothing is sent there.
+    #[cfg(all(feature = "gossip", any(wz_face_places, wz_send_lock)))]
+    fn passed_by(self, at: usize) {
+        #[cfg(wz_write_reports)]
+        if let Some(report) = self.report() {
+            report.settle(at, link_report::LinkOutcome::NoRoute);
+        }
+        #[cfg(not(wz_write_reports))]
+        let _ = at;
+    }
 }
 
 #[cfg(wz_send_lock)]
@@ -3150,7 +3162,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // A put that states the all-or-none form reaches every face and group it may use or none
-        // (`Self::atomic_on_faces`), a retry it states asking them again. One that reached none is
+        // (`Self::atomic_on_faces`), a retry it states asking them again, and so each gateway of its
+        // region, one the others are not told of yet too. One that reached none is
         // handed to no subscriber of the session either.
         #[cfg(wz_atomic_tx)]
         if let PutBy::Options(PublishOptions {
@@ -3194,16 +3207,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         }) = put.by
         {
-            let sent = wait.answer(groups.and(self.retry_on_faces(
-                &leg,
-                droppable,
-                &wait,
-                &reached,
-                *retry,
-                #[cfg(feature = "publish-reached-targets")]
-                put.by.listed(),
-            )));
-            return (Some(Answer::Through(keyexpr)), sent);
+            let offer = |faces: &DroppedOn| {
+                self.retry_on_faces(
+                    &leg,
+                    droppable,
+                    &wait,
+                    faces,
+                    *retry,
+                    #[cfg(feature = "publish-reached-targets")]
+                    put.by.listed(),
+                )
+            };
+            #[cfg(not(feature = "gossip"))]
+            let offered = offer(&reached);
+            #[cfg(feature = "gossip")]
+            let offered = match self.passed_by(&reached) {
+                None => offer(&reached),
+                Some(passed) => {
+                    let by = |at| Leg::Taken(&leg).passed_by(at);
+                    let (first, late) = self.send_handing_over(&reached, passed, by, offer);
+                    late.map_or(first, |late| first.and(late))
+                }
+            };
+            return (
+                Some(Answer::Through(keyexpr)),
+                wait.answer(groups.and(offered)),
+            );
         }
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
@@ -3554,6 +3583,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         wait: &SendWait,
     ) -> Option<FanoutError> {
+        #[cfg(feature = "gossip")]
+        if let Some(passed) = self.passed_by(reached) {
+            return self.legs_handing_over(leg, (reached, passed), wait);
+        }
         let legs = UnheldLegs {
             leg,
             reached,
@@ -3577,6 +3610,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is in this frame, keeps what it reads in no place of the frame.
         let late = legs;
         self.legs_until_room(&late, first, no_room)
+    }
+
+    /// [`Self::legs_unheld`] of a put that passes by the faces `passed` of new gateways
+    /// (`Self::send_handing_over`).
+    #[cfg(all(wz_face_places, feature = "gossip"))]
+    #[cold]
+    #[inline(never)]
+    fn legs_handing_over(
+        &self,
+        leg: Leg<'_, '_>,
+        (reached, passed): (&DroppedOn, DroppedOn),
+        wait: &SendWait,
+    ) -> Option<FanoutError> {
+        let send = |faces: &DroppedOn| self.legs_unheld(leg, faces, wait);
+        let (first, late) = self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
+        first.or(late.flatten())
     }
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
@@ -5352,6 +5401,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         send: SendHeld<'_>,
     ) -> Result<usize, FanoutError> {
+        #[cfg(feature = "gossip")]
+        if let Some(passed) = self.passed_by(reached) {
+            return self.passes_handing_over(leg, (reached, passed), wait, send);
+        }
         #[cfg(wz_in_place)]
         let sent = self.write_lane(&leg, reached, wait, send);
         #[cfg(not(wz_in_place))]
@@ -5361,6 +5414,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.count_unsent_drop();
         }
         sent
+    }
+
+    /// [`Self::put_by_passes`] of a put that passes by the faces `passed` of new gateways
+    /// (`Self::send_handing_over`), the first of them under the hold `send`.
+    #[cfg(all(wz_send_lock, feature = "gossip"))]
+    #[cold]
+    #[inline(never)]
+    fn passes_handing_over(
+        &self,
+        leg: Leg<'_, '_>,
+        (reached, passed): (&DroppedOn, DroppedOn),
+        wait: &SendWait,
+        send: SendHeld<'_>,
+    ) -> Result<usize, FanoutError> {
+        let mut held = Some(send);
+        let pass = |faces: &DroppedOn| {
+            let send = held.take().unwrap_or_else(|| self.send_held());
+            self.put_by_passes(leg, faces, wait, send)
+        };
+        let (first, late) = self.send_handing_over(reached, passed, |at| leg.passed_by(at), pass);
+        late.map_or(first, |late| first.and(late))
     }
 
     /// The put `put` as each link is sent it ([`LinkLeg`]), read off the session's tables:
@@ -5578,7 +5652,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_drops_whole))]
         let dropped_whole = false;
         // A put goes to the faces its reach takes it to alone (`Reach::face`).
-        for (at, wire) in core.up_wires_on(leg.put.reach).filter(|_| !dropped_whole) {
+        let wires = core.up_wires_on(leg.put.reach).filter(|_| !dropped_whole);
+        // And passes by a new gateway while an older one carries it: but where a face had no room, for
+        // that one may be told of the new gateway before a later pass writes it the put.
+        #[cfg(feature = "gossip")]
+        let short = core::cell::Cell::new(false);
+        #[cfg(feature = "gossip")]
+        let wires = {
+            let passes_by =
+                |at| super::super::gossip::gateways::put_passes_by(core, &leg.put.reach, at);
+            let late = core.up_wires_on(leg.put.reach).filter(|_| !dropped_whole);
+            let short = &short;
+            let late = late.filter(move |(at, _)| short.get() && passes_by(*at));
+            wires.filter(move |(at, _)| !passes_by(*at)).chain(late)
+        };
+        for (at, wire) in wires {
             // A pass after a wait for room goes to the faces the pass before found none on alone.
             #[cfg(wz_send_waits)]
             if fan.again.is_some_and(|again| !again.contains(at)) {
@@ -5601,6 +5689,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(no_room) = fan.no_room.as_deref_mut() {
                 if self.passes_over(at, fan.again, || keeps_chain_through(&wire, tx, fan.sender)) {
                     no_room.insert(at);
+                    #[cfg(feature = "gossip")]
+                    short.set(true);
                     continue;
                 }
             }
@@ -5638,6 +5728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if sent.fate == LegFate::NoRoom {
                 if let Some(no_room) = fan.no_room.as_deref_mut() {
                     no_room.insert(at);
+                    #[cfg(feature = "gossip")]
+                    short.set(true);
                 }
             }
             // The send's wait reads what the link made of it, a link that is down taking nothing.

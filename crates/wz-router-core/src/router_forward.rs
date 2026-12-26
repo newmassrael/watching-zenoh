@@ -489,9 +489,6 @@ use wz_session_core::transport_profile::owned::{
 use wz_session_core::wire::PushOwnedVariant;
 use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned};
 
-mod behind_gateways;
-#[cfg(test)]
-mod behind_gateways_tests;
 #[cfg(feature = "routing-interest-pending-gc")]
 mod brokered_interest;
 #[cfg(test)]
@@ -506,6 +503,9 @@ mod face_key_form;
 mod face_key_form_tests;
 mod face_runtime;
 mod face_seats;
+mod handing_over;
+#[cfg(test)]
+mod handing_over_tests;
 // Each face's rate limits, which the shared chains cannot hold.
 #[cfg(feature = "access-downsampling")]
 mod face_rates;
@@ -3368,6 +3368,9 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// the first.
     #[cfg(feature = "routing-accept")]
     links: Arc<wz_session_core::link_admission::LinkRegistry<L::Runtime>>,
+    /// The publications the node heard across its region of late, by which it knows one that comes by
+    /// two gateways.
+    heard: handing_over::HeardNorth<L>,
     /// The sessions this router holds, as far as closing the newest of them for capacity needs
     /// them (see [`shed`]), once a capacity control asked for them. Behind a lock and not in [`faces`](Self#structfield.faces), so that
     /// the capacity control, a task of the control runtime, can shed while the loop is starved.
@@ -5343,9 +5346,24 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // holds them up.
         deliveries.finish();
         for owed in scope.finish::<F>() {
-            owed.send(&*self.clock);
+            match owed {
+                local_publish::Owed::Send(send) => send.send(&*self.clock),
+                local_publish::Owed::LeftOut(left) => self.look_again(left),
+            }
         }
         result
+    }
+
+    /// Route the put of `left` to its gateway where that is not left out now, the sends that went
+    /// before it made, and make the send it owes with the tables released.
+    fn look_again(&self, left: handing_over::LeftOut) {
+        let scope = local_publish::Scope::enter();
+        self.on_tables().look_at_left_out(left);
+        for owed in scope.finish::<F>() {
+            if let local_publish::Owed::Send(send) = owed {
+                send.send(&*self.clock);
+            }
+        }
     }
 
     /// Call the subscribers and the queryables of the node's own session with what a route owed
@@ -6219,6 +6237,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     &wz_session_core::limits::SessionLimits::BUILD,
                 ),
             )),
+            heard: handing_over::HeardNorth::of(node_mode),
             shed_registry: std::sync::OnceLock::new(),
             // R2639 — `disabled` seeds the empty matcher, so a router that never
             // enables autoconnect behaves byte-for-byte as before.
@@ -8128,6 +8147,7 @@ impl<
             // The face holds it: nothing leaves, and nothing was refused.
             return true;
         };
+        self.declares_behind_question(state.runtime, &msg);
         let context = RouterFaceContext {
             face: state,
             known,
@@ -8471,7 +8491,8 @@ impl<
         let Some(new_link) = self.tables.faces.get(&new_face).and_then(|s| s.facts.link) else {
             return Ok(0);
         };
-        let full = build_linkstate_oam_owned(&net.build_new_link_bootstrap(new_link)?)?;
+        let own_links = !self.links_wait(new_face);
+        let full = build_linkstate_oam_owned(&net.build_new_link_bootstrap(new_link, own_links)?)?;
         let delta = match net.build_link_added_delta_for_existing(neighbour, neighbour_was_new)? {
             Some(list) => Some(build_linkstate_oam_owned(&list)?),
             None => None,
@@ -8482,6 +8503,11 @@ impl<
             }
             if zid == Some(*neighbour) {
                 return Ok(None);
+            }
+            // The links are told it once the new gateway answers (`handing_over`).
+            if delta.is_some() && self.links_wait(id) {
+                let list = net.build_neighbour_delta(neighbour)?;
+                return Ok(Some(NetworkMessage::Oam(build_linkstate_oam_owned(&list)?)));
             }
             Ok(delta.clone().map(NetworkMessage::Oam))
         })
@@ -8502,8 +8528,9 @@ impl<
             return Ok(0);
         };
         let oam = build_linkstate_oam_owned(&list)?;
-        self.fan_out_tier(tier, true, |_id, _zid| {
-            Ok(Some(NetworkMessage::Oam(oam.clone())))
+        self.fan_out_tier(tier, true, |id, _zid| {
+            // A face the links wait for is told them as they then are (`handing_over`).
+            Ok((!self.links_wait(id)).then(|| NetworkMessage::Oam(oam.clone())))
         })
     }
 
@@ -10575,6 +10602,10 @@ impl<
             canonized = held;
             (RoutedPush::Held(&canonized), Cow::Owned(form), None)
         };
+        // Two gateways carry one publication to a peer node while it hands over from one to the other.
+        if tier == NORTH_REGION && !inbound_is_mcast && self.heard_again(inbound, &keyexpr, push) {
+            return;
+        }
         // The §5.18 forward-path stamp, taken ONCE, by the first block below whose
         // route has a destination. zenoh treats the timestamp at a single point,
         // inside `if !route.is_empty()`
@@ -11547,9 +11578,51 @@ impl<
         //
         // One send per FACE: a gateway that also declared a matching subscriber is a child too,
         // and is reached once.
-        self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, |id, zid| {
+        let goes = |id: FaceId, zid: Option<Zid>| {
             gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z))
+        };
+        if tier != NORTH_REGION {
+            self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, goes);
+            return;
+        }
+        let mut left = Vec::new();
+        self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, |id, zid| {
+            if !goes(id, zid) {
+                return false;
+            }
+            let out = self.left_out(id, goes);
+            if out {
+                left.push(id);
+            }
+            !out
         });
+        if left.is_empty() {
+            return;
+        }
+        // The older gateways read the put before the list that names the new one only where the new
+        // one is left out still, once they were sent it (`handing_over`).
+        if !local_publish::owes_sends() {
+            self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, |id, _| {
+                left.contains(&id) && !self.left_out(id, goes)
+            });
+            return;
+        }
+        let north = self.tables.faces.of_tier(tier);
+        let beside: Vec<FaceId> = north
+            .filter(|(id, state)| goes(*id, state.runtime.peer_zid) && !left.contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        for gateway in left {
+            let Some(message) = carrier.message(|| {}) else {
+                return;
+            };
+            local_publish::owe_left_out::<F>(handing_over::LeftOut {
+                gateway,
+                beside: beside.clone(),
+                msg: message.into_message(),
+                egress,
+            });
+        }
     }
 
     /// Recompute `tier`'s spanning trees and re-advertise its NATIVE subscription
@@ -15314,17 +15387,21 @@ impl<
                     Some((_, hop)) => (vec![hop], true),
                     None => (all_query_directions(candidates), false),
                 };
-            forwarded += self
-                .forward_request_to_tier(block, reliable, inbound, &hops, request, keyexpr, fan);
+            let beside = if !picked_complete && block.tier == NORTH_REGION {
+                gateways
+            } else {
+                &[]
+            };
+            forwarded += self.forward_request_to_tier(
+                block, reliable, inbound, &hops, beside, request, keyexpr, fan,
+            );
             // The gateways belong to the north region, the peer hat's or the client hat's, whose
             // gateway has no queryable info and is therefore asked only when that region has no
             // complete queryable. A south peer region's block does not ask them: each hat routes
             // to its own faces, and a gateway asked from two blocks would be sent the query
             // twice.
-            if !picked_complete && block.tier == NORTH_REGION {
-                forwarded += self
-                    .forward_request_to_gateways(gateways, &hops, reliable, request, keyexpr, fan);
-            }
+            forwarded +=
+                self.forward_request_to_gateways(beside, &hops, reliable, request, keyexpr, fan);
         }
         if client_gate {
             let mut template = request.clone();
@@ -15428,13 +15505,17 @@ impl<
             } else {
                 all_query_directions(candidates)
             };
-            forwarded += self
-                .forward_request_to_tier(block, reliable, inbound, &hops, request, keyexpr, fan);
             // In the north block alone, as for BestMatching above.
-            if block.tier == NORTH_REGION {
-                forwarded += self
-                    .forward_request_to_gateways(gateways, &hops, reliable, request, keyexpr, fan);
-            }
+            let beside = if block.tier == NORTH_REGION {
+                gateways
+            } else {
+                &[]
+            };
+            forwarded += self.forward_request_to_tier(
+                block, reliable, inbound, &hops, beside, request, keyexpr, fan,
+            );
+            forwarded +=
+                self.forward_request_to_gateways(beside, &hops, reliable, request, keyexpr, fan);
         }
         if client_gate {
             forwarded += self.forward_request_to_clients(
@@ -15457,7 +15538,8 @@ impl<
     /// with the block's `source_psid` (the querier tree for the within leg, `0`
     /// self-origination for a cross leg) and B1-normalized to a literal keyexpr (a
     /// downstream child shares no inbound alias table). Returns the faces forwarded
-    /// to; the per-face qid is why each face gets its OWN carrier.
+    /// to; the per-face qid is why each face gets its OWN carrier. The faces `beside` are gateways,
+    /// sent it by [`forward_request_to_gateways`](Self::forward_request_to_gateways).
     #[allow(clippy::too_many_arguments)]
     fn forward_request_to_tier(
         &self,
@@ -15465,6 +15547,7 @@ impl<
         reliable: bool,
         inbound: FaceId,
         hops: &[Zid],
+        beside: &[FaceId],
         request: &RequestOwned,
         keyexpr: &str,
         fan: &OpenQuery,
@@ -15486,7 +15569,9 @@ impl<
         }
         let mut forwarded = 0;
         let _ = self.fan_out_tier(block.tier, reliable, |id, zid| {
-            if !is_tree_forward_target(id, zid, inbound, block.inbound_for_net, hops) {
+            if beside.contains(&id)
+                || !is_tree_forward_target(id, zid, inbound, block.inbound_for_net, hops)
+            {
                 return Ok(None);
             }
             // R2880 — a cross leg's egress passes the inter-region filter.
@@ -15595,7 +15680,8 @@ impl<
 
     /// The Query to each of `gateways` (R2902), one pending-return entry apiece, stamped as a
     /// client's query is: a literal keyexpr and no node id. A gateway that declared a matching
-    /// queryable is a tree hop too, so one `hops` already names is not asked a second time.
+    /// queryable is a tree hop too, one of `hops`, and is asked here alone. One left out beside an
+    /// older gateway is looked at again once those were asked (`handing_over`).
     /// Returns the faces forwarded to.
     fn forward_request_to_gateways(
         &self,
@@ -15606,20 +15692,17 @@ impl<
         keyexpr: &str,
         fan: &OpenQuery,
     ) -> usize {
-        gateways
-            .iter()
-            .filter(|gateway| {
-                let zid = self
-                    .tables
-                    .faces
-                    .get(gateway)
-                    .and_then(|s| s.runtime.peer_zid);
-                !zid.is_some_and(|z| hops.contains(&z))
-            })
-            .map(|gateway| {
-                self.forward_request_to_face(*gateway, 0, reliable, request, keyexpr, fan)
-            })
-            .sum()
+        let goes = |id: FaceId, zid: Option<Zid>| {
+            gateways.contains(&id) || zid.is_some_and(|z| hops.contains(&z))
+        };
+        let send = |gateway: &FaceId| {
+            self.forward_request_to_face(*gateway, 0, reliable, request, keyexpr, fan)
+        };
+        let (left, now): (Vec<FaceId>, Vec<FaceId>) =
+            gateways.iter().partition(|id| self.left_out(**id, goes));
+        let sent: usize = now.iter().map(send).sum();
+        let let_in = left.iter().filter(|id| !self.left_out(**id, goes));
+        sent + let_in.map(send).sum::<usize>()
     }
 
     /// Forward the Query to ONE specific face — the single-target send the GLOBAL
@@ -16863,6 +16946,11 @@ impl<
         if let Some(registry) = self.shed_registry.get() {
             registry.add(id, actions.clone());
         }
+        let before = match coming {
+            taken_over::Coming::New => None,
+            taken_over::Coming::TakenOver(before) => Some(before),
+        };
+        self.begin_handing_over(id, before);
         let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
         // bootstrap the new face + delta the existing same-tier faces NOW
@@ -16876,14 +16964,12 @@ impl<
             }
         }
         let flood_done = self.now_us();
-        // A face taken over that is to wait does so once every face is
-        // ([`FaceRouter::wait_for_gateways`]).
-        let waits = coming == taken_over::Coming::New && self.wait_for_gateways(id);
-        if !waits {
-            self.replay_declarations_to_new_face(id, tier);
-        }
+        self.replay_declarations_to_new_face(id, tier);
         if coming == taken_over::Coming::New {
             self.end_initial_declarations(id, tier);
+            // Behind the declarations. A face taken over is asked once every face is
+            // ([`FaceRouter::ask_gateways`]).
+            self.ask_gateway(id);
         }
         // The publishers, queriers and liveliness subscribers the node already has ask the router
         // that comes up now, as they asked the ones that were there.
@@ -17680,7 +17766,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // link-local alias for resolution; the Request/Response query
                 // plane is the COMPUTE slice.
                 NetworkMessage::Declare(declare) => {
-                    if on.hear_handled(id, declare) {
+                    if on.hear_answer(id, declare) {
                         return;
                     }
                     // A solicited answer on a gateway face, to an interest THIS node
@@ -18035,8 +18121,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
             let mut on = self.on_tables_mut();
             // Reconciled only for a face whose link left a mesh's graph, as on its coming.
             let (moved_graph, left) = on.deregister(id);
-            // The face may be the gateway another waited for.
-            on.go_on_past_gateways();
+            // The face may be the gateway a list waited for.
+            on.tell_links_that_waited();
+            on.listen_north();
             #[cfg(feature = "routing-token-tables")]
             if moved_graph {
                 on.reconcile_token_advertisements();
@@ -18090,14 +18177,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         // The tables are written only where a tree is due: a write publishes a version and has the
         // node's own face look at the tables again, and a node at rest would do both every period.
         // A tree made due after the look is the next tick's.
-        let (due, overdue) = {
-            let on = self.on_tables();
-            (on.trees_due(), on.gateways_overdue())
-        };
-        if due || overdue {
-            let mut on = self.on_tables_mut();
-            on.flush_trees();
-            on.go_on_past_gateways();
+        let due = self.on_tables().trees_due();
+        if due {
+            self.on_tables_mut().flush_trees();
         }
         self.on_tables().tick();
         // Transitions a telling that unwound left queued are told with no write to wait for.
