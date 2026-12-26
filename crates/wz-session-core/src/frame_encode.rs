@@ -1295,9 +1295,9 @@ pub fn write_stop_fragment(
 /// zero-length read and rewinds the header away with it.
 ///
 /// M is set because the chain did NOT complete; a receiver that ignores the
-/// marker (a patch-0 peer) then treats this as one more continuation
-/// fragment and stays in the same state it was already in, rather than being
-/// told a truncated chain ended cleanly.
+/// marker (a patch-0 peer) is not told a truncated chain ended cleanly. Its
+/// number, one past the fragment that did not leave, empties what such a peer
+/// staged (`crate::send_place`).
 #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
 pub fn build_fragment_drop_wire(sn: u64, reliable: bool, ext_qos: Option<Priority>) -> Vec<u8> {
     build_fragment_wire(sn, &[], reliable, true, false, true, ext_qos)

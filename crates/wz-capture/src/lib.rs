@@ -269,6 +269,8 @@ pub mod node;
 mod verdict_column;
 // How the lists a kept fold stopped at are named now. Documents itself.
 mod list_moves;
+// Where in a capture a key id is declared or read. Documents itself.
+mod key_place;
 // The key ids declared by the rows a list holds no more. Documents itself.
 mod taken_ids;
 // A fold over a capture that remembers where it stopped, and the census planes
@@ -312,6 +314,9 @@ mod list_moves_tests;
 // behind them.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod late_order_tests;
+// Which key an id names, by where in its packet the reference stands.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod key_place_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
@@ -1572,10 +1577,13 @@ impl<'a> CaptureOrder<'a> {
         self.keys.len()
     }
 
-    /// The capture packet and the list of each message of the walk, in its order,
-    /// and no message read.
-    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.keys.iter().map(|(packet, list, _)| (*packet, *list))
+    /// The place of each message of the walk, in its order, and no message read.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = OrderKey> + '_ {
+        self.keys.iter().map(|&(packet, list, position)| {
+            let held = &self.lists[list].1;
+            let first = held.produced() - held.len() as u64;
+            (packet, list, first + position as u64)
+        })
     }
 
     /// The capture packet the first message among `taken` of the walk resolves
@@ -9111,7 +9119,7 @@ impl Dissection {
     /// (`crate::interest`'s fold takes the flow key per list, and a walk that
     /// dropped it would send that plane back to a second enumeration to recover
     /// it); the PACKET rides along because it is what
-    /// [`crate::agg::KeyexprSpaces::at_packet`] takes, and a caller that had to
+    /// [`crate::agg::KeyexprSpaces::at_row`] takes, and a caller that had to
     /// recompute it would be deriving this walk's own key a second time.
     pub fn message_frames_in_capture_order(&self) -> CaptureOrder<'_> {
         let mut lists = alloc::vec::Vec::new();
@@ -9277,6 +9285,7 @@ impl Dissection {
             .enumerate()
             .map(|(list, (taken, at))| agg::GoneIds {
                 owners: grouping.owners(list),
+                list,
                 taken,
                 mark: at.map(|at| &prev.lists[at]),
             })
@@ -9301,7 +9310,7 @@ impl Dissection {
     /// the key ids are read.
     fn held_packets(&self) -> Vec<usize> {
         let order = self.message_frames_in_capture_order();
-        let mut held: Vec<usize> = order.places().map(|(packet, _)| packet).collect();
+        let mut held: Vec<usize> = order.rows().map(|(packet, _, _)| packet).collect();
         held.dedup();
         held
     }

@@ -627,8 +627,6 @@ mod listen {
 
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
 mod shared_key_ids {
-    use std::sync::Arc;
-
     use crate::tests::host_links;
     use wz_capi_port::WireKey;
     use wz_runtime_posix::host;

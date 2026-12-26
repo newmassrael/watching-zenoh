@@ -1,7 +1,7 @@
 # The Zephyr patch queue
 
 The fixes this workspace carries over the pinned Zephyr tree (`ZEPHYR_REF` of
-.github/workflows/ci.yml): a defect of the pin that a measurement meets is fixed here, as a patch of
+deploy/zephyr.pin): a defect of the pin that a measurement meets is fixed here, as a patch of
 Zephyr's own source, and not beside the tree.
 
 - **Form.** A `git format-patch` mail per fix, `NNNN-<subject>.patch`, numbered from 0001 without a

@@ -69,7 +69,7 @@ fn a_share_is_stated_within_the_rows_kept_for_caches() {
         assert_eq!(world.close_keeping(&mut session), Z_OK);
         assert_eq!(
             zext_session_set_history_queryables(loaned, 0),
-            kept(Z_ERR_SESSION_CLOSED)
+            Z_ERR_SESSION_CLOSED
         );
         World::release(session);
     }

@@ -37,8 +37,8 @@ interface with every feature a host holds at once, whoever changed what it is ma
 head what `--show` says, each with the item it came in with and the items that one met on main.
 
 The static gates (Layer C0) are judged at every turn of a set of their own (`--plan-gates`), in the few units of
-`gate_turn.py`, so that a gate a landing broke is named within minutes of it. A few dear legs, a unit each, say by
-a stamp what they read, and are left out while that stands as it was answered.
+`gate_turn.py`, so that a gate a landing broke is named within minutes of it. The units of its dearest legs say by a
+stamp what those read, and are left out while that stands as it was answered.
 
 ## What two units share
 
