@@ -1142,18 +1142,6 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     HeadAdmission::Ended
 }
 
-/// Whether the message being rejoined on a channel ends where the SN gate drops a `Frame` or a
-/// `Fragment` of that channel (`stale-sn-chain`). A build whose domain holds one value reads a
-/// constant, and the test folds away.
-#[cfg(feature = "codec-frame")]
-#[inline(always)]
-fn stale_ends_chain<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
-    matches!(
-        actions.params.policy.stale_sn_chain(),
-        crate::policy::StaleSnChain::End
-    )
-}
-
 /// [`admit_head_in_place`] of a `Fragment`, one body for every stage that reads one.
 #[cfg(feature = "reassembly")]
 #[inline(never)]
@@ -1480,8 +1468,8 @@ impl<'u> LentDatagram<'u> {
 /// then each unit dispatched where it lies. A message rejoined from fragments lies in its stage's
 /// buffer, no range of the frame.
 ///
-/// One body whichever stage a receive holds, which is asked of a fragment and of the channel of a
-/// `Frame` the SN gate dropped, and of nothing on the path of the traffic.
+/// One body whichever stage a receive holds, which is asked of a fragment and of nothing on the
+/// path of the traffic.
 #[cfg(feature = "codec-frame")]
 #[inline]
 pub fn dispatch_datagram_in<
@@ -1680,8 +1668,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
 /// ([`dispatch_datagram`], [`dispatch_datagram_reassembling`]): its header read once
 /// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
-/// does with a `Fragment` and with the channel of a `Frame` its SN gate dropped
-/// ([`RxReassembly`]). Answered with the path the unit took, how many bytes of `unit` it was, and
+/// does with a `Fragment` ([`RxReassembly`]), which a build that rejoins none leaves unread. Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
 /// of the datagram; a `Frame` consumes its records, and a control message its own length, the
 /// datagram being read on from where it ended. For a datagram the link keeps, a `Frame` may stop
@@ -1706,6 +1693,8 @@ fn dispatch_unit<
     stage: &mut G,
     on_event: &mut F,
 ) -> UnitRead {
+    #[cfg(not(feature = "reassembly"))]
+    let _ = stage;
     // What the link takes where it stands is one table, read here for every unit
     // ([`crate::link_step`]): off an open session every unit is judged by it before it is read,
     // and an open session, which takes its data, judges the units that carry none below.
@@ -1719,8 +1708,7 @@ fn dispatch_unit<
     // Every arm but the two that read the unit as one message answers for itself.
     let (path, read) = match read_unit(unit, read_for.actions) {
         Unit::Frame(head, payload_at) => {
-            let (priority, reliable) = (head.priority(), head.reliable);
-            let (dropped, used, stopped) = frame_in_place(
+            let (used, stopped) = frame_in_place(
                 unit,
                 frame,
                 head,
@@ -1729,9 +1717,6 @@ fn dispatch_unit<
                 engine,
                 on_event,
             );
-            if dropped && stale_ends_chain(read_for.actions) {
-                stage.frame_dropped(read_for.actions, priority, reliable);
-            }
             return (DatagramPath::InPlace, used, stopped);
         }
         #[cfg(feature = "reassembly")]
@@ -1892,7 +1877,7 @@ where
 }
 
 /// An admissible `Fragment` read into its face's buffer for its
-/// reliability from where it lies (`FaceRejoin`), in zenoh-pico's order: the
+/// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
 /// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
 /// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
@@ -1942,7 +1927,7 @@ where
         && leaves_long_request(
             step.may_stop,
             more,
-            rejoin.staged(reliable),
+            rejoin.staged(reliable, priority),
             unit.len().saturating_sub(payload_at),
             on_event,
         )
@@ -1951,13 +1936,9 @@ where
     }
     let follows = match admit_fragment(read_for, engine, &head, step.received_ms, on_event) {
         HeadAdmission::Admitted { follows } => follows,
-        HeadAdmission::Dropped => {
-            if stale_ends_chain(read_for.actions) {
-                rejoin.clear_channel(reliable, priority);
-            }
-            return (DatagramPath::FragmentInPlace, unit.len(), false);
+        HeadAdmission::Dropped | HeadAdmission::Ended => {
+            return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
-        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
     };
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
@@ -2410,8 +2391,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         .map_or(payload.len(), |(read, _)| read)
 }
 
-/// The admissible `Frame` at the front of a unit, read where it lies: whether the SN gate dropped
-/// its head ([`admit_head_in_place`]), how far into the unit the read went, and whether it stopped
+/// The admissible `Frame` at the front of a unit, read where it lies once its head passed the
+/// gates ([`admit_head_in_place`]): how far into the unit the read went, and whether it stopped
 /// before a record of the `Frame` because the host had no room for it (`may_stop`, a link that
 /// keeps its datagram). `read` names where the next record starts in a `Frame` an earlier step
 /// stopped in (its head was admitted then, and its records are read on from there) and when the
@@ -2426,7 +2407,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     read_for: ReadFor<'_, R, T>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
-) -> (bool, usize, bool) {
+) -> (usize, bool) {
     let FrameRead {
         records_at,
         resumed,
@@ -2466,12 +2447,12 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
                     unit.get(records_at..).unwrap_or_default(),
                     on_event,
                 ));
-                return (true, end, false);
+                return (end, false);
             }
             // A refusal that ends the link reads nothing more.
             HeadAdmission::Ended => {
                 core::hint::cold_path();
-                return (false, unit.len(), false);
+                return (unit.len(), false);
             }
         }
     }
@@ -2505,11 +2486,11 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // The walk ends at a transport message of the same batch (a second Frame header, a
         // KeepAlive): the unit goes on from there. Or it stopped before a record, which the next
         // step reads from.
-        Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
+        Ok((read, stopped)) => (records_at.saturating_add(read), stopped),
         Err(parse_err) => {
             core::hint::cold_path();
             end_by(engine, UnitEnd::Unread(parse_err), on_event);
-            (false, unit.len(), false)
+            (unit.len(), false)
         }
     }
 }
@@ -2798,17 +2779,12 @@ where
     {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
-    // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
-    // its channel's chain, as the copying loop's report does.
+    // The copying `Fragment` arm's two gates, in its order.
     match admit_fragment(read_for, engine, &head, now_ms, on_event) {
         HeadAdmission::Admitted { .. } => {}
-        HeadAdmission::Dropped => {
-            if stale_ends_chain(read_for.actions) {
-                abort_rejected_channel(reasm, read_for.actions, priority, reliable);
-            }
-            return (DatagramPath::FragmentInPlace, unit.len(), false);
+        HeadAdmission::Dropped | HeadAdmission::Ended => {
+            return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
-        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
     }
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
@@ -3990,39 +3966,6 @@ impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyCons
 
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::{Fragment as ReassemblyFragment, ReassemblyDispatcher};
-
-/// End the chain of the channel whose `Frame` or `Fragment` the SN gate dropped, at the gate
-/// itself: a continuation the drop superseded must never complete a chain from mixed generations,
-/// as zenoh-pico clears its defragmentation buffer on an out-of-order message.
-#[cfg(feature = "reassembly")]
-// Out of line: it is the one part of a `Frame`'s dispatch whose body follows the Router's peers
-// (`P`), and that dispatch is compiled into the body every datagram runs. Inlined where it is
-// small (a Router of one peer's reads no zid), it gives the frame path around it, the same code
-// whatever `P`, other registers and another block order: instructions on every message for an
-// arm that runs only for a frame the gate dropped. A call keeps that body the same for every `P`.
-#[inline(never)]
-pub(crate) fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-    priority: crate::qos::Priority,
-    reliable: bool,
-) where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-{
-    // The zid is copied out: the abort drives the slot's machine, which does not run under the
-    // facts' lock. A Router that keys a link's chains by no peer takes no hold of the facts for it.
-    let peer = if P::LINK_KEYED {
-        actions.fact_remote_peer_zid(|zid_slot| *zid_slot)
-    } else {
-        None
-    };
-    // R311y215 (SN-safety F4) — clear only the (peer, reliable, priority)
-    // chain the rejected frame's conduit owns, not a sibling priority's.
-    reasm.abort_channel(peer.as_deref().unwrap_or(&[]), priority, reliable);
-}
 
 // R311mh — `sweep_reporting` relocated to `crate::reassembly_dispatch`: it is a
 // pure reassembly helper (no unicast actions / runtime generic), so housing it in this

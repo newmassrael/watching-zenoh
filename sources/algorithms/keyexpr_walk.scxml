@@ -4,41 +4,31 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  The walk of the key p over the key t. Both cursors advance chunk by chunk
-  while the chunk of p relates to the chunk of t; at a mismatch the walk
-  backtracks to the last `**` of p, which takes one more chunk of t, unless
-  that chunk is VERBATIM: `**` does not cross one (zenoh `it_intersect`). When
-  t is exhausted, what is left of p must be `**` alone. O(|p| * |t|) chunk
-  steps at worst, O(|p| + |t|) for one `**` that is not backtracked over. Two
-  keys of at most 65535 chunks each are walked within the bound the loop states.
+  The walk of the key p over the key t, from p_from and t_from, where a chunk
+  of each begins (or the key's length, where none is left), with every chunk
+  before them already related. Both cursors advance chunk by chunk while the
+  chunk of p relates to the chunk of t; at a mismatch the walk backtracks to
+  the last `**` of p, which takes one more chunk of t, unless that chunk is
+  VERBATIM: `**` does not cross one (zenoh `it_intersect`), so a pair of
+  VERBATIM chunks that relate also ends what the `**` before them may take.
+  When t is exhausted, what is left of p must be `**` alone. One pass, but for
+  a `**` that is backtracked over.
 
-  The answer is 1 (they relate), 0 (they do not), or 2: t has a `**` the
-  relation reads as a wildcard, which this walk does not answer for. With
-  `**` in p alone the greedy walk answers what the table of the prefixes would
-  (keyexpr_relation_dp): every chunk of t meets exactly one chunk of p, and
-  the last `**` is the one whose reach decides. A 0 given before a `**` of t is
-  reached is still the answer: everything up to it was a walk over chunks that
-  each meet one chunk, and the mismatch it stopped at came before the `**`.
+  `relation` names the relation, with the codes keyexpr_relation reads:
+  * 0 - p is a pattern over the literal key t: a `*` or `**` of t is bytes.
+  * 1 - p and t intersect: a `**` of t takes chunks of p as well.
+  * 2 - p covers t: a `**` of t relates to no chunk of p, and is taken by a
+    `**` of p as any chunk is.
 
-  The walk also judges the two texts: a chunk it reaches that is empty (the
-  empty text, a leading or trailing `/`, `//`) answers 0. A walk that answers 1
-  has reached every chunk of both, so the caller need not read them first.
+  Where the walk reaches a `**` of t for the intersection, it is one of two.
+  Where p has a `**` in the same segment too, before or behind, the two meet
+  where their tails do (keyexpr_tail), and the walk goes on in the last chunks
+  of both, as many as the shorter tail has. Where p has none, only t is a
+  pattern there: the answer is 2 and the walk goes on with the two in each
+  other's place, which the intersection does not tell apart.
 
-  Each cursor carries the end (and, for p, the kind) of the chunk it stands
-  at, read once when it moves there; the backtrack frame carries those of the
-  chunk of p it resumes at.
-
-  `relation` names the relation, with the codes keyexpr_relation reads, and
-  keyexpr_chunk_relate relates two chunks by it:
-  * 0 - p is a pattern over the literal key t: a `**` of t is two bytes,
-    never 2.
-  * 1 - p and t intersect.
-  * 2 - p covers t.
-
-  keyexpr_relation asks the walk only where the key buffer grows
-  (`bounded` off): it answers in one pass a pair the programme over the
-  prefixes (keyexpr_relation_dp) would fill a table for, and a pair of more
-  than 63 chunks a side that the programme's row cannot hold.
+  Each chunk the walk passes is judged: an empty one answers 0. The caller
+  judges those before p_from and t_from.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -47,149 +37,158 @@
        sce:kind="algorithm"
        name="keyexpr_walk"
        version="1.0">
+  <sce:import kind="event-schema" src="keyexpr_step_schema.scxml" as="Step"/>
+  <sce:import kind="event-schema" src="keyexpr_tail_schema.scxml" as="Tail"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_end.scxml" as="keyexpr_chunk_end"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_kind.scxml" as="keyexpr_chunk_kind"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_relate.scxml" as="keyexpr_chunk_relate"/>
+  <sce:import kind="algorithm" src="keyexpr_tail.scxml" as="keyexpr_tail"/>
+  <sce:import kind="algorithm" src="keyexpr_chunks_on.scxml" as="keyexpr_chunks_on"/>
   <sce:signature>
     <sce:param name="p" type="bytes[key_text=4294967295]"/>
+    <sce:param name="p_from" type="uint32"/>
     <sce:param name="t" type="bytes[key_text=4294967295]"/>
+    <sce:param name="t_from" type="uint32"/>
     <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_double" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
-    <sce:return type="uint8"/>
+    <sce:return type="record:Step"/>
     <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
+    <sce:var name="refused" type="record:Step">
+      <sce:set name="answer" expr="0"/>
+      <sce:set name="p_at" expr="0"/>
+      <sce:set name="t_at" expr="0"/>
+    </sce:var>
     <sce:var name="pn" type="uint32" init="len(p)"/>
     <sce:var name="tn" type="uint32" init="len(t)"/>
-    <!-- t_stops: a `**` of t ends the walk with 2. -->
-    <sce:var name="t_stops" type="bool" init="relation !== 0 &amp;&amp; wild_double"/>
-    <!-- The chunk of t the walk stands at: [ts, te), and whether there is one. -->
-    <sce:var name="ts" type="uint32" init="0"/>
-    <sce:var name="te" type="uint32" init="keyexpr_chunk_end(t, 0)"/>
-    <sce:var name="t_more" type="bool" init="true"/>
-    <sce:if cond="te === 0">
-      <sce:return expr="0"/>
-    </sce:if>
-    <sce:if cond="t_stops &amp;&amp; keyexpr_chunk_kind(t, 0, te) === 2">
-      <sce:return expr="2"/>
-    </sce:if>
-    <!-- The chunk of p the walk stands at: [ps, pe), its kind, and whether
-         there is one. -->
-    <sce:var name="ps" type="uint32" init="0"/>
-    <sce:var name="pe" type="uint32" init="keyexpr_chunk_end(p, 0)"/>
-    <sce:if cond="pe === 0">
-      <sce:return expr="0"/>
-    </sce:if>
-    <sce:var name="pkind" type="uint8" init="keyexpr_chunk_kind(p, 0, pe)"/>
-    <sce:var name="p_more" type="bool" init="true"/>
-    <!-- The backtrack frame of the last `**`: the chunk of p it resumes at, and
-         where the chunk of t it takes next begins. -->
+    <!-- The chunk of each the walk stands at, [ps, pe) and [ts, te), and its
+         kind; ps or ts at the length where none is left. ps_on and ts_on: where
+         a turn of the walk leaves the cursors, read into them at its end. -->
+    <sce:var name="ps" type="uint32" init="p_from"/>
+    <sce:var name="ts" type="uint32" init="t_from"/>
+    <sce:var name="pe" type="uint32" init="keyexpr_chunk_end(p, ps)"/>
+    <sce:var name="te" type="uint32" init="keyexpr_chunk_end(t, ts)"/>
+    <!-- The last `**` of p in this segment: whether there is one, where p goes
+         on behind it, and where the chunk of t it takes next begins. -->
     <sce:var name="frame" type="bool" init="false"/>
     <sce:var name="frame_ps" type="uint32" init="0"/>
-    <sce:var name="frame_pe" type="uint32" init="0"/>
-    <sce:var name="frame_pkind" type="uint8" init="0"/>
-    <sce:var name="frame_p_more" type="bool" init="false"/>
     <sce:var name="frame_ts" type="uint32" init="0"/>
-    <sce:while cond="t_more" max-iter="key_text=4294967295">
-      <sce:var name="advanced" type="bool" init="false"/>
-      <!-- t_next: where the chunk of t the walk stands at next begins; this one
-           unless it is taken or the frame moves past it. -->
-      <sce:var name="t_next" type="uint32" init="ts"/>
-      <sce:if cond="p_more">
-        <sce:var name="take" type="bool" init="false"/>
-        <sce:var name="star_star" type="bool" init="wild_double &amp;&amp; pkind === 2"/>
-        <sce:if cond="!star_star">
-          <sce:assign target="take" expr="keyexpr_chunk_relate(p, ps, pe, t, ts, te, relation, wild_single, wild_dsl)"/>
-        </sce:if>
-        <sce:if cond="star_star || take">
-          <!-- p moves to its next chunk: past a `**` that takes nothing of t
-               yet, or past a chunk that related to t's. -->
-          <sce:if cond="pe &lt; pn">
-            <sce:assign target="ps" expr="pe + 1"/>
-            <sce:assign target="pe" expr="keyexpr_chunk_end(p, ps)"/>
-            <sce:if cond="ps === pe">
-              <sce:return expr="0"/>
-            </sce:if>
-            <sce:assign target="pkind" expr="keyexpr_chunk_kind(p, ps, pe)"/>
-            <sce:else>
-              <sce:assign target="p_more" expr="false"/>
-            </sce:else>
-          </sce:if>
-          <sce:assign target="advanced" expr="true"/>
-        </sce:if>
-        <sce:if cond="star_star">
-          <!-- Remember the `**`: where p resumes, and the chunk of t it takes
-               next. -->
-          <sce:assign target="frame" expr="true"/>
-          <sce:assign target="frame_ps" expr="ps"/>
-          <sce:assign target="frame_pe" expr="pe"/>
-          <sce:assign target="frame_pkind" expr="pkind"/>
-          <sce:assign target="frame_p_more" expr="p_more"/>
-          <sce:assign target="frame_ts" expr="ts"/>
-        </sce:if>
-        <sce:if cond="take">
-          <!-- t moves to its next chunk. -->
-          <sce:if cond="te &lt; tn">
-            <sce:assign target="t_next" expr="te + 1"/>
-            <sce:else>
-              <sce:assign target="t_more" expr="false"/>
-            </sce:else>
-          </sce:if>
-        </sce:if>
+    <sce:while cond="ts &lt; tn" max-iter="key_text=4294967295">
+      <sce:if cond="ts === te || (ps &lt; pn &amp;&amp; ps === pe)">
+        <sce:return expr="refused"/>
       </sce:if>
-      <sce:if cond="!advanced">
-        <!-- A mismatch, or p is exhausted while t is not: the last `**` takes
-             one more chunk of t, unless it is VERBATIM. -->
-        <sce:if cond="!frame">
-          <sce:return expr="0"/>
+      <sce:var name="pkind" type="uint8" init="keyexpr_chunk_kind(p, ps, pe)"/>
+      <sce:var name="tkind" type="uint8" init="keyexpr_chunk_kind(t, ts, te)"/>
+      <sce:var name="ps_on" type="uint32" init="pn"/>
+      <sce:var name="ts_on" type="uint32" init="tn"/>
+      <!-- p_slash, t_slash: a cursor passed a `/`, so a chunk is behind it. -->
+      <sce:var name="p_slash" type="bool" init="false"/>
+      <sce:var name="t_slash" type="bool" init="false"/>
+      <sce:var name="t_star" type="bool" init="wild_double &amp;&amp; tkind === 2 &amp;&amp; relation !== 0"/>
+      <sce:if cond="t_star &amp;&amp; relation === 1">
+        <sce:var name="p_tail" type="record:Tail" init="keyexpr_tail(p, frame ? frame_ps : ps)"/>
+        <sce:var name="t_tail" type="record:Tail" init="keyexpr_tail(t, ts)"/>
+        <sce:if cond="!p_tail.whole || !t_tail.whole">
+          <sce:return expr="refused"/>
         </sce:if>
-        <sce:var name="fe" type="uint32" init="keyexpr_chunk_end(t, frame_ts)"/>
-        <sce:if cond="keyexpr_chunk_kind(t, frame_ts, fe) === 3">
-          <sce:return expr="0"/>
+        <sce:if cond="!p_tail.star &amp;&amp; !frame">
+          <sce:var name="swapped" type="record:Step">
+            <sce:set name="answer" expr="2"/>
+            <sce:set name="p_at" expr="ps"/>
+            <sce:set name="t_at" expr="ts"/>
+          </sce:var>
+          <sce:return expr="swapped"/>
         </sce:if>
-        <sce:if cond="fe &lt; tn">
-          <sce:assign target="frame_ts" expr="fe + 1"/>
-          <sce:assign target="t_next" expr="frame_ts"/>
-          <sce:else>
-            <sce:assign target="t_more" expr="false"/>
-          </sce:else>
-        </sce:if>
-        <sce:assign target="ps" expr="frame_ps"/>
-        <sce:assign target="pe" expr="frame_pe"/>
-        <sce:assign target="pkind" expr="frame_pkind"/>
-        <sce:assign target="p_more" expr="frame_p_more"/>
-      </sce:if>
-      <sce:if cond="t_more &amp;&amp; t_next !== ts">
-        <!-- t stands at a new chunk: read its end, and judge it. -->
-        <sce:assign target="ts" expr="t_next"/>
-        <sce:assign target="te" expr="keyexpr_chunk_end(t, ts)"/>
-        <sce:if cond="ts === te">
-          <sce:return expr="0"/>
-        </sce:if>
-        <sce:if cond="t_stops &amp;&amp; keyexpr_chunk_kind(t, ts, te) === 2">
-          <sce:return expr="2"/>
-        </sce:if>
-      </sce:if>
-    </sce:while>
-    <!-- t is exhausted: what is left of p must be `**` alone. -->
-    <sce:while cond="p_more" max-iter="key_text=4294967295">
-      <sce:if cond="!(wild_double &amp;&amp; pkind === 2)">
-        <sce:return expr="0"/>
-      </sce:if>
-      <sce:if cond="pe &lt; pn">
-        <sce:assign target="ps" expr="pe + 1"/>
-        <sce:assign target="pe" expr="keyexpr_chunk_end(p, ps)"/>
-        <sce:if cond="ps === pe">
-          <sce:return expr="0"/>
-        </sce:if>
-        <sce:assign target="pkind" expr="keyexpr_chunk_kind(p, ps, pe)"/>
+        <sce:assign target="frame" expr="false"/>
+        <!-- The longer tail goes on by what it has more. -->
+        <sce:assign target="ps_on" expr="keyexpr_chunks_on(p, p_tail.start, saturatingSub(p_tail.chunks, t_tail.chunks))"/>
+        <sce:assign target="ts_on" expr="keyexpr_chunks_on(t, t_tail.start, saturatingSub(t_tail.chunks, p_tail.chunks))"/>
         <sce:else>
-          <sce:assign target="p_more" expr="false"/>
+          <sce:var name="star_star" type="bool" init="wild_double &amp;&amp; pkind === 2"/>
+          <sce:var name="take" type="bool" init="false"/>
+          <sce:if cond="ps &lt; pn &amp;&amp; !star_star &amp;&amp; !t_star">
+            <sce:if cond="wild_single &amp;&amp; (pkind === 1 || (tkind === 1 &amp;&amp; relation !== 0))">
+              <!-- A `*` of p relates to any chunk but a VERBATIM one; a `*` of t
+                   to any such for the intersection, and only `*` covers it. -->
+              <sce:assign target="take" expr="pkind === 1 ? tkind !== 3 : (relation === 1 &amp;&amp; pkind !== 3)"/>
+              <sce:else>
+                <sce:assign target="take" expr="keyexpr_chunk_relate(p, ps, pe, t, ts, te, relation, wild_dsl)"/>
+              </sce:else>
+            </sce:if>
+          </sce:if>
+          <sce:if cond="take || (ps &lt; pn &amp;&amp; star_star)">
+            <!-- p moves to its next chunk: past a `**` that takes nothing of t
+                 yet, or past a chunk that related to t's. -->
+            <sce:if cond="pe &lt; pn">
+              <sce:assign target="ps_on" expr="pe + 1"/>
+              <sce:assign target="p_slash" expr="true"/>
+            </sce:if>
+            <sce:if cond="take">
+              <sce:if cond="te &lt; tn">
+                <sce:assign target="ts_on" expr="te + 1"/>
+                <sce:assign target="t_slash" expr="true"/>
+              </sce:if>
+              <sce:if cond="tkind === 3">
+                <sce:assign target="frame" expr="false"/>
+              </sce:if>
+              <sce:else>
+                <sce:assign target="ts_on" expr="ts"/>
+                <sce:assign target="frame" expr="true"/>
+                <sce:assign target="frame_ps" expr="ps_on"/>
+                <sce:assign target="frame_ts" expr="ts"/>
+              </sce:else>
+            </sce:if>
+            <sce:else>
+              <!-- A mismatch, or p is exhausted while t is not: the last `**`
+                   takes one more chunk of t, unless it is VERBATIM. -->
+              <sce:if cond="!frame">
+                <sce:return expr="refused"/>
+              </sce:if>
+              <sce:var name="fe" type="uint32" init="keyexpr_chunk_end(t, frame_ts)"/>
+              <sce:if cond="keyexpr_chunk_kind(t, frame_ts, fe) === 3">
+                <sce:return expr="refused"/>
+              </sce:if>
+              <sce:if cond="fe &lt; tn">
+                <sce:assign target="ts_on" expr="fe + 1"/>
+                <sce:assign target="t_slash" expr="true"/>
+              </sce:if>
+              <sce:assign target="frame_ts" expr="ts_on"/>
+              <sce:assign target="ps_on" expr="frame_ps"/>
+            </sce:else>
+          </sce:if>
         </sce:else>
       </sce:if>
+      <!-- A `/` a key ends with has an empty chunk behind it. -->
+      <sce:if cond="(p_slash &amp;&amp; ps_on === pn) || (t_slash &amp;&amp; ts_on === tn)">
+        <sce:return expr="refused"/>
+      </sce:if>
+      <sce:assign target="ps" expr="ps_on"/>
+      <sce:assign target="pe" expr="keyexpr_chunk_end(p, ps)"/>
+      <sce:assign target="ts" expr="ts_on"/>
+      <sce:assign target="te" expr="keyexpr_chunk_end(t, ts)"/>
     </sce:while>
-    <sce:return expr="1"/>
+    <!-- t is exhausted: what is left of p must be `**` alone. -->
+    <sce:while cond="ps &lt; pn" max-iter="key_text=4294967295">
+      <sce:if cond="!(wild_double &amp;&amp; keyexpr_chunk_kind(p, ps, pe) === 2)">
+        <sce:return expr="refused"/>
+      </sce:if>
+      <sce:assign target="ps" expr="pn"/>
+      <sce:if cond="pe &lt; pn">
+        <sce:assign target="ps" expr="pe + 1"/>
+        <sce:if cond="ps === pn">
+          <sce:return expr="refused"/>
+        </sce:if>
+        <sce:assign target="pe" expr="keyexpr_chunk_end(p, ps)"/>
+      </sce:if>
+    </sce:while>
+    <sce:var name="related" type="record:Step">
+      <sce:set name="answer" expr="1"/>
+      <sce:set name="p_at" expr="ps"/>
+      <sce:set name="t_at" expr="ts"/>
+    </sce:var>
+    <sce:return expr="related"/>
   </sce:body>
 </scxml>

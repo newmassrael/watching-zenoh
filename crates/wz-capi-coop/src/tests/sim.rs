@@ -1210,6 +1210,13 @@ impl NetState {
         self.streams.get(&id).is_some_and(|end| end.shut)
     }
 
+    /// Whether a write on the end `id` fails: its own side shut it, or its stream ended.
+    fn takes_no_more(&self, id: usize) -> bool {
+        self.streams
+            .get(&id)
+            .is_some_and(|end| end.shut || end.ended)
+    }
+
     /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
     fn shut_end(&self, on: WaitOn) -> bool {
         matches!(on, WaitOn::Socket(id) if self.shut(id))
@@ -1918,7 +1925,7 @@ pub(super) fn unbound_streams() {
 #[cfg(all(
     feature = "threads",
     any(
-        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(feature = "push", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -2764,6 +2771,8 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
+    /// It sent nothing of the datagram and sends no more to its address (`Sim::lose_writes_to`).
+    WriterGone,
     /// It sent nothing of the datagram and sends the next.
     #[cfg(any(
         feature = "group",
@@ -2892,6 +2901,9 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         if self.net.state().host_is_full(self.local.ip()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
+        if self.net.state().writes_lost.contains(&to) {
+            return Err(SocketRefused::WriterGone);
+        }
         self.net.deliver(self.local, to, bytes);
         Ok(())
     }
@@ -2909,7 +2921,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
 
     fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
         match error {
-            SocketRefused::Address(AddressHeld) => None,
+            SocketRefused::Address(AddressHeld) | SocketRefused::WriterGone => None,
             #[cfg(any(
                 feature = "group",
                 all(
@@ -3182,20 +3194,20 @@ impl StreamSocket for SimStream {
         self.net.state().stream_waits += 1;
     }
 
-    // A wait on an end its own side shut ends at once, as a host's stack wakes it, whether the
-    // shutdown came before the wait or inside it.
+    // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
+    // ends at once, as a host's stack wakes it for the write that fails, whether the end came before
+    // the wait or inside it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let (room, shut) = {
+        let ends = || {
             let state = self.net.state();
-            (state.has_room(WaitOn::Socket(self.id)), state.shut(self.id))
+            state.has_room(WaitOn::Socket(self.id)) || state.takes_no_more(self.id)
         };
-        if room || shut {
+        if ends() {
             return (true, 0);
         }
         if timeout_us > 0 {
             run_beside_withheld_room();
-            let state = self.net.state();
-            if state.has_room(WaitOn::Socket(self.id)) || state.shut(self.id) {
+            if ends() {
                 return (true, 0);
             }
         }
@@ -5400,10 +5412,10 @@ impl Sim {
         queue.insert(at, last);
     }
 
-    /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
-    /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
-    /// good: a session learns of it only from the drop of its first write after, which closes its
-    /// link's gate to the sends that follow.
+    /// From now on every write of a datagram end or socket to `peer` is dropped as one whose writer
+    /// is gone (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends
+    /// fail for good: a session learns of it only from the drop of its first write after, which
+    /// closes its link's gate to the sends that follow.
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }

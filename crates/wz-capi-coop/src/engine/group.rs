@@ -148,14 +148,14 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
 
 /// What each row of a group's member table holds past the table's own columns: its member's gates
 /// in a cell, and the buffers its member's fragments rejoin in where they do not rejoin in the
-/// Router of the group's face (`reassembly-router` off, or its policy off): two for each member,
-/// one for each reliability, claimed of the session's chain buffers at a message's first fragment
-/// ([`MemberRejoin`]), as each of zenoh-pico's member entries holds its own.
+/// Router of the group's face (`reassembly-router` off, or its policy off): one for each channel
+/// the member numbers its fragments on, claimed of the session's chain buffers at a message's first
+/// fragment ([`MemberRejoin`]), as each of zenoh-pico's member entries holds its own.
 type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
     Cell<u64>,
     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
         crate::arena::LinkCellFlag,
-    >>::Chains,
+    >>::OwnChains,
     MemberToldColumn,
 >;
 
@@ -188,7 +188,7 @@ pub(super) type MemberKeys = <crate::PeerGrowth as TableGrowth>::IndexKeys;
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
         crate::arena::LinkCellFlag,
-    >>::Chains,
+    >>::OwnChains,
 >;
 
 /// The most chain buffers one group claims of the session's pool at once, `None` where that grows:
@@ -295,7 +295,7 @@ impl<
                 MemberRejoin::new(
                     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
                         crate::arena::LinkCellFlag,
-                    >>::chains(chains),
+                    >>::own_chains(chains),
                 ),
             ));
         }
@@ -6643,7 +6643,8 @@ mod place_tests {
             assert_eq!(staged.rejoin, Rejoin::Staged);
             assert_eq!(chains.staging().available(), 0, "the one buffer is claimed");
         }
-        let holds = |members: &MemberPlace| first_row(members, |row| row.holds(true));
+        let holds =
+            |members: &MemberPlace| first_row(members, |row| row.holds(true, Priority::DEFAULT));
 
         let shell = Shell::new();
         let beacon = member_beacon(&shell);
@@ -6657,7 +6658,7 @@ mod place_tests {
         };
         let mut chains = MemberRejoin::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
-        >>::chains(&one_chain()));
+        >>::own_chains(&one_chain()));
         let mut place = Placed::empty();
 
         build(&mut place, over_members());

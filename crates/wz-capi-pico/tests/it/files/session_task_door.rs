@@ -946,9 +946,8 @@ mod start_later {
     /// Two threads that come first to a prepared session, at once, find one session: both read the
     /// one identity, and of two starts at once one alone comes to the session's port, which the
     /// test holds, and is refused it; the other finds the session started, or closed by that
-    /// refusal. Turned red by a door that makes the session's tables again where another made them
-    /// meanwhile (`held_prepared` reading the place no more under its lock), where each start
-    /// comes to the port of a session of its own.
+    /// refusal. Turned red by a start that does not take the session's hold once
+    /// (`Session::start_held_links`), where each start comes to the port.
     #[test]
     fn two_threads_first_at_a_prepared_session_find_one_session() {
         use wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED;

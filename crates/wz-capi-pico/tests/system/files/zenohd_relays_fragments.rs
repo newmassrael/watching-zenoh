@@ -26,18 +26,18 @@
 //! upstream's.
 //!
 //! The run is of the host's sockets, threads and clock and of a zenohd process: zenohd's
-//! batching and its pace are the subject. A deadline is a stall guard only. Where the zenohd fixture
-//! is not made, a run names its router in `WZ_ZENOHD_BIN` and asks for the tests with `--ignored`, as
-//! the C ABI job of the Platform workflow does on Windows.
-#![cfg(feature = "link-tcp")]
-#![cfg(all(feature = "os-host", feature = "multi-thread"))]
+//! batching and its pace are the subject. No bound of either side is: each is held to an hour
+//! ([`HOUR_MS`]), so a host that stands still ends no link and drops no put. Where the zenohd
+//! fixture is not made, a run names its router in `WZ_ZENOHD_BIN` and asks for the tests with
+//! `--ignored`, as the C ABI job of the Platform workflow does on Windows.
 
 use std::ffi::{c_void, CStr, CString};
-use std::net::TcpStream;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
+use wz_capi_pico::link_settings::{
+    zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
+};
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample,
     z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
@@ -49,7 +49,9 @@ use wz_capi_pico::{
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
+use wz_host_test_support::dial_back::{spawn_up, UpChild};
+use wz_host_test_support::kept_port::KeptPort;
+use wz_host_test_support::stall::until;
 
 /// The puts each side makes.
 const PUTS: usize = 200;
@@ -70,47 +72,41 @@ const SIZES: [usize; 4] = [16, 200, 1400, LARGEST];
 /// pico's congestion control that waits for room.
 const CONGESTION_BLOCK: z_congestion_control_t = 1;
 
-/// How long zenohd gets to accept TCP.
-const ROUTER_UP: Duration = Duration::from_secs(30);
+/// Every bound a side of a link holds the other to: an hour, in milliseconds.
+const HOUR_MS: u64 = 3_600_000;
 
-/// How long the run may go with no put handed to a subscriber before it is a stall.
-const STALL: Duration = Duration::from_secs(60);
+/// The keys of zenohd's bounds of a link, in milliseconds.
+const ROUTER_BOUNDS_MS: [&str; 3] = [
+    "transport/unicast/open_timeout",
+    "transport/unicast/accept_timeout",
+    "transport/link/tx/lease",
+];
 
-/// The probe a side puts until the other is handed one: zenohd holds the other's subscriber.
+/// The key of zenohd's wait for room for a message that blocks, in microseconds, past which it ends
+/// the link it waits on.
+const ROUTER_ROOM_US: &str = "transport/link/tx/queue/congestion_control/block/wait_before_close";
+
+/// What a side puts until the other is handed one: before the puts, so zenohd holds the other's
+/// subscriber, and behind them, so every put before it was handed on or is lost.
 const PROBE: u8 = 0xFF;
+const END: u8 = 0xFE;
 
-/// Kills zenohd on drop, so a failed run leaves no router on the port.
-struct Router(Child);
-
-impl Drop for Router {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// A zenohd on `port` of the loopback, once it accepts.
-fn router(port: u16) -> Router {
-    let child = Command::new(wz_codegen_build::zenohd_binary())
+/// A zenohd at `port` of the loopback, its listener open.
+fn router(port: &KeptPort) -> UpChild {
+    let mut command = Command::new(wz_codegen_build::zenohd_binary());
+    command
         .arg("-l")
-        .arg(format!("tcp/127.0.0.1:{port}"))
-        .arg("--no-multicast-scouting")
-        .arg("--rest-http-port")
-        .arg("none")
+        .arg(format!("tcp/127.0.0.1:{}", port.port()))
+        .args(["--no-multicast-scouting", "--rest-http-port", "none"])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("zenohd spawns");
-    let mut router = Router(child);
-    let deadline = Instant::now() + ROUTER_UP;
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        if let Ok(Some(status)) = router.0.try_wait() {
-            panic!("zenohd exited before it accepted on {port}: {status}");
-        }
-        assert!(Instant::now() < deadline, "zenohd did not accept on {port}");
-        std::thread::sleep(Duration::from_millis(20));
+        .stderr(Stdio::null());
+    for key in ROUTER_BOUNDS_MS {
+        command.arg("--cfg").arg(format!("{key}:{HOUR_MS}"));
     }
-    router
+    let room = HOUR_MS * 1_000;
+    command.arg("--cfg").arg(format!("{ROUTER_ROOM_US}:{room}"));
+    spawn_up("zenohd", &mut command)
 }
 
 /// What a side's subscriber was handed: each put's index, in order, and the puts that were not
@@ -118,16 +114,26 @@ fn router(port: u16) -> Router {
 #[derive(Default)]
 struct Heard {
     probes: Mutex<usize>,
+    ends: Mutex<usize>,
     puts: Mutex<Vec<usize>>,
     torn: Mutex<Vec<(usize, usize)>>,
 }
 
 impl Heard {
-    fn probes(&self) -> usize {
+    /// How many of `mark` the side was handed.
+    fn marks(&self, mark: u8) -> usize {
         *self
-            .probes
+            .count_of(mark)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn count_of(&self, mark: u8) -> &Mutex<usize> {
+        if mark == PROBE {
+            &self.probes
+        } else {
+            &self.ends
+        }
     }
 
     fn puts(&self) -> Vec<usize> {
@@ -185,9 +191,9 @@ unsafe fn bytes_of(payload: *const z_loaned_bytes_t) -> Vec<u8> {
 unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
     let heard = &*(context as *const Heard);
     let bytes = bytes_of(z_sample_payload(sample));
-    if bytes == [PROBE] {
+    if let [mark @ (PROBE | END)] = bytes[..] {
         *heard
-            .probes
+            .count_of(mark)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
         return;
@@ -234,11 +240,11 @@ unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
     ke
 }
 
-/// Client `side` of zenohd on `port`, its `reliable-gap-reconnect` stated as `gap` where one is.
-unsafe fn side(side: usize, port: u16, gap: Option<&CStr>) -> Side {
+/// Client `side` of zenohd at `port`, its `reliable-gap-reconnect` stated as `gap` where one is.
+unsafe fn side(side: usize, port: &KeptPort, gap: Option<&CStr>) -> Side {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", port.port())).unwrap();
     for (key, value) in [
         (Z_CONFIG_MODE_KEY, c"client"),
         (Z_CONFIG_CONNECT_KEY, &endpoint),
@@ -248,6 +254,16 @@ unsafe fn side(side: usize, port: u16, gap: Option<&CStr>) -> Side {
             Z_OK
         );
     }
+    let mut settings: zext_link_settings_t = std::mem::zeroed();
+    settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+    zext_link_settings_default(&mut settings);
+    settings.lease_ms = HOUR_MS;
+    settings.handshake_ms = HOUR_MS;
+    settings.send_ms = HOUR_MS;
+    assert_eq!(
+        zext_config_set_link_settings(z_config_loan_mut(&mut cfg), endpoint.as_ptr(), &settings),
+        Z_OK
+    );
     if let Some(gap) = gap {
         state_reliable_gap_reconnect(&mut cfg, gap);
     }
@@ -351,97 +367,78 @@ fn two_clients_through_zenohd_that_end_a_link_at_a_reliable_gap_are_handed_every
     exchange(Some(c"until-declarations-synced"));
 }
 
+/// Put `mark` from `from` until `to` is handed one.
+fn mark(from: &Side, key: &CStr, to: &Side, mark: u8) {
+    until(format!("{mark:#x} on {key:?}"), || {
+        // SAFETY: the session is open.
+        let answered = unsafe { put(&from.session, key, &[mark]) };
+        assert_eq!(answered, Z_OK, "{mark:#x} on {key:?}");
+        to.heard.marks(mark) > 0
+    });
+}
+
 /// Two clients of a zenohd, `reliable-gap-reconnect` stated as `gap` where one is, each handed
 /// every put of the other, whole and in order.
 fn exchange(gap: Option<&CStr>) {
-    let port = free_port();
-    let _router = router(port);
+    let port = KeptPort::take();
+    let _router = router(&port);
     // SAFETY: every handle is made here and let go of once at the end.
-    let sides: Arc<[Side; 2]> = Arc::new(unsafe { [side(0, port, gap), side(1, port, gap)] });
+    let mut sides: [Side; 2] = unsafe { [side(0, &port, gap), side(1, &port, gap)] };
 
-    // Each side puts its probe until the other is handed one: zenohd holds both subscribers.
-    for from in 0..2 {
-        let key = key_of(from);
-        let deadline = Instant::now() + STALL;
-        while sides[from ^ 1].heard.probes() == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "client {from} never reached the other"
-            );
-            // SAFETY: the session is open.
-            assert_eq!(unsafe { put(&sides[from].session, &key, &[PROBE]) }, Z_OK);
-            std::thread::sleep(Duration::from_millis(20));
+    // Both sides put at once, so zenohd carries fragments of both ways together.
+    let refused = {
+        let sides = &sides;
+        for from in 0..2 {
+            mark(&sides[from], &key_of(from), &sides[from ^ 1], PROBE);
         }
-    }
-
-    let putters: Vec<_> = (0..2)
-        .map(|from| {
-            let sides = Arc::clone(&sides);
-            std::thread::spawn(move || {
-                let key = key_of(from);
-                (0..PUTS)
-                    // SAFETY: the session is open until the putters have ended.
-                    .map(|index| unsafe { put(&sides[from].session, &key, &payload(index)) })
-                    .filter(|rc| *rc != Z_OK)
-                    .count()
-            })
+        let side_puts = |from: usize| {
+            let key = key_of(from);
+            // SAFETY: the session stays open until every thread has ended.
+            let answers = (0..PUTS)
+                .map(|index| unsafe { (index, put(&sides[from].session, &key, &payload(index))) });
+            let refused: Vec<(usize, ZResult)> =
+                answers.filter(|(_, answered)| *answered != Z_OK).collect();
+            mark(&sides[from], &key, &sides[from ^ 1], END);
+            refused
+        };
+        std::thread::scope(|scope| {
+            let putters = [0, 1].map(|from| scope.spawn(move || side_puts(from)));
+            putters.map(|putter| putter.join().expect("a putter"))
         })
-        .collect();
-    let refused: Vec<usize> = putters
-        .into_iter()
-        .map(|putter| putter.join().expect("a putter"))
-        .collect();
+    };
 
-    let mut heard = [0, 0];
-    let mut moved = Instant::now();
-    while heard != [PUTS, PUTS] && moved.elapsed() < STALL {
-        std::thread::sleep(Duration::from_millis(20));
-        let now = [sides[0].heard.puts().len(), sides[1].heard.puts().len()];
-        if now != heard {
-            heard = now;
-            moved = Instant::now();
-        }
-    }
     let expected: Vec<usize> = (0..PUTS).collect();
-    for to in 0..2 {
+    for (to, side) in sides.iter().enumerate() {
         let from = to ^ 1;
         assert_eq!(
-            refused[from], 0,
+            refused[from],
+            [],
             "client {from}'s puts that block were refused"
         );
         assert_eq!(
-            sides[to].heard.torn(),
-            Vec::<(usize, usize)>::new(),
+            side.heard.torn(),
+            [],
             "client {to} was handed puts of client {from} not whole (index, length)"
         );
-        let puts = sides[to].heard.puts();
+        let puts = side.heard.puts();
         let missing: Vec<usize> = expected
             .iter()
-            .copied()
             .filter(|index| !puts.contains(index))
+            .map(|index| SIZES[index % SIZES.len()])
             .collect();
         assert_eq!(
-            (
-                puts.len(),
-                missing
-                    .iter()
-                    .map(|i| SIZES[i % SIZES.len()])
-                    .collect::<Vec<_>>()
-            ),
-            (PUTS, Vec::new()),
-            "client {to} was handed {} of client {from}'s {PUTS} puts; the sizes of those it \
-             was not (largest {LARGEST})",
+            missing,
+            [],
+            "client {to} was handed {} of client {from}'s {PUTS} puts: the sizes of those it was \
+             not (largest {LARGEST})",
             puts.len()
         );
         assert_eq!(
             puts, expected,
-            "client {to} was handed client {from}'s puts in order"
+            "client {to} was handed client {from}'s puts once each and in order"
         );
     }
 
-    let Ok(mut sides) = Arc::try_unwrap(sides) else {
-        panic!("the putters hold no side past their end");
-    };
     for side in &mut sides {
         // SAFETY: each handle is let go of once, after every thread that used it ended.
         unsafe {

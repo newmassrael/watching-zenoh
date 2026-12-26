@@ -19,8 +19,8 @@ use std::time::Duration;
 use socket2::SockRef;
 use wz_codegen_build::{data_dir, enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
-    cases, prepare, run, Cancel, Carrier, Direction, Outcome, Over, Pics, Pixit, Selected, Tap,
-    TappedLink, WallClock,
+    cases, prepare, run, Cancel, Carrier, Closed, Direction, Outcome, Over, Pics, Pixit, Selected,
+    Tap, TappedLink, WallClock,
 };
 use wz_conformance_suite::expected::{self, Expected, OF_PICO, OF_ZENOH};
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
@@ -56,9 +56,29 @@ impl Drop for Running {
 
 /// What the kernel holds of what the lower tester wrote, each time octets cross a link or the upper
 /// tester's channel. A test case that ends without the answer it waited for closes its link, so the
-/// line of that Close says whether the implementation had read what it did not answer.
+/// line of that Close says whether the implementation had read what it did not answer. And how the
+/// implementation ended a link, which tells octets a reset threw away from octets never written.
 #[derive(Default)]
 struct Holdings(Mutex<(Vec<TappedLink>, Vec<String>)>);
+
+impl Holdings {
+    /// Adds what happened `at` on `link`, and what the kernel holds then.
+    fn adds(&self, link: &TappedLink, at: Duration, what: &str) -> std::io::Result<()> {
+        let table = std::fs::read_to_string(TABLE)?;
+        let mut kept = self.0.lock().expect("the lines kept");
+        let (links, lines) = &mut *kept;
+        // The kernel holds nothing of a datagram for its writer.
+        if link.carrier == Carrier::Tcp && !links.contains(link) {
+            links.push(link.clone());
+        }
+        lines.push(format!("{} us: {what} on {}", at.as_micros(), link.port));
+        for link in links {
+            let held = Held::of(&table, link.local, link.peer);
+            lines.push(format!("  {}: {held}", link.port));
+        }
+        Ok(())
+    }
+}
 
 impl Tap for Holdings {
     fn octets(
@@ -68,23 +88,11 @@ impl Tap for Holdings {
         at: Duration,
         octets: &[u8],
     ) -> std::io::Result<()> {
-        let table = std::fs::read_to_string(TABLE)?;
-        let mut kept = self.0.lock().expect("the lines kept");
-        let (links, lines) = &mut *kept;
-        // The kernel holds nothing of a datagram for its writer.
-        if link.carrier == Carrier::Tcp && !links.contains(link) {
-            links.push(link.clone());
-        }
-        let (at, count) = (at.as_micros(), octets.len());
-        lines.push(format!(
-            "{at} us: {count} octets {direction:?} on {}",
-            link.port
-        ));
-        for link in links {
-            let held = Held::of(&table, link.local, link.peer);
-            lines.push(format!("  {}: {held}", link.port));
-        }
-        Ok(())
+        self.adds(link, at, &format!("{} octets {direction:?}", octets.len()))
+    }
+
+    fn ended(&self, link: &TappedLink, at: Duration, how: Closed) -> std::io::Result<()> {
+        self.adds(link, at, &format!("the implementation's end, {how:?},"))
     }
 }
 

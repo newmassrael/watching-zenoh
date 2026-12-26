@@ -265,6 +265,7 @@
 "api-compat-pico wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::a_sessions_own_liveliness_tokens_are_told_to_it_by_wz_alone" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::a_timestamp_stated_on_an_advanced_publishers_write_arrives_from_wz_alone" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::an_attachment_of_z_query_reply_del_arrives_from_wz_alone" = ""
+"api-compat-pico wz-integration-tests/tests/system/files/pico_encoding_values_twice_and_diff.rs::every_encoding_the_header_declares_links_and_reads_as_on_the_real_pico" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_key_past_session_twice_and_diff.rs::an_entity_kept_past_its_session_lends_its_key_on_both_libraries" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_lost_link_options_twice_and_diff.rs::an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone" = ""
