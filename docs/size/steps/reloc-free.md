@@ -1543,8 +1543,9 @@ the whole line is gone.
   that asks for the program's transport where none is handed, or a policy whose value a question
   reads. A config that states none takes the constant answers, and has the key ids it states
   admitted, so a config under a profile and its dictionary takes that way too. Every other goes
-  through the one body that holds the questions, cold, in the order and with the codes they had. The two are held to one answer by a test that
-  states each value of each policy in turn. A build without the program's transport asks always.
+  through the one body that holds the questions, cold, in the order and with the codes they had.
+  The two are held to one answer by a test that states each value of each policy in turn. A build
+  without the program's transport asks always.
   `read_open_in` runs 45 to 54 lines of a prepare (M), about 33 so (E).
 
 ### 7.4 The rest of the cell, by owner
