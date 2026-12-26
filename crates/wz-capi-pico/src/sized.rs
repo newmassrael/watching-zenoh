@@ -55,6 +55,21 @@ impl<T: SizedOut> Out<T> {
         })
     }
 
+    /// The program's struct where it is this build's whole, writable as one: for a door asked so often
+    /// that the short struct's way is worth leaving to another body. `None` for a null one or one of any
+    /// other size, which [`Self::of`] reads.
+    ///
+    /// # Safety
+    /// As [`Self::of`]'s.
+    // Its caller reads an encoding's parts; not gated by that feature, as `Self::room` is not.
+    #[allow(dead_code)]
+    #[inline(always)]
+    pub(crate) unsafe fn whole(at: *mut T) -> Option<*mut T> {
+        // SAFETY: the caller's: `struct_size` is the first word of a struct that is not null.
+        (!at.is_null() && unsafe { at.cast::<usize>().read_unaligned() } == size_of::<T>())
+            .then_some(at)
+    }
+
     /// The bytes the door writes, at most this build's struct: what a door that says which fields
     /// it wrote says it by.
     // Its one caller is the publisher's settings. The doors' library compiles this file too and
@@ -66,7 +81,7 @@ impl<T: SizedOut> Out<T> {
 
     /// [`Self::put`] of what `make` makes, written field by field where the program's struct is this
     /// build's: for a door asked so often that the copy of the struct is worth taking out.
-    // Its callers count a session's links and read an encoding's parts; not gated by their features,
+    // Its callers count a session's links and read a token's state; not gated by their features,
     // as `Self::room` is not.
     #[allow(dead_code)]
     #[inline(always)]
@@ -227,6 +242,26 @@ mod tests {
                 "past this build's struct is the program's"
             );
         }
+    }
+
+    /// A struct is handed to be written whole only where it is this build's size to the byte. Turned red
+    /// by a longer or a shorter one taken for it, or a null one read.
+    #[test]
+    fn a_whole_struct_is_one_of_this_builds_size() {
+        let mut held = VALUE;
+        for (size, is_whole) in [
+            (size_of::<Grown>(), true),
+            (size_of::<Grown>() + 1, false),
+            (Grown::BASE, false),
+            (0, false),
+        ] {
+            held.struct_size = size;
+            let at: *mut Grown = &mut held;
+            // SAFETY: a live struct, read for its size alone.
+            assert_eq!(unsafe { Out::whole(at) }, is_whole.then_some(at), "{size}");
+        }
+        // SAFETY: a null one is asked nothing.
+        assert_eq!(unsafe { Out::<Grown>::whole(ptr::null_mut()) }, None);
     }
 
     /// A struct short of the base, by a byte or entirely, is refused untouched; a null one is

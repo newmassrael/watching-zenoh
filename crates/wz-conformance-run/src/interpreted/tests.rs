@@ -200,6 +200,8 @@ faults! {
     LeavesConsolidation,
     /// It sends a put with no encoding, whatever its user gave.
     LeavesEncoding,
+    /// It leaves its group at a Join it refuses, and joins it anew a while after.
+    LeavesGroup,
     /// It is done with a session its peer closed, and leaves the link.
     LeavesLink,
     /// It names no parameters, of a get it sends or of a query it gives.
