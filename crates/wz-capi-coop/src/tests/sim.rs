@@ -3926,7 +3926,7 @@ impl Sim {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -3953,7 +3953,7 @@ impl Sim {
             policy,
             key_ids,
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -3994,7 +3994,7 @@ impl Sim {
         opening(&config);
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config
@@ -4059,7 +4059,7 @@ impl Sim {
         opening(&config);
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config
@@ -4125,7 +4125,7 @@ impl Sim {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )?;
@@ -4171,7 +4171,7 @@ impl Sim {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -4277,7 +4277,7 @@ impl Sim {
             policy,
             key_ids,
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -4293,7 +4293,7 @@ impl Sim {
         opening(&config);
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config

@@ -400,7 +400,7 @@ nor the implementor's type, so each is read again there:
   parameter, the plan's walk would be copied for each.
 - `ReplyOut`: an implementor in each crate that answers a query, several in one build.
 - `PieceOut`: a blanket implementation over every `TextOut` beside two of its own.
-- `ArenaMemory`: the arena keeps its memory as a trait object chosen at the open, by the program.
+- `ArenaMemory`: the arena keeps its memory as a value chosen at the open, by the program (3.6.6).
 - `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
 - `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
   links' type, which only the erased pointer can name there.
@@ -428,12 +428,12 @@ the caller once per implementor:
 | `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
 | `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
 | `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
-| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | its calls in a value (3.6.6) | RL-8d2 |
 | `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
 | `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
 | `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
 | `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
-| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | its calls in a value (3.6.6) | RL-8d2 |
 | `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
 | `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
 | `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
@@ -496,6 +496,24 @@ closed key set: a table of link sets asks for one (`entity-link-table`).
   table (`KeyCatalogue::cell`), and this one has none, so nothing asked the row it held.
 - **zenoh-pico** has no key set.
 - **Deleted.** The row of offsets of the table of no key.
+
+#### 3.6.6 A session's memory, held as its place and its function (RL-8d2)
+
+A borrow of a trait's object points at a table of the type's calls, a constant that names their
+addresses: `.data.rel.ro`, whatever it is made from. The same borrow as a value of a place and the
+function its reader calls is made by code, which takes a function's address relative to itself, so
+the library holds no table.
+
+- **The memory of an arena** (`ArenaMemory`, a table for the host's pages and one for a program's
+  region, 128 B) and **of a link's queue** (`LinkQueueMemory`, the host's pages, 40 B). Each is asked
+  at an open, at a link's start or end past the first, and at a session's end: no message passes one.
+- **The form.** `AnyMemory` and `AnyQueueMemory`: the memory's place, and one function that answers
+  what is asked of it. Two words, as the borrow was.
+- **No static holds one**, for a static that names a function is relocated in turn: the C ABI's
+  constant of an open (`PRESET_OPEN`) no longer names its memory, which each open names.
+- **zenoh-pico** calls `z_malloc` where it needs memory, and has no other to choose.
+- **Deleted.** Every `&'static dyn ArenaMemory` and `&'static dyn LinkQueueMemory`, and
+  `PresetOpen::memory`.
 
 ### 3.7 Generated tables (RL-7)
 
@@ -1417,6 +1435,17 @@ the whole line is gone.
   the word goes when the place is taken by anything else. No memory is added but the word. A text
   with no room is not kept. 1,900 instructions of the plain cell. OD-7's reader is the one reader of
   the rows.
+- **OD-22, a document is kept once, where its reading puts it.** OD-7 kept a document in a second
+  pass: it searched the text for the list its reader had just read, moved the place of each key, and
+  wrote a row for each policy and limit, 1,307 instructions of a first session's prepare under a
+  profile (M). The dictionary's place now takes the document whole in place of its list, the keys'
+  places counted from the document's start, and past it one copied record of what it states and the
+  numbers of the limits stated. The process looks for a dictionary once and names one once. Only a
+  dictionary in the pool's place keeps its document: one of the heap would take more memory for it.
+  The pool has one place, so while one document is kept, a second, other one is read each time.
+  The open judges the key forms by the statements themselves, and asks for group rows only of a
+  config that states one. At least 1,250 instructions and 72 lines of LL of a first session, and
+  about 500 instructions of a second, are what it owes (E).
 - **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
   place in the table and an offset in the text (8 B), and the listener entries one checked slice
   read again where they are written. `apply_document` 2,208 B to about 320.
