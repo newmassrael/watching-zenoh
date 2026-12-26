@@ -10496,14 +10496,9 @@ layer_c1af_cargo_test_shm() {
     # acknowledged to the joined link's peer and not to the first link's; and a new
     # establishment on a link withdraws that link's handoff and leaves the other's alone.
     _runci_leg joined-link-tests -- _runci_guarded_test "C1af joined_link_tests" cargo test -p wz-runtime-tokio --features routing-router-hat,session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib joined_link_tests --quiet
-    # R3103 -- the relay a router holds a chunk with (`shm_relay`), which no lane ran: its tests
-    # count the references of a REAL chunk through a routing pass, and a pass that never let go
-    # or a reservation that took none is the defect they redden, so a test that stopped being
-    # selected would stop reddening it. The tests of the value of a query and the payload of a
-    # reply sit behind `codec-request` and `codec-response`, so this leg carries both. The relay
-    # is held under the router's engine, so the module is built with the router
-    # (`routing-router-hat`).
-    _runci_leg shm-relay -- _runci_guarded_test "C1af shm_relay" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp,codec-request,codec-response,routing-router-hat --lib shm_relay --quiet
+    # The relay a router holds a chunk with (`shm_relay`): its tests count the references of a REAL
+    # chunk through a routing pass, over the router's tables and the host's locks.
+    _runci_leg shm-relay -- _runci_guarded_test "C1af shm_relay" cargo test -p wz-router-core --features routing-peer,std,transport-shm --lib shm_relay --quiet
     wz_test_args wz-runtime-tokio shm_e2e
     _runci_leg shm-e2e -- _runci_guarded_test "C1af shm_e2e" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # R3122 -- the last two clippy runs are builds the lines before them do not reach: the runtime
@@ -12196,13 +12191,10 @@ layer_c1y_cargo_test_routing_peer() {
 # ─── Layer C1z — storage driver: backend/history/replication/aligner ─
 #
 # R311wl: the storage DRIVER stack — the StorageService capture+answer
-# queryable, the History::All backend, the digest publisher/subscriber, and the
-# aligner answer queryable + ASK pull loop + on_diff->pull wiring — is gated on
+# queryable and the History::All backend — is gated on
 # the off-default storage-* features, so the default Layer C1
 # (`cargo test --workspace`) does NOT compile it: storage was UNCOVERED in CI
-# before this lane. storage-aligner is the maximal replication-side feature (it
-# implies storage-replication -> storage-backend), so two configs exercise every
-# storage driver module:
+# before this lane:
 #   0. R311y55 — the wz-session-core storage KERNEL modules (storage_backend /
 #      storage_state / storage_volume) are gated on `storage-backend` (off-default),
 #      so `cargo test --workspace` never compiled their unit tests either; this lane
@@ -12267,15 +12259,9 @@ layer_c1y_cargo_test_routing_peer() {
 #      those registries), so a single-feature line proves the dep implication; no
 #      strip combo (GC writes no stored keys) and no declare-subscriber (it
 #      declares nothing).
-#   1. runs the storage_* lib tests (storage_service / storage_replication_service
-#      / storage_aligner_service) under `--features storage-aligner`, and the
-#      History::All tests under `--features storage-history`;
-#   2. clippy-gates both cfgs (`--all-targets`);
-#   3. clippy-gates the LIB under `--no-default-features --features storage-aligner`
-#      to prove the storage driver composes standalone (storage-aligner pulls its
-#      full set: storage-replication + query-{queryable,consolidation,timeout,
-#      attachment} + pubsub-{attachment,encoding,timestamp} + transport-unicast);
-#   4. builds the wz facade under `--features storage-aligner` AND
+#   1. runs the History::All tests under `--features storage-history`;
+#   2. clippy-gates it (`--all-targets`);
+#   3. builds the wz facade under `--features storage-aligner` AND
 #      `--features storage-history` (R311wp/A9) so BOTH storage facade forwards
 #      stay wired: storage-aligner covers backend+replication+aligner (it
 #      implies them), but storage-history is ORTHOGONAL (replication runs on a
@@ -12335,8 +12321,7 @@ layer_c1z_cargo_test_storage_driver() {
     # `storage-mgr-garbage-collection`, which no guarded leg pairs with
     # `storage-aligner` — measured at 170 under
     # `storage-aligner,storage-mgr-garbage-collection`, which is not a guard
-    # here. The `-p wz-runtime-tokio` aligner guard does NOT move: every
-    # new case lives in wz-session-core.
+    # here.
     _runci_leg storage-wz-storage-storage-aligner-storage-mgr-wildcard-updates -- _runci_guarded_test "C1z storage wz-storage +storage-aligner+storage-mgr-wildcard-updates" \
         cargo test -p wz-storage --features storage-aligner,storage-mgr-wildcard-updates --lib storage --quiet
     _runci_leg storage-service-storage-mgr-complete-flag -- _runci_guarded_test "C1z storage_service +storage-mgr-complete-flag" \
@@ -12345,8 +12330,6 @@ layer_c1z_cargo_test_storage_driver() {
         cargo test -p wz-runtime-tokio --features storage-backend,storage-mgr-strip-prefix,declare-subscriber,pubsub-allow-loop --lib storage_service --quiet
     _runci_leg storage-wz-storage-storage-mgr-garbage-collection -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-garbage-collection" \
         cargo test -p wz-storage --features storage-mgr-garbage-collection --lib storage --quiet
-    _runci_leg storage-wz-runtime-tokio-storage-aligner -- _runci_guarded_test "C1z storage wz-runtime-tokio +storage-aligner" \
-        cargo test -p wz-runtime-tokio --features storage-aligner --lib storage --quiet
     _runci_leg storage-wz-runtime-tokio-storage-history -- _runci_guarded_test "C1z storage wz-runtime-tokio +storage-history" \
         cargo test -p wz-runtime-tokio --features storage-history --lib storage --quiet
     _runci_leg clippy-storage-alltargets -- \
@@ -12385,12 +12368,8 @@ layer_c1z_cargo_test_storage_driver() {
         _c1z_cargo clippy -p wz-runtime-tokio --features storage-mgr-garbage-collection --all-targets --quiet -- -D warnings
     _runci_leg build-wz.storage-mgr-garbage-collection -- \
         _c1z_cargo build -p wz --features storage-mgr-garbage-collection --quiet
-    _runci_leg clippy-runtime-tokio-alltargets.storage-aligner -- \
-        _c1z_cargo clippy -p wz-runtime-tokio --all-targets --features storage-aligner --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-alltargets.storage-history -- \
         _c1z_cargo clippy -p wz-runtime-tokio --all-targets --features storage-history --quiet -- -D warnings
-    _runci_leg clippy-runtime-tokio-nodefault.storage-aligner -- \
-        _c1z_cargo clippy -p wz-runtime-tokio --no-default-features --features storage-aligner --quiet -- -D warnings
     _runci_leg build-wz.storage-aligner -- _c1z_cargo build -p wz --features storage-aligner --quiet
     _runci_leg build-wz.storage-history -- _c1z_cargo build -p wz --features storage-history --quiet
     _runci_legs_close

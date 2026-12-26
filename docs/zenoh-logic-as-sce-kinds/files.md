@@ -1106,6 +1106,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/session_auth.rs` | S4 | |
 | `crates/wz-router-core/src/session_face.rs` | S4 | |
 | `crates/wz-router-core/src/shm_relay.rs` | S5 | |
+| `crates/wz-router-core/src/shm_relay/posix_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/tables_hold.rs` | S4 | |
 | `crates/wz-router-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "gossip"))]` (`lib.rs`). |
 | `crates/wz-router-core/src/tick.rs` | S4 | |
@@ -1316,7 +1317,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/scouting_fanout.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/scouting_glue.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/scouting_responder.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/scouting_static.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/serial_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/session/admin_declarations.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/admin_space.rs` | S4 | |
@@ -1347,12 +1347,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/session_open.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_spans.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/shm_link_handoff_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/shm_relay.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/startup_phase.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/storage_aligner_service.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/storage_gc_service.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/storage_manager_service.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/storage_replication_service.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/storage_service.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/stream_link.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/sync.rs` | S4, S5 | |
