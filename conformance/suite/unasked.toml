@@ -161,14 +161,6 @@ because = "unwritten"
 why = "No case sends or reads a region name."
 
 [[unasked]]
-requirement = "B-INIT-6"
-because = "unwritten"
-why = '''
-The cases the implementation accepts a link in end inconclusive where no InitAck comes: none of
-them judges that it does.
-'''
-
-[[unasked]]
 requirement = "B-INIT-8"
 text = "and the session runs at the value the InitAck states."
 beside = ["TP-SN-2"]
