@@ -1,0 +1,14 @@
+title = "a link's place still at zero is not zeroed for its first link"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.10"
+status = "branch"
+branch = "lc-zl-1226"
+change = "I24b1eb42fe56eca6013b36ce2b5fe20063d63a3f"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the lines the first link of a session touches: about 13 of data, an estimate.
+estimate = [-64, 16]
+measured = ["nostd=-16", "pdef=-16", "api=-16", "ship=-32"]
+deletes = ["Locator"]
+adds = ["kept_params_place"]

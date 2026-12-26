@@ -1227,6 +1227,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
     let handle = session_of(zs)?;
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
+        cold_path();
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
@@ -2080,7 +2081,10 @@ fn read_open_in<'r, 'cfg>(
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    if let Some(tables) = &mut tables {
+    if let Some(tables) = tables
+        .as_mut()
+        .filter(|_| crate::session_groups::states_a_row(cfg))
+    {
         tables.groups = or_refuse!(
             crate::session_groups::admit_at_open(cfg, group, stated.limits, |endpoint| {
                 crate::session_groups::rides_program(cfg, endpoint)
@@ -5185,11 +5189,11 @@ type OpenBy = wz_capi_coop::arena::NoRegions;
 ))]
 static PRESET_BOTH_REGIONS: PresetRegions = PRESET_BOTH;
 
-/// Where every session of the build is opened from, which is the build's and no config's: the
-/// memory its arena is reserved of, and where its rows come from over each stack of links the
-/// build opens on. The open reads it and decides none of it.
+/// Where every session of the build is opened from, which is the build's and no config's: where
+/// its rows come from over each stack of links the build opens on, its arena reserved of
+/// [`SESSION_MEMORY`], which each open names, for a static that held it would hold a function's
+/// address. The open reads it and decides none of it.
 struct PresetOpen {
-    memory: &'static dyn wz_capi_coop::arena::ArenaMemory,
     /// Over the host's links.
     host: wz_capi_coop::arena::PlanFrom<OpenBy>,
     /// Over the program's transport, whose links' cells are its own.
@@ -5204,7 +5208,7 @@ impl PresetOpen {
     /// The storage of an open over the host's links.
     fn over_host(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
-            memory: self.memory,
+            memory: SESSION_MEMORY,
             plan: self.host,
         }
     }
@@ -5213,7 +5217,7 @@ impl PresetOpen {
     #[cfg(feature = "app-transport")]
     fn over_app(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
-            memory: self.memory,
+            memory: SESSION_MEMORY,
             plan: self.app,
         }
     }
@@ -5222,7 +5226,7 @@ impl PresetOpen {
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     fn over_both(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
-            memory: self.memory,
+            memory: SESSION_MEMORY,
             plan: self.both,
         }
     }
@@ -5247,7 +5251,6 @@ impl wz_capi_coop::arena::RegionSet for PresetOpen {
 
 /// The build's open, read by every session's (`place_session`).
 static PRESET_OPEN: PresetOpen = PresetOpen {
-    memory: SESSION_MEMORY,
     #[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
     host: preset_plan(&PRESET_OPEN),
     #[cfg(all(wz_preset_regions, feature = "app-transport"))]
@@ -5276,18 +5279,19 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 /// The memory of a session's arena: the build's, unless a program provides another
 /// (`zext_memory_provide`).
 #[cfg(feature = "memory-provider")]
-const SESSION_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::memory_provider::SESSION;
+const SESSION_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&crate::memory_provider::SESSION);
 
 /// The memory of a session's arena: the build's.
 #[cfg(not(feature = "memory-provider"))]
-const SESSION_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = PRESET_MEMORY;
+const SESSION_MEMORY: wz_capi_coop::arena::AnyMemory = PRESET_MEMORY;
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
 /// it does not use and a page no row uses is never resident; the process pools' region is
 /// reserved from the same memory (`crate::process_pool`).
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
-    &wz_capi_coop::arena::HostPages;
+pub(crate) const PRESET_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&wz_capi_coop::arena::HostPages);
 
 /// An image's sessions lie in its static storage, laid out when it is compiled: one block for
 /// each session the program holds at once (`caps::HELD_SESSIONS`), each the largest image an open
@@ -5295,7 +5299,8 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
 /// run time and what its sessions hold is its image's own RAM. An open past the blocks is refused
 /// for want of memory, as one the heap has no room for is.
 #[cfg(all(wz_preset_regions, not(all(feature = "os-host", any(unix, windows)))))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &SESSION_IMAGES;
+pub(crate) const PRESET_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&SESSION_IMAGES);
 
 /// The blocks an image's sessions lie in ([`PRESET_MEMORY`]).
 #[cfg(all(wz_preset_regions, not(all(feature = "os-host", any(unix, windows)))))]
@@ -5393,8 +5398,8 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     not(wz_preset_regions),
     not(all(feature = "os-host", any(unix, windows)))
 ))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
-    &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const PRESET_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory);
 
 /// Where the rows of an open over `regions` come from: the region of its kind, a policy it may
 /// select among the regions' layouts (`preset_layouts`). The place of the region is each open's,
@@ -6946,7 +6951,9 @@ pub(crate) mod open_ahead_tests {
 
     /// The session of each kind of open lies in the block taken before its config was read: one that
     /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
-    /// one that looks its node up. Turned red by a guess that names another kind than the open does, by
+    /// one that looks its node up. A group's first buffer holds one datagram, so where the open holds more
+    /// beside its config than that its member is given no block ahead and reads its config once, apart
+    /// (`Session::take_ahead`). Turned red by a guess that names another kind than the open does, by
     /// rows counted under other limits than the open's, or by a count of the links' queues that is not
     /// the open's: each reads every config twice.
     #[cfg(feature = "link-tcp")]
@@ -6972,7 +6979,21 @@ pub(crate) mod open_ahead_tests {
                 lies(&[PEER, LISTENS, DIALS]);
             }
             #[cfg(feature = "multicast-transport")]
-            lies(&[PEER, (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo")]);
+            {
+                const JOINS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+                #[cfg(feature = "raweth-transport")]
+                let datagram = usize::from(wz_session_core::raweth_link::TAGGED_FRAME_BUDGET);
+                #[cfg(not(feature = "raweth-transport"))]
+                let datagram = wz_session_core::link::UDP_LINK_MTU;
+                let slot = opening_limits().pico_multicast_batch_bytes().min(datagram);
+                let buffer = slot * wz_session_core::caps::LINK_TX_BATCHES;
+                let held = size_of::<OpenRoom>();
+                assert_eq!(
+                    placed(&[PEER, JOINS]),
+                    (None, vec![held <= buffer]),
+                    "an open that holds {held} bytes over a buffer of {buffer}"
+                );
+            }
         }
     }
 
@@ -8712,7 +8733,7 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // `z_result_t zp_stop_read_task(z_loaned_session_t *zs) {`), and while it is
 // stopped the session reads nothing and sends no keep-alive; the lease pair is a
 // literal no-op (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
-// The same gate answers all of it: see `wz_capi_core::drive::ReadGate`. pico declares
+// The engine's read task answers all of it (`SessionDrive::start_read_task`). pico declares
 // the family only in its multi-threaded arm (`Z_FEATURE_MULTI_THREAD == 1`), and so
 // does this crate, under `multi-thread`.
 //

@@ -409,7 +409,7 @@ impl Entry {
 /// text: what an entry whose key is a block of its own takes, the block's header and its place in
 /// the order by key counted, past what one takes here. A list written wider than that is kept as
 /// its keys alone, but for one that lies in a place it does not fill, so knowing a list again never
-/// costs a session memory.
+/// costs a session memory. The whole document is kept only in such a place.
 #[cfg(feature = "shared-key-ids")]
 const BESIDE_A_KEY: usize =
     (size_of::<(ExprId, String)>() + 2 * size_of::<usize>()).saturating_sub(size_of::<Entry>());
@@ -418,13 +418,14 @@ const BESIDE_A_KEY: usize =
 ///
 /// Built once and read only, each clone another holder of the one. Both reads are binary searches:
 /// an id to its key (what a receiver asks) and a key to its id (what a sender asks). Its keys lie
-/// in one text, which for a dictionary a document states is the list as the document writes it: the
-/// same list handed to another open is known by its bytes and not read again ([`read_member_in`]).
+/// in one text, which for a dictionary a document states is the document, or the list as it writes
+/// it: the same list handed to another open is known by its bytes and not read again
+/// ([`read_member_in`]), and the same document by its own ([`Self::is_of`]).
 #[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone)]
 pub struct KeyIds(
-    /// The entries, ascending by id, and the text: the document's list from its `[` to its `]`, the
-    /// whole document around it ([`Self::keeping`]), or the keys alone, one after another.
+    /// The entries, ascending by id, and the text: the document its list lies in, that list from its
+    /// `[` to its `]`, or the keys alone, one after another.
     IdsBlock,
 );
 
@@ -472,9 +473,10 @@ fn key_rank(text: &str, entries: &[Entry], key: &str) -> Result<usize, usize> {
 /// A dictionary being made, each entry put at its place in both orders as it is read.
 #[cfg(feature = "shared-key-ids")]
 struct Placing<'a> {
-    /// The document from its list's `[` on, while the entries placed lie in it; past it they lie in
-    /// the block's own text.
-    list: Option<&'a str>,
+    /// The document, while the entries placed lie in it; past it they lie in the block's own text.
+    document: Option<&'a str>,
+    /// Where the document's list begins.
+    from: usize,
     door: &'static BlockDoor,
     /// What is placed so far; none before the first entry.
     ids: Option<Making>,
@@ -482,10 +484,11 @@ struct Placing<'a> {
 
 #[cfg(feature = "shared-key-ids")]
 impl<'a> Placing<'a> {
-    /// Of the list `list` begins with, its block taken at `door`.
-    fn new(list: &'a str, door: &'static BlockDoor) -> Self {
+    /// Of the list `document` has at `from`, its block taken at `door`.
+    fn new(document: &'a str, from: usize, door: &'static BlockDoor) -> Self {
         Self {
-            list: Some(list),
+            document: Some(document),
+            from,
             door,
             ids: None,
         }
@@ -496,7 +499,9 @@ impl<'a> Placing<'a> {
     /// limit, so a longer list, or a text that only seems to be one, takes more as it is read.
     fn block(&mut self, end: usize) -> Option<&mut Making> {
         if self.ids.is_none() {
-            let ahead = self.list.map_or(0, str::len);
+            let document = self.document.map_or(0, str::len);
+            let ahead = document.saturating_sub(self.from);
+            let end = end.saturating_sub(self.from);
             let entries = ahead
                 .checked_div(end)
                 .map_or(1, |more| more.saturating_add(1))
@@ -512,7 +517,7 @@ impl<'a> Placing<'a> {
     fn place(&mut self, entry: Entry) -> Option<()> {
         let ids = self.ids.as_mut()?;
         let entries = ids.rows();
-        let text = self.list.unwrap_or(ids.text());
+        let text = self.document.unwrap_or(ids.text());
         let key = entry.key(text);
         if entry.id == 0
             || !is_canon(key)
@@ -554,7 +559,7 @@ impl<'a> Placing<'a> {
     }
 
     /// [`Self::place`] of the entry of the list that ends at `end` and names `key`, both counted
-    /// from the list's `[`.
+    /// from the document's start.
     fn place_written(
         &mut self,
         id: ExprId,
@@ -563,7 +568,7 @@ impl<'a> Placing<'a> {
         end: usize,
     ) -> Option<()> {
         self.block(end)?;
-        if self.list.is_some() {
+        if self.document.is_some() {
             if let Some(entry) = key.plain().and_then(|key| {
                 Some(Entry {
                     at: u32::try_from(at).ok()?,
@@ -599,11 +604,14 @@ impl<'a> Placing<'a> {
     }
 
     /// Place the entries of `live` its list and this one state alike up to their first difference,
-    /// and answer how much of the list they are: where the reading goes on.
+    /// and answer where in the document they end: where the reading goes on.
     fn place_alike(&mut self, live: &KeyIds) -> Option<usize> {
-        let ahead = self.list?;
+        let ahead = self.document?.get(self.from..)?;
         let list = live.0.list()?;
-        let from = u32::try_from(list.start).ok()?;
+        let (from, to) = (
+            u32::try_from(list.start).ok()?,
+            u32::try_from(self.from).ok()?,
+        );
         let alike = live
             .0
             .text()
@@ -612,10 +620,11 @@ impl<'a> Placing<'a> {
             .zip(ahead.bytes())
             .take_while(|(live, stated)| live == stated)
             .count();
+        let alike = self.from.checked_add(alike)?;
         let mut end = None;
         for entry in live.entries() {
             let entry = Entry {
-                at: entry.at.checked_sub(from)?,
+                at: entry.at.checked_sub(from)?.checked_add(to)?,
                 ..*entry
             };
             if entry.end() <= alike {
@@ -627,16 +636,16 @@ impl<'a> Placing<'a> {
         end
     }
 
-    /// Copy the keys out of the list into a text of theirs.
+    /// Copy the keys out of the document into a text of theirs.
     fn keep_keys_alone(&mut self) -> Option<()> {
-        let Some(list) = self.list.take() else {
+        let Some(document) = self.document.take() else {
             return Some(());
         };
         let ids = self.ids.as_mut()?;
         for place in 0..ids.rows().len() {
             let at = u32::try_from(ids.text().len()).ok()?;
             let entry = ids.rows().get(place).copied()?;
-            ids.push_text(entry.key(list))?;
+            ids.push_text(entry.key(document))?;
             let kept = ids.rows_mut().get_mut(place)?;
             kept.at = at;
             kept.tail = 0;
@@ -644,14 +653,24 @@ impl<'a> Placing<'a> {
         Some(())
     }
 
-    /// The dictionary, its list the first `read` bytes of the document's; `None` where no entry was
-    /// placed.
-    fn made(mut self, read: usize) -> Option<KeyIds> {
+    /// The dictionary, its list the document's to `end`; `None` where no entry was placed. Its text
+    /// is written once: the document where it lies in a place that holds it, as the entries were
+    /// placed in it, or else the list.
+    fn made(mut self, end: usize) -> Option<KeyIds> {
         let ids = self.ids.as_mut()?;
-        match self.list.and_then(|list| list.get(..read)) {
-            Some(list) if read <= widest(ids.rows()).max(ids.place_for_text()) => {
-                ids.push_text(list)?;
-                ids.text_is_list();
+        let read = self
+            .document
+            .and_then(|document| Some((document, document.get(self.from..end)?)));
+        match read {
+            Some((document, _)) if document.len() <= ids.place_for_text() => {
+                ids.hold(document, self.from..end)?;
+            }
+            Some((_, list)) if list.len() <= widest(ids.rows()).max(ids.place_for_text()) => {
+                let from = u32::try_from(self.from).ok()?;
+                for row in ids.rows_mut() {
+                    row.at = row.at.checked_sub(from)?;
+                }
+                ids.hold(list, 0..list.len())?;
             }
             _ => self.keep_keys_alone()?,
         }
@@ -690,7 +709,8 @@ impl KeyIds {
             .iter()
             .fold(0usize, |sum, (_, _, key)| sum.saturating_add(key.len()));
         let mut placing = Placing {
-            list: None,
+            document: None,
+            from: 0,
             door: BlockDoor::HEAP,
             ids: Some(Making::taken(BlockDoor::HEAP, given.len(), text)?),
         };
@@ -710,65 +730,49 @@ impl KeyIds {
         self.0.text().get(self.0.list()?)
     }
 
-    /// The live dictionary, where `document` is the one it was kept with ([`Self::keeping`]):
-    /// `None` for any other, one that states the same list among them.
+    /// The dictionary the process last named ([`Self::named`]), while a session or a config holds it.
     #[cfg(feature = "process-runtime")]
-    pub fn of_document(document: &[u8]) -> Option<Self> {
-        let live = live::held()?;
-        let same = live
-            .document()
-            .is_some_and(|kept| kept.as_bytes() == document);
-        same.then(|| Self(live))
+    pub fn live() -> Option<Self> {
+        live::held().map(Self)
     }
 
-    /// This dictionary, kept with `document`, which it was read from, and `stated`, what its reader
-    /// is to know of the rest of it: another reading of the same document is the comparison
-    /// [`Self::of_document`] makes. Kept as it is where another holder reads it, and where the two
-    /// are wider than a list may be, so that knowing a document again costs a session no memory
-    /// either.
+    /// Whether `document` is the one this dictionary was read from and named with: false for any
+    /// other, one that states the same list among them.
+    #[cfg(feature = "process-runtime")]
+    pub fn is_of(&self, document: &[u8]) -> bool {
+        self.0
+            .document()
+            .is_some_and(|kept| kept.as_bytes() == document)
+    }
+
+    /// This dictionary, just read of a document, for the next reading of the process to find
+    /// ([`Self::live`]): known by its list, and by its document ([`Self::is_of`]) where the
+    /// document lies whole in the block with room for `beside`, what its reader is to know of the
+    /// rest of it. One another holder reads or the process named before is left as it is.
     #[cfg(feature = "process-runtime")]
     #[must_use]
-    pub fn keeping(self, document: &str, stated: &[u8]) -> Self {
-        let Some(list_at) = self.place_in(document, stated.len()) else {
-            return self;
-        };
-        let block = match Making::again(self.0) {
+    pub fn named<T: Copy + Send + Sync + 'static>(
+        self,
+        beside: Option<(T, impl Iterator<Item = usize>)>,
+    ) -> Self {
+        match Making::again(self.0) {
             Ok(mut block) => {
-                // Refused, the list stands.
-                let _ = block.keep_document(document, list_at, stated);
-                block.written()
+                if let Some((value, numbers)) = beside {
+                    block.keep_beside(&value, numbers);
+                }
+                Self(block.named())
             }
-            Err(block) => return Self(block),
-        };
-        live::name(&block);
-        Self(block)
-    }
-
-    /// Where `document` states the list the dictionary keeps, for a document that may be kept with
-    /// `stated` bytes beside it.
-    #[cfg(feature = "process-runtime")]
-    fn place_in(&self, document: &str, stated: usize) -> Option<u32> {
-        let list = self.list()?;
-        let room = widest(self.entries()).max(self.0.place_for_text());
-        if document.len().saturating_add(stated) > room {
-            return None;
+            Err(block) => Self(block),
         }
-        document
-            .match_indices('[')
-            .map(|(at, _)| at)
-            .find(|at| {
-                *at != 0
-                    && document
-                        .get(*at..)
-                        .is_some_and(|text| text.starts_with(list))
-            })
-            .and_then(|at| u32::try_from(at).ok())
     }
 
-    /// What the reader of the document the dictionary is kept with had kept of the rest of it.
+    /// What the reader of the document this dictionary was named with had kept beside it
+    /// ([`Self::named`]): `None` where nothing was, or a value of another type.
     #[cfg(feature = "process-runtime")]
-    pub fn stated(&self) -> &[u8] {
-        self.0.stated()
+    pub fn beside<T: Copy + Send + Sync + 'static>(
+        &self,
+    ) -> Option<(T, impl Iterator<Item = usize> + '_)> {
+        self.0.beside()
     }
 
     /// Whether `other` is this dictionary, and not only one of the same entries.
@@ -1043,6 +1047,16 @@ impl LinkKeyForms {
         links: Vec<(String, KeyWireForm)>,
         holds_dictionary: bool,
     ) -> Result<Self, KeyIdsRefused> {
+        Self::judge(session, &links, holds_dictionary)?;
+        Ok(Self { session, links })
+    }
+
+    /// Whether [`Self::new`] takes the same, with nothing made of it.
+    fn judge(
+        session: KeyWireForm,
+        links: &[(String, KeyWireForm)],
+        holds_dictionary: bool,
+    ) -> Result<(), KeyIdsRefused> {
         check_open(session, holds_dictionary)?;
         for (at, (locator, form)) in links.iter().enumerate() {
             check_open(*form, holds_dictionary)?;
@@ -1053,7 +1067,7 @@ impl LinkKeyForms {
                 });
             }
         }
-        Ok(Self { session, links })
+        Ok(())
     }
 
     /// The form of the link to `locator`: the one stated for it, or the session's. A link whose
@@ -1151,6 +1165,12 @@ impl KeyIdsAtOpen {
     /// keys otherwise than by the dictionary the peer's answers named whole, and refuses nothing.
     pub fn forms_under(&self, policy: &SessionPolicy) -> Result<LinkKeyForms, KeyIdsRefused> {
         self.forms(policy.key_wire_form())
+    }
+
+    /// Whether [`Self::forms_under`] of `policy` makes the forms, with none made: what an open asks
+    /// before it hands the statements to the engine that makes them.
+    pub fn check_under(&self, policy: &SessionPolicy) -> Result<(), KeyIdsRefused> {
+        LinkKeyForms::judge(policy.key_wire_form(), &self.links, self.holds_dictionary())
     }
 
     /// Whether a session opened under `limits` may be handed the dictionary: refused as
@@ -1459,12 +1479,11 @@ fn two_fields<'a>(
 /// the build's domain `in_domain` leaves out. The member nests at most `max_depth` deep, itself
 /// being 1, as [`Lexer::skip_value`] bounds a value. The door that reads a member this way answers
 /// one code for every refusal, so it carries no reason: the reasons are the tree reader's
-/// (`read_document_member`), whose rules it applies. The block of a dictionary it reads is taken at
-/// `door`.
+/// (`read_document_member`), whose rules it applies. `reading` is what a dictionary is read by.
 pub fn read_member_in(
     lex: &mut Lexer<'_>,
     max_depth: usize,
-    door: &'static BlockDoor,
+    reading: DictionaryReading<'_>,
     in_domain: impl Fn(KeyWireForm) -> bool,
 ) -> Result<KeyIdsAtOpen, Refused> {
     let mut read = KeyIdsAtOpen::default();
@@ -1473,13 +1492,13 @@ pub fn read_member_in(
     #[cfg(feature = "shared-key-ids")]
     let mut dictionary = false;
     #[cfg(not(feature = "shared-key-ids"))]
-    let _ = door;
+    let _ = reading;
     let mut links = false;
     while let Some(name) = lex.next_member()? {
         #[cfg(feature = "shared-key-ids")]
         if name.eq_str("dictionary") {
             first(&mut dictionary)?;
-            read.ids = dictionary_at(lex, depth, door)?;
+            read.ids = lexed_dictionary(lex, depth, reading)?;
             after_member(lex)?;
             continue;
         }
@@ -1494,27 +1513,44 @@ pub fn read_member_in(
     Ok(read)
 }
 
-/// `zext/key-ids/dictionary` at `lex`, shared with the live dictionary where it is the same.
-#[cfg(feature = "shared-key-ids")]
-fn dictionary_at(
-    lex: &mut Lexer<'_>,
-    depth: usize,
+/// What a dictionary of a document is read by.
+#[derive(Clone, Copy)]
+pub struct DictionaryReading<'r> {
+    /// The document, whose places the lexer names.
+    #[cfg(feature = "shared-key-ids")]
+    document: &'r str,
+    #[cfg(feature = "shared-key-ids")]
     door: &'static BlockDoor,
-) -> Result<Option<KeyIds>, Refused> {
-    #[cfg(feature = "process-runtime")]
-    {
-        let live = live::held().map(KeyIds);
-        let read = lexed_dictionary(lex, depth, door, live.as_ref())?;
-        if let Some(ids) = read
-            .as_ref()
-            .filter(|ids| live.as_ref().is_none_or(|live| !live.is(ids)))
-        {
-            live::name(&ids.0);
+    /// The dictionary a list is known by ([`KeyIds::live`]).
+    #[cfg(feature = "shared-key-ids")]
+    live: Option<&'r KeyIds>,
+    #[cfg(not(feature = "shared-key-ids"))]
+    of: core::marker::PhantomData<&'r str>,
+}
+
+impl<'r> DictionaryReading<'r> {
+    /// Of `document`, the block of the dictionary taken at `door`.
+    pub const fn of(document: &'r str, door: &'static BlockDoor) -> Self {
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = (document, door);
+        Self {
+            #[cfg(feature = "shared-key-ids")]
+            document,
+            #[cfg(feature = "shared-key-ids")]
+            door,
+            #[cfg(feature = "shared-key-ids")]
+            live: None,
+            #[cfg(not(feature = "shared-key-ids"))]
+            of: core::marker::PhantomData,
         }
-        Ok(read)
     }
-    #[cfg(not(feature = "process-runtime"))]
-    lexed_dictionary(lex, depth, door, None)
+
+    /// The dictionary `live` answered in place of one read, where the list is its.
+    #[cfg(feature = "shared-key-ids")]
+    #[must_use]
+    pub const fn beside(self, live: Option<&'r KeyIds>) -> Self {
+        Self { live, ..self }
+    }
 }
 
 /// `zext/key-ids/dictionary` at `lex`: `None` for a list of no entry, as the tree reader reads it.
@@ -1525,9 +1561,13 @@ fn dictionary_at(
 fn lexed_dictionary(
     lex: &mut Lexer<'_>,
     depth: usize,
-    door: &'static BlockDoor,
-    live: Option<&KeyIds>,
+    reading: DictionaryReading<'_>,
 ) -> Result<Option<KeyIds>, Refused> {
+    let DictionaryReading {
+        document,
+        door,
+        live,
+    } = reading;
     const ENTRY: [RowMember; 2] = [
         RowMember {
             name: "id",
@@ -1544,19 +1584,19 @@ fn lexed_dictionary(
     if let Some(ids) = known.filter(|ids| ids.list().is_some_and(|list| lex.passes(list))) {
         return Ok(Some(ids.clone()));
     }
-    let list = lex.clone();
-    let from = list.pos();
-    let mut placing = Placing::new(list.ahead(), door);
+    let from = lex.pos();
+    let mut placing = Placing::new(document, from, door);
     let alike = known.and_then(|ids| placing.place_alike(ids));
     let mut take = |mut row: Row<'_>| {
         let id = row.whole(0).and_then(|id| ExprId::try_from(id).ok());
         let (Some(id), Some(key)) = (id, row.written(1)) else {
             return Err(Refused);
         };
-        let [at, end] = [key.at(), row.end()].map(|place| place.saturating_sub(from));
-        placing.place_written(id, key, at, end).ok_or(Refused)
+        placing
+            .place_written(id, key, key.at(), row.end())
+            .ok_or(Refused)
     };
-    match alike.and_then(|alike| list.ahead().get(..alike)) {
+    match alike.and_then(|alike| document.get(from..alike)) {
         Some(alike) if lex.passes(alike) => {
             after_element(lex)?;
             read_more_rows(lex, depth, &ENTRY, &mut take)?;
@@ -1566,9 +1606,7 @@ fn lexed_dictionary(
     if placing.ids.is_none() {
         return Ok(None);
     }
-    let read = placing
-        .made(lex.pos().saturating_sub(from))
-        .ok_or(Refused)?;
+    let read = placing.made(lex.pos()).ok_or(Refused)?;
     Ok(Some(match live {
         Some(live) if *live == read => live.clone(),
         _ => read,
@@ -2622,6 +2660,41 @@ mod tests {
         }
     }
 
+    /// What an open asks of the statements before it hands them on is what the forms are refused
+    /// for: a form with no dictionary, the session's or a link's, and a link stated twice. Turned
+    /// red by a check that reads the session's form alone.
+    #[test]
+    fn the_check_of_an_open_refuses_what_its_forms_are_refused_for() {
+        let link = |form| ("tcp/192.0.2.7:7447".to_string(), form);
+        let of = |ids: Option<KeyIds>, links| KeyIdsAtOpen { ids, links };
+        for (at_open, session, taken) in [
+            (of(None, vec![]), KeyWireForm::Declared, true),
+            (of(None, vec![]), KeyWireForm::Shared, false),
+            (of(Some(dictionary()), vec![]), KeyWireForm::Shared, true),
+            (
+                of(None, vec![link(KeyWireForm::Shared)]),
+                KeyWireForm::Declared,
+                false,
+            ),
+            (
+                of(
+                    None,
+                    vec![link(KeyWireForm::Literal), link(KeyWireForm::Literal)],
+                ),
+                KeyWireForm::Declared,
+                false,
+            ),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_key_wire_form(session)
+                .expect("a host build allows every key-wire form");
+            let checked = at_open.check_under(&policy);
+            assert_eq!(checked.is_ok(), taken, "{at_open:?} under {session:?}");
+            assert_eq!(checked.err(), at_open.forms_under(&policy).err());
+        }
+    }
+
     #[test]
     fn a_vle_takes_seven_bits_a_byte() {
         assert_eq!(vle_len(0), 1);
@@ -3669,7 +3742,8 @@ mod document_tests {
     /// anything follows it.
     fn lexed(member: &str, max_depth: usize) -> Option<KeyIdsAtOpen> {
         let mut lex = Lexer::new(member);
-        let read = read_member_in(&mut lex, max_depth, BlockDoor::HEAP, form_in_domain).ok()?;
+        let reading = DictionaryReading::of(member, BlockDoor::HEAP);
+        let read = read_member_in(&mut lex, max_depth, reading, form_in_domain).ok()?;
         lex.skip_trivia().ok()?;
         lex.at_end().then_some(read)
     }
@@ -3734,8 +3808,36 @@ mod document_tests {
         live: Option<&KeyIds>,
     ) -> Result<(Option<KeyIds>, &'t str), Refused> {
         let mut lex = Lexer::new(list);
-        let read = lexed_dictionary(&mut lex, 2, BlockDoor::HEAP, live)?;
+        let reading = DictionaryReading::of(list, BlockDoor::HEAP).beside(live);
+        let read = lexed_dictionary(&mut lex, 2, reading)?;
         Ok((read, lex.ahead()))
+    }
+
+    /// What a dictionary is named with that keeps no document.
+    #[cfg(feature = "process-runtime")]
+    const NOTHING: Option<(u8, core::iter::Empty<usize>)> = None;
+
+    /// The bytes of the place [`PLACED`] answers.
+    #[cfg(feature = "process-runtime")]
+    const PLACE: usize = 2048;
+
+    #[cfg(feature = "process-runtime")]
+    fn place(bytes: usize) -> Option<(core::ptr::NonNull<u8>, usize)> {
+        (bytes <= PLACE).then(|| heap_block(PLACE)).flatten()
+    }
+
+    /// A door that answers places of a size of their own, as a program's pool does.
+    // SAFETY: `place` answers a block of the heap, which `give_heap_block` takes back.
+    #[cfg(feature = "process-runtime")]
+    static PLACED: BlockDoor = unsafe { BlockDoor::new(place, give_heap_block) };
+
+    /// The dictionary the member `dictionary` of the document `document` states, in a place.
+    #[cfg(feature = "process-runtime")]
+    fn placed_of(document: &str) -> KeyIds {
+        let mut lex = Lexer::new(document);
+        let reading = DictionaryReading::of(document, &PLACED);
+        let read = read_member_in(&mut lex, 16, reading, form_in_domain).expect("a member");
+        read.ids.expect("entries")
     }
 
     const LIST: &str = r#"[ { id: 4, key: "lab/a/one" }, { key: "lab/b/two", id: 9 },
@@ -3816,79 +3918,87 @@ mod document_tests {
     fn a_live_list_deeper_than_the_bound_is_refused() {
         let live = beside(LIST, None).expect("read").0.expect("entries");
         assert_eq!(
-            lexed_dictionary(&mut Lexer::new(LIST), 1, BlockDoor::HEAP, Some(&live)),
+            lexed_dictionary(
+                &mut Lexer::new(LIST),
+                1,
+                DictionaryReading::of(LIST, BlockDoor::HEAP).beside(Some(&live))
+            ),
             Err(Refused)
         );
     }
 
-    /// Two members read of the process share the dictionary while one holds it. Turned red by a
-    /// dictionary read of a document and not remembered.
+    /// A dictionary the process named is the one the next reading finds, while one holds it. Turned
+    /// red by a dictionary named and not found.
     #[cfg(feature = "process-runtime")]
     #[test]
-    fn two_members_stating_one_list_share_the_dictionary() {
-        // Another test's member may be read in between, so the pair is made of what each finds live.
+    fn a_dictionary_named_is_the_live_one() {
         let member = format!("{{ dictionary: {LIST} }}");
+        // Another test's dictionary may be named in between, so the pair is made of what is live.
         let shared = (0..1024).any(|_| {
-            let first = lexed(&member, 16).and_then(|read| read.ids);
-            let second = lexed(&member, 16).and_then(|read| read.ids);
-            first
-                .zip(second)
-                .is_some_and(|(first, second)| first.is(&second))
+            let first = placed_of(&member).named(NOTHING);
+            KeyIds::live().is_some_and(|live| live.is(&first))
         });
         assert!(shared);
     }
 
-    /// A dictionary kept with its document is known by the document's bytes, with what its reader
-    /// had it keep, and names its keys as before; a document that states the same list is not that
+    /// A dictionary named with its document is known by the document's bytes, with what its reader
+    /// put beside it, and names its keys as before; a document that states the same list is not that
     /// document, and shares the dictionary by its list. Turned red by a key read where the list
     /// alone had it, or a document known by its list.
     #[cfg(feature = "process-runtime")]
     #[test]
-    fn a_dictionary_kept_with_its_document_is_known_by_the_document() {
-        // No wider than a dictionary of three entries may be kept with.
-        let whole = format!("{{a:[1],d:{LIST}}}");
-        let other = format!("{{d:{LIST}}}");
-        // Another test's member may be read in between, so each of what follows is asked of a
-        // dictionary found live.
-        let known = (0..1024).any(|_| {
-            let ids = beside(LIST, None).expect("read").0.expect("entries");
-            let kept = ids.keeping(&whole, b"stated");
-            assert_eq!(kept.list(), Some(LIST));
-            assert_eq!(kept.stated(), b"stated");
-            assert_eq!(kept.key_of(9), Some("lab/b/two"));
-            assert_eq!(kept.id_of("lab/c/three"), Some(7));
-            let (read, rest) = beside(LIST, Some(&kept)).expect("read");
-            assert!(read.expect("entries").is(&kept));
-            assert_eq!(rest, "");
-            let more = LIST.replace(" ]", r#", { id: 1, key: "lab/d" } ]"#);
-            let read = beside(&more, Some(&kept)).expect("read").0;
-            assert_eq!(read.expect("entries").key_of(9), Some("lab/b/two"));
-            let same = KeyIds::of_document(whole.as_bytes()).is_some_and(|same| same.is(&kept));
-            same && KeyIds::of_document(other.as_bytes()).is_none()
-        });
-        assert!(known);
+    fn a_dictionary_named_with_its_document_is_known_by_the_document() {
+        let whole = format!("{{links:[],dictionary:{LIST}}}");
+        let other = format!("{{dictionary:{LIST}}}");
+        let ids = placed_of(&whole);
+        assert!(!ids.is_of(whole.as_bytes()), "not named");
+        let kept = ids.named(Some(((7u8, 40_000u32), [9, 0, usize::MAX].into_iter())));
+        assert!(kept.is_of(whole.as_bytes()) && !kept.is_of(other.as_bytes()));
+        let (value, numbers) = kept.beside::<(u8, u32)>().expect("kept");
+        assert_eq!(value, (7, 40_000));
+        assert!(numbers.eq([9, 0, usize::MAX]));
+        assert!(kept.beside::<(u32, u8)>().is_none(), "of another type");
+        assert_eq!(kept.list(), Some(LIST));
+        assert_eq!(kept.key_of(9), Some("lab/b/two"));
+        assert_eq!(kept.id_of("lab/c/three"), Some(7));
+        let (read, rest) = beside(LIST, Some(&kept)).expect("read");
+        assert!(read.expect("entries").is(&kept));
+        assert_eq!(rest, "");
+        let more = LIST.replace(" ]", r#", { id: 1, key: "lab/d" } ]"#);
+        let read = beside(&more, Some(&kept)).expect("read").0;
+        assert_eq!(read.expect("entries").key_of(9), Some("lab/b/two"));
     }
 
-    /// A dictionary another holder reads is not written again, and neither is one of a document
-    /// wider than a list may be, or of one that does not state its list. Turned red by a text
-    /// changed under a holder, or by a document that costs a session memory.
+    /// A dictionary keeps its document only as it is first named, by its one holder, where the
+    /// document lies whole in its place with room past it for what is put beside it. Turned red by a
+    /// block written under a holder or after it is named, a document kept of a block that holds the
+    /// list alone, or a value put past the block.
     #[cfg(feature = "process-runtime")]
     #[test]
-    fn a_dictionary_is_kept_with_a_document_by_its_one_holder_alone() {
+    fn a_dictionary_is_kept_with_its_document_as_it_is_first_named() {
         let whole = format!("{{ dictionary: {LIST} }}");
-        let read = || beside(LIST, None).expect("read").0.expect("entries");
-        let held = read();
-        let kept = held.clone().keeping(&whole, b"");
-        assert!(kept.is(&held));
-        assert_eq!(kept.0.document(), None, "another holder reads it");
-        let wide = format!("{}{whole}", " ".repeat(3 * BESIDE_A_KEY));
-        assert_eq!(read().keeping(&wide, b"").0.document(), None, "too wide");
-        assert_eq!(read().keeping("{}", b"").0.document(), None, "another");
-        assert_eq!(
-            read().keeping(&whole, b"").0.document(),
-            Some(whole.as_str()),
-            "CONTROL: one holder, of a document that states the list"
-        );
+        let keeps = |ids: KeyIds, document: &str| {
+            let named = ids.named(Some((1u8, core::iter::empty())));
+            assert_eq!(
+                named.beside::<u8>().is_some(),
+                named.is_of(document.as_bytes())
+            );
+            named.is_of(document.as_bytes())
+        };
+        assert!(keeps(placed_of(&whole), &whole), "CONTROL: one holder");
+        let held = placed_of(&whole);
+        assert!(!keeps(held.clone(), &whole), "another holder reads it");
+        assert!(!keeps(held.named(NOTHING), &whole), "named before");
+        let ids = lexed(&whole, 16).and_then(|read| read.ids);
+        assert!(!keeps(ids.expect("entries"), &whole), "no place of its own");
+        let wide = format!("{{{} dictionary: {LIST} }}", " ".repeat(PLACE));
+        let ids = placed_of(&wide);
+        assert_eq!(ids.list(), Some(LIST), "the list alone");
+        assert!(!keeps(ids, &wide), "wider than the place");
+        let filled = placed_of(&whole).named(Some((1u8, 0..PLACE)));
+        assert!(!filled.is_of(whole.as_bytes()), "refused, nothing is kept");
+        assert!(filled.beside::<u8>().is_none());
+        assert_eq!(filled.key_of(9), Some("lab/b/two"));
     }
 
     /// The last holder of a dictionary read of a document gives back all it takes: its block, which
@@ -4194,7 +4304,13 @@ mod forms_tests {
         );
         let mut lex = Lexer::new(links);
         assert_eq!(
-            read_member_in(&mut lex, 8, BlockDoor::HEAP, form_in_domain).map(|read| read.links),
+            read_member_in(
+                &mut lex,
+                8,
+                DictionaryReading::of(links, BlockDoor::HEAP),
+                form_in_domain
+            )
+            .map(|read| read.links),
             Ok(vec![(
                 "tcp/192.0.2.7:7447".to_string(),
                 KeyWireForm::Literal
@@ -4214,7 +4330,12 @@ mod forms_tests {
         );
         let mut lex = Lexer::new(dictionary);
         assert_eq!(
-            read_member_in(&mut lex, 8, BlockDoor::HEAP, form_in_domain),
+            read_member_in(
+                &mut lex,
+                8,
+                DictionaryReading::of(dictionary, BlockDoor::HEAP),
+                form_in_domain
+            ),
             Err(Refused)
         );
     }

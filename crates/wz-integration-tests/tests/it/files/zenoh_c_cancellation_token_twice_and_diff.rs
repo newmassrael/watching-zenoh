@@ -12,8 +12,8 @@
 //! `z_liveliness_get_options_t` — typed the slot `void *` and ignored it. A C
 //! program could build a token, hand it to a get, cancel it, and the get ran on
 //! as if nothing had happened, with every call reporting success. The pico ABI
-//! had the real plane; R2949 moved it into `wz-capi-core` and put both ABIs on
-//! it.
+//! had the real plane; R2949 moved it into the model both ABIs share
+//! (`wz_capi_port::cancellation`).
 //!
 //! ## What upstream does, read rather than inferred
 //!

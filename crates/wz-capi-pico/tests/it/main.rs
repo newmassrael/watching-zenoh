@@ -103,6 +103,18 @@ mod streams;
 #[path = "../support/program_wire.rs"]
 mod wire;
 
+// The node a client of that world dials, for the file of the build that has no second session to dial.
+#[cfg(all(
+    feature = "link-tcp",
+    not(feature = "peer"),
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[path = "../support/played_node.rs"]
+mod played_node;
+
 // A publisher of that world whose samples a subscriber hears, for the files that read what a put
 // costs.
 #[cfg(all(

@@ -5,18 +5,12 @@
 #
 # A C ABI (`wz-capi-pico`, `wz-capi-c`) describes what a C program asks of a session: open it,
 # publish, declare a subscriber, declare a key expression, watch for matching peers. An engine
-# runs the session: today `wz-capi-core`, one OS thread and a tokio runtime per session; next the
-# cooperative engine, which the application steps as zenoh-pico's single-threaded arm does
-# (docs/capi-pico-on-coop-engine.md). The port is what both sides name, and nothing else: the
+# runs the session: the cooperative engine (`wz-capi-coop`), which the application steps as
+# zenoh-pico's single-threaded arm does (docs/capi-pico-on-coop-engine.md). The port is what both sides name, and nothing else: the
 # vocabulary a request and its answer are spelled in, and (as it lands) the operations an engine
 # implements. So it depends on no engine, no async runtime and no thread.
 #
-# It is not `wz-capi-core` under another name. That crate IS the tokio engine (its features
-# forward into `wz-runtime-tokio`, its session model is a thread and a runtime), and a C ABI over
-# another engine cannot depend on it. What both engines must agree on moves here, and
-# `wz-capi-core` re-exports it, so the zenoh-c ABI keeps its paths.
-#
-# `rlib` only, like `wz-capi-core`: a Rust-internal seam, not an artifact anyone links from C. The
+# `rlib` only: a Rust-internal seam, not an artifact anyone links from C. The
 # headers of wz's own C doors live beside it, in `include/`: the pico ABI exports the doors, and
 # what they carry is this crate's vocabulary.
 
@@ -59,6 +53,10 @@ group-dialects = []
 # An in-memory network of multicast groups over the program's transport (`test_groups`), shared by
 # the tests of both engines: turned on by their dev-dependencies alone, never by a library build.
 test-groups = ["std", "wz-session-core/app-link"]
+# Where a test's payload blocks come from (`payload::test_arena`), and what a test reads of a
+# payload beside its bytes: its block, that block's holders and its size word. Turned on by the
+# dev-dependencies of the ABIs whose payloads these are, never by a library build.
+test-doors = []
 # A publish that takes a buffer of shared memory some owner of a segment holds
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.
@@ -87,7 +85,7 @@ task-deadlines = []
 link-loss-detail = []
 # A Rust program's own closure as a subscriber's or a matching listener's callback, shared by a
 # count (`SubscriberSink::shared`, `MatchingSink::shared`): the form an engine with a Rust API
-# hands the port (`wz-capi-core`, `wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every
+# hands the port (`wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every
 # face's watch calls). A C library over the cooperative engine hands plain functions alone, so a
 # build without it holds and calls a sink in that form only, and a row's call and drop carry no
 # shared arm.
@@ -164,6 +162,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # in its session's own places holds its engine by (`EngineHolder`): no `std`, nothing allocated.
 wz-own = { path = "../wz-own" }
 
+# The allocator of the payload arena, whose block's head is a payload block's (`payload`), and its
+# forms alone: a payload's memory is the ABI's, so no heap is taken here.
+wz-heap = { path = "../wz-heap", default-features = false }
+
 [dev-dependencies]
 # A test build without `std` takes the platform's lock from a critical section and its mutex from
 # the kernel's functions, which an image links and a test binary does not: the platform's stand-ins
@@ -190,6 +192,7 @@ wz-test-panics = { path = "../wz-test-panics" }
 [package.metadata.wz.basis]
 addressed-tokens = "use: A program that knows which node it asks learns what is alive there from that node's link, with no other node asked."
 replay-cache = "use: A publisher that answers a late subscriber with what it last sent has its engine tell it when the answer has gone out, so that its live samples follow."
+test-doors = "use: The tests of a C ABI read where a payload lies and who holds it, and hand its blocks a memory of their own that refuses when they say."
 
 [lints]
 workspace = true

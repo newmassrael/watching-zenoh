@@ -1,0 +1,13 @@
+title = "a history read by the facts its row keeps"
+design = "docs/size/steps/decl-receive.md"
+section = "34"
+status = "branch"
+branch = "drx-history-1227"
+change = "I7f220c8a907f8bd71a814d8c07d58e7a303c0be7"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-35"]
+# A step for instructions and lines.
+estimate = [-64, 128]
+deletes = []

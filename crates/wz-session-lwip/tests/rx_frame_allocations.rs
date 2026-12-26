@@ -1182,12 +1182,13 @@ mod fragments {
         all_slots_home(&pair);
     }
 
-    /// A duplicate fragment is refused by the channel's SN gate and CLEARS the
-    /// chain it would have joined (the dbuf-clear both references make); a
-    /// skipped fragment passes the gate and the Router aborts the chain,
-    /// counted. Either way the slot goes home and the next message reassembles.
+    /// A duplicate fragment is refused by the channel's SN gate alone, and the message it
+    /// repeats a part of is reassembled from the rest of its fragments; a skipped fragment passes
+    /// the gate and the Router aborts the chain, counted. Either way the slot goes home and the
+    /// next message reassembles. Turned red by a gate whose refusal ends the chain under way
+    /// (`drive::fragment_in_place`), and by a gap that leaves it open.
     #[test]
-    fn a_duplicate_or_a_gap_ends_the_chain_and_gives_its_slot_back() {
+    fn a_duplicate_leaves_the_chain_and_a_gap_ends_it_and_gives_its_slot_back() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
         let link = Rc::new(link);
         let mut pair = Pair::establish(&link, 7501);
@@ -1203,6 +1204,14 @@ mod fragments {
             (0, 1, 2),
             "(Puts delivered, SN rejections, fragments staged)"
         );
+        assert_eq!(
+            pair.acceptor.reassembly().active_chains(),
+            1,
+            "the chain stands past its duplicate"
+        );
+        let (_, tally, delivered, _) = send(&mut pair, &chain[2..]);
+        assert_eq!(delivered, expected, "the message is whole");
+        assert_eq!((tally.sn_rejected, tally.dropped), (0, 0));
         all_slots_home(&pair);
 
         let chain = chain_of(&pair, &body, 7);
@@ -1222,11 +1231,11 @@ mod fragments {
     }
 
     /// A fragment the channel's SN gate refuses on the in-place path is reported once, as the
-    /// copying path reports it, and clears the chain open on its channel at once: the Router holds
-    /// no chain after that turn, the refusal is not counted as a staged fragment, and the next
-    /// message reassembles.
+    /// copying path reports it, and is not counted as a staged fragment; the chain open on its
+    /// channel stands, takes the fragment that follows it, and gives its slot back as it ends.
+    /// Turned red by a refusal counted as staged, and by one that ends the chain.
     #[test]
-    fn a_refused_fragment_is_reported_and_clears_its_chain_on_that_turn() {
+    fn a_refused_fragment_is_reported_and_leaves_its_chain() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
         let link = Rc::new(link);
         let mut pair = Pair::establish(&link, 7513);
@@ -1261,11 +1270,14 @@ mod fragments {
             1,
             "the refused unit was read in place"
         );
-        all_slots_home(&pair);
+        assert_eq!(
+            pair.acceptor.reassembly().active_chains(),
+            1,
+            "the chain stands past the refusal"
+        );
 
-        let chain = chain_of(&pair, &body, 7);
-        let (_, _, delivered, _) = send(&mut pair, &chain);
-        assert_eq!(delivered, expected);
+        let (_, _, delivered, _) = send(&mut pair, &chain[1..]);
+        assert_eq!(delivered, expected, "the message is whole");
         all_slots_home(&pair);
     }
 
