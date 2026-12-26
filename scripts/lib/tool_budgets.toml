@@ -1426,9 +1426,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# judge holds the two trees' files and the lanes it reads the digests of.
+# judge makes gate_ledger.py's plan where the candidate builds other code than its base.
 [tool."pin_door.py"]
-mem_mb = 2048
+mem_mb = 12288
 where = "local"
 
 [tool."pin_door.py --selftest"]
