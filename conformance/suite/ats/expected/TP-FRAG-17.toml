@@ -1,0 +1,32 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "fail"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico", "wz-pico"]
+text = '''
+zenoh drops the Frame whose sequence number it had and leaves the message it is rejoining as it was.
+zenoh-pico drops the message under way with it. wz's library does so by its policy
+`stale-sn-chain`, which is zenoh-pico's `end` by default, and `keep` is zenoh's.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", sn, &mut guard)? {`',
+    '`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_INFO("Reliable message dropped because it is out of order");`',
+]
+
+[faults]
+DropsUnderWay = "fail"
+TakesRepeated = "fail"
+DropsFragments = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

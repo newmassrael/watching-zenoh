@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A table of names held without a pointer: their texts one after another, and where each ends.
+//! A table of names held without a pointer: their texts one after another, and where each starts.
 //!
 //! A table of `&'static str` is a table of addresses, which the loader of a shared library
 //! relocates when it maps the library, writing the table's pages in every process that loads it
 //! whether or not the process reads a name (Drepper, *How To Write Shared Libraries*, section
 //! 2.4.3, an array of pointers to strings). [`PackedNames`] is the same names as bytes and `u16`
-//! ends, made when the library is compiled from the list its source writes, so a table its source
+//! starts, made when the library is compiled from the list its source writes, so a table its source
 //! states as names is read in place and its pages stay shared.
 
 /// The packed length of `names`: their lengths summed, the `LEN` of their [`PackedNames`].
@@ -21,31 +21,35 @@ pub const fn packed_len(names: &[&str]) -> usize {
     len
 }
 
-/// `N` names: their `LEN` bytes of text, one name after another, and the end of each in the text.
+/// `N` names: their `LEN` bytes of text, one name after another, and the start of each in the
+/// text. `ENDS` bytes of zero follow each name, none unless it is stated: one makes each name a C
+/// string where it lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackedNames<const N: usize, const LEN: usize> {
+pub struct PackedNames<const N: usize, const LEN: usize, const ENDS: usize = 0> {
     text: [u8; LEN],
-    ends: [u16; N],
+    starts: [u16; N],
 }
 
-impl<const N: usize, const LEN: usize> PackedNames<N, LEN> {
-    /// `names` packed in their order. A `LEN` that is not their [`packed_len`], or a text past what
-    /// a `u16` end counts, is refused where the table is made, which a `static` makes when the
-    /// library is compiled.
+impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, ENDS> {
+    /// `names` packed in their order. A `LEN` that is not their [`packed_len`] and `ENDS` for each,
+    /// or a text past what a `u16` start counts, is refused where the table is made, which a
+    /// `static` makes when the library is compiled.
     pub const fn new(names: [&str; N]) -> Self {
         assert!(
             LEN <= u16::MAX as usize,
-            "the names' text is past what an end counts"
+            "the names' text is past what a start counts"
         );
         assert!(
-            LEN == packed_len(&names),
+            LEN == packed_len(&names) + N * ENDS,
             "LEN is not the names' packed length"
         );
         let mut text = [0u8; LEN];
-        let mut ends = [0u16; N];
+        let mut starts = [0u16; N];
         let mut at = 0;
         let mut i = 0;
         while i < N {
+            // At most `LEN`, which the first assertion holds to a `u16`.
+            starts[i] = at as u16;
             let bytes = names[i].as_bytes();
             let mut j = 0;
             while j < bytes.len() {
@@ -53,11 +57,10 @@ impl<const N: usize, const LEN: usize> PackedNames<N, LEN> {
                 at += 1;
                 j += 1;
             }
-            // At most `LEN`, which the first assertion holds to a `u16`.
-            ends[i] = at as u16;
+            at += ENDS;
             i += 1;
         }
-        Self { text, ends }
+        Self { text, starts }
     }
 
     /// How many names there are.
@@ -72,12 +75,18 @@ impl<const N: usize, const LEN: usize> PackedNames<N, LEN> {
 
     /// The bytes of the name at `index`, `None` past the last.
     pub fn bytes(&self, index: usize) -> Option<&[u8]> {
-        let end = usize::from(*self.ends.get(index)?);
-        let start = match index.checked_sub(1) {
-            Some(before) => usize::from(*self.ends.get(before)?),
-            None => 0,
+        let start = usize::from(*self.starts.get(index)?);
+        let next = match self.starts.get(index.wrapping_add(1)) {
+            Some(next) => usize::from(*next),
+            None => LEN,
         };
-        self.text.get(start..end)
+        self.text.get(start..next.wrapping_sub(ENDS))
+    }
+
+    /// The text from the name at `index` on, `None` past the last: the name, and past it the
+    /// `ENDS` zero bytes that end it.
+    pub fn text_from(&self, index: usize) -> Option<&[u8]> {
+        self.text.get(usize::from(*self.starts.get(index)?)..)
     }
 
     /// The name at `index` as text, `None` past the last. A reader of its bytes alone takes them from
@@ -109,11 +118,12 @@ mod tests {
 
     const LIST: [&str; 4] = ["zenoh/bytes", "", "text/plain", "\u{e9}t\u{e9}"];
     static NAMES: PackedNames<4, { packed_len(&LIST) }> = PackedNames::new(LIST);
+    static ENDED: PackedNames<4, { packed_len(&LIST) + 4 }, 1> = PackedNames::new(LIST);
     static NONE: PackedNames<0, 0> = PackedNames::new([]);
 
     /// Each name reads back as the list wrote it, an empty one and one of more than a byte a
-    /// character among them, and nothing past the last. Turned red by an end written before or
-    /// after its name, or a name read from the end of the one before it.
+    /// character among them, and nothing past the last. Turned red by a start written after its
+    /// name, or a last name read to anywhere but the text's end.
     #[test]
     fn each_name_reads_back_as_written() {
         assert_eq!(NAMES.len(), LIST.len());
@@ -128,5 +138,24 @@ mod tests {
         assert_eq!(NAMES.position("text/plai"), None);
         assert!(NAMES.contains("") && !NAMES.contains("zenoh"));
         assert!(NONE.is_empty() && NONE.get(0).is_none() && NONE.iter().next().is_none());
+    }
+
+    /// A table whose names end in a zero byte names what one without them does, and each name is a C
+    /// string from its start on. Turned red by a zero byte counted into its name, or by a name that
+    /// runs into the next.
+    #[test]
+    fn a_name_of_a_table_of_ended_names_is_a_c_string() {
+        for (index, name) in LIST.iter().enumerate() {
+            assert_eq!(ENDED.bytes(index), Some(name.as_bytes()), "{index}");
+            let from = ENDED.text_from(index).expect("a name");
+            let ended = core::ffi::CStr::from_bytes_until_nul(from).expect("a zero byte ends it");
+            assert_eq!(ended.to_bytes(), name.as_bytes(), "{index}");
+        }
+        assert_eq!(ENDED.bytes(LIST.len()), None);
+        assert_eq!(ENDED.text_from(LIST.len()), None);
+        assert_eq!(
+            NAMES.text_from(2).map(|from| &from[..4]),
+            Some(&b"text"[..])
+        );
     }
 }
