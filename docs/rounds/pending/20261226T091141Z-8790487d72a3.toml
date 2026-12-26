@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The recorded C interface holds every name the package headers declare. The gate kept the names that start with z_, zp_ and zext_, so no ze_ function or type of zenoh-pico stood in any baseline and a change of one was no finding. What is a package's is now told by the directory its header lies in, and a name C reserves is left out. A baseline that lacks names is judged by those it holds and takes no revision for the rest; the next filing rewrites it whole and says so. The variables the headers declare are held beside the functions, types and macros.
+'''
+changes = '''
+- scripts/lib/capi_abi_baseline_gate.py: the whole translation unit is read once, a declaration at a time; names, a key of a baseline, says which population it holds
+- two enums of zenoh-pico with reserved names are open, as every other enum of the headers
+- docs/design/capi-abi-baseline.md: how a name is kept, and what a baseline that lags is
+'''
+verification = '''
+- capi_abi_baseline_gate.py --selftest: rc 0; --check over every arm and target on a build machine: rc 0, 201 s
+- the fourteen static gates and the four of tools/wz-verify a lane runs, and land_preflight.py --tip: rc 0
+- not run: the filing that rewrites the baselines, which the next change of the interface runs
+'''
+carry = '''
+- The exact comparison of the names the library exports with the names recorded waits for the filing that rewrites the baselines.
+'''
