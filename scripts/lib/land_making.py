@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- what the landing derives of an item, made apart from the call that asks for it.
 
-    land_making.py --start <commit> --key <key> --bx <path> [--submit [--kept <file>] [--land-after <item>]...] [--secs <n>]
+    land_making.py --start <commit> (--key <key> | --judge <base> [--ledger-only]) --bx <path>
+                   [--submit [--kept <file>] [--land-after <item>]...] [--secs <n>]
                                      start the making apart from the caller; with --submit, wait <n> seconds for its end
     land_making.py --make ...        the making, asked by --start
     land_making.py --wait <commit>   wait for the end of the making of a commit submitted so
@@ -19,20 +20,32 @@ item's turn, while every item behind waits; the call that submits would make it 
 did until 2026-12-26 (845.7 s of one submission's 902). Neither holds anyone here: the call hands the item to a process
 of its own and ends, and that process submits the item once the result is kept. Nobody comes back to submit it again.
 
+So with an item that changes the gates of tools/wz-verify themselves, or whose merge puts together two changes of them: the
+binary that judges it is of sources nobody had before, and the call that submits held its caller for that build, up to the
+600 seconds after which nothing was submitted.
+
 ## What is asked
 
-`bx --land-preview` (`land_preflight.previewed`): the commit put on main and derived by the integrator's own functions,
-each result kept for it by what the action read. 0 submits the item; 1 is what the queue would return it for, and 2
+`land_preflight.previewed`: the landing's own actions run on the commit put on main, each result kept for the
+integrator by what the action read. 0 submits the item; 1 is what the queue would return it for, and 2
 no answer, and neither submits. The item's gates were asked before this and are not asked again: a main that moved
 since is the integrator's to judge, as it is for an item that waits in the queue.
 
+With `--judge <base>` the item's gates were not all asked: `land_preflight.run_check` asks everything of the commit put on that
+base, waiting for the binary, and derives it after. It is asked once: the base is the one the submission met, and
+a main that moved while the binary was made begins nothing again. The program is main's (scripts/land.sh runs the door's copy
+of this file, which the maker holds so that no sweep takes it).
+
 A lane's `land_preflight.py --tip` starts the same with no `--submit`, so that the result is kept, or on its way, when the item is
-submitted. Two of one key (`land_preflight.generator_key`) run one after the other, and the second takes what the first kept.
+submitted; with `--judge` that is the binary alone, by which the lane's next `--tip` is answered. Two of one key (`land_preflight.generator_key`) run one after the other, and the second takes what the first kept.
 
 ## What is kept
 
 One file for each making in the clone's git directory: its state, the words it ended with, the item it became. The process
-holds the lock beside it for as long as it lives, so one that was killed is told from one that runs.
+holds the lock beside it for as long as it lives, so one that was killed is told from one that runs. The file is on the disk
+before --start answers, and one that has no end, its process killed or its machine turned off, is shown, with the call that
+goes on with it, until the commit is submitted again, cancelled, or in main: no submission is lost without a word. What was
+made before that is kept by what it was made of, and is not made again.
 
 A cancel is a file beside it, read under a second lock that the maker holds from that read until the queue's answer is
 kept. So a cancel that says so is before the submission, and one that comes later hears the item. The derive is not stopped:
@@ -53,10 +66,13 @@ import io
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
@@ -71,17 +87,37 @@ EXIT_OK, EXIT_RETURNED, EXIT_NOT, EXIT_RUNS, EXIT_UNKNOWN = 0, 1, 3, 4, 5
 MAKING, MADE, SUBMITTED, HELD, RETURNED, NOT = "making", "made", "submitted", "held", "returned", "not submitted"
 #: Being given to the queue, and cancelled before that.
 HANDED, CANCELLED = "handed", "cancelled"
+#: The states of a making nobody ended: what of these does not run was killed.
+OPEN = (MAKING, HANDED)
 #: What the queue says of an item it took: its number (`-` before it has one) and its id.
 ITEM = re.compile(r"^item \S+ (\S+)", re.MULTILINE)
 #: How often a wait with an end looks.
 LOOK_SECS = 0.2
 KEEP_SECS, SHOWN_SECS = 3 * 86400, 86400
 LINES_SHOWN = 20
+KILLED = "its making did not end: its process was killed, or the machine turned off"
 UNSURE = "its maker was killed as it submitted the item; the queue (bx --land-queue) shows whether it has it:"
 
 
 def home(root: Path) -> Path:
     return preflight.common_dir_of(root) / preflight.MAKING_HOME
+
+
+@dataclass(frozen=True)
+class What:
+    """What is made of a commit: what the generators of `key` write of it, or the judgment of it on `judge`."""
+    key: str = ""
+    judge: str = ""
+    ledger_only: bool = False
+
+    def argv(self) -> list[str]:
+        return ["--key", self.key] if self.key else ["--judge", self.judge, *(["--ledger-only"] if self.ledger_only else [])]
+
+
+def again(root: Path, commit: str, what: What, after: list[str]) -> str:
+    """The call that submits `commit` once more, from the folder it was submitted from."""
+    more = [*(["--ledger-only"] if what.ledger_only else []), *(word for item in after for word in ("--land-after", item))]
+    return f"cd {shlex.quote(str(root))} && {' '.join(['bash scripts/land.sh --commit', commit, *more])}"
 
 
 def named(commit: str, submit: bool) -> str:
@@ -98,9 +134,18 @@ def read(at: Path, name: str) -> dict | None:
 
 
 def keep(at: Path, name: str, row: dict) -> None:
+    """The row of `name`, on the disk when this returns: a machine that is turned off then has it or the one before it."""
     made = at / f"{name}.{os.getpid()}.tmp"
-    made.write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    with open(made, "w", encoding="utf-8") as out:
+        out.write(json.dumps(row, indent=1, sort_keys=True) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
     os.replace(made, at / f"{name}.json")
+    held = os.open(at, os.O_RDONLY)
+    try:
+        os.fsync(held)
+    finally:
+        os.close(held)
 
 
 def locked(held: IO[str], *, alone: bool, waits: bool) -> bool:
@@ -160,7 +205,31 @@ def handed(root: Path, commit: str, bx: str, after: list[str], kept: Path | None
     return {"state": SUBMITTED, "said": [item.group(0)]}
 
 
-def make(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[str], kept: Path | None,
+def judged(root: Path, commit: str, base: str, bx: str, ledger_only: bool, within: float) -> tuple[str, str]:
+    """What the queue would return `commit` for on `base`, and why there is no answer, where there is none: all the door asks
+    (`land_preflight.run_check`), what has to be built for it made."""
+    with io.StringIO() as words:
+        with contextlib.redirect_stderr(words):
+            rc = preflight.run_check(root, bx, ledger_only=ledger_only, head=commit, base=base, reader=preflight.find_bx("bx-fleet"),
+                                     clock=time.monotonic, within=within)
+        said = words.getvalue().rstrip()
+    print(said, file=sys.stderr)
+    if rc == preflight.EXIT_OK:
+        return "", ""
+    said = said or f"the preflight ended {rc} with no word"
+    return (said, "") if rc == preflight.EXIT_FAIL else ("", said)
+
+
+def hold_program() -> int:
+    """Hold the tree this program was started from, as scripts/land.sh holds a door it reads: a sweep of the doors passes it by."""
+    import fcntl  # noqa: PLC0415 -- not on Windows, where nothing submits
+
+    held = os.open(ROOT, os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_SH)
+    return held
+
+
+def make(root: Path, commit: str, what: What, bx: str, submit: bool, after: list[str], kept: Path | None,
          within: float = preflight.GENERATES_SECS) -> int:
     at, name = home(root), named(commit, submit)
     at.mkdir(exist_ok=True)
@@ -169,15 +238,21 @@ def make(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[s
             print(f"land-making: {commit[:12]} is being made already")
             loaded()
             return EXIT_OK
-        row = {"v": 1, "commit": commit, "state": MAKING, "at": time.time(), "said": []}
+        row = {"v": 1, "commit": commit, "state": MAKING, "at": time.time(), "said": [], "pid": os.getpid(),
+               "again": again(root, commit, what, after)}
         keep(at, name, row)
         # Once the lock is held and not before: who waits for the end reads it as the maker's life.
         loaded()
-        returned, unasked = preflight.previewed(root, commit, key, bx, within)
+        if what.key:
+            returned, unasked = preflight.previewed(root, commit, what.key, bx, within)
+        elif submit:
+            returned, unasked = judged(root, commit, what.judge, bx, what.ledger_only, within)
+        else:
+            returned, unasked = "", preflight.binary_made(root, commit, what.judge, within)
         if returned:
             row |= {"state": RETURNED, "said": returned.splitlines()}
         elif unasked:
-            row |= {"state": NOT, "said": [unasked]}
+            row |= {"state": NOT, "said": unasked.splitlines()}
         elif not submit:
             row |= {"state": MADE}
         else:
@@ -197,6 +272,11 @@ def make(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[s
     return EXIT_OK
 
 
+def goes_on(row: dict) -> list[str]:
+    """How the submission of a making that was killed goes on."""
+    return [f"to go on with it: {row['again']}"] if "again" in row else []
+
+
 def told(at: Path, commit: str) -> int:
     """How the making of a commit to submit ended, in words and as an exit code."""
     row = read(at, commit)
@@ -206,11 +286,11 @@ def told(at: Path, commit: str) -> int:
         for line in row["said"]:
             print(line)
         return EXIT_OK
+    killed = [f"its log is {at / commit}.log", *goes_on(row)] if row["state"] in OPEN else []
     said = {RETURNED: "the queue would return the item, so it was not submitted:",
             NOT: "the item was not submitted:", CANCELLED: "it was cancelled, so the item was not submitted:",
-            HANDED: UNSURE}.get(row["state"], "its making ended with no word, so the item was not submitted:")
-    print("\n".join([f"land-making: {commit[:12]}: {said}", *(f"  {line}" for line in row["said"] or [f"its log is {at / commit}.log"])]),
-          file=sys.stderr)
+            HANDED: UNSURE}.get(row["state"], f"{KILLED}, so the item was not submitted:")
+    print("\n".join([f"land-making: {commit[:12]}: {said}", *(f"  {line}" for line in [*row["said"], *killed])]), file=sys.stderr)
     return EXIT_RETURNED if row["state"] == RETURNED else EXIT_NOT
 
 
@@ -231,54 +311,74 @@ def cancelled(at: Path, commit: str) -> int:
         if row["state"] == HANDED:
             print(f"land-making: {commit[:12]}: {UNSURE}", file=sys.stderr)
             return EXIT_NOT
-        if row["state"] == MAKING:
+        if row["state"] == MAKING and runs(at, commit):
             cancel.touch()
+        elif row["state"] == MAKING:
+            keep(at, commit, {**row, "state": CANCELLED, "ended": time.time()})
     print(f"land-making: {commit[:12]} is not submitted" + ("" if row["state"] != MAKING else "; what is being made of it is kept"))
     return EXIT_OK
 
 
-def start(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[str], kept: Path | None, secs: float) -> int:
+def start(root: Path, commit: str, what: What, bx: str, submit: bool, after: list[str], kept: Path | None, secs: float) -> int:
     at, name = home(root), named(commit, submit)
     at.mkdir(exist_ok=True)
     for old in at.iterdir():
         with contextlib.suppress(OSError):
-            if time.time() - old.stat().st_mtime > KEEP_SECS and not runs(at, old.stem):
+            if time.time() - old.stat().st_mtime > KEEP_SECS and not runs(at, old.stem) and not lost(root, at, old.stem):
                 old.unlink()
     if submit:
         # Asked for again, by whoever submits it now.
         with deciding(at, commit) as cancel:
             cancel.unlink(missing_ok=True)
-    argv = [str(Path(__file__).resolve()), "--make", commit, "--key", key, "--bx", bx, *(["--submit"] if submit else []),
+    argv = [str(Path(__file__).resolve()), "--make", commit, *what.argv(), "--bx", bx, *(["--submit"] if submit else []),
             *(["--kept", str(kept)] if kept is not None else []), *(word for item in after for word in ("--land-after", item))]
     why = started(argv, root, at / f"{name}.log", ends=True)
     if why:
         print(f"land-making: the making of {commit[:12]} was started and {why}; its log is {at / name}.log", file=sys.stderr)
         return EXIT_NOT
     if not submit:
-        print(f"what the landing derives of {commit[:12]} is being made apart from this call, and is kept for its submission")
+        print((f"what the landing derives of {commit[:12]} is being made apart from this call, and is kept for its submission") if what.key
+              else f"it is being made apart from this call, and who asks of {commit[:12]} once more finds it; bash scripts/land.sh "
+                   "--status names it until then")
         return EXIT_OK
     return told(at, commit) if ended(at, name, secs) else EXIT_RUNS
 
 
-def show(at: Path, now: float) -> list[str]:
-    out = []
+def lost(root: Path, at: Path, name: str) -> bool:
+    """Whether `name` is the submission of a commit that was killed, and not cancelled, and is not in main since."""
+    row = read(at, name)
+    return (row is not None and row["state"] in OPEN and not name.startswith("tip-") and not runs(at, name)
+            and not (at / f"{name}.cancel").exists()
+            and not preflight._is_ancestor(root, row["commit"], preflight.BASE))
+
+
+def show(root: Path, now: float) -> list[str]:
+    at, out = home(root), []
     for path in sorted(at.glob("*.json")) if at.is_dir() else []:
         row = read(at, path.stem)
-        if row is None or row["state"] in (MADE, SUBMITTED, HELD, CANCELLED) or now - row["at"] > SHOWN_SECS:
+        if row is None:
+            out.append(f"land-making: {path.stem[:16]}: its record cannot be read ({path}), so whether it was submitted is not known here")
+            continue
+        killed = lost(root, at, path.stem)
+        if row["state"] in (MADE, SUBMITTED, HELD, CANCELLED) or (now - row["at"] > SHOWN_SECS and not killed):
             continue
         commit, lane = row["commit"][:12], path.stem.startswith("tip-")
         when = time.strftime("%m-%d %H:%M", time.localtime(row["at"]))
         if row["state"] == MAKING and runs(at, path.stem):
             then = ("kept for its submission" if lane else
                     "cancelled, and not submitted" if (at / f"{path.stem}.cancel").exists() else "submitted once it is made")
-            out.append(f"land-making: {commit}: what the landing derives of it is being made since {when}; it is {then}")
+            out.append(f"land-making: {commit}: what its landing needs is being made since {when}; it is {then}")
             continue
         if row["state"] == HANDED and runs(at, path.stem):
             out.append(f"land-making: {commit}: it is being submitted")
             continue
-        what = {MAKING: "its making ended with no word", HANDED: UNSURE}.get(row["state"], row["state"])
+        if row["state"] in OPEN and not (killed or lane):
+            continue
+        what = {MAKING: KILLED, HANDED: UNSURE}.get(row["state"], row["state"])
         out.append(f"land-making: {commit}, asked at {when}{' by its lane' if lane else ''}: {what}")
-        out += [f"  {line}" for line in row["said"]]
+        out += [f"  {line}" for line in row["said"][:LINES_SHOWN]]
+        out += [f"  {len(row['said']) - LINES_SHOWN} line(s) more: bash scripts/land.sh --wait {row['commit']}"] if len(row["said"]) > LINES_SHOWN else []
+        out += [f"  {line}" for line in (*goes_on(row), f"to take it off: bash scripts/land.sh --cancel {row['commit']}")] if killed else []
     return out
 
 
@@ -305,9 +405,11 @@ def selftest() -> int:
         fx.commit({"scripts/lib/queue_forms.py": "import pathlib, sys\nassert sys.argv[1:] == ['--start']\npathlib.Path('compiled').touch()\n"})
         commits = [fx.commit({"a": f"{n}\n"}) for n in range(9)]
         at, kept, bx = home(root), tools / "submitted", tools / "bx"
+        at.mkdir()
+        (at / "k.on").write_text(f"{commits[0]} gen\n", encoding="utf-8")
         # bx: a preview waits while the file `hold` is there and ends as `preview` says; a submission as `land` says.
         bx.write_text(f'#!/bin/sh\ncd {tools}\necho "$*" >>ran\ncase "$1" in\n'
-                      '--land-preview) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
+                      '--actions) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
                       '--land) [ ! -f slow ] || sleep 1; cat item; exit "$(cat land)" ;;\n*) exit 2 ;;\nesac\n', encoding="utf-8")
         bx.chmod(0o755)
 
@@ -325,9 +427,10 @@ def selftest() -> int:
         def ran() -> list[str]:
             return (tools / "ran").read_text(encoding="utf-8").splitlines()
 
-        def asked(commit: str, submit: bool = True, secs: float = 60.0, after: tuple[str, ...] = ()) -> tuple[int, str]:
+        def asked(commit: str, submit: bool = True, secs: float = 60.0, after: tuple[str, ...] = (),
+                  what: What = What("k")) -> tuple[int, str]:
             with _heard() as words:
-                return start(root, commit, "k", str(bx), submit, list(after), kept, secs), words.getvalue()
+                return start(root, commit, what, str(bx), submit, list(after), kept, secs), words.getvalue()
 
         def waited(commit: str) -> tuple[int, str]:
             with _heard() as words:
@@ -339,7 +442,7 @@ def selftest() -> int:
                 return cancelled(at, commit), words.getvalue()
 
         says()
-        asks = [f"--land-preview {commits[0]} --onto {preflight.TARGET}", f"--land {commits[0]} --submit --land-after id3"]
+        asks = ["--actions -- gen", f"--land {commits[0]} --submit --land-after id3"]
         rc, words = asked(commits[0], after=("id3",))
         # Red when the item is submitted before its preview ended, or not at all.
         expect("an item whose result is kept is submitted in the same call", rc == EXIT_OK and words == "item 9 id9\n"
@@ -352,13 +455,13 @@ def selftest() -> int:
         # Red when the call holds its caller for the making, or the item is submitted while it is made.
         expect("a making that takes longer ends the call and not the item", rc == EXIT_RUNS and not any("--submit" in ln for ln in ran()),
                (rc, words, ran()))
-        expect("and it is shown", any("submitted once it is made" in ln for ln in show(at, time.time())), show(at, time.time()))
+        expect("and it is shown", any("submitted once it is made" in ln for ln in show(root, time.time())), show(root, time.time()))
         again = asked(commits[1], secs=0.0)
         (tools / "hold").unlink()
         rc, words = waited(commits[1])
         # Red when somebody has to come back for the item to be submitted, or a second call submits it twice.
         expect("it submits the item itself once made, and once", again[0] == EXIT_RUNS and rc == EXIT_OK and words == "item 9 id9\n"
-               and [ln.split()[0] for ln in ran()] == ["--land-preview", "--land"], (again, rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions", "--land"], (again, rc, words, ran()))
 
         # Red when the forms of an item submitted so are compiled by nobody.
         expect("and has the queue's tip compiled, by the tree it came from", until(lambda: (root / "compiled").exists()))
@@ -372,8 +475,8 @@ def selftest() -> int:
             expect(f"{name} is not submitted, and said why", rc == code and word in words
                    and any("--submit" in ln for ln in ran()) == (preview == 0), (rc, words, ran()))
             # Red when a refusal nobody waited for is told to nobody.
-            expect(f"{name} is shown", any(commit[:12] in ln for ln in show(at, time.time()))
-                   and not any(commit[:12] in ln for ln in show(at, time.time() + 2 * SHOWN_SECS)), show(at, time.time()))
+            expect(f"{name} is shown", any(commit[:12] in ln for ln in show(root, time.time()))
+                   and not any(commit[:12] in ln for ln in show(root, time.time() + 2 * SHOWN_SECS)), show(root, time.time()))
         says(item="")
         rc, words = asked(commits[5])
         expect("a commit main holds already ends as submitted, with no item", (rc, words) == (EXIT_OK, ""), (rc, words))
@@ -383,13 +486,13 @@ def selftest() -> int:
         ended(at, named(commits[6], False), None)
         # Red when a lane that asks before anybody lands its commit lands it.
         expect("a lane's making submits nothing", rc == EXIT_OK and "is being made apart" in words
-               and [ln.split()[0] for ln in ran()] == ["--land-preview"], (rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
         expect("and is no answer to a wait for its submission", told(at, commits[6]) == EXIT_UNKNOWN)
         keep(at, commits[6], {"v": 1, "commit": commits[6], "state": MAKING, "at": time.time(), "said": []})
         rc, words = waited(commits[6])
         # Red when the making of a machine that was restarted is waited for, or taken for one that runs.
-        expect("one that was killed is told from one that runs", rc == EXIT_NOT and "ended with no word" in words
-               and any("ended with no word" in ln for ln in show(at, time.time())), (rc, words))
+        expect("one that was killed is told from one that runs", rc == EXIT_NOT and "did not end" in words
+               and any("did not end" in ln for ln in show(root, time.time())), (rc, words))
         keep(at, commits[6], {"v": 1, "commit": commits[6], "state": HANDED, "at": time.time(), "said": []})
         rc, words = waited(commits[6])
         # Red when an item the queue may hold is said not to be submitted.
@@ -401,12 +504,12 @@ def selftest() -> int:
         asked(commits[7], secs=0.0)
         rc, words = cancel(commits[7])
         expect("one that is made is cancelled, and shown so", rc == EXIT_OK and "is not submitted" in words
-               and any("cancelled, and not submitted" in ln for ln in show(at, time.time())), (rc, words, show(at, time.time())))
+               and any("cancelled, and not submitted" in ln for ln in show(root, time.time())), (rc, words, show(root, time.time())))
         (tools / "hold").unlink()
         rc, words = waited(commits[7])
         # Red when what a person was told is not submitted is submitted once made.
         expect("and is not submitted when it ends", rc == EXIT_NOT and "cancelled" in words
-               and [ln.split()[0] for ln in ran()] == ["--land-preview"], (rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
         rc, words = asked(commits[7])
         # Red when a cancel outlives the wish for it.
         expect("submitted again it is an item", rc == EXIT_OK and words == "item 9 id9\n", (rc, words))
@@ -420,14 +523,96 @@ def selftest() -> int:
         asked(commits[8], secs=0.0)
         until(lambda: any("--submit" in ln for ln in ran()))
         # Red when a maker at its submission is shown as one that was killed there.
-        expect("one at its submission is shown so", any("is being submitted" in ln for ln in show(at, time.time())), show(at, time.time()))
+        expect("one at its submission is shown so", any("is being submitted" in ln for ln in show(root, time.time())), show(root, time.time()))
         rc, words = cancel(commits[8])
         # Red when a cancel says it was in time while the item is on its way to the queue.
         expect("a cancel beside the submission hears the item", rc == EXIT_RETURNED and "bx --land-cancel id9" in words, (rc, words))
         ended(at, commits[8], None)
 
-        rc = start(root, commits[6], "k", str(tools / "nowhere"), True, [], None, 60.0)
+        rc = start(root, commits[6], What("k"), str(tools / "nowhere"), True, [], None, 60.0)
         expect("a bx that does not start submits nothing", rc == EXIT_NOT, rc)
+
+        # What the door hands on where the gates' binary is made first: here the gate `change` asks for it, and ends as `verdict`.
+        says()
+        bx.write_text(bx.read_text(encoding="utf-8").replace("*) exit 2 ;;", "--land-queue) echo '{\"order\": [], \"items\": []}' ;;\n*) exit 2 ;;"),
+                      encoding="utf-8")
+        (tools / "verdict").write_text("0\n", encoding="utf-8")
+        base = fx.commit({preflight.WZ_VERIFY: f'cd {tools}\n[ "$1" != --build ] || {{ : >built; exit; }}\n[ "$1" = change ] || exit 0\n'
+                                               f'echo "$3" >>judged\nwhile [ -f hold ]; do sleep 0.05; done\necho a rule; exit "$(cat verdict)"\n'})
+        git(root, "update-ref", f"refs/remotes/{preflight.BASE}", base)
+        mine = [fx.commit({"b": f"{n}\n"}) for n in range(4)]
+        onto = What(judge=base)
+
+        def judgments() -> list[str]:
+            return (tools / "judged").read_text(encoding="utf-8").split() if (tools / "judged").exists() else []
+
+        (tools / "hold").touch()
+        rc, words = asked(mine[0], secs=0.0, what=onto)
+        expect("one that is judged here holds its caller for nothing", rc == EXIT_RUNS, (rc, words))
+        until(lambda: judgments() != [])
+        git(root, "reset", "-q", "--hard", base)
+        git(root, "update-ref", f"refs/remotes/{preflight.BASE}", fx.commit({"c": "main moved\n"}))
+        (tools / "hold").unlink()
+        rc, words = waited(mine[0])
+        # Red when a main that moves meanwhile begins the judgment again, which a busy main would do for ever.
+        expect("it is judged once, on the main it was handed on with, and submitted", rc == EXIT_OK and words == "item 9 id9\n"
+               and judgments() == [base] and [ln for ln in ran() if ln.startswith("--land ")] == [f"--land {mine[0]} --submit"],
+               (rc, words, judgments(), ran()))
+        says()
+        (tools / "verdict").write_text("1\n", encoding="utf-8")
+        rc, words = asked(mine[1], what=onto)
+        # Red when what the gates refuse once they can judge is submitted, or refused with no word.
+        expect("one its gates refuse is not submitted, and said why", rc == EXIT_RETURNED and "GATE change" in words and "a rule" in words
+               and not any("--submit" in ln for ln in ran()) and any("GATE change" in ln for ln in show(root, time.time())), (rc, words, ran()))
+        (tools / "verdict").write_text("2\n", encoding="utf-8")
+        rc, words = asked(mine[1], what=onto)
+        expect("nor one they do not judge", rc == EXIT_NOT and "NOT JUDGED" in words and not any("--submit" in ln for ln in ran()), (rc, words))
+        (tools / "verdict").write_text("0\n", encoding="utf-8")
+        judged_by = len(judgments())
+        rc, words = asked(mine[1], submit=False, what=onto)
+        ended(at, named(mine[1], False), None)
+        expect("a lane's has the binary made, and nothing judged or submitted", rc == EXIT_OK and (tools / "built").exists()
+               and (read(at, named(mine[1], False)) or {}).get("state") == MADE and len(judgments()) == judged_by
+               and not any("--submit" in ln for ln in ran()), (rc, words))
+
+        # Killed while it judges, as by a machine that is turned off.
+        says()
+        (tools / "hold").touch()
+        asked(mine[2], secs=0.0, after=("id3",), what=onto)
+        until(lambda: len(judgments()) > judged_by)
+        os.kill((read(at, mine[2]) or {})["pid"], signal.SIGKILL)
+        ended(at, mine[2], None)
+        (tools / "hold").unlink()
+        line = f"bash scripts/land.sh --commit {mine[2]} --land-after id3"
+        # Red when a submission that was lost is said for a day only, or by nothing.
+        expect("one that was killed is shown until somebody ends it, with the call that goes on with it",
+               all(any("did not end" in ln for ln in shown) and any(line in ln for ln in shown)
+                   for shown in (show(root, time.time()), show(root, time.time() + 99 * SHOWN_SECS))), show(root, time.time()))
+        rc, words = waited(mine[2])
+        expect("and a wait for it says the same", rc == EXIT_NOT and line in words, (rc, words))
+        for old in at.glob(f"{mine[2]}.*"):
+            os.utime(old, (0, 0))
+        says()
+        asked(mine[3], what=onto)
+        # Red when the sweep of what is old takes the one word of it.
+        expect("nor is it swept as old", (at / f"{mine[2]}.json").exists())
+        says()
+        rc, words = asked(mine[2], what=onto)
+        expect("submitted again it goes on, and is an item once", rc == EXIT_OK and [ln for ln in ran() if ln.startswith("--land ")]
+               == [f"--land {mine[2]} --submit"] and not any(mine[2][:12] in ln for ln in show(root, time.time())), (rc, words, ran()))
+        for state, ends in ((MAKING, EXIT_OK), (HANDED, EXIT_NOT)):
+            keep(at, mine[3], {"v": 1, "commit": mine[3], "state": state, "at": 0.0, "said": []})
+            lines = show(root, time.time())
+            rc, words = cancel(mine[3])
+            # Red when one that was killed can be taken off by nobody, or an item the queue may hold is taken off here.
+            expect(f"one killed as {state} is shown, and a cancel {'takes it off' if ends == EXIT_OK else 'leaves it'}",
+                   any(mine[3][:12] in ln for ln in lines) and rc == ends
+                   and any(mine[3][:12] in ln for ln in show(root, time.time())) == (ends != EXIT_OK), (lines, rc, words))
+        git(root, "update-ref", f"refs/remotes/{preflight.BASE}", mine[3])
+        expect("and one main holds is no longer shown", not any(mine[3][:12] in ln for ln in show(root, time.time())), show(root, time.time()))
+        (at / "torn.json").write_text("", encoding="utf-8")
+        # Red when the record of a submission is unreadable and nobody hears of it.
+        expect("a record that cannot be read is said", any("cannot be read" in ln for ln in show(root, time.time())), show(root, time.time()))
 
     print(f"land-making selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
@@ -441,6 +626,8 @@ def main(argv: list[str]) -> int:
     for flag in ("--show", "--selftest"):
         what.add_argument(flag, action="store_true")
     parser.add_argument("--key", default="")
+    parser.add_argument("--judge", default="")
+    parser.add_argument("--ledger-only", action="store_true")
     parser.add_argument("--bx", default="")
     parser.add_argument("--submit", action="store_true")
     parser.add_argument("--kept", type=Path)
@@ -451,7 +638,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     root = Path.cwd()
     if args.show:
-        print("\n".join(show(home(root), time.time())))
+        print("\n".join(show(root, time.time())))
         return EXIT_OK
     if args.cancel:
         return cancelled(home(root), args.cancel)
@@ -460,11 +647,15 @@ def main(argv: list[str]) -> int:
             return EXIT_UNKNOWN
         ended(home(root), args.wait, None)
         return told(home(root), args.wait)
-    if not re.fullmatch(r"[0-9a-f]{40,64}", args.start or args.make) or not args.key or not args.bx:
-        parser.error("--start and --make take a whole commit id, with --key and --bx")
+    whole = re.compile(r"[0-9a-f]{40,64}")
+    if (not whole.fullmatch(args.start or args.make) or not args.bx or bool(args.key) == bool(args.judge)
+            or (args.judge and not whole.fullmatch(args.judge)) or (args.ledger_only and not args.judge)):
+        parser.error("--start and --make take a whole commit id, with --bx and either --key or --judge, a whole commit id too")
+    what = What(args.key, args.judge, args.ledger_only)
     if args.make:
-        return make(root, args.make, args.key, args.bx, args.submit, args.land_after, args.kept)
-    return start(root, args.start, args.key, args.bx, args.submit, args.land_after, args.kept, args.secs)
+        hold_program()
+        return make(root, args.make, what, args.bx, args.submit, args.land_after, args.kept)
+    return start(root, args.start, what, args.bx, args.submit, args.land_after, args.kept, args.secs)
 
 
 if __name__ == "__main__":

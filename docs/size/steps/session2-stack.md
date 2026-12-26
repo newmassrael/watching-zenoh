@@ -1397,3 +1397,50 @@ beside the callback's chain and not under it, so the 992 bytes above are kept.
 - Target: code lines under 5,986 and 7,565, and stream-reply-error with one thread under 190,017 instructions.
 - To be settled before it is built: where a Response that does not parse ends its link, for its walk will have returned.
 - To be measured first, with 5d-1 and S2Q-17 both on main: the stack and the lines of the three cells.
+
+### 9.18 S2A-1: a query is answered under the frames it needs
+
+The callback of a query stood over the room of a key that has to be composed, over a second record of the query and over a
+record of what the program was lent that held each part twice.
+
+| what lay under the callback | why it lay there | after |
+| --- | --- | --- |
+| the 264-byte room of a composed key in `request` | a key by an id with a suffix, or one of the session's own space, is composed; a literal key or a declared id lies whole and needs none | `request_composed` holds it, and only a key that must be composed goes there |
+| the 168-byte record of the query in `run_peer_queryable` | it was filled, then shown | each callback is shown the query by `PeerQuery::shown`, which returns before the call |
+| `QueryMarshal`'s views beside what keeps them | the call of a program and a query it keeps were one record of both | each part is held once, and what a kept query needs is taken when it is kept |
+
+A marshal cannot leave the callback's side: the program reads it during the call, and a place of its own in the query's row
+would grow the session.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `run_peer_queryable` | 672 | 320 |
+| a Request's hand | 656 | 176, and 288 in `request_in` |
+| `request_composed`, for a composed key alone | in `request_in` | 272 |
+| `write_at` | 96 | 80 |
+| `write_for_call`, `ask_library` | in `run_peer_queryable` | 240, 192, beside the callback |
+| `send_reply`, `reply_query`, `call_pinned`, `dispatch` | 592, 432, 400, 400 | the same |
+
+Under a query's callback 544 bytes less. The session's peak was read as 4,968 at S2Q-17 and is to come under 3,096, so
+`send_reply`, `reply_query`, `dispatch` and `call_pinned` are next.
+
+**The images** over `f1819ba6b45` **M**: nostd -48, pdef +144, api -32, RAM 0. The nostd's 48 pay S2Q-17's 16 and 32 of
+S2Q-18a's 48. The pdef's 144 are the bodies that now stand apart; S2R-8 is to pay them, by the read of a Response it
+deletes.
+
+### 9.19 S2G-1: a get asks the session itself only where a queryable stands
+
+A get that allows the session's own queryables owed a leg of the session's own whether or not one stood. A session that
+only asks took a Final's row, held the engine again, walked a table with no row, settled the leg and let it go, for each get.
+
+| body, sixteen gets of stream-reply-error at `dbbe7bbae9b` **M** | instructions | code lines |
+| --- | ---: | ---: |
+| `hand_own_get` | 2,816 | 20 |
+| its closure | 1,920 | 9 |
+| `pin_walk` | 992 | 8 |
+| `settle_leg`, the third of three calls | 1,072 | none, the peer's leg runs it |
+
+The issue reads whether the table has a row under the hold that takes the get, so a queryable declared meanwhile is asked
+or not as before: by the order of the two holds. No body goes, as a session with a queryable runs each of them. zenoh asks
+its own queryables by the same rule, those that match, and zenoh-pico makes the calls and hands the Final whether or not one
+stands.

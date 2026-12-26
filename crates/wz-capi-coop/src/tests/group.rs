@@ -6475,7 +6475,8 @@ mod cut {
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
     /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
-    /// no marker, and the next frame takes the number the marker would have had. Every JOIN the
+    /// no marker. The number of the fragment that did not leave is taken and leaves on nothing, since
+    /// a member may read no marker and finds the cut by it. Every JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
     #[test]
@@ -6553,14 +6554,20 @@ mod cut {
                 marker.2 && marker.1,
                 "the chain ends with the drop marker: {fragments:?}"
             );
+            assert_eq!(
+                Some(marker.0),
+                run.last().map(|last| last.0 + 2),
+                "the marker leaves the fragment that did not its number: {fragments:?}"
+            );
             run
         } else {
             let mut numbers = wire.iter().filter_map(|sent| reliable_sn(sent));
             let of_chain = numbers.by_ref().nth(fragments.len().saturating_sub(1));
             assert_eq!(
                 numbers.next(),
-                of_chain.map(|last| last + 1),
-                "the frame after the cut chain follows its last fragment: {fragments:?}"
+                of_chain.map(|last| last + 2),
+                "the frame after the cut chain leaves the fragment that did not its number: \
+                 {fragments:?}"
             );
             &fragments[..]
         };
@@ -6573,8 +6580,8 @@ mod cut {
             "the chain was cut, not sent whole: {fragments:?}"
         );
         assert!(
-            fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
-            "one sequence number after another, the marker's too: {fragments:?}"
+            run.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+            "one sequence number after another: {fragments:?}"
         );
 
         let mut joins = 0;
@@ -9386,19 +9393,33 @@ mod member_interest {
 
     /// A member that asks for keyexprs is answered with the session's held keys only where the
     /// group is told them (`GroupDeclarations::Mapped`), ahead of the entities; with `Entities`
-    /// the keys are not answered and the entities are. Turned red by keys answered in a dialect
-    /// that tells the group none (`GroupDeclarations::declares_keyexprs` not read), or after
-    /// the entities.
+    /// the keys are not answered and the entities are, and one that asks for either alone is
+    /// answered with those alone. Turned red by keys answered in a dialect that tells the group
+    /// none (`GroupDeclarations::declares_keyexprs` not read), or after the entities, or by a kind
+    /// the answer's walk reads though it was not asked for (`replay::answer_member`).
     #[test]
     fn keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them() {
         const INTEREST: u64 = 8;
-        for (told, answered) in [
+        let both = InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS;
+        for (told, kinds, answered) in [
             (
                 GroupDeclarations::Mapped,
+                both,
                 &[Said::Keyexpr, Said::Subscriber, Said::Final][..],
             ),
             (
+                GroupDeclarations::Mapped,
+                InterestKinds::KEYEXPRS,
+                &[Said::Keyexpr, Said::Final][..],
+            ),
+            (
+                GroupDeclarations::Mapped,
+                InterestKinds::SUBSCRIBERS,
+                &[Said::Subscriber, Said::Final][..],
+            ),
+            (
                 GroupDeclarations::Entities,
+                both,
                 &[Said::Subscriber, Said::Final][..],
             ),
         ] {
@@ -9411,7 +9432,7 @@ mod member_interest {
             let since = network.datagrams.lock().unwrap().len();
             let interest = build_interest_exact(
                 INTEREST,
-                InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                kinds,
                 true,
                 false,
                 Some((0, Some("demo/keys/**"))),
@@ -9424,7 +9445,7 @@ mod member_interest {
             assert_eq!(
                 declarations(&said(&network, since, Some(INTEREST))),
                 answered,
-                "{told:?}"
+                "{told:?} asked {kinds:?}"
             );
             held.release(&*session);
             SessionDrive::close(&*session);

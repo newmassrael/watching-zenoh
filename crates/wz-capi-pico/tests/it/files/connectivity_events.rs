@@ -543,20 +543,24 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     assert_eq!(deaf.released.load(Ordering::SeqCst), 1);
 }
 
-/// A refusal for want of a session leaves the closure with the caller; a closed
-/// session takes it and releases it. pico refuses a NULL session before taking
-/// the closure and a closed one after.
+/// A listener refused for want of a session, a NULL one or a closed one, takes its closure and
+/// releases it once: the program moved it, and a function that accepts a moved value takes
+/// ownership of it (`vendor/zenoh-pico/docs/concepts.rst` @
+/// `it takes ownership of the passed object.`). pico returns from a NULL session before it reaches
+/// the closure (`vendor/zenoh-pico/src/api/connectivity.c` @
+/// `if (zs == NULL || _Z_RC_IS_NULL(zs)) {`), so a program that let the move stand leaks its
+/// context there. Turned red by a door that reads its session before it takes the closure.
 #[test]
-fn a_listener_refused_for_want_of_a_session_is_refused_the_way_pico_refuses_it() {
+fn a_listener_refused_for_want_of_a_session_releases_its_closure() {
     let _program = crate::programs::admit();
     unsafe {
-        let untouched = sink();
+        let refused = sink();
         let mut closure: z_owned_closure_transport_event_t = std::mem::zeroed();
         z_closure_transport_event(
             &mut closure,
             Some(on_transport_event),
             Some(released),
-            ctx(untouched),
+            ctx(refused),
         );
         let mut listener: z_owned_transport_events_listener_t = std::mem::zeroed();
         assert_eq!(
@@ -569,19 +573,19 @@ fn a_listener_refused_for_want_of_a_session_is_refused_the_way_pico_refuses_it()
             Z_ERR_SESSION_CLOSED
         );
         assert_eq!(
-            untouched.released.load(Ordering::SeqCst),
-            0,
-            "a NULL session is refused before the closure is taken"
+            refused.released.load(Ordering::SeqCst),
+            1,
+            "a NULL session takes the closure and releases it"
         );
         assert!(
-            wz_capi_pico::connectivity::z_internal_closure_transport_event_check(&closure),
-            "the closure is still the caller's"
+            !wz_capi_pico::connectivity::z_internal_closure_transport_event_check(&closure),
+            "the closure moved is gone from its slot"
         );
-        // The caller releases it.
+        // The drop a program written for pico makes after the refusal finds a gravestone.
         wz_capi_pico::connectivity::z_closure_transport_event_drop(z_closure_transport_event_move(
             &mut closure,
         ));
-        assert_eq!(untouched.released.load(Ordering::SeqCst), 1);
+        assert_eq!(refused.released.load(Ordering::SeqCst), 1);
 
         // A session that has been closed.
         let world = World::new();

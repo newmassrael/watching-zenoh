@@ -755,6 +755,7 @@ impl Gate for CensusShardPlan {
                     .map(|arg| arg.to_string())
                     .collect(),
                 stdin: units.to_vec(),
+                unmeasured: None,
             })
             .collect()
     }
