@@ -24,7 +24,7 @@ fn z_open_listen_quic_with_cert_config_binds() {
     let scratch = Scratch::new("quic-listen");
     let (cert, key) = localhost_cert_key_pem();
     let at = (Z_CONFIG_LISTEN_KEY, value("quic/127.0.0.1:0"));
-    let bare = Opened::asked(config(&time, &[at.clone()]));
+    let bare = Opened::asked(config(&time, std::slice::from_ref(&at)));
     assert!(bare.is_err(), "CONTROL: a listen of no certificate opened");
     let keys = [
         at,

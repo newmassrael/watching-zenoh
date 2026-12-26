@@ -252,7 +252,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::sn::sn_resolution_admitted;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::step_lend::LendCell;
-use wz_session_core::timestamp_visibility::exposed_by;
+use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::unicast_rx::{ChosenStage, RouterLend};
 use wz_session_core::wire_id::{EntityId, ExprId};
@@ -3406,6 +3406,11 @@ pub struct Session<
     /// answer is then no ([`Self::answers_current_once`]).
     #[cfg(any(feature = "interest-answer", feature = "group"))]
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
+    /// Whether a reply a program left bare is stamped by the session's clock, as the
+    /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
+    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    #[cfg(all(feature = "queryable", feature = "node-clock"))]
+    stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -3897,6 +3902,10 @@ pub(crate) struct Takes {
     /// How often the key of such a Push was read with the session held (`Session::name_repeat`).
     #[cfg(wz_push_runs)]
     pub(crate) keys_named: core::sync::atomic::AtomicUsize,
+    /// How often such a Push's key was looked for among the names its link keeps
+    /// (`Session::name_known`).
+    #[cfg(wz_names_kept)]
+    pub(crate) names_asked: core::sync::atomic::AtomicUsize,
     /// The deliveries those repeats were handed in, one for each stretch of them handed with the
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
@@ -4824,6 +4833,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         #[cfg(not(all(test, feature = "std", wz_one_lock)))]
         self.take_hold(|lock| lock.lock())
+    }
+
+    /// [`Self::lock`] for a read that changes nothing ([`Self::read_live`]), its take in the
+    /// reader's own body: on one thread it is a test and a store, less than the call of the lock's
+    /// one body. A take that finds the lock held goes to that body, as every other does.
+    #[cfg(all(
+        not(feature = "threads"),
+        any(
+            feature = "link-facts",
+            all(feature = "link-sets", feature = "liveliness")
+        )
+    ))]
+    #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn lock_to_read(&self) -> CoreGuard<'_, L, C, Abi> {
+        self.take_hold(|lock| lock.try_lock().unwrap_or_else(|| lock.lock()))
     }
 
     /// [`Self::lock`] as one call at the site, for a site off the paths a message takes (an open,
@@ -7047,6 +7072,15 @@ fn plane_of(plane: FilterPlane) -> Plane {
 /// The session's one table set, its rows lent from the session's arena: the application's tables
 /// (`AppHold`), read through [`tables`].
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
+
+/// What the session's tables say of a token of its own that stands
+/// (`SessionTables::standing_token`).
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+type StandingOf<'t, Abi> = wz_session_core::session_tables::told::StandingToken<
+    't,
+    wz_session_core::session_tables::told::FacesOf<CoopRows<Abi>>,
+    wz_session_core::session_tables::told::NoteOf<CoopRows<Abi>>,
+>;
 
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
 /// told: a bit for each place, and the faces a get names its key whole to.
@@ -9517,7 +9551,7 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         let shown = self.shown.exposes();
         #[cfg(not(feature = "advanced"))]
         let shown = self.shown;
-        shown || !wz_session_core::timestamp_visibility::HIDES
+        shown || !HIDES
     }
 
     /// Hand `sample` to the callback: the one place a sample is handed to a subscriber's
@@ -12436,7 +12470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line, for the stack: each endpoint's statement is read in this frame, and not in the one
+    // the open's first look is made under.
     #[cfg(feature = "link-times")]
+    #[inline(never)]
     fn settle_first_open(&mut self) -> bool {
         let transport = &self.engine.transport;
         let endpoints = &transport.endpoints;
@@ -16988,6 +17025,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answers_current_once = [core.engine.policy.repeated_current_interest()
             == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
             replay::ANSWER_ONCE_ALLOWED as usize];
+        #[cfg(all(feature = "queryable", feature = "node-clock"))]
+        let stamps_replies =
+            [wz_session_core::timestamp_visibility::stamps_replies(&core.engine.policy);
+                wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize];
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -17110,6 +17151,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
             #[cfg(any(feature = "interest-answer", feature = "group"))]
             addr_of_mut!((*at).answers_current_once).write(answers_current_once);
+            #[cfg(all(feature = "queryable", feature = "node-clock"))]
+            addr_of_mut!((*at).stamps_replies).write(stamps_replies);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(feature = "sample-verdict")]
@@ -17331,6 +17374,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_link_interests: _,
                 #[cfg(any(feature = "interest-answer", feature = "group"))]
                     answers_current_once: _,
+                #[cfg(all(feature = "queryable", feature = "node-clock"))]
+                    stamps_replies: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
                 #[cfg(feature = "sample-verdict")]
@@ -18836,7 +18881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live(&self) -> Option<LiveCore<'_, L, C, Abi>> {
-        self.live_held()
+        self.live_held::<false>()
     }
 
     /// What `decide` comes to under one hold of the session's lock, nothing of its faces held: the
@@ -18873,19 +18918,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn read_live<R>(&self, read: impl FnOnce(&EngineState<L, C, Abi>) -> R) -> Option<R> {
-        let held = self.live_held()?.into_guard();
+        let held = self.live_held::<true>()?.into_guard();
         let said = read(&held.0);
         held.let_go_read();
         Some(said)
     }
 
-    /// What [`Self::live`] and [`Self::live_to_send`] each are one body of.
+    /// What [`Self::live`], [`Self::live_to_send`] and [`Self::read_live`] each are one body of,
+    /// the last with `READS`.
     #[inline(always)]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
-    fn live_held(&self) -> Option<LiveCore<'_, L, C, Abi>> {
+    fn live_held<const READS: bool>(&self) -> Option<LiveCore<'_, L, C, Abi>> {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
+        #[cfg(all(
+            not(feature = "threads"),
+            any(
+                feature = "link-facts",
+                all(feature = "link-sets", feature = "liveliness")
+            )
+        ))]
+        let guard = if READS {
+            self.lock_to_read()
+        } else {
+            self.lock()
+        };
+        #[cfg(not(all(
+            not(feature = "threads"),
+            any(
+                feature = "link-facts",
+                all(feature = "link-sets", feature = "liveliness")
+            )
+        )))]
         let guard = self.lock();
         #[cfg(test)]
         self.takes.core.fetch_add(1, Ordering::Relaxed);
@@ -18895,7 +18960,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut sites = self.takes.live_sites.lock();
             *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
-        if self.closed.load(Ordering::Acquire) {
+        // A close may come while a thread waits for the lock; on one thread none runs between.
+        if cfg!(feature = "threads") && self.closed.load(Ordering::Acquire) {
             return None;
         }
         Some(LiveCore {
@@ -18937,7 +19003,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         {
             let send = self.send_held();
-            let mut core = self.live_held()?;
+            let mut core = self.live_held::<false>()?;
             core.send = core::mem::ManuallyDrop::new(Some(send));
             Some(core)
         }
@@ -20904,7 +20970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "liveliness")]
                 EntityCallback::Tokens(sink) => Listener::Tokens(LivelinessRow::<Abi>::new(sink)),
                 #[cfg(feature = "liveliness")]
-                EntityCallback::Token(()) => Listener::Token(()),
+                EntityCallback::Token(()) => Listener::new_token(),
                 #[cfg(not(feature = "liveliness"))]
                 EntityCallback::Tokens(none) | EntityCallback::Token(none) => match none {},
                 #[cfg(feature = "queryable")]
@@ -21970,7 +22036,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // it states none, applied to the get's callback, after its replies are
                 // consolidated; a snapshot's tokens are shown as they came.
                 let expose = match query {
-                    Some(query) if wz_session_core::timestamp_visibility::HIDES => {
+                    Some(query) if HIDES => {
                         query.expose_timestamp.resolve(&core.engine.policy)
                     }
                     _ => true,
@@ -22003,6 +22069,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .and_then(|by| by.callback.owned_context())
                     .and_then(|at| column_hold_of(&core.app, at));
                 let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
+                // A querier's gets are bounded apart from the session's, so one busy querier takes
+                // no other's rows. Judged under the hold that reserves the row, so two threads that
+                // ask of one querier are never both let in to its last place.
+                let owner = query.and_then(|query| query.owner);
+                if let (Some(most), Some(querier)) = (
+                    core.engine.limits.querier_max_pending_queries().most(),
+                    owner.filter(|owner| owner.is_querier()),
+                ) {
+                    if tables(&core.app).standing_gets_of(querier) >= most {
+                        return Err(Err(Declined::TableFull));
+                    }
+                }
                 // The row reserved and judged before the callback is handed: a refused get's
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {
@@ -22058,7 +22136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (_, kept) = slot.fill(
                     sink,
                     expose,
-                    query.and_then(|query| query.owner),
+                    owner,
                     #[cfg(feature = "pubsub-ts-stack")]
                     by.arrival,
                 );
@@ -23508,13 +23586,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         word: u64,
     ) -> Option<wz_capi_port::TokenState> {
         let token = tables(&core.app).standing_token(word)?;
-        #[cfg(wz_told_at_once)]
-        let told_at = CoopTables::<Abi>::told_place(DeclaredRow::in_word(word)?.0)?;
         // The faces' peers of a router are told what the session declares by the router.
         #[cfg(feature = "router")]
         let speaks = core.engine.speaks_on_faces();
         #[cfg(not(feature = "router"))]
         let speaks = true;
+        // A group's peers are told and lost by no count of the links, so nothing is kept beside one.
+        #[cfg(feature = "group")]
+        let alone = groups_of(&core.faces).joins().next().is_none();
+        #[cfg(not(feature = "group"))]
+        let alone = true;
+        // A face is given its peer's facts and its names, and loses them, in a hold that moves this
+        // count (`EngineState::bring_up_with`).
+        let links_at = core.engine.transport.links.generation();
+        use wz_session_core::session_tables::told::StandsNote as _;
+        if alone {
+            if let Some(told) = token.note.kept(&token.told, links_at) {
+                let state = wz_capi_port::TokenState {
+                    told,
+                    ..Default::default()
+                };
+                debug_assert_eq!(
+                    Some(state),
+                    Self::token_state_read(core, &token, word, speaks),
+                    "what a token's row keeps of where it stands is no longer so"
+                );
+                return Some(state);
+            }
+        }
+        let state = Self::token_state_read(core, &token, word, speaks)?;
+        // Told everywhere, and nowhere no slot names: what stays so until the told set or a link moves.
+        if alone && speaks && state.told != 0 && !state.owed && !state.told_unnamed {
+            token.note.keep(&token.told, links_at, state.told);
+        }
+        Some(state)
+    }
+
+    /// [`Self::token_state_in`] of `token`, whose word is `word`, read off each face and each group;
+    /// `speaks` is whether the faces' peers are told what the session declares by the session itself.
+    // Out of line where a row keeps the answer, which nearly every ask finds; in line where none does
+    // and each ask reads it.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    #[cfg_attr(all(not(wz_told_at_once), target_pointer_width = "64"), inline(never))]
+    #[cfg_attr(
+        not(all(not(wz_told_at_once), target_pointer_width = "64")),
+        inline(always)
+    )]
+    fn token_state_read(
+        core: &EngineState<L, C, Abi>,
+        token: &StandingOf<'_, Abi>,
+        #[cfg_attr(not(wz_told_at_once), allow(unused_variables))] word: u64,
+        speaks: bool,
+    ) -> Option<wz_capi_port::TokenState> {
+        #[cfg(wz_told_at_once)]
+        let told_at = CoopTables::<Abi>::told_place(DeclaredRow::in_word(word)?.0)?;
         let mut state = wz_capi_port::TokenState::default();
         core.faces.each_placed(|at, face| {
             #[cfg(wz_told_at_once)]
@@ -23529,7 +23654,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_told_at_once)]
             let told = face.replay.reaches(told_at);
             if !speaks || told {
-                state.note_told(link.slot());
+                state.note_told(link.slot_bit());
             } else {
                 state.owed = true;
                 state.held_back |= face.replay.held_back();
@@ -23552,7 +23677,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .faces
                     .get(group.at())
                     .map(|place| link_sets::face_link(&place.row));
-                state.note_told(link.and_then(|link| link.slot()));
+                state.note_told(link.map_or(0, |link| link.slot_bit()));
             }
         }
         Some(state)
@@ -24619,6 +24744,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|core| core.0.engine.policy.querier_matching_includes())
     }
 
+    /// The answer to a write of a publisher that states a time of its own, where the publisher was
+    /// not declared to stamp: refused while the session's `entity-timestamp-opt-in` is on, as the
+    /// policy says. `unasked` says whether the write is such a one, and is asked only in a build
+    /// whose domain holds that value ([`HIDES`]); any other build refuses none and reads nothing.
+    /// A closed session answers here that it refuses none: its writes are refused as a closed
+    /// session's are.
+    // Inline whatever its size, so that a build that refuses none keeps nothing of the call.
+    #[inline(always)]
+    pub fn admit_stamped_put(
+        &self,
+        unasked: impl FnOnce() -> bool,
+    ) -> Result<(), wz_capi_port::StatementNotHonoured> {
+        if HIDES
+            && unasked()
+            && self
+                .live()
+                .is_some_and(|core| !exposed_by(&core.0.engine.policy))
+        {
+            return Err(wz_capi_port::StatementNotHonoured::StampedPut);
+        }
+        Ok(())
+    }
+
     /// The session's [`SessionApi::declare_filter_matching_listener`].
     #[inline(never)]
     pub fn declare_filter_matching_listener(
@@ -25003,6 +25151,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answers_current_once()
                 == (state.policy.repeated_current_interest()
                     == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce),
+        )]);
+        #[cfg(all(feature = "queryable", feature = "node-clock"))]
+        let copies = copies.chain([(
+            "stamps_replies",
+            self.stamps_replies.contains(&true)
+                == wz_session_core::timestamp_visibility::stamps_replies(&state.policy),
         )]);
         #[cfg(wz_leaders)]
         let copies = copies.chain([(
@@ -26566,6 +26720,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
     pub(crate) fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
         self.read_live(|core| Self::token_state_in(core, row.bits()))?
+    }
+
+    /// The slots the row of token `row` keeps as those of the links told it
+    /// (`StandsNote::kept`), where they still answer for it.
+    #[cfg(all(
+        test,
+        feature = "link-sets",
+        feature = "liveliness",
+        not(wz_told_at_once),
+        target_pointer_width = "64"
+    ))]
+    pub(crate) fn token_note(&self, row: EntityRow) -> Option<u64> {
+        use wz_session_core::session_tables::told::StandsNote as _;
+        let core = self.live()?;
+        let token = tables(&core.0.app).standing_token(row.bits())?;
+        let links_at = core.0.engine.transport.links.generation();
+        token.note.kept(&token.told, links_at)
     }
 
     /// The session's [`SessionApi::has_shm_peer`].

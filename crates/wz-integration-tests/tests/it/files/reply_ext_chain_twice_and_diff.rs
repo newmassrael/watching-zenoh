@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! `reply-ext-chain` -- what a querier is handed of a Reply whose own extension chain carries an
+//! What a querier is handed of a Reply whose own extension chain carries an
 //! extension that is not mandatory, read off what its reply callback prints on each original and
 //! on wz in that original's place. A peer listens and asks once; a bare initiator written here
 //! opens a session with it, declares a queryable, and answers the query with two Replies, the
 //! first with no extension and the second with one, then the final. The querier is a pico program
 //! compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a zenoh-c
-//! program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz arm is
-//! held to what its original printed. A run where the two originals print alike grades nothing.
-//! No outcome is written here; each original's is the expected value.
+//! program compiled once against the real zenoh-c and once against `wz-capi-c`. Both wz arms are
+//! held to what zenoh-c printed.
 //!
-//! zenoh-pico's reader of a Reply's chain refuses every entry
-//! (`vendor/zenoh-pico/src/protocol/codec/message.c` @
-//! `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {`); zenoh's reads
-//! past one that is not mandatory (`commons/zenoh-codec/src/zenoh/reply.rs` @
-//! `let (u, ext) = extension::read(reader, "Reply", ext)?;`).
+//! zenoh's reader of a Reply's chain reads past an entry that is not mandatory
+//! (`commons/zenoh-codec/src/zenoh/reply.rs` @
+//! `let (u, ext) = extension::read(reader, "Reply", ext)?;`). What zenoh-pico does with one is
+//! judged by the cell `z_get 0 scene-reply-with-an-extension`, so its own answer is written here.
 //!
 //! ## The oracles are build products
 //!
@@ -40,12 +38,13 @@ use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
     zenoh_pico_library_dir, ChildGuard,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 use wz_session_wire_fixtures::EXT_HDR_INIT_PATCH_ZINT;
 
 /// The length of the payload of the Reply that carries no extension, by which the querier's
-/// prints name it: the control, which every original is handed.
+/// prints name it: the control, which every querier is handed.
 const CONTROL_LEN: usize = 11;
 /// The length of the payload of the Reply whose chain carries an extension.
 const PROBE_LEN: usize = 22;
@@ -357,8 +356,11 @@ fn run_arm(querier: &Path, arm: &str) -> (BTreeSet<usize>, String) {
     );
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .unwrap_or_else(|e| panic!("{arm}: the querier takes no connection: {e}"));
+    // Past the second zenoh-pico's peer leaves between two looks at its listener
+    // (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    // `return _z_fut_fn_result_wake_up_after(1000);`).
     stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
+        .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("a read timeout");
     // An InitSyn of a peer with a 4-byte zid, stating no sizes.
     send(
@@ -449,15 +451,15 @@ fn the_replies_this_row_sends_read_as_responses() {
     }
 }
 
-/// Each wz arm is handed the Replies its original is handed: one with no extension and one whose
-/// own chain carries an extension that is not mandatory. zenoh-pico refuses the second, zenoh
-/// hands both over. Turned red by a pico session whose `reply-ext-chain` reads past the
-/// extension, or a zenoh-c one that refuses it.
+/// Each wz arm is handed both Replies, as zenoh-c is: one with no extension and one whose own
+/// chain carries an extension that is not mandatory. zenoh-pico alone refuses the second. Turned
+/// red by a session of either interface that refuses the extension, or by a zenoh-pico that hands
+/// it over.
 // wz-proves: none -- grades a Reply's own extension on both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a querier against both pico and both zenoh-c libraries and answers each \
             from a bare initiator; run by run-ci Layer C1cc"]
-fn a_reply_carrying_an_extension_is_handed_over_as_its_original_does_on_wz_and_on_the_original() {
+fn a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (zc_include, _libdir, _examples) = zenoh_c_oracle();
     let zc_libdir = zenoh_c_shared_library()
@@ -499,16 +501,22 @@ fn a_reply_carrying_an_extension_is_handed_over_as_its_original_does_on_wz_and_o
         "CONTROL: each original hands its querier the Reply with no extension:\n\
          --- zenoh-pico ---\n{pico_evidence}\n--- zenoh-c ---\n{zenoh_c_evidence}"
     );
-    assert_ne!(
-        pico, zenoh_c,
-        "the two originals handed their queriers alike, so this row tells nothing apart:\n\
-         --- zenoh-pico ---\n{pico_evidence}\n--- zenoh-c ---\n{zenoh_c_evidence}"
+    assert!(
+        zenoh_c.contains(&PROBE_LEN),
+        "zenoh-c hands its querier the Reply whose extension is not mandatory:\n{zenoh_c_evidence}"
     );
     let (wz_pico, wz_pico_evidence) = run_arm(&pico_wz, "wz pico");
-    assert_eq!(
-        wz_pico, pico,
-        "wz under the pico interface handed {wz_pico:?} where zenoh-pico handed {pico:?}:\n\
-         --- wz ---\n{wz_pico_evidence}"
+    eprintln!("--- wz pico ---\n{wz_pico_evidence}");
+    each_its_own(
+        &[JudgedCell::named("z_get 0 scene-reply-with-an-extension")],
+        Answer {
+            said: pico,
+            own: BTreeSet::from([CONTROL_LEN]),
+        },
+        Answer {
+            said: wz_pico,
+            own: zenoh_c.clone(),
+        },
     );
     let (wz_zenoh_c, wz_zenoh_c_evidence) = run_arm(&zc_wz, "wz zenoh-c");
     assert_eq!(

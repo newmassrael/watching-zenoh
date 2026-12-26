@@ -2508,6 +2508,24 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
 }
 
 impl<N: CountKind, P: PlacedSockets, E> AppLinks<N, P, E> {
+    /// Make the listener of `port`, which the program opened at `at`, and hand it to `keep`.
+    #[inline(never)]
+    fn keep_port(
+        &self,
+        port: Port,
+        at: IpLocator,
+        keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        keep(AppListener {
+            port,
+            at,
+            rx: self.rx_of(at.proto),
+            lent: self.lent,
+            place: self.place,
+            sockets: PhantomData,
+        })
+    }
+
     /// Ask the program for the link a dial of `endpoint` opens, `to` being what the endpoint's
     /// text reads as, its buffers claimed first, so a session whose tables are full asks it for
     /// none; they go back with an open that ends refused. The dial is made here once, where `keep`
@@ -2637,16 +2655,21 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+    }
+
+    // The listener is made and kept once the program's own open returned, in a frame of its own: no
+    // room of it lies under the program's code.
+    fn listen_in(
+        &self,
+        at: Locator,
+        endpoint: &str,
+        keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
         crate::stream_link::refuse_stated_options(endpoint)?;
         let (at, kind) = kind_at(at, AppLinkKind::StreamListen, AppLinkKind::DatagramListen)?;
-        Ok(AppListener {
-            port: begin_endpoint(&self.transport, &self.waits, kind, endpoint)?.opened()?,
-            at,
-            rx: self.rx_of(at.proto),
-            lent: self.lent,
-            place: self.place,
-            sockets: PhantomData,
-        })
+        let port = begin_endpoint(&self.transport, &self.waits, kind, endpoint)?.opened()?;
+        self.keep_port(port, at, keep)
     }
 
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
@@ -5446,7 +5469,7 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
-        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
+        use crate::session_drive::SessionDatagramLink as _;
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
@@ -5464,7 +5487,8 @@ mod tests {
             stack.drained();
             sent += stack.receive(&wire[sent..]);
             sent += stack.receive(&wire[sent..]);
-            while let Some(unit) = link.pump().next_unit() {
+            let mut next = link.pump().next_unit();
+            while let Some(unit) = next {
                 // SAFETY: the link stands, and the unit is over below.
                 let batch = unsafe { unit.bytes() };
                 assert_eq!(batch, batch_of(read), "batch {read}");
@@ -5472,9 +5496,7 @@ mod tests {
                     copied += 1;
                 }
                 read += 1;
-                if !link.pump().unit_over(unit, AfterUnit::ReadOn) {
-                    break;
-                }
+                next = link.pump().unit_after(unit);
             }
         }
         assert_eq!(sent, wire.len());
@@ -5770,6 +5792,41 @@ mod tests {
             ));
         }
         transport.release_drive(word);
+    }
+
+    /// A port's listener is handed to its keeper once the program opened the port: one the program
+    /// refuses reaches no keeper, and one its keeper refuses is closed on the program, its refusal
+    /// the listen's answer. The CONTROL is a port kept, which the program is not told to close.
+    /// Turned red by a keeper asked before the program answered, or by a refused listener left
+    /// open.
+    #[test]
+    fn a_port_is_handed_to_its_keeper_once_the_program_opened_it() {
+        for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
+            let endpoint = alloc::format!("{at}");
+            let (script, transport) = transport();
+            let links = AppLinks::new(session(&transport, 64)).woken();
+            let mut kept = None;
+            let answer = links.listen_in(at, &endpoint, |listener| {
+                kept = Some(listener);
+                Ok(())
+            });
+            assert_eq!(answer, Ok(()), "CONTROL: {at}");
+            assert!(kept.is_some(), "CONTROL: {at}");
+            assert!(script.closes.lock().unwrap().is_empty(), "CONTROL: {at}");
+
+            let refused = links.listen_in(at, &endpoint, |_| Err(LinkOpenError::Exhausted));
+            assert_eq!(refused, Err(LinkOpenError::Exhausted), "{at}");
+            assert_eq!(script.closes.lock().unwrap().len(), 1, "{at}");
+
+            *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
+            let mut asked = false;
+            let refused = links.listen_in(at, &endpoint, |_| {
+                asked = true;
+                Ok(())
+            });
+            assert_eq!(refused, Err(LinkOpenError::Refused), "{at}");
+            assert!(!asked, "a refused port reaches no keeper: {at}");
+        }
     }
 
     /// A stream port kept under way hands out the streams the program accepts on it once it

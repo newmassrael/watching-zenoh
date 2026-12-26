@@ -11,7 +11,9 @@
 use core::ptr::NonNull;
 
 use crate::last_timestamp::SessionTime;
+#[cfg(feature = "publisher-settings")]
 use crate::session::EngineHold;
+#[cfg(feature = "publisher-settings")]
 use crate::session_places::PicoPlaces;
 
 /// What a session keeps for this ABI's entities; see the module doc.

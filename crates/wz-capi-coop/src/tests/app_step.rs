@@ -1524,8 +1524,8 @@ fn sessions_read(session: &Driven) -> usize {
 /// Once a look asked each link, a step that hands a sample out turns its link's row with no look
 /// before or after, and with nothing read of its session, until a link comes: the next look names
 /// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
-/// the later link's handshake had read. Turned red by a step that looks again before its turn or
-/// after it (`Session::pump_wait`), by bits kept past a wait gathered anew
+/// the later link's handshake had read. Turned red by a step that looks again before its turn
+/// (`Session::rows_named`) or after it (`Session::leaves_look`), by bits kept past a wait gathered anew
 /// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
 /// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
@@ -1619,7 +1619,7 @@ fn a_step_that_looked_leaves_its_look_past_its_turn() {
 /// A step whose door found a link marked and a connection waiting on its port beside it looks for
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
-/// mark to nobody (`Session::links_tell`).
+/// mark to nobody (`ReaderOwn::others` in `Session::rows_named`).
 #[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
@@ -1796,8 +1796,9 @@ fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
 /// While a dial the program has not answered is under way, a step gathers no wait and walks no row,
 /// and the one after the program answers takes the link. The CONTROLs are the dial asked and the
 /// link down until then. Turned red by a step that gathers its wait anew for the dial's entry
-/// (`SessionWaits::DIALS_NAMED`), and by one that passes the entry over, whose dial is asked only at
-/// its own time, on a clock that stands still here.
+/// (`SessionWaits::DIALS_NAMED`), by one that passes the entry over, whose dial is asked only at its
+/// own time, on a clock that stands still here, and by one that puts the entries anew once the dial is
+/// answered (`Session::rows_named`).
 #[test]
 fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     const STEPS: usize = 50;

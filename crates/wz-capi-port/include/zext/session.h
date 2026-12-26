@@ -636,8 +636,8 @@ zext_close_options_default(zext_close_options_t *options);
  * a reserved byte set, or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED
  * for a kind this build does not declare, and from a library that takes no
  * declarations at the open. An array refused for its sizes is left as it
- * was. Z_EINVAL, before anything is taken, for a start no ZEXT_OPEN_START_*
- * names or a reserved byte set. With ZEXT_OPEN_START_LATER the session is
+ * was. Z_EINVAL, the config consumed and every callback dropped, for a start
+ * no ZEXT_OPEN_START_* names or a reserved byte set. With ZEXT_OPEN_START_LATER the session is
  * prepared: made, its memory taken and its array declared, with no link opened, no socket bound
  * and no read task started; every declare function works on it, nothing is
  * sent, and zext_session_start starts it. A put, a delete, a publisher's put
