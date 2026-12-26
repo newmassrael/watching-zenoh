@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer of a region with two gateways loses nothing while the newer one is handed the region and hears a publication that says its time or its source once: the older gateway learns of the newer by the newer one's answer, and the peer drops what comes again by another link
+'''
+changes = '''
+- The handover (wz_router_core::gateway_handover): the peer declares to a new gateway at once and asks it behind the declarations; only its answer lets the older gateways' lists name the new link, and what the peer itself sends goes to the new gateway only from then on. The rule before it, which held the declarations back until the older gateway answered or a second passed, lost a put in the gap and is deleted with its module (handled_lists) and the router's half of it (behind_gateways). No time bounds a step.
+- The receiver (wz_router_core::heard_again): a peer linked to a gateway and to another node keeps the names of the last 256 publications, 8 KiB taken once as the session opens and only by a peer that gossips. A name is the key, the kind and the timestamp, or the source with the payload; one that comes again by another link is dropped, one by the same link is handed on.
+- One rule for a session and for a node's router; a session that becomes a node hands over where it stood.
+- A publication that carries neither a time nor a source is heard twice while its hearer is linked to fewer of the region's gateways than its sender, as upstream's is: nothing on the wire says that the two copies are one. The design note promises no more, and a test shows it.
+- docs/upstream-parity.md lists the departure: the original loses or doubles in that gap.
+- A gossiping session of one lock did not build on main: the trait that holds a face's owed mark was not built in it.
+'''
+verification = '''
+- The tests named ran and pass on the landed tree: the cooperative engine's two_gateways, replay, gossip and repeat, 122; the eight of two_gateways under 128 seeds each; the session core's reading of a routed and a repeated push and its names, 35. The router core's ring, handover and local publish, 29, before the last merge of main.
+- clippy -D warnings: the cooperative engine with every feature and with gossip, push, query, queryable and liveliness alone, on the landed tree; the router core, the session core and the tokio runtime with every feature, before the last merge of main.
+- The landing preflight passes on the tip; eighteen static gates passed before the last merge. No lane was run, and no mutant.
+- Size, before the last merge of main and against its merge base: 0 bytes of code and of RAM in nostd, pdef, api and ship.
+'''
+carry = '''
+- A publication with neither a time nor a source is heard twice while its hearer is linked to fewer of the region's gateways than its sender, as upstream's is.
+'''
