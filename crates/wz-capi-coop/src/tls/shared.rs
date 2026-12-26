@@ -40,9 +40,9 @@ impl<T> AsRef<T> for Made<T> {
 
 /// The values the open sessions hold, by what each was made of; none until the first is asked for,
 /// so a static of it is zero, and a library's file holds none of its bytes.
-pub(crate) struct OpenMaterial<T>(Mutex<Option<Held<T>>>);
+pub(crate) struct OpenMaterial<T>(Mutex<Option<OpenValues<T>>>);
 
-type Held<T> = Box<Vec<Weak<Made<T>>>>;
+type OpenValues<T> = Box<Vec<Weak<Made<T>>>>;
 
 impl<T> OpenMaterial<T> {
     pub(crate) const fn new() -> Self {
