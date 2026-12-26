@@ -812,6 +812,24 @@ implementation's.
 '''
 
 [[requirement]]
+id = "B-SN-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+Each session has channels of its own: no sequence number and no Fragment of one session counts in
+another, whether the two stand at once or one after the other.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `priority_rx.push(TransportPriorityRx::make(`',
+]
+issue = '''
+The definition gives a session its channels and does not say that no two share them; the pinned
+implementation makes the channels with the session.
+'''
+
+[[requirement]]
 id = "B-FRAG-1"
 strength = "MUST"
 kind = "dynamic"
