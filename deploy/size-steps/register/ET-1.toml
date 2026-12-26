@@ -8,6 +8,6 @@ families = ["payload"]
 cases = ["*"]
 owner = "get-1222"
 deletes = [
-    "the calls of memmove and memcmp for a text of an encoding's own words",
+    "the call of memcmp for a name, and that of memmove for a schema of eight bytes or fewer",
     "the view of an encoding read by its drop",
 ]

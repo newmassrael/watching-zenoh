@@ -547,39 +547,26 @@ fn handle_after_drop(packed_id: u32) -> *mut c_void {
         .unwrap_or(core::ptr::null_mut())
 }
 
-/// Copy the `len` bytes at `from`, at most [`HERE_BYTES`], to `to`, which may be some of the same
-/// bytes: the first and the last of the widest word the length holds, which meet or overlap, each
-/// read before either is written.
+/// Copy the `len` bytes at `from` to `to`, which may be some of the same bytes. A schema of four to
+/// eight bytes is too short for a call to copy it by: its first and its last four, which meet or
+/// overlap, are each read before either is written.
 ///
 /// # Safety
 /// `from` is `len` readable bytes and `to` as many writable ones.
 #[inline(always)]
 unsafe fn copy_here(from: *const u8, to: *mut u8, len: usize) {
-    /// The two of a `T` each, at the ends of at least one's bytes.
-    ///
-    /// # Safety
-    /// As [`copy_here`]'s, `len` a `T`'s size or more and at most two of them.
-    #[inline(always)]
-    unsafe fn ends<T: Copy>(from: *const u8, to: *mut u8, len: usize) {
-        let last = len.wrapping_sub(core::mem::size_of::<T>());
-        // SAFETY: the caller's.
-        unsafe {
-            let head = from.cast::<T>().read_unaligned();
-            let tail = from.add(last).cast::<T>().read_unaligned();
-            to.cast::<T>().write_unaligned(head);
-            to.add(last).cast::<T>().write_unaligned(tail);
-        }
-    }
-    const _: () = assert!(HERE_BYTES <= 2 * core::mem::size_of::<[u64; 2]>());
-    // SAFETY: the caller's, each arm of a size its length holds and twice of which holds it.
+    // SAFETY: the caller's, the two words read and written where the length holds them.
     unsafe {
         match len {
-            16.. => ends::<[u64; 2]>(from, to, len),
-            8.. => ends::<u64>(from, to, len),
-            4.. => ends::<u32>(from, to, len),
-            2.. => ends::<u16>(from, to, len),
-            1 => to.write(from.read()),
             0 => {}
+            4..=8 => {
+                let last = len.wrapping_sub(core::mem::size_of::<u32>());
+                let head = from.cast::<u32>().read_unaligned();
+                let tail = from.add(last).cast::<u32>().read_unaligned();
+                to.cast::<u32>().write_unaligned(head);
+                to.add(last).cast::<u32>().write_unaligned(tail);
+            }
+            _ => core::ptr::copy(from, to, len),
         }
     }
 }

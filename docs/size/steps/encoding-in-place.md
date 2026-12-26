@@ -130,7 +130,7 @@ A build without it has neither the byte nor the function.
 
 | step | before | after |
 |---|---|---|
-| ET-1 | a schema of at most 32 bytes copied into the encoding's words by a call of `memmove` | its first and last word, which overlap |
+| ET-1 | a schema copied into the encoding's words by a call of `memmove`, one of no byte too | one of no byte not copied, one of four to eight by its first and its last four, a longer or shorter one by the call |
 | ET-2 | the one name a text may be compared by a call of `memcmp` | by words of eight bytes, and the last eight |
 | ET-3 | a drop reads the encoding as a view of its id and schema | the handle's word alone, or the id of the state |
 
