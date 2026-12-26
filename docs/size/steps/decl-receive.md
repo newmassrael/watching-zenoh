@@ -1761,3 +1761,32 @@ search would take room for a declaration that is then refused.
 Body deleted: `key_beside`. No memory changes.
 
 The step itself is not measured.
+
+## 32. A change sent by one body: DRX-35
+
+A change told to a face went through four bodies between the walk that reads the tables and the session's send of its
+kind: `Offer::change`, which laid out what is said and three cells for its answers; `Reach::send`, which chose the link;
+`lend_on`, which lent the link's session to a send behind a table of functions; and `OwedSend::send_to`, which read what is
+said again, asked for room and read the answers. The change itself was then written by `send_change`. What the four pass on
+is one change, and its answer is one word (`Wrote`).
+
+`send_change` is now the one body of a change: it asks for room as its caller says, makes the message, and answers with
+the word. `Reach::send` chooses the link and runs it in place, with no table of functions. A session told at once calls the
+same body. A gossip list, a question to the gateway and a keep-alive are no changes: each calls its own send of the
+session.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run | lines if they lay together |
+|---|---:|---:|---:|
+| `Offer::change` | 54 | 5 | 2.9 |
+| `Reach::send` | 42 | 3 | 2.3 |
+| `lend_on` | 36 | 3 | 1.5 |
+| `OwedSend::send_to` | 60 | 10 | 3.3 |
+| `send_change` | 70 | 7 | 4.2 |
+
+The estimate is six lines and about sixty instructions: `lend_on`, the second reading of what is said and the three cells
+go whole, and the asking for room moves into `send_change`.
+
+Bodies deleted: `OwedSend` and its send, `Said`, `Told`, `Beside`, `lend_on`, `send_on`, `lent_took`, `tell_face_by`, and
+`ControlMsg` with its module. No memory changes.
+
+The step itself is not measured.
