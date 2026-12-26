@@ -854,18 +854,6 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         "wz-ap-demo: OPENED SESSION zid={} on the cooperative engine ({endpoints:?})",
         session.zid()
     );
-    if let Endpoints::Listen(listen) = endpoints {
-        let locators: Vec<String> = session
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        for line in listening_lines(&locators, listen) {
-            log::info!("{line}");
-        }
-    }
 
     #[cfg(feature = "switchboard")]
     let machine = {
@@ -988,6 +976,21 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
+    // Said once everything the run declares stands: the open already takes dials, and who waits
+    // for this line asks at once.
+    if let Endpoints::Listen(listen) = endpoints {
+        let locators: Vec<String> = session
+            .info()
+            .locators()
+            .wait()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        for line in listening_lines(&locators, listen) {
+            log::info!("{line}");
+        }
+    }
+
     let publishing = publisher
         .map(|spec| ZRuntime::Application.spawn(publish(session.clone(), spec, reconnect)));
     let asking =
