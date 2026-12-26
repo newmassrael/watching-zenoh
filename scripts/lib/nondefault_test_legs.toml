@@ -1577,6 +1577,7 @@
 "wz-capi-coop:open_plan::tests:::0b8d3072 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8" = "wz-capi-coop|hook|open_plan::tests::|"
 "wz-capi-coop:open_plan::tests:::2a1042a8 listen" = ""
+"wz-capi-coop:open_plan::tests:::2a1042a8 listen-in-background" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 region-name" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 routing-namespace" = ""
@@ -3932,6 +3933,15 @@
 # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
+
+# How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
+# (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
+# resolver answers late, retried in the open and behind it.
+"wz-capi-coop:tests::retry_budget:::6f03227c" = "wz-capi-coop|hook|tests::retry_budget::|"
+"wz-capi-coop:tests::retry_budget:::6f03227c link-times" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c listen-host-names" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c listen-in-background" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c retry-schedule" = ""
 
 # A node's group as a face of its router (`tests::router_group::`): a node that listens for a
 # client and joins a group routes a put each way between them over the program's transport, and
