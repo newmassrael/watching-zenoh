@@ -1555,11 +1555,15 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         let after = turned_or_asked(&world.subject);
         let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
         assert_eq!(made, [1, 0], "sample {sample}");
-        assert_eq!(
-            sessions_read(&world.subject),
-            sessions,
-            "sample {sample} reads no session"
-        );
+        // A build that ends a link by its peer's certificate asks the session for that date at each
+        // step of the row (`Session::walk`).
+        if !cfg!(feature = "link-expiry") {
+            assert_eq!(
+                sessions_read(&world.subject),
+                sessions,
+                "sample {sample} reads no session"
+            );
+        }
         assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     };
     let _ = short(&world.subject, 2);
