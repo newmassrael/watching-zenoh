@@ -4751,16 +4751,16 @@ pub(crate) const fn kind_rows(
     rows_within(face.1.saturating_mul(faces), faces, face, session)
 }
 
-/// The most rows the peers' declarations of every kind take together past those kept for each face,
-/// the kept ones among them, in a session that leaves `SESSION_MAX_REMOTE_DECLS` at the build's
-/// value: a session of many faces reserves no more past the kept rows than one of a few.
-const SHARED_DECL_ROWS: usize = 1024;
+/// How many faces' bounds of one kind the pool of the peers' declarations holds, the rows kept for
+/// each face among them: a session of many faces reserves no more past the kept rows than one of a
+/// few, and one that raises a face's bound raises what its faces share with it.
+const SHARED_DECL_FACES: usize = 4;
 
 /// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
 /// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them. A
-/// face alone may then hold its bound of a kind, and faces together what they were kept and
-/// [`SHARED_DECL_ROWS`] at most, or the value of the session's limit the session states. Refused as
-/// [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
+/// face alone may then hold its bound of a kind, and faces together what they were kept and, with
+/// that, [`SHARED_DECL_FACES`] such bounds at most, or the session's limit where that is less.
+/// Refused as [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
 pub(crate) const fn decl_rows(
     faces: usize,
     face: (ArenaLimit, usize),
@@ -4779,14 +4779,18 @@ pub(crate) const fn decl_rows(
         face,
         (session.0, usize::MAX)
     ));
-    let most = if session.1 == caps::SESSION_MAX_REMOTE_DECLS {
-        SHARED_DECL_ROWS
-    } else if session.1 < MAX_POOL_ROWS {
+    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
+    let most = if session.1 < bounds {
         session.1
+    } else {
+        bounds
+    };
+    let within = if most < MAX_POOL_ROWS {
+        most
     } else {
         MAX_POOL_ROWS
     };
-    let left = most.saturating_sub(every_kind);
+    let left = within.saturating_sub(every_kind);
     let past = face.1.saturating_sub(own).saturating_mul(faces);
     Ok((kept, if past < left { past } else { left }))
 }

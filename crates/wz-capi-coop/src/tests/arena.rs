@@ -2007,9 +2007,9 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
 
 /// The declarations' pool keeps sixteen rows of each kind for a face and shares the rest: a session
 /// of one face lends that face its bound of one kind, one of a few faces no more than the rest a
-/// session shares, one of many faces the kept rows alone, and a session that states its own limit
-/// that many in all. Turned red by rows counted for each face past the kept ones, by a face alone
-/// that reaches less than its bound, or by a stated limit not read.
+/// session shares, one of many faces the kept rows alone, one that raises the face's bound more, and
+/// one of a lower limit of its own no more than that. Turned red by rows counted for each face past
+/// the kept ones, by a face alone that reaches less than its bound, or by a session's limit not read.
 #[test]
 fn the_declarations_pool_shares_what_no_face_was_kept() {
     use crate::arena::decl_rows;
@@ -2044,9 +2044,14 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
         "a bound below the kept rows"
     );
     assert_eq!(
-        rows(10, 256, 2_000),
-        Ok((160, 1_520)),
-        "2,000 stated in all"
+        rows(4, 1_000, unstated),
+        Ok((64, 3_808)),
+        "four times a raised bound in all"
+    );
+    assert_eq!(
+        rows(1, MAX_POOL_ROWS, MAX_POOL_ROWS),
+        Ok((16, MAX_POOL_ROWS - 3 * OWN_ROWS)),
+        "no more than a pool names"
     );
     assert_eq!(rows(4, 256, 500), Ok((64, 308)), "500 stated in all");
     assert_eq!(rows(4, 256, 1), Ok((1, 0)), "a session held to one");

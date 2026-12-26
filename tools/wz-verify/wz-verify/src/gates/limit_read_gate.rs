@@ -197,6 +197,11 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the one place a library lays out for a dictionary's block, by the most entries the build lets a session hold; the place is one for the process, and a session that holds fewer refuses a longer dictionary at its open",
     ),
     Site::new(
+        "crates/wz-session-core/src/row_pool.rs",
+        "INDEXES",
+        "a constant that leaves the tree of a long table out of a build in which no peer holds more rows than a walk is cheap over; a session's bound is the build's or less, and whether one table hangs its rows is read from that table's own count",
+    ),
+    Site::new(
         "crates/wz-session-core/src/face.rs",
         "LINK_LOCATOR_BYTES",
         "a constant that sizes the text a link's snapshot and row hold a locator in: the build's longest locator, the longest endpoint of a group and the longest IP end",
