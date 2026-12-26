@@ -16954,7 +16954,13 @@ fn a_declaration_answers_what_its_rows_are_told_as() {
                     let asks = made.entity.row.table == DeclaredTable::LivelinessSubscribers;
                     // One announced on the caller's key while its row holds its own declaration may
                     // be told once the caller's went.
-                    let apart = asks && announced && covers == 4 && cut != OwnPrefix::Nothing;
+                    let own_covers = match cut {
+                        OwnPrefix::Whole => key.len(),
+                        OwnPrefix::NonWild => 6,
+                        OwnPrefix::Nothing => 0,
+                    };
+                    let apart =
+                        asks && announced && covers != 0 && own_covers != 0 && covers != own_covers;
                     assert_eq!(entity.is_some(), told && !apart, "{case}");
                     if !told {
                         let row = made.entity.row;
