@@ -140,18 +140,11 @@ impl<
 }
 
 /// The Push a link's read keeps, with the one subscriber's row it reached.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): from the marks that end `push` on, what each
+/// step reads.
+#[repr(C)]
 pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
-    push: RepeatedPush,
-    /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
-    row: Option<NonNull<EntityLatched<Abi>>>,
-    /// The count (`Session::rows_moves`) the row was reached at, and the rows of `names`.
-    reached_at: usize,
-    /// The keys named by an id alone that were told of the Push kept last.
-    #[cfg(wz_names_kept)]
-    names: KeptNames,
-    /// The node at the link's far end, read with the key.
-    #[cfg(feature = "link-peer")]
-    link_peer: Option<SessionZid>,
     /// The class the face's peer is gated by and the link it is heard through, once a Push's key was
     /// read with the session held: what a key is walked by with nothing of it held.
     #[cfg(wz_pushes_apart)]
@@ -159,9 +152,20 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
         Option<wz_session_core::key_gate::ClassId>,
         wz_session_core::link_restriction::FaceLink,
     )>,
+    /// The node at the link's far end, read with the key.
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<SessionZid>,
+    push: RepeatedPush,
+    /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
+    row: Option<NonNull<EntityLatched<Abi>>>,
+    /// The count (`Session::rows_moves`) the row was reached at, and the rows of `names`.
+    reached_at: usize,
     /// How many links had joined the face as it was kept (`DirectFace::joins`).
     #[cfg(wz_face_joins)]
     joins: usize,
+    /// The keys named by an id alone that were told of the Push kept last.
+    #[cfg(wz_names_kept)]
+    names: KeptNames,
 }
 
 impl<Abi: EngineCallbacks> PushRepeats<Abi> {

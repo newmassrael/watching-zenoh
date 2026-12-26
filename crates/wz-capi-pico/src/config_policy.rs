@@ -2786,10 +2786,11 @@ mod tests {
         assert_eq!(*config.state().policies.policy(), OPENING_POLICY);
     }
 
-    /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight` and
-    /// `reply-ext-chain` are names no policy has: the policy door refuses each with the code it gives
-    /// any unknown policy and records nothing. The CONTROL is the same of a name no policy ever had.
-    /// Turned red by a policy brought back under one of the names.
+    /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
+    /// `reply-ext-chain` and `consolidation-numbering` are names no policy has: the policy door
+    /// refuses each with the code it gives any unknown policy and records nothing. The CONTROL is
+    /// the same of a name no policy ever had. Turned red by a policy brought back under one of the
+    /// names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2797,6 +2798,7 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "consolidation-numbering",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2804,9 +2806,10 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "consolidation-numbering",
             "no-such-policy",
         ] {
-            for value in ["on", "off", "read-past", "refuse"] {
+            for value in ["on", "off", "read-past", "refuse", "none-at-zero"] {
                 let mut config = Config::new();
                 assert_eq!(
                     config.policy(name, value),

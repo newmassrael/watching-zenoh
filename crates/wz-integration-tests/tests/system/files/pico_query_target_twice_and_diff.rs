@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the Request of a get tells the peer of the target the program asked for, on wz's pico ABI
-//! and on the real `libzenohpico.so`.
+//! What the Request of a get tells the peer of the target and of the consolidation the program asked
+//! for, on wz's pico ABI and on the real `libzenohpico.so`.
 //!
-//! One program opens a client session to a peer and asks one get at the target it is given. The
-//! peer is this test, which reads the Request off the link. A get that states no other target than
-//! the default says none on both libraries. The other two are the cell `Z_QUERY_TARGET_ALL 0 scene`
-//! and the cell `Z_QUERY_TARGET_ALL_COMPLETE 0 scene`, each library held to its own: the nodes that
-//! route and answer the get read its target nowhere else.
+//! One program opens a client session to a peer and asks one get at the target or at the
+//! consolidation it is given. The peer is this test, which reads the Request off the link. A get that
+//! states no other target than the default says none on both libraries. The other two are the cell
+//! `Z_QUERY_TARGET_ALL 0 scene` and the cell `Z_QUERY_TARGET_ALL_COMPLETE 0 scene`, each library held
+//! to its own: the nodes that route and answer the get read its target nowhere else. The byte of the
+//! consolidation is the cell `z_get 0 scene-consolidation-byte`.
+
+use std::path::PathBuf;
 
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
@@ -20,7 +23,8 @@ use super::pico_node_lists_twice_and_diff::{compiled, run};
 /// The key of the get, which its Request writes out whole.
 const KEY: &str = "wz/pico/query/target";
 
-/// One get on [`KEY`] at the target the command line names, of a client of the endpoint it gives.
+/// One get on [`KEY`] at the target or the consolidation the command line names, of a client of the
+/// endpoint it gives.
 const PROBE: &str = r#"#include <stdio.h>
 #include <string.h>
 #include "zenoh-pico.h"
@@ -31,13 +35,17 @@ static void ignore(z_loaned_reply_t *reply, void *context) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: probe <target> <endpoint>\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: probe <target or consolidation> <endpoint>\n"); return 2; }
 
     z_get_options_t options;
     z_get_options_default(&options);
     if (strcmp(argv[1], "best-matching") == 0) { options.target = Z_QUERY_TARGET_BEST_MATCHING; }
     else if (strcmp(argv[1], "all") == 0) { options.target = Z_QUERY_TARGET_ALL; }
     else if (strcmp(argv[1], "all-complete") == 0) { options.target = Z_QUERY_TARGET_ALL_COMPLETE; }
+    else if (strcmp(argv[1], "none") == 0) { options.consolidation.mode = Z_CONSOLIDATION_MODE_NONE; }
+    else if (strcmp(argv[1], "monotonic") == 0) { options.consolidation.mode = Z_CONSOLIDATION_MODE_MONOTONIC; }
+    else if (strcmp(argv[1], "latest") == 0) { options.consolidation.mode = Z_CONSOLIDATION_MODE_LATEST; }
+    else if (strcmp(argv[1], "auto") == 0) { options.consolidation.mode = Z_CONSOLIDATION_MODE_AUTO; }
     else { return 2; }
 
     z_owned_config_t config;
@@ -64,10 +72,20 @@ int main(int argc, char **argv) {
 const TARGET: u8 = 0x14;
 const TIMEOUT: u8 = 0x06;
 
-/// The target the Request of the get on [`KEY`] states in `said`, `None` where it states none. The
-/// Request's extensions lie behind its key, each a header and an integer; both libraries state
-/// the get's timeout, so there is always one.
-fn target_told(said: &[u8]) -> Option<u64> {
+/// The header of a Query body, and the flag that a consolidation follows it.
+const QUERY: u8 = 0x03;
+const CONSOLIDATED: u8 = 0x20;
+
+/// What a Request tells of its get, each `None` where it states nothing of it.
+struct Told {
+    target: Option<u64>,
+    consolidation: Option<u8>,
+}
+
+/// What the Request of the get on [`KEY`] states in `said`. The Request's extensions lie behind its
+/// key, each a header and an integer; both libraries state the get's timeout, so there is always
+/// one. The Query body lies behind them, and its consolidation behind its header.
+fn told(said: &[u8]) -> Told {
     let at = said
         .windows(KEY.len())
         .position(|bytes| bytes == KEY.as_bytes())
@@ -95,7 +113,56 @@ fn target_told(said: &[u8]) -> Option<u64> {
         }
     }
     assert!(timed, "the extensions read are the Request's");
-    target
+    let query = rest.next().expect("the header of the Query body");
+    assert_eq!(query & 0x1f, QUERY, "the body of a get is a Query");
+    let consolidation =
+        (query & CONSOLIDATED != 0).then(|| rest.next().expect("a byte of the consolidation"));
+    Told {
+        target,
+        consolidation,
+    }
+}
+
+/// The program built on each library, and what the Request of its get tells.
+struct Probes {
+    _dir: tempfile::TempDir,
+    on_wz: (PathBuf, PathBuf),
+    on_pico: (PathBuf, PathBuf),
+}
+
+impl Probes {
+    fn build() -> Self {
+        // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class
+        // off the resolver functions its call graph names.
+        let reference = zenoh_pico_shared_library();
+        assert!(
+            reference.is_file(),
+            "the reference libzenohpico.so vanished between resolution and use"
+        );
+        let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
+        let cdylib = wz_capi_pico_cdylib();
+        let wz_libdir = cdylib.parent().expect("cdylib has a parent").to_path_buf();
+        let pico_libdir = zenoh_pico_library_dir();
+        Self {
+            on_wz: (
+                compiled(dir.path(), &wz_libdir, "wz_capi_pico", PROBE),
+                wz_libdir,
+            ),
+            on_pico: (
+                compiled(dir.path(), &pico_libdir, "zenohpico", PROBE),
+                pico_libdir,
+            ),
+            _dir: dir,
+        }
+    }
+
+    fn wz_told(&self, asked: &str) -> Told {
+        told(&run(&self.on_wz.0, &self.on_wz.1, asked).1)
+    }
+
+    fn pico_told(&self, asked: &str) -> Told {
+        told(&run(&self.on_pico.0, &self.on_pico.1, asked).1)
+    }
 }
 
 /// A get of all, or of the complete ones, tells the peer so on wz, whose peers and routers then
@@ -107,22 +174,9 @@ fn target_told(said: &[u8]) -> Option<u64> {
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
 fn a_gets_target_reaches_the_peer_as_each_library_writes_it() {
-    // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class off
-    // the resolver functions its call graph names.
-    let reference = zenoh_pico_shared_library();
-    assert!(
-        reference.is_file(),
-        "the reference libzenohpico.so vanished between resolution and use"
-    );
-    let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
-    let cdylib = wz_capi_pico_cdylib();
-    let wz_libdir = cdylib.parent().expect("cdylib has a parent");
-    let pico_libdir = zenoh_pico_library_dir();
-    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROBE);
-    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
-
-    let pico_told = |target| target_told(&run(&on_pico, &pico_libdir, target).1);
-    let wz_told = |target| target_told(&run(&on_wz, wz_libdir, target).1);
+    let probes = Probes::build();
+    let pico_told = |target| probes.pico_told(target).target;
+    let wz_told = |target| probes.wz_told(target).target;
 
     assert_eq!(pico_told("best-matching"), None);
     assert_eq!(wz_told("best-matching"), None);
@@ -150,4 +204,27 @@ fn a_gets_target_reaches_the_peer_as_each_library_writes_it() {
             },
         );
     }
+}
+
+/// A get's consolidation goes out on wz as the protocol numbers it, which is how a zenoh node reads
+/// it, and on zenoh-pico as the number of its API's enum, one lower. Both name `LATEST` for a get
+/// that leaves the mode to the library. Turned red by either library writing another number.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_gets_consolidation_reaches_the_peer_as_each_library_numbers_it() {
+    let probes = Probes::build();
+    let modes = ["none", "monotonic", "latest", "auto"];
+    each_its_own(
+        &[JudgedCell::named("z_get 0 scene-consolidation-byte")],
+        Answer {
+            said: modes.map(|mode| probes.pico_told(mode).consolidation),
+            own: [0, 1, 2, 2].map(Some),
+        },
+        Answer {
+            said: modes.map(|mode| probes.wz_told(mode).consolidation),
+            own: [1, 2, 3, 3].map(Some),
+        },
+    );
 }

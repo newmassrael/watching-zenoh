@@ -1016,24 +1016,27 @@ pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, A
 pub(crate) type PicoLinks = HostLinks;
 
 /// What a C session handle points at: the engine's session, behind the port, and what this ABI
-/// keeps per session itself (`docs/capi-pico-on-coop-engine.md`, decision D7).
+/// keeps per session itself (`docs/capi-pico-on-coop-engine.md`, decision D7). Laid out as declared
+/// (`repr(C)`): every call of the program's reads the drive, which lies in one line with the word
+/// that says whether the handle stands (`SessionPlace`).
+#[repr(C)]
 pub(crate) struct PicoSessionHandle {
     /// The session as the engine runs it, made by the engine (`into_drive`).
     pub(crate) drive: HeldDrive,
-    /// The session's role, clock, connectivity listeners and admin space.
-    pub(crate) ext: crate::session_ext::PicoSessionExt,
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
+    /// The session's role, clock, connectivity listeners and admin space.
+    pub(crate) ext: crate::session_ext::PicoSessionExt,
+    /// The code the open's walk keeps of a connect locator its reading refused, which a refusal of
+    /// the session's links is answered over where a retry could change it ([`walk_answer`]).
+    passed_over: Option<ZResult>,
     /// Whether the start of a prepared session starts the library's read task, as its open would
     /// have (`zext_session_start`): written by the open before the session is handed out.
     #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
     start_task_at_start: core::sync::atomic::AtomicBool,
-    /// The code the open's walk keeps of a connect locator its reading refused, which a refusal of
-    /// the session's links is answered over where a retry could change it ([`walk_answer`]).
-    passed_over: Option<ZResult>,
 }
 
 impl PicoSessionHandle {
@@ -11317,6 +11320,67 @@ mod socket_place_tests {
             unranked.is_empty(),
             "sockets the place gives no rank: {unranked:?}"
         );
+    }
+}
+
+/// Where the words of a step lie in this build's own layout, over the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod step_words_tests {
+    use super::*;
+    use crate::sim_world::World;
+
+    /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
+    /// most, and no two of the lines in one set of a cache of 64 sets, which a page of 4 KiB covers:
+    /// sessions that each start at a page, as each does from the pool, so keep the lines of one
+    /// step apart, however many of them the program steps. The handle's, the session's and the
+    /// dialling face's. Turned red by a field put among those words of the session
+    /// (`Session::step_words`) or of the row, or by a place of the arena that lays the row a whole
+    /// number of pages past the session's words.
+    #[test]
+    fn the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache() {
+        const LINE: usize = 64;
+        const SETS: usize = 64;
+        let world = World::new();
+        let listener = world.listening();
+        let client = world.driven();
+        let runs = {
+            // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+            let (place, handle) = unsafe {
+                (
+                    (*client.place())._val.addr(),
+                    session_handle(z_session_loan(client.place()))
+                        .expect("an open session has its handle"),
+                )
+            };
+            let [engine, face] = engine_ref(handle)
+                .step_words()
+                .expect("a dialling session has its face's row");
+            let drive = core::ptr::from_ref(&handle.drive).addr() + size_of::<usize>();
+            [
+                ("handle", (place, drive - place)),
+                ("session", engine),
+                ("face", face),
+            ]
+        };
+        world.end([listener, client]);
+        let mut lines = std::vec::Vec::new();
+        for (name, (at, bytes)) in runs {
+            std::eprintln!("step words {name}: {at:#x}, {bytes} bytes");
+            lines.extend((at / LINE..=(at + bytes - 1) / LINE).map(|line| line % SETS));
+        }
+        let count = lines.len();
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), count, "two lines lie in one set: {runs:x?}");
+        assert!(count <= 7, "the words lie in {count} lines: {runs:x?}");
     }
 }
 

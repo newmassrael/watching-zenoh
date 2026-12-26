@@ -263,6 +263,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/land_compiles.py --ahead"],
+        seconds: "the fleet's `cargo check` of the library that ships and of the packages the landing \
+                  changed, one package each, or what of it the integrator's same command beside \
+                  the hook has not answered yet; the hook says the seconds it waited",
+        why: "owner decision 2026-12-26: only what compiles enters main, and a landing whose \
+              builds were asked for after it left main red for every item behind it; this refuses \
+              a landing to main that changes a package that does not compile",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/wz-verify.sh", "retired_script_gate"],
         seconds: "0.3 (its --check over this repository in the test profile, 2026-12-11, on the \
                   binary the test layer's check beside it runs)",

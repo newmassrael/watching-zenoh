@@ -34,6 +34,7 @@ use core::fmt;
 use core::net::{IpAddr, SocketAddr};
 
 use crate::address_text::{read_ip_addr, read_socket_addr};
+use crate::bounded::push_text;
 use crate::caps::MAX_GROUP_ENDPOINT_LEN;
 use crate::endpoint::EndpointView;
 use crate::endpoint::{read_endpoint, Scheme};
@@ -201,17 +202,15 @@ impl UdpGroup {
         // `for (char *ip = strsep(&joins_cursor, "|"); ip != NULL; ip = strsep(&joins_cursor, "|")) {`),
         // and neither joins an empty piece: zenoh reads no address in it, pico's membership of it
         // fails.
-        for text in words
-            .get(LinkKey::Join)
-            .into_iter()
-            .flat_map(|list| split_byte(list, VALUE_SEPARATOR))
-        {
-            let join = read_ip_addr(text.as_bytes())
-                .filter(|join| join.is_ipv4() == group.is_ipv4() && join.is_multicast())
-                .ok_or(GroupLocatorError::BadValue(JOIN_KEY))?;
-            joins
-                .push(join)
-                .map_err(|_| GroupLocatorError::BadValue(JOIN_KEY))?;
+        if let Some(list) = words.get(LinkKey::Join) {
+            for text in split_byte(list, VALUE_SEPARATOR) {
+                let join = read_ip_addr(text.as_bytes())
+                    .filter(|join| join.is_ipv4() == group.is_ipv4() && join.is_multicast())
+                    .ok_or(GroupLocatorError::BadValue(JOIN_KEY))?;
+                joins
+                    .push(join)
+                    .map_err(|_| GroupLocatorError::BadValue(JOIN_KEY))?;
+            }
         }
         #[cfg(not(feature = "multicast-locator-keys"))]
         if let Some(key) = [LinkKey::Ttl, LinkKey::Bind, LinkKey::Dscp]
@@ -244,8 +243,7 @@ impl UdpGroup {
             }
         };
         let mut text = heapless::String::new();
-        text.push_str(endpoint)
-            .map_err(|()| GroupLocatorError::TooLong)?;
+        push_text(&mut text, endpoint).map_err(|_| GroupLocatorError::TooLong)?;
         Ok(Self {
             endpoint: text,
             group,

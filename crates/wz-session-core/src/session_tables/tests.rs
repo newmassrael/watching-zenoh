@@ -13137,6 +13137,32 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     );
 }
 
+/// A walk of a claim of one get ends at that get, its cursor past every row, while one of a claim
+/// of more goes on past the get it found. The CONTROL is the walk that finds nothing, whose claim
+/// of one get left. Turned red by a claim of one that walks on, or a claim of more that stops.
+#[test]
+fn a_walk_of_a_claim_of_one_get_reads_no_row_past_it() {
+    let mut tables = of_build::<Calls>();
+    let gets: Vec<_> = (0..3)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert!(tables.time_out_get(gets[0]));
+    let one = tables.take_ended_gets().expect("a get ended");
+    for get in [gets[1], gets[2]] {
+        assert!(tables.time_out_get(get));
+    }
+    let more = tables.take_ended_gets().expect("two gets ended");
+    let step = |tables: &Tables, claim| {
+        let mut cursor = 0;
+        let found = tables.next_to_end(GetsPicked::Claim(claim), &mut cursor);
+        (found.map(|(get, _)| get), cursor == usize::MAX)
+    };
+    assert_eq!(step(&tables, one), (Some(gets[0]), true));
+    assert_eq!(step(&tables, more), (Some(gets[1]), false));
+    assert!(tables.cancel_get(gets[0], |_| {}).is_some());
+    assert_eq!(step(&tables, one).0, None, "CONTROL: the claim's get left");
+}
+
 /// The gets two holds leave for another thread are taken together by the first that asks, and by it
 /// alone; a hold that took its own ends meanwhile keeps them. The CONTROL is the leave with nothing
 /// ended, which leaves none. Turned red by a leave that drops what an earlier one left, by left
