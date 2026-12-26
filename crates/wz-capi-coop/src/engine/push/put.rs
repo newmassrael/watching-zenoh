@@ -4209,7 +4209,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// congestion control and its deadline (`wait`, `SendWait::go_to_the_end`), waiting with nothing
     /// held for each link's room (`Self::until_room`). A link lost on the way is a lost link, as
     /// one lost with a put of one frame still in its stack is: the put goes on with the others and
-    /// is answered by it only where no link took the put (`Self::lost_first`). What the last send that failed came to, else `Ok(0)`.
+    /// is answered by it only where no link took the put (`Self::lost_first`). What the last send
+    /// that failed came to, else `Ok(0)`.
     #[cfg(all(wz_atomic_tx, wz_face_places))]
     fn chains_to_their_end(
         &self,
@@ -4430,7 +4431,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// stated `retry` makes, after which the session is taken again and the put's key named afresh
     /// (`Self::leg_of`). `core` is the hold the put was decided under. `Some` of what the sends
     /// came to, `None` for a put sent to no face; a Push no face could carry, or a send a face
-    /// refuses, ends the put with the error.
+    /// refuses, ends the put with the error. `wait` is told which links took it.
     #[cfg(all(wz_atomic_tx, not(wz_face_places)))]
     #[inline(never)]
     pub(in crate::engine) fn atomic_on_links<'s>(
@@ -4870,7 +4871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// put on any pass; a face that failed ends the put with its failure, unless the put is
     /// `listed`, which goes on past it as [`Self::retry_on_faces`] does. The first pass notes the
     /// faces it reaches in `reported`, the put's report, and each face's last offer settles its
-    /// entry. `core` is the hold the put was decided under.
+    /// entry. `core` is the hold the put was decided under, and `wait` is told which links took it.
     #[cfg(all(feature = "admission-retry", feature = "listen", not(wz_face_places)))]
     #[inline(never)]
     pub(in crate::engine) fn retry_on_links<'s>(
