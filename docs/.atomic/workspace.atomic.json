@@ -15336,6 +15336,29 @@
         "the flash the step before this one added to a build of more threads stays: there the question has two answers",
         "the flash of the api and ship images was not measured for this step: it is read from the size table after the landing"
       ]
+    },
+    "Round 8005": {
+      "decision_summary": "The retry of a zenoh schedule ends with its time, and a port that may fail is retried behind the open\n\nTwo defects of the cooperative engine, found by running the same configuration on it and on the\nreal library of zenoh-c. A dial or a listen that zenoh's schedule tries again went on past the time\nstated for all of its tries: the last wait was cut at the end of the time and one more try was made,\nwhich is what zenoh-pico does. Upstream puts the whole retry in one time\n(\"`zenoh/src/net/runtime/orchestrator.rs` @ `let res = tokio::time::timeout(timeout, async {`\"),\nso a wait that passes the end ends without a try. The schedule that came from zenoh now waits out\nits time and fails there; the schedule of zenoh-pico keeps its last try.\nThe second is a port that may fail to be bound (exit_on_failure false): it was given up when the\ntime stated for a listen ran out, where upstream leaves it to a task that has no end\n(\"`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`\").\nThe open plan now places it behind the open whatever the time is.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/link_life.rs: a pace rule says whether its tries end with its time; past the end the dial duty is dropped with no try.",
+        "crates/wz-capi-coop/src/engine.rs and crates/wz-runtime-coop/src/faces.rs: a listen that is retried asks the pace whether a try is left, in the open and behind it.",
+        "crates/wz-capi-coop/src/open_plan.rs: a listen that may fail and is retried is placed behind the open whatever its time is.",
+        "crates/wz-capi-coop/src/tests/retry_budget.rs: both doors on the simulated clock: a success inside the time, a failure at its end, and a next try that falls on the end.",
+        "crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs: the row that was red against the real library is back, and one for the port let go past the time.",
+        "scripts/lib/nondefault_test_legs.toml: a leg selects the new tests, and the open plan is read with listen-in-background carried."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, the tests of the retry, the open plan, the dials and the listens, on the tip: 124 passed. wz-session-core link_life: 65 passed.",
+        "a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libzenohc: 1 passed in 153 s, against the real library, with both new rows.",
+        "One mutation of both rules (a try is always left; the plan never places a listen behind): 4 tests red, 3 of retry_budget and 1 of open_plan.",
+        "Clippy forms 5, 6, 7, 8, 14 and 15 of the change are clean. The four judged images are unchanged: 0 bytes of flash and of RAM each."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The upstream suite failures of 2026-12-26 that are not explained, two getque tests of scenario 1 and two tests of scenario 5, wait for the next red with its whole log."
+      ]
     }
   },
   "inventory_entries": {
