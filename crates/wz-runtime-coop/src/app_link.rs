@@ -5320,7 +5320,7 @@ mod tests {
     #[cfg(not(feature = "app-link-lend"))]
     #[test]
     fn only_a_batch_cut_at_the_queues_end_is_copied() {
-        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
+        use crate::session_drive::SessionDatagramLink as _;
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
@@ -5405,7 +5405,7 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
-        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
+        use crate::session_drive::SessionDatagramLink as _;
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
