@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build that keeps a declared key until it is used counted the key ids a link had told in a list of the heap's that grew as they came, so a session took memory after its open for each new key of a peer's. The ids lie in the link's own state now, in the bits of a table as long as the session's keys may be, and no declaration takes a block. The shipped library declares neither on use nor on interest and keeps no such table.
+'''
+changes = '''
+- The ids a link was told are a table of bits in the link itself, sized by the build's bound of declared keys.
+- A link that keeps no table no longer takes the lock of its facts to ask whether a key was told.
+- The tests that step a session in a program's region name why no reader of the library steps it.
+'''
+verification = '''
+- wz-session-core with the keys declared on use, the tests of the declared keys: 6 passed, and the link that keeps no table: 1 passed.
+- wz-capi-coop with the keys declared on use, the tests of that rule: 6 passed.
+- wz-capi-pico in the widest host form, a queryable of a session in a region that takes no heap: 1 passed.
+- Clippy of wz-session-core, every target, in its default form, with every feature, and with the keys declared on use over a session that keeps them: exit 0.
+- The static gates of the tip: exit 0.
+- Not run: the whole suites, and the size of the images.
+'''
+carry = '''
+- The size of the shipped library is to be read against the fork of the branch: it should not grow.
+'''
