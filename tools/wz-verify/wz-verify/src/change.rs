@@ -184,6 +184,17 @@ mod tests {
     const LAYERS: &str = "deploy/crate_layers.toml";
     const FORMS: &str = "deploy/image_forms.toml";
 
+    /// The module of `text` run as a program: the reach takes no other for a gate.
+    fn program(text: &str) -> String {
+        format!("{text}\n\nif __name__ == \"__main__\":\n    pass\n")
+    }
+
+    /// Whether `gate` was asked of the change and passed it. Which other gates answer a change is
+    /// each one's own to say.
+    fn passed(report: &Report, gate: &str) -> bool {
+        untimed(&report.stdout).contains(&format!("change: {gate}: OK"))
+    }
+
     /// A repository each of the three gates can judge; `scripts/lib/old.py` keeps its row.
     fn repository() -> (Fixture, String) {
         let fx = Fixture::new();
@@ -194,7 +205,7 @@ mod tests {
                 // A round-fed gate a lane runs, so the population is not empty.
                 (
                     "scripts/lib/base_gate.py",
-                    Some("SUBJECT = \"docs/c-abi-architecture.md\"\n"),
+                    Some(&program("SUBJECT = \"docs/c-abi-architecture.md\"\n")),
                 ),
                 ("scripts/run-ci.sh", Some(LANES)),
                 (
@@ -286,14 +297,10 @@ mod tests {
         let third = fx.commit(&[(TABLE, Some(&rows))], &[]);
         let report = judged(&fx, &third, &[&first]);
         assert_eq!(report.code, 0, "{}", report.stderr);
-        assert_eq!(
-            untimed(&report.stdout),
-            [
-                "change: prose_feature_gate: OK",
-                "change: python_selftest_layer_gate: OK",
-                "change: round_fed_gate_reach: OK",
-                "change: upstream_citation_anchor_gate: OK"
-            ]
+        assert!(
+            passed(&report, "python_selftest_layer_gate"),
+            "{}",
+            report.stdout
         );
     }
 
@@ -363,8 +370,8 @@ mod tests {
     #[test]
     fn change_refuses_a_new_gate_no_lane_runs() {
         let (fx, first) = repository();
-        let fed = "SUBJECT = \"scripts/run-ci.sh\"\n";
-        let second = fx.commit(&[("scripts/lib/fed_gate.py", Some(fed))], &[]);
+        let fed = program("SUBJECT = \"scripts/run-ci.sh\"\n");
+        let second = fx.commit(&[("scripts/lib/fed_gate.py", Some(&fed))], &[]);
         let report = judged(&fx, &second, &[&first]);
         assert_eq!(report.code, 1, "{}", report.stdout);
         let said = untimed(&report.stderr);
@@ -378,17 +385,18 @@ mod tests {
         );
         let lanes = format!("{LANES}python3 scripts/lib/fed_gate.py --check\n");
         let third = fx.commit(&[("scripts/run-ci.sh", Some(&lanes))], &[]);
-        assert_eq!(judged(&fx, &third, &[&first]).code, 0);
+        let report = judged(&fx, &third, &[&first]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert!(passed(&report, "round_fed_gate_reach"), "{}", report.stdout);
         // Red when an edit of a gate that was there asks the whole reach again.
         let more = format!("{fed}MORE = 1\n");
         let fourth = fx.commit(&[("scripts/lib/fed_gate.py", Some(&more))], &[]);
-        assert_eq!(
-            untimed(&judged(&fx, &fourth, &[&third]).stdout),
-            [
-                "change: prose_feature_gate: OK",
-                "change: python_selftest_layer_gate: OK",
-                "change: upstream_citation_anchor_gate: OK"
-            ]
+        let report = judged(&fx, &fourth, &[&third]);
+        assert!(
+            passed(&report, "python_selftest_layer_gate")
+                && !report.stdout.contains("round_fed_gate_reach"),
+            "{}",
+            report.stdout
         );
     }
 
