@@ -10563,6 +10563,113 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7777": {
+      "decision_summary": "The reader of a configuration document read a name a letter at a time and a number twice, and sought an id by halving a table of every length. The end of a name and of a string is now asked a word at a time, a number of decimal digits alone is read in one pass, and an id is compared with the ids of its own length alone. A key of a document is kept as the text of its value, checked as the document is read and read again where the key is written, when the mode of the session is known, so the reader's frame holds no value for each mode and no lexer for each list. The grammar and the refusals stay.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/json5_lex.rs: run_len finds where a run of bytes stops, a word at a time, for bare names and strings; Lexer::digits reads a plain decimal number whole; the table of a bare name's bytes is gone",
+        "crates/wz-session-core/src/json5_rows.rs: read_whole reads digits first and any other form as before",
+        "crates/wz-session-core/src/id_order.rs: IdOrder keeps where the ids of each length begin",
+        "crates/wz-session-core/src/policy_binding.rs, limit_binding.rs, policy_document.rs: an id is sought among those of its length; a value's name that differs is passed from where it differs",
+        "crates/wz-capi-pico/src/config_members.rs, config_policy.rs: a document's key is kept as its text; the lists kept as lexers are gone",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step OD-4, and OD-3 recorded at +0 in four images"
+      ],
+      "verification_bullets": [
+        "wz-session-core with every feature, the lexer, row, id order, table, policy document and key id tests: 363 passed",
+        "wz-capi-pico in a form that carries the document door and every member it reads, the config, key id, scout, gossip and group tests: 166 passed",
+        "a run counted past the end of its text, a fraction's digits taken for the number, ids of the length before read as of this one, and a name passed twice: 37 tests of the core fail together; the first mode's value taken for every mode: five tests of wz-capi-pico fail",
+        "clippy of wz-session-core, default and with every feature, and of wz-capi-pico, default and in that form, all targets, warnings denied: passes",
+        "the static gates and the landing preflight: pass",
+        "the size of the four judged images follows, and the instructions of the open are not measured yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a document said again by a second session is still read whole; it is to be answered by one comparison with the text the live sessions hold",
+        "the open still composes the layers once; the config is to hold the composed policy"
+      ]
+    },
+    "Round 7778": {
+      "decision_summary": "One caller at a time hands out the calls of a session's watches of declarations. After its last call it let its claim go and asked again whether anything was owed, since a caller that found the claim taken might have left an event for it: the claim taken a second time, the session with it, and no call found. The claim now ends under the lock that finds nothing owed. An event held before that is handed out by the claim's holder, and one held after it by the caller that held it, which finds the claim free. The session is taken for a call alone, and the round that found nothing is gone.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs, engine/decl_watch.rs: the hand-out ends where it finds nothing owed, under the lock that found it; its tests hold an event left while the claim is taken and one left after it ended",
+        "docs/size/steps/session-declares.md, deploy/size-steps: section 7 and the row of the step"
+      ],
+      "verification_bullets": [
+        "On b96cacb4ea0: cargo test -p wz-capi-coop --lib decl_watch, every feature ran 14, the default ran 1; none failed",
+        "On b96cacb4ea0: clippy --all-targets of wz-capi-coop with warnings denied, the default and every feature, exit 0",
+        "On b96cacb4ea0: the static gates and the landing preflight, exit 0",
+        "Not run: the size of the images and the instruction counts"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of the step are an estimate, 200 of a declaration or an undeclaration that a watch is told; the measurement follows the landing",
+        "The size of the images is not read yet"
+      ]
+    },
+    "Round 7779": {
+      "decision_summary": "The session tests of the tokio engine are paired on the cooperative engine, and those it holds are deleted",
+      "changes_bullets": [
+        "The 484 tests of wz-runtime-tokio's session/tests.rs are read for their twins before the crate is deleted (docs/design/tokio-engine-exit.md, runtime-twins). 391 have a twin that holds the same promise, 64 read a mechanism of the engine that goes with it, 8 are answered by the three tests written here, 4 go with a function nothing calls, and 17 stay. 467 are deleted.",
+        "Three tests are new: a get that hides the timestamp still keeps the latest reply by it, a group member that leaves takes its tokens and no other's, and a part of a publish is carried only where the build carries it.",
+        "Session::wait_declarations_stable is deleted with the generation count of the declaration cache that it alone read. No program called it. The lanes that ran the deleted tests now run their twins or are gone, and the helpers no test calls any more are deleted."
+      ],
+      "verification_bullets": [
+        "wz-runtime-tokio session:: with every feature passes, and the 17 tests kept in session/tests.rs are among those it ran. Its clippy with -D warnings passes in the default form, with every feature, and with transport-unicast,codec-push,pubsub-put,pubsub-allow-loop alone.",
+        "The three new tests pass, and each fails under a defect of its own on a branch that did not land: a hold that is offered each reply without its timestamp (the middle reply is kept), a walk that skips a departed member's tokens, and a gate that hands a part on in a build that does not carry it.",
+        "The test of the publish parts ran in two forms, every feature and alloc,pubsub-put. The lane C1bk's test ran as the lane now states it, 3 passed.",
+        "clippy -D warnings: wz-session-core default and every feature, wz-capi-coop every feature, wz-ap-demo and wz-integration-tests default.",
+        "The 391 twins that stood already were paired by reading their bodies and their texts; no defect was put under them in this item. The changed lanes of scripts/run-ci.sh were not run as lanes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "17 tests of session/tests.rs stay until the cooperative engine has their rule: 10 for the sending side of entity-timestamp-opt-in, 1 for reply-auto-timestamp, 6 for QUERIER_MAX_PENDING_QUERIES.",
+        "The rest of the second half of wz-runtime-tokio's tests, from session_glue.rs on, and the files directly under tests."
+      ]
+    },
+    "Round 7780": {
+      "decision_summary": "A dictionary's entry is read by its place",
+      "changes_bullets": [
+        "KeyIds::place_of answers the place of an id's entry, and KeyIds::entry_at the id and the key at a place with no search. A place names one entry for as long as the dictionary is held, and u16::MAX names none. KeyIds::key_of reads through both."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --features shared-key-ids,process-runtime shared_key_ids: 61 passed, 0 failed.",
+        "cargo clippy -p wz-session-core --all-targets, by default, with --all-features and with shared-key-ids,process-runtime: exit 0.",
+        "scripts/lib/land_preflight.py --tip: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 7781": {
+      "decision_summary": "A reply whose Reply carried an extension that is not mandatory was refused by a session of the pico interface, which followed zenoh-pico: its reader of a Reply's own chain refuses every entry and never reads the mandatory bit. The bit is there to say which extensions a reader may pass, every other message is read so on both sides, and zenoh and zenoh-c hand the reply on. The policy reply-ext-chain is now read-past unless stated, so the reply is handed on by every interface of wz.",
+      "changes_bullets": [
+        "the policy reply-ext-chain is read-past by default; refuse stays a value of a build with the capability zenoh-session-rules, and a build without it holds read-past alone",
+        "the table of answers has the row z_get 0 scene-reply-with-an-extension, a defect of zenoh-pico's switched by the policy",
+        "the two-library test of a Reply's extension holds the pico interface to what zenoh-c did, and waits past the second zenoh-pico leaves between two looks at its listener",
+        "docs/upstream-parity.md has the row"
+      ],
+      "verification_bullets": [
+        "wz-session-core --lib by name (chain, policy, the Reply and Response rows): 35 and 199 passed in the default form, 224 and 223 with every feature",
+        "wz-integration-tests reply_ext_chain_twice_and_diff against the real libraries: 2 passed; its first run failed on zenoh-pico's arm at the InitAck, which the longer wait repaired",
+        "wz-ap-demo, wz-capi-c, wz-capi-pico: the named tests of the opening policies, 1, 1 and 4 passed",
+        "clippy of the five crates touched, wz-session-core with every feature too, rc 0; no other form was run",
+        "14 static gates, 4 of wz-verify and land_preflight --tip, rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "retiring the policy with refuse's body waits on the owner's word, as a named policy goes away"
+      ]
     }
   },
   "inventory_entries": {

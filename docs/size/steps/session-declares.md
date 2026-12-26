@@ -14,6 +14,7 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-4 | a filter's verdict and its matching status, a walk each | a publisher's matching |
 | SD-10 | a key walked against the one it is equal to | a declaration received on a key watched or written |
 | SD-12 | a pass of the session's own entry to tell a matching listener | a declaration received on a key written |
+| SD-13 | a second round of the watches' hand-out, to find it empty | a declaration received on a key watched |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -187,3 +188,16 @@ the count the listeners were last read at, whose place holds the mark of a telli
 
 **Expected (E).** Of a subscriber declared to a session that writes the key, 800; with a matching listener on it 1,258. Not
 measured.
+
+## 7. SD-13: the watches' hand-out ends where it finds nothing owed
+
+One caller hands the watches' calls out at a time. After the last call it let the claim go and asked again whether anything
+was owed, since a caller that found the claim taken may have left an event for it: the claim taken a second time, the
+session with it, and no call found.
+
+The claim ends under the lock that finds nothing owed. An event held before that is handed out by the claim's holder, and
+one held after it by the caller that held it, which finds the claim free. The session is taken for a call alone.
+
+What goes: the round that finds nothing. Memory: none.
+
+**Expected (E).** 200 of a declaration or an undeclaration that a watch is told. Not measured.

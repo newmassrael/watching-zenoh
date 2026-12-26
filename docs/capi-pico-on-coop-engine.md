@@ -502,7 +502,7 @@ it behaves as pico behaves in both of pico's threading arms.
   `declarations_synced`. Five tests over the router stand-in: a burst a turn and an interval
   between, a declaration made during the replay told once, a retraction sent only if the peer was
   told, a replay cut short by a lost link begun again on the next, and the unpaced single turn.
-  Not on this engine: `wait_declarations_stable` and a synced query, which need a reader of the
+  Not on this engine: a synced query, which needs a reader of the
   peer's finals that the heap host's bookkeeping does not give an engine with no owned frames.
 - 2026-10-25: the advanced plane, surveyed (`docs/advanced-pubsub-on-a-neutral-core.md`). The
   publisher and subscriber exist once, in the tokio crate (13,314 lines across five files, 8,486 of
