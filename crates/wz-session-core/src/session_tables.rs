@@ -3100,6 +3100,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
     }
 
+    /// Keep `verdict` as what the peers answer while their tables' count is `written`
+    /// ([`PeerDeclarations::written`]).
+    fn keep_answer(&self, verdict: bool, written: u64) {
+        self.verdict.set(Some(verdict));
+        self.verdict_at.set(written);
+    }
+
     /// What it counts.
     pub fn plane(&self) -> Plane {
         self.plane
@@ -7737,8 +7744,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
                 };
-                row.verdict.set(Some(verdict));
-                row.verdict_at.set(written);
+                row.keep_answer(verdict, written);
                 verdict
             }
         }
@@ -9446,7 +9452,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             match opens {
                 Some(at) => {
                     if meets && row.opened_by(key) {
-                        row.verdict.set(Some((at.get(), true)));
+                        row.keep_answer(true, at.get());
                     }
                     false
                 }
