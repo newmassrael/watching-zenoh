@@ -1124,10 +1124,10 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 mod tests {
     use super::{
         declared_reads, failed_lines, held_main, hold_within, list_findings, prog, this_repository,
-        Context, Gate, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
+        Context, Gate, LaneRun, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
     };
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use wz_corpus::Read;
 
     /// Red if a hold of a run that did not pass leaves out the lines that say why, or writes more
