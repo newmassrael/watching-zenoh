@@ -298,6 +298,17 @@ impl RowTold {
         self.faces().iter().all(|byte| byte.get() == 0)
     }
 
+    /// What a write of its faces left.
+    fn left(&self) -> Left {
+        if !self.none() {
+            Left::Told
+        } else if self.went() == 0 {
+            Left::Untold
+        } else {
+            Left::Paid
+        }
+    }
+
     /// The bytes of its going.
     fn going_bytes(&self) -> Option<&[Cell<u8>; GOING_BYTES]> {
         self.0.first_chunk()
@@ -346,6 +357,17 @@ impl RowTold {
     pub(super) fn kept_closed(&self) -> bool {
         ROW_BYTES == 0 || self.going() & Self::KEPT != 0
     }
+}
+
+/// What a write of a row's faces left ([`RowTold::left`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// A face is told the row, or owed its retraction.
+    Told,
+    /// No face is told the row, which owes no retraction.
+    Untold,
+    /// The row went, and no face is owed its retraction any more.
+    Paid,
 }
 
 /// What one operation makes its peers owed, in the order they are told it, at most `ROWS`: the
@@ -2005,22 +2027,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         if let Some(told) = self.told_row(table, handle) {
             told.mark(at, matches!(owed, Owed::Declared(_)));
-            self.told_moved(table, handle);
+            let left = told.left();
+            self.told_moved(table, handle, left);
         }
     }
 
-    /// The told set of the row `handle` names of `table` was written: whether it names a face is read
-    /// off it here, by every writer of one, and a row that went and is told to no face any more owes
-    /// its retraction to none, so its slot is let go of.
-    // Out of line: every writer of a told set ends here.
-    #[inline(never)]
-    fn told_moved(&mut self, table: ToldTable, handle: RawHandle) {
-        let place = handle.place();
-        let Some(named) = self.told_row(table, handle).map(|told| !told.none()) else {
-            return;
-        };
-        self.told.name(table, place, named);
-        if !named {
+    /// The told set of the row `handle` names of `table` was written, and left as `left` says, which
+    /// its writer reads off the row it wrote: a row that went and is told to no face any more owes its
+    /// retraction to none, so its slot is let go of.
+    fn told_moved(&mut self, table: ToldTable, handle: RawHandle, left: Left) {
+        self.told.name(table, handle.place(), left == Left::Told);
+        if left == Left::Paid {
             self.pay_debt(table, handle);
         }
     }
@@ -2049,10 +2066,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .filter(|(_, told)| told.has(at))
                 .map(|(handle, told)| {
                     told.mark(at, false);
-                    handle
+                    (handle, told.left())
                 });
-            if let Some(handle) = held {
-                self.told_moved(table, handle);
+            if let Some((handle, left)) = held {
+                self.told_moved(table, handle, left);
             }
         }
         self.told.forget(at);
@@ -2070,7 +2087,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         if let Some(told) = self.told_row(table, handle) {
             F::Told::tell(told, &faces);
-            self.told_moved(table, handle);
+            let left = told.left();
+            self.told_moved(table, handle, left);
         }
     }
 

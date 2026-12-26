@@ -1439,11 +1439,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(wz_told_at_once))]
     #[inline(always)]
     fn tells_no_face(&self, declared: DeclaredRow) -> bool {
-        // An entity's links are asked of each face as it is told it.
-        if !matches!(
-            declared.table,
-            DeclaredTable::Keyexprs | DeclaredTable::Interests
-        ) {
+        let may = match declared.table {
+            // A session that holds no dictionary has declared no key of one.
+            #[cfg(feature = "shared-key-ids")]
+            DeclaredTable::Keyexprs => self.key_ids.is_some(),
+            DeclaredTable::Interests => true,
+            // An entity's links are asked of each face as it is told it.
+            _ => false,
+        };
+        if !may {
             return false;
         }
         let tables = super::tables(&self.app);

@@ -403,16 +403,14 @@ impl Eq for KeyIds {}
 /// The place whose entry's key is `key` in the order `by_key`, or the place it belongs at.
 #[cfg(feature = "shared-key-ids")]
 fn key_place(text: &str, entries: &[Entry], by_key: &[u16], key: &str) -> Result<usize, usize> {
-    let key_at = |at: &u16| {
+    // By bytes, the order of the text itself: no place is asked to be a character's.
+    by_key.binary_search_by(|at| {
         entries
             .get(usize::from(*at))
-            .map_or("", |entry| entry.key(text))
-    };
-    match by_key.last() {
-        // A list written in the order of its keys asks one comparison an entry.
-        Some(last) if key_at(last) >= key => by_key.binary_search_by(|at| key_at(at).cmp(key)),
-        _ => Err(by_key.len()),
-    }
+            .and_then(|entry| text.as_bytes().get(entry.at as usize..entry.key_end()))
+            .unwrap_or_default()
+            .cmp(key.as_bytes())
+    })
 }
 
 /// A dictionary being made, each entry put at its place in both orders as it is read.
@@ -463,7 +461,16 @@ impl<'a> Placing<'a> {
         {
             return None;
         }
-        let rank = key_place(text, entries, by_key, key).err()?;
+        // A list written in the order of its keys asks one comparison an entry.
+        let past = by_key
+            .last()
+            .and_then(|last| entries.get(usize::from(*last)))
+            .is_none_or(|last| last.key(text) < key);
+        let rank = if past {
+            by_key.len()
+        } else {
+            key_place(text, entries, by_key, key).err()?
+        };
         let at = match entries.last() {
             // A list written in the order of its ids asks one comparison an entry.
             Some(last) if last.id >= entry.id => {
@@ -758,8 +765,16 @@ impl KeyIds {
     /// key, and the literal costs the fewest bytes of wireexpr, the id first and the literal last
     /// when two cost the same.
     pub fn shared_wire<'k>(&self, key: &'k str) -> KeyWire<'k> {
+        self.shared_wire_under(key, 0)
+    }
+
+    /// [`Self::shared_wire`] of a key the sender has under the id `named`, 0 where it has it under
+    /// none: a key of the dictionary is declared under the dictionary's id, so that entry is looked
+    /// at first.
+    pub fn shared_wire_under<'k>(&self, key: &'k str, named: ExprId) -> KeyWire<'k> {
         let literal = literal_cost(key);
-        if let Some(id) = self.id_of(key) {
+        let own = (named != 0 && self.key_of(named) == Some(key)).then_some(named);
+        if let Some(id) = own.or_else(|| self.id_of(key)) {
             if id_cost(id, None) <= literal {
                 return KeyWire::Shared { id, suffix: None };
             }
@@ -801,13 +816,14 @@ pub fn key_wire<'k>(
     form: KeyWireForm,
     ids: &KeyIds,
     key: &'k str,
+    named: ExprId,
     peer_is_router: bool,
 ) -> KeyWire<'k> {
     match form.in_build() {
         KeyWireForm::Declared => KeyWire::Declared,
         KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
         KeyWireForm::Shared if peer_is_router => KeyWire::Declared,
-        KeyWireForm::Shared => ids.shared_wire(key),
+        KeyWireForm::Shared => ids.shared_wire_under(key, named),
     }
 }
 
@@ -1735,6 +1751,17 @@ impl LinkKeys {
     /// With no dictionary the shared form cannot be the link's (its open refused it), so the
     /// answer is the literal or the declared form.
     pub fn key_wire<'k>(&self, key: &'k str, peer_is_router: bool) -> KeyWire<'k> {
+        self.key_wire_under(key, 0, peer_is_router)
+    }
+
+    /// [`Self::key_wire`] of a key the session has under the id `named`, 0 where it has it under
+    /// none.
+    pub fn key_wire_under<'k>(
+        &self,
+        key: &'k str,
+        named: ExprId,
+        peer_is_router: bool,
+    ) -> KeyWire<'k> {
         // Told its declarations at their first use, the link names a key outside one whole, as
         // `on-use` does.
         #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -1743,10 +1770,10 @@ impl LinkKeys {
         }
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.ids.as_deref() {
-            return key_wire(self.form, ids, key, peer_is_router);
+            return key_wire(self.form, ids, key, named, peer_is_router);
         }
         #[cfg(not(feature = "shared-key-ids"))]
-        let _ = (key, peer_is_router);
+        let _ = (key, named, peer_is_router);
         match self.form() {
             // A key `on-use` names outside a first use (a token, a get, an Interest) goes whole.
             KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
@@ -1966,6 +1993,31 @@ mod tests {
     fn dictionary() -> KeyIds {
         KeyIds::new([(17, "lab/*/beta"), (9, "lab/rig"), (3, "lab/rig/alpha")])
             .expect("a valid dictionary")
+    }
+
+    /// The id a key is held under spares the search by its text only where it is that key's own: an
+    /// id of another entry, one the dictionary does not hold and none at all answer what the text
+    /// does. Turned red by `shared_wire_under` taking the id for the key's without reading the key it
+    /// names.
+    #[test]
+    fn a_key_is_named_alike_under_its_own_id_and_by_its_text() {
+        let ids = dictionary();
+        let by_text = ids.shared_wire("lab/rig/alpha");
+        assert_eq!(
+            by_text,
+            KeyWire::Shared {
+                id: 3,
+                suffix: None
+            }
+        );
+        for named in [3, 9, 4] {
+            assert_eq!(
+                ids.shared_wire_under("lab/rig/alpha", named),
+                by_text,
+                "{named}"
+            );
+        }
+        assert_eq!(ids.shared_wire_under("lab/other", 9), KeyWire::Literal);
     }
 
     #[test]
@@ -2211,27 +2263,27 @@ mod tests {
         let ids = dictionary();
         let key = "lab/rig/alpha";
         assert_eq!(
-            key_wire(KeyWireForm::Declared, &ids, key, false),
+            key_wire(KeyWireForm::Declared, &ids, key, 0, false),
             KeyWire::Declared
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, false),
+            key_wire(KeyWireForm::Literal, &ids, key, 0, false),
             KeyWire::Literal
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, false),
+            key_wire(KeyWireForm::Shared, &ids, key, 0, false),
             KeyWire::Shared {
                 id: 3,
                 suffix: None
             }
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, true),
+            key_wire(KeyWireForm::Shared, &ids, key, 0, true),
             KeyWire::Declared,
             "a router keeps the mappings it was declared"
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, true),
+            key_wire(KeyWireForm::Literal, &ids, key, 0, true),
             KeyWire::Literal,
             "the literal reads the same at a router"
         );

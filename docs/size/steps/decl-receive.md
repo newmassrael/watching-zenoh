@@ -1547,6 +1547,31 @@ once. A table of rows whose ids do not follow one another walks as before.
 
 Not taken: the walk of the key arena beside a new key (`KeySpace::kept`), which two bodies call. Memory: none.
 
+## 22. A told row read once as it is written: DRX-24
+
+What each peer was told of a row lies in the row since the told slots went. Its writers mark a face in it and then let a
+second body read the row again, to learn whether any face is still told it: the slot found anew in its table, twice where no
+face is. The writer holds the row, so it says what its write left (`Left`), and only a row that went and is told to none any
+more is looked for again, to let its slot go.
+
+| in one declaration of the session's own | before (M, dbbe7bbae9b) | after (E) |
+|---|---:|---:|
+| `told_row` in a declaration that writes four told sets | 9 calls | 5 calls |
+| `told_moved` | 186 | 60 |
+
+Two more lookups of an answer the caller held:
+
+- **The id a key is named by.** A key of the dictionary is declared under the dictionary's own id for it. Its name on a link
+  was found by its text all the same, a search that compares whole keys. The entry of the id it is held under is looked at
+  first, and the text searched only where that entry is another key's. A search by text no longer asks the last key first,
+  which only the making of a dictionary gains by, nor whether a key ends where a character does.
+- **Whom a key is told to.** What asks, before a key is told, whether any face hears of it finds the key's row. A
+  session that holds no dictionary has no key every peer holds, so it is not asked there.
+
+What goes: the second lookup in `told_moved`, and the settling of a debt asked of every row told to no face. Memory: none.
+
+Not measured.
+
 ## 23. An Interest no one reads, lent to no one: DRX-25
 
 A link whose session answers no peer's Interest (`interest-answer` off, the default) dropped each one it was handed. The walk

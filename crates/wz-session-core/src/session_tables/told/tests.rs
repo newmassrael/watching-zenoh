@@ -1189,6 +1189,24 @@ fn a_told_set_has_a_place_for_every_face_and_group() {
     assert!(row.has(places - 1) && !row.has(places - 2));
 }
 
+/// What a write of a row's faces leaves says whether a face is still told it, and, where none is,
+/// whether the row owed a retraction, which alone lets its slot go. Turned red by a row that stands
+/// taken for one whose retraction is paid, or the reverse.
+#[test]
+#[cfg(feature = "told-rows")]
+fn what_a_write_leaves_tells_a_row_that_stands_from_one_that_went() {
+    let row = RowTold::default();
+    assert_eq!(row.left(), Left::Untold);
+    row.mark(0, true);
+    assert_eq!(row.left(), Left::Told);
+    row.goes(1);
+    assert_eq!(row.left(), Left::Told);
+    row.mark(0, false);
+    assert_eq!(row.left(), Left::Paid);
+    row.goes(0);
+    assert_eq!(row.left(), Left::Untold);
+}
+
 /// What a face is told of each thing it is owed is read off the row it is owed for: a key's
 /// declaration and its retraction by its id, an entity under its kind, id and key, its retraction
 /// under its id, and a write filter's Interest and the end of it. The CONTROL is the face owed
