@@ -204,9 +204,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What the path's links delivered past its dispatch task's bound is taken in first.
             #[cfg(feature = "link-dispatch")]
             self.wait_dispatched(path.path, run);
-            let pass = self.own_pass(member, run, 0, &mut mine, came, &*set);
+            let pass = self.own_pass(member, run, 0, &mut mine, came, &set);
             if !pass.gone.none() {
-                self.leave_path(path, &*set, member, run, |at| pass.gone.holds(at));
+                self.leave_path(path, &set, member, run, |at| pass.gone.holds(at));
                 mine.faces.retain(|owned| !pass.gone.holds(owned.at));
             }
             let Some(wait_ms) = pass.wait_ms else {
@@ -224,7 +224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *live = false;
             faces.append(given);
         }
-        self.leave_path(path, &*set, member, run, |_| true);
+        self.leave_path(path, &set, member, run, |_| true);
         path.on.store(0, Ordering::Release);
         wz_session_core::diag::flush();
     }
