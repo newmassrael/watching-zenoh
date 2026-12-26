@@ -1614,3 +1614,21 @@ that takes no token ahead ends a token's planes by the same body, so the arm it 
 What goes: the token's arm of `declarations_of_record`, and the id spaces lent to a record no plane resolves. Memory: none.
 
 Not measured.
+
+## 25. A token read where its news is written: DRX-27
+
+An engine that hands a token out itself asked three bodies for its news: the one that finds the face's tables and the room
+the news is written in, the one that reads the declaration or the retraction, and, through a table of calls, the one that
+writes what was found. The middle one stood apart for a second reader, the fan to the subscribers told at once, which a build
+that takes its tokens ahead never calls.
+
+| one token received (81988fb4501f, one thread) | before (M) declared, undeclared | after (E) |
+|---|---:|---:|
+| `lend_token` | 84 instructions, 11 lines; the same | |
+| `read_token_view` | 83 and 8; 69 and 9 | |
+| the two in one body | 167 and 19; 153 and 20 | 130 and 15; 115 and 15 |
+
+What goes: the call between them with its eight arguments, and the call through the table for the news. A build that tells its
+subscribers at once holds the same reading in that caller. Memory: none.
+
+Not measured.
