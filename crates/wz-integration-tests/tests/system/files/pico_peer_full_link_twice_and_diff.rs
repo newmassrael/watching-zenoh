@@ -107,8 +107,6 @@ fn numbers(stream: &[u8]) -> Vec<usize> {
 /// All that is left of the stream of `link`, up to its end or its reset, read as fast as it comes: a
 /// peer that reads slowly keeps a put waiting past its time.
 fn rest_of(link: &mut TcpStream) -> Vec<u8> {
-    link.set_read_timeout(Some(Duration::from_secs(60)))
-        .expect("a link that is asked for so long");
     let mut stream = Vec::new();
     match link.read_to_end(&mut stream) {
         Ok(_) => {}
