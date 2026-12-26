@@ -14184,6 +14184,75 @@
       "carry_forward_bullets": [
         "The images of S2V-1 and the library's data are to be read and written in its register row."
       ]
+    },
+    "Round 7950": {
+      "decision_summary": "The threads that send a session's keep-alives turn by the time the session's program tells, where it tells one. They waited on the host's clock, so a program whose time ran faster than the host's, a simulation or a replay, found its peers' leases of the session run out between two keep-alives, against what the time base promises. A callback that blocks past the lease is now judged on one thread: the callback makes the turns itself in the engine's simulated world. The test it replaces blocked a callback on the library's threads and waited, for ever, for a keep-alive its world had no reason to send.",
+      "changes_bullets": [
+        "wz-capi-coop engine/lease_task.rs: the thread watches the word of a session's time base and reads that session's clock; a session on the host's clock waits as before",
+        "wz-capi-coop engine/path_tasks.rs: a path's lease task is rung by the same word",
+        "wz-node-time TimeBaseWatch::hold: the hold another watch of the same time base is made of",
+        "wz-capi-coop tests: a search of the program's words beside each thread's turns, and the callback that blocks past the lease, on one thread",
+        "wz-capi-c: blocked_callback goes; lease_expiry holds that a session the library drives sends its keep-alives beside its read; the world loses its wait for a session's own threads",
+        "nondefault_test_legs.toml: the legs of lease_turn and path_lease take model and time-base, the leg of blocked_callback goes"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, tests::lease_turn in its leg's features: 11 passed",
+        "wz-capi-coop, tests::path_lease with link-tasks, model, time-base: 2 passed",
+        "wz-capi-c, session::coop_engine::tests::lease_expiry in its leg's features: 3 passed, 1 ignored",
+        "each thread left on the host's clock: red, a tick of the program's time ended silent",
+        "the lease thread's word lowered after the time is read: red, in a sampled schedule",
+        "the next turn owed past the tick: red, the blocked callback's session silent for 800 ms",
+        "the C library's open with no lease task: red",
+        "cargo clippy, warnings denied, all targets: wz-capi-coop and wz-capi-c in their default and their legs' features, wz-node-time with time-base: exit 0",
+        "not run: the wz-zenoh crate, which starts the same thread; Layers C1cq and C1bnl; land_preflight.py --tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the clocks of the pico C ABI's tests that meet a listener of the host, and of the four that share a session between threads, are still the host's"
+      ]
+    },
+    "Round 7951": {
+      "decision_summary": "Three test cases judged a client by how many messages reached the lower tester after it had sent a Close. TP-CLOSE-3, TP-CLOSE-4 and TP-CLOSE-5 allowed one, as crossing the Close, and failed two. A client's declaration may be two Frames, both written before it read the Close, and a tester that reads them late saw two: TP-CLOSE-5 failed on wz-zenoh for that in one live run, with no fault in the library. Nothing on the link tells when a node read a Close, so no count can. The cases now take whatever comes before the link ends. They fail a client that leaves the link standing, and one that sends anything after a Close of its own, whose order the link does show.",
+      "changes_bullets": [
+        "The component of each of the three cases, and the end of its purpose: a message after the client's own Close is a fail, and no other message is counted.",
+        "Two made peers: CrossesClose, two of whose messages cross the Close, passes; SpeaksClosed, which speaks after its own Close, fails.",
+        "The reason of TP-FRAG-18 on wz's library for zenoh-pico is set in shorter lines."
+      ],
+      "verification_bullets": [
+        "The live run of every case on six libraries exits 0: every answer is the one tabled.",
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 75 passed; the records: 4 passed.",
+        "clippy -D warnings of wz-conformance-run; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A client that goes on speaking for a while after it read a Close, and then ends the link without a Close of its own, passes: the link shows no difference between that and messages that crossed.",
+        "TP-CLOSE-1 on wz-zenoh stays the case that can show a session closed with no Close. No order of the lower tester's messages or of the upper tester's commands brings that about each time: it takes two threads of the library at once, which a search of their schedules decides."
+      ]
+    },
+    "Round 7952": {
+      "decision_summary": "Read a group's beacon terms and paced fragments on the cooperative engine",
+      "changes_bullets": [
+        "A group's beacon is held to the terms its profile states and to the interval it states",
+        "A group's fragments are held to leave in bursts apart by the gap, under datagram-fragment-pacing",
+        "The simulated group holds a sender for its room, as the host's group does",
+        "A leg runs the pacing tests of a build with groups"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, fragment-pacing, group and app-transport: the two new tests pass on the tip",
+        "Both turned red by their own defect: a link never handed its pacer, and a lease other than the profile's",
+        "Clippy of wz-capi-coop: default, all features, and fragment-pacing with group"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A routing namespace on a session that joins a group is refused by name and is not built: upstream decorates the face whatever its transport",
+        "The tokio engine's tests of the front half stay until their bodies go; their twins are read"
+      ]
     }
   },
   "inventory_entries": {
