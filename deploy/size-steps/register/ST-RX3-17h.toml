@@ -1,0 +1,16 @@
+title = "one thread keeps a link's names in the room of the Push it keeps, and a link holds what it did before them"
+design = "docs/size/steps/turn-work.md"
+section = "9.12"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Repays the RAM ST-RX3-17b left: what a link of one thread keeps of its Pushes is 160 B on main and 128 here, by the sizes of
+# the fields and not measured. A key and a front past 56 B together keep no name and are read by their plan. No image named here
+# names push-runs. It is written over the open's steps that change the same bodies of the repeats, or before them by agreement.
+estimate = [0, 0]
+deletes = [
+    "the names of a link kept beside its Push's room (PushRepeats::names)",
+    "the second body that writes a name (PlacedNames::keep_declared beside keep)",
+]
+after = ["ST-RX3-17d"]
