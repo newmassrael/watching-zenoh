@@ -32,8 +32,8 @@ pub(super) fn read_response_view<'f>(
         rules,
         crate::ext_admit::ExtCarrier::Network(crate::ext_admit::NetworkEnvelope::Response),
     );
-    let read = hook.judged(cursor, |cursor, hook| {
-        ResponseView::decode_with(cursor, &mut out.view, hook)
+    let read = hook.read(cursor, |reader, hook| {
+        ResponseView::read_into_with(reader, &mut out.view, hook)
     });
     hook.admitted(read)
 }
@@ -78,10 +78,30 @@ mod tests {
         }
     }
 
+    /// `view` with the views its read kept of an entry's body left out of it: the responder, and
+    /// the source info of a Reply's Put or Del.
+    fn without_bodies(mut view: ResponseView<'_>) -> ResponseView<'_> {
+        use wz_codecs::reply::ReplyViewVariant as R;
+        use wz_codecs::response::ResponseViewVariant as B;
+        view.responder = Default::default();
+        if let B::CodecZenohReply(reply) | B::Default { body: reply, .. } = &mut view.body {
+            match &mut reply.body {
+                R::CodecZenohMsgPut(put) | R::Default { body: put, .. } => {
+                    put.source_info = Default::default()
+                }
+                R::CodecZenohMsgDel(del) => del.source_info = Default::default(),
+            }
+        }
+        view
+    }
+
     /// The reader against the codec over `bytes`: the same view and the same end, or the same
-    /// refusal.
+    /// refusal. The codec's reading is an observer's, which reads no entry's body and so keeps
+    /// none: what the reader keeps of one is held to a walk of its chain
+    /// (`the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find`).
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
+        let read = reading(bytes).map(|(view, end)| (without_bodies(view), end));
+        assert_reads_as_ruled(read, ruled(bytes), case);
     }
 
     /// A Response: the envelope `envelope` (its header, request id, key and chain), then `body`.

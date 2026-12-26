@@ -474,9 +474,8 @@ fn read_body<'s, 'f: 's>(
 /// any other written so, a zid's zeros at its end being left out.
 #[inline(always)]
 fn source_at(said: &[u8]) -> Option<SourceRef<'_>> {
-    let source = SourceRef::read(said)?;
-    (source.bytes().len() == said.len() && source.zid().last().is_some_and(|last| *last != 0))
-        .then_some(source)
+    let (source, behind) = SourceRef::read(said)?;
+    (behind.is_empty() && source.zid().last().is_some_and(|last| *last != 0)).then_some(source)
 }
 
 /// Write the time and the encoding the body's header `header` says follow it to `sample`, the time read
@@ -605,7 +604,7 @@ mod tests {
     use crate::ext_view::ExtEntryBytes;
     use crate::network_message::PushRead;
     use crate::reliability::Reliability;
-    use crate::sample::{extract_source_info_in, SourceRef};
+    use crate::sample::{kept_source_info, SourceRef};
     use alloc::vec::Vec;
     use wz_codecs::vle::zint_len;
 
@@ -934,7 +933,7 @@ mod tests {
                     payload: payload.into_inner().as_slice(),
                     timestamp: put.timestamp.as_option().map(time_of),
                     encoding: put.encoding.as_option().map(encoding_of),
-                    source: extract_source_info_in(put.source_info.as_option()),
+                    source: kept_source_info(put.source_info.as_option()),
                     attachment: put
                         .attachment
                         .as_option()
@@ -946,7 +945,7 @@ mod tests {
                 payload: &[],
                 timestamp: del.timestamp.as_option().map(time_of),
                 encoding: None,
-                source: extract_source_info_in(del.source_info.as_option()),
+                source: kept_source_info(del.source_info.as_option()),
                 attachment: del
                     .attachment
                     .as_option()

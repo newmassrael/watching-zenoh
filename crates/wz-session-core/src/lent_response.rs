@@ -304,7 +304,7 @@ impl ResponseWriter<'_> {
         if let Some((zid, eid)) = parts.responder {
             left = left.saturating_sub(1);
             out.byte(chained(RESPONDER_EXT_HEADER, left));
-            out.identity(zid, eid);
+            out.identity(zid, &[eid]);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
@@ -353,7 +353,7 @@ struct ReplyBody<'r> {
     /// The value's encoding, a Put's or an Err's.
     encoding: Option<crate::reply_stage::ReplyEncoding<'r>>,
     /// The source info, of one that names its source.
-    source_info: Option<crate::sample::SourceRef<'r>>,
+    source_info: Option<&'r crate::sample::SourceInfo>,
     /// The attachment.
     attachment: Option<ReplyRun<'r>>,
 }
@@ -392,7 +392,7 @@ impl ReplyBody<'_> {
         if let Some(info) = self.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-            out.zbuf(info.bytes());
+            out.source(info.view());
         }
         if let Some(attachment) = &self.attachment {
             // The attachment is under the id of the arm it rides.
@@ -887,7 +887,7 @@ mod tests {
                                                 .map(crate::reply_stage::ReplyEncoding::of),
                                             timestamp,
                                             attachment: attachment.map(ReplyRun::of),
-                                            source_info: source_info.map(SourceInfo::view),
+                                            source_info,
                                         },
                                     };
                                     assert_eq!(
@@ -1435,7 +1435,7 @@ mod tests {
                                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                     timestamp,
                                     attachment: attachment.map(ReplyRun::of),
-                                    source_info: source_info.map(SourceInfo::view),
+                                    source_info,
                                 },
                             };
                             direct_matches_generic(parts);

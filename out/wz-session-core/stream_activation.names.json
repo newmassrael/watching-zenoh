@@ -1,0 +1,19 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "stream_activation",
+  "source_hash": "7139e44cc9e281075ac01cb1533d20ea167ef461f7dba5ce08d58b58855b016c",
+  "states": [
+    "Unclocked",
+    "Delaying",
+    "Inactive",
+    "Active"
+  ],
+  "events": [
+    "clock.seen",
+    "condition.fails",
+    "condition.holds",
+    "delay.over",
+    ""
+  ]
+}
