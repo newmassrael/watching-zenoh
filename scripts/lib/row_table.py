@@ -168,7 +168,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import Callable, Hashable, Iterable, Sequence
 
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {
@@ -523,12 +523,35 @@ def leg_name(leg: Leg) -> str:
 
 
 def leg_part(name: str) -> str:
-    """The part of a lane parted by its table of legs (`runci_plan.LEG_TABLE_PARTED`) that runs the
-    leg `name` alone: its package and the first twelve hex digits of the SHA-256 of its name, a
+    """The part of a lane parted by its table of legs (`runci_plan.LEG_TABLE_PARTED`) whose first leg
+    is `name` (`names_by_part`): its package and the first twelve hex digits of the SHA-256 of its name, a
     word a unit's name holds (`runci_plan.PART_NAME`). A leg keeps its name when its rows change
     (`new_leg_findings`), so it keeps its part, and the weight measured under it."""
     package = name.split(":", 1)[0]
     return f"{package}.{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+
+
+def names_by_part(forms: Iterable[tuple[str, Hashable]]) -> dict[str, list[str]]:
+    """The parts of a lane parted by its table of legs, each with the names of its legs, from each leg's name and what its build is
+    made of, in table order: the legs of one build are one part, named by the first of them (`leg_part`), so that they build once.
+    ValueError where two builds would share a part."""
+    out: dict[str, list[str]] = {}
+    part_of: dict[Hashable, str] = {}
+    for name, form in forms:
+        if form not in part_of:
+            part = part_of[form] = leg_part(name)
+            if part in out:
+                raise ValueError(f"the leg {name!r} is the part {part}, which another build is")
+            out[part] = []
+        out[part_of[form]].append(name)
+    return out
+
+
+def legs_by_part(listed: Sequence[Leg]) -> dict[str, list[Leg]]:
+    """`names_by_part` of the legs of a table: those of one package and one set of tokens are one build, whatever their filters."""
+    named = {leg.name: leg for leg in listed}
+    return {part: [named[name] for name in names]
+            for part, names in names_by_part((leg.name, (leg.package, frozenset(leg.tokens))) for leg in listed).items()}
 
 
 def new_leg_findings(base_names: set[str], listed: list[Leg], base: str) -> list[str]:
@@ -1038,6 +1061,19 @@ def selftest() -> int:
            and part != leg_part("wz-capi-pico:key_ids::tests:::c6f801e5")
            and part == "wz-capi-pico." + hashlib.sha256(b"wz-capi-pico:key_ids::tests:::c6f801e4").hexdigest()[:12],
            part)
+    # Red if legs of one build are parts of their own (each would build it again), if a part holds a leg of another build, is
+    # named by another leg than its first, or if two builds share one.
+    alike = legs(parse(legs_text(["a|hook|x,y||", "a|lane|y,x|m::|", "a|lane|x||", "a|lane|x,y,-default||", "a|lane|x,y,@env:V=1||",
+                                  "b|lane|x,y||", "a|lane|x,y|n::|t"])))
+    of_part = [[leg.name for leg in of_it] for of_it in legs_by_part(alike).values()]
+    expect("the legs of one package and one set of tokens are one part, whatever their scope, filter or handoff",
+           sorted(of_part) == [["a:*:0", "a:m:::1", "a:n:::6"], ["a:*:2"], ["a:*:3"], ["a:*:4"], ["b:*:5"]], of_part)
+    expect("named by the first of them", list(legs_by_part(alike)) == [leg_part(names[0]) for names in of_part], of_part)
+    try:
+        names_by_part([("a:m:::1", "one"), ("a:m:::1", "two")])
+        expect("two builds of one part are refused", False)
+    except ValueError as err:
+        expect("two builds of one part are refused", "another build" in str(err), err)
     good = ('# head\n\n"a" = "x \\"q\\" \\\\ y"\n"b" = ""\n\n# about c\n# more\n"c" = "z"\n')
     table = parse(good)
     # Red if a value is read without its escapes undone, or a comment leaves its row.
