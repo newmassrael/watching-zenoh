@@ -84,9 +84,7 @@ wz_session_core::heap_session_profile!("wz-runtime-tokio";);
 // multicast transport drive loop (`multicast_glue`) is independent of this
 // module (it dispatches into the shared `ApplicationLayerObserver` directly,
 // not through the unicast `SessionLinkActions`).
-/// One line of what a PEER tells its faces, written by the face registry of the C ABI core
-/// (`wz-capi-core`), which has no logger of its own: the same observation as the router's
-/// `route_event!`
+/// One line of what a PEER tells its faces: the same observation as the router's `route_event!`
 /// (target `wz::routing`, a root tracing event where `tracing-spans` is built, a `log` record
 /// elsewhere), so the sender of a declaration reads in the run log of upstream's regions tests
 /// beside the router's lines. A peer keeps no other trace of the declarations it sends, and a
@@ -118,8 +116,7 @@ pub fn route_tracing() -> bool {
     }
 }
 
-/// A data message's timestamp as a `wz::routing` line names it, at the path the C ABI core reads
-/// it by.
+/// A data message's timestamp as a `wz::routing` line names it.
 pub use wz_session_core::sample::TimestampText;
 
 // R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
