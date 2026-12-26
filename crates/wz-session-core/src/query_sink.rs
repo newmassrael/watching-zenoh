@@ -425,7 +425,7 @@ pub struct AnswerParts<'a> {
     /// The value's timestamp, the inner T-flag, on either arm.
     #[cfg(feature = "storage-profile")]
     pub timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
-    /// The sample's `(zid, eid, sn)`, the inner body's source info ext, on either arm.
+    /// The sample's source, the inner body's source info ext, on either arm.
     #[cfg(feature = "storage-profile")]
     pub source_info: Option<&'a crate::sample::SourceInfo>,
     /// A QoS of this answer's own, which overrides the query's; `None` inherits it.
