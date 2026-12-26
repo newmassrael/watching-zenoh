@@ -113,6 +113,13 @@ fn work_takes_no_time() {
     assert_eq!(printed("busy"), ["poll 1 - 0"]);
 }
 
+/// Turned red by a clock that stands for ever before a thread that reads it until its time is there,
+/// or that moves for one while another thread works.
+#[test]
+fn a_thread_that_reads_the_time_until_it_is_there_waits_for_it() {
+    assert_eq!(printed("spins"), ["spun 2000000", "worked 0"]);
+}
+
 /// Turned red by a socket's own time left to the kernel, or lost where the socket is duplicated.
 #[test]
 fn a_read_ends_at_the_time_its_socket_was_given() {

@@ -202,6 +202,25 @@ static void busy(void) {
     pthread_join(thread, NULL);
 }
 
+static void *works_and_tells_the_time(void *at) {
+    work();
+    *(int64_t *)at = now();
+    return NULL;
+}
+
+// Waits by reading the time until it is there, beside a thread that works.
+static void spins(void) {
+    int64_t began = now();
+    int64_t worked_at;
+    pthread_t thread;
+    pthread_create(&thread, NULL, works_and_tells_the_time, &worked_at);
+    while (now() < began + 2 * MS) {
+    }
+    printf("spun %lld\n", (long long)(now() - began));
+    pthread_join(thread, NULL);
+    printf("worked %lld\n", (long long)(worked_at - began));
+}
+
 static void set_read_time(int fd, int64_t ms) {
     struct timeval time = {.tv_sec = ms / 1000, .tv_usec = ms % 1000 * 1000};
     must(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &time, sizeof time) == 0, "SO_RCVTIMEO");
@@ -301,7 +320,7 @@ int main(int count, char **arguments) {
         {"futexes", futexes},       {"order", order},
         {"busy", busy},             {"read-times", read_times},
         {"peers", peers},           {"child", child},
-        {"off-the-clock", off_the_clock},
+        {"off-the-clock", off_the_clock}, {"spins", spins},
     };
     self = arguments[0];
     const char *asked = count > 1 ? arguments[1] : "";

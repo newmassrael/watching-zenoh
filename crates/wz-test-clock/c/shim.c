@@ -38,6 +38,9 @@
 #define SECOND 1000000000LL
 // A wait past this is one for no time.
 #define NEVER (INT64_MAX / 2)
+// A thread that read one time this often waits for the next, which is that much later.
+#define SAME_READS 1000
+#define NEXT_TIME 100000LL
 // Condition variables that count by CLOCK_MONOTONIC, at one time in one process.
 #define MONOTONIC_CONDITIONS 4096
 
@@ -57,6 +60,9 @@ static struct memory *shared;
 static __thread struct waiter *own;
 // The condition variable this thread waits at, for the signal that ends the wait.
 static __thread pthread_cond_t *waiting_at;
+// The time this thread's last read gave, and how many reads in a row gave it.
+static __thread int64_t last_read;
+static __thread unsigned int same_reads;
 
 static int ending_signal(void) { return SIGRTMAX - 3; }
 
@@ -119,6 +125,26 @@ void refuse(const char *call) {
 
 static int64_t now(void) { return atomic_load(&clock_memory()->now); }
 
+static int sleep_until(int64_t deadline);
+
+// The time, for a read of the program's. A program may wait for a time by reading it until it is
+// there, and it would never be: the clock stands while a thread runs. So such a thread waits, and
+// the clock still moves only once every other does too.
+static int64_t read_now(void) {
+    int64_t at = now();
+    if (at != last_read) {
+        same_reads = 0;
+    } else if (++same_reads >= SAME_READS) {
+        int kept = errno;
+        sleep_until(at + NEXT_TIME);
+        errno = kept;
+        same_reads = 0;
+        at = now();
+    }
+    last_read = at;
+    return at;
+}
+
 static int64_t ns_of(int64_t seconds, int64_t ns) {
     if (seconds >= NEVER / SECOND) {
         return NEVER;
@@ -169,7 +195,7 @@ int clock_gettime(clockid_t clock, struct timespec *out) {
         // The processor's time, which no wait is for.
         return REAL(clock_gettime)(clock, out);
     }
-    *out = timespec_of(now() + ahead);
+    *out = timespec_of(read_now() + ahead);
     return 0;
 }
 
@@ -177,14 +203,14 @@ int gettimeofday(struct timeval *restrict out, void *restrict zone) {
     if (zone) {
         memset(zone, 0, sizeof(struct timezone));
     }
-    int64_t wall = now() + clock_memory()->wall;
+    int64_t wall = read_now() + clock_memory()->wall;
     out->tv_sec = wall / SECOND;
     out->tv_usec = wall % SECOND / 1000;
     return 0;
 }
 
 time_t time(time_t *out) {
-    time_t seconds = (now() + clock_memory()->wall) / SECOND;
+    time_t seconds = (read_now() + clock_memory()->wall) / SECOND;
     if (out) {
         *out = seconds;
     }

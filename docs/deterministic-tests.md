@@ -1037,7 +1037,8 @@ that no thread ran while it read all this (`src/stillness.rs`).
 **What it answers.** A library loaded before the others (`c/shim.c`) answers each read of the time
 and makes each wait for a time one without, which the keeper ends: the sleeps, `poll`, `select`,
 `epoll`, a socket's receive time, condition variables, semaphores, and a futex by the system call's
-number, which is how Rust waits.
+number, which is how Rust waits. A thread that reads the same time a thousand times is waiting for a
+later one, as zenoh-pico's executor does for its last millisecond: its next read is a wait of 100 us.
 
 **Where it does not hold.** Such a run ends with 125 and says why, and its test fails with those words
 and no verdict:
@@ -1047,7 +1048,7 @@ and no verdict:
   its parent's environment.
 
 A program that waits for one outside, which is on the host's clock, has its deadline come at once. One
-that reads the time over and over without a wait never sees it move, and hangs; every ten seconds the
-clock stands, it says which thread runs. The processor's own
+that asks over and over without a wait whether something is there holds the clock where it is; every
+ten seconds the clock stands, it says which thread runs. The processor's own
 time (`CLOCK_THREAD_CPUTIME_ID`) stays the host's. The program sees one processor.
 
