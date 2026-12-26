@@ -2593,6 +2593,77 @@ of `fragment-first-after-gap` as before.
 A change of meaning, approved by the owner, 2026-12-26: the owner approved that a build without the session rules refuses drop and refuse, and that alone. Such a build holds one value of each rule, which is its default, and the default left zenoh-pico's own.
 '''
 
+[[revision]]
+revision = 145
+major = 1
+records = ["timed-put"]
+summary = '''
+On a session whose policy `entity-timestamp-opt-in` is `on`, z_publisher_put and z_publisher_delete
+whose options state a timestamp are refused with ZEXT_ERR_UNSUPPORTED, and nothing is sent, for a
+publisher that is_timestamped does not set. Until now such a write was sent with its timestamp. A
+publisher that is_timestamped sets, z_put, z_delete, and every session whose policy is `off`, its
+value where a program states none, are as they were.
+A change of meaning, approved by the owner, 2026-12-26: the policy states that a publisher that did not ask to stamp sends no time, and the door sent it:
+the refusal is what the policy already promised a program that turns it on. The approval is of
+correcting an existing public function to the right behaviour although a released library did
+otherwise, with this refusal named; it adds no function.
+'''
+
+[[revision]]
+revision = 146
+major = 1
+records = ["entity-link-restriction-needs-switch-doors", "establishment-failure-tells-the-peer", "history-queryables-unsupported-without-rows", "link-tie-order-without-zid-bytes", "multicast-loopback-needs-its-capability", "retire-profile-fixed-keys", "retraction-naming-without-whole"]
+summary = '''
+The session policy `entity-link-restriction` no longer takes `on` in a build without the capability
+`switch-doors`: such a build keeps no set of links for an entity, so the policy holds `off` there. Stated by
+name, through zext_config_set_policy or in a config document, it is answered
+Z_ERR_CONFIG_INVALID_VALUE and the config is left as it was.
+A build with the capability takes both values as before.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: a build that keeps no set answered on with success and then limited no entity, and now says so when it is stated. The ruling adds no public function.
+
+The session policy `establishment-failure` is, where a program states none, `close-with-reason` and no
+longer `fin`: when the establishment of a unicast link fails, at the end that dialled or the one that
+accepted, the peer is sent a Close that says why before the link is closed. Before, nothing was written
+and the peer of a link over datagrams kept its place for it until its own deadline. `fin` is still a
+value a program can state. The profiles `standard` and `extended` state `close-with-reason` too.
+A change of meaning, approved by the owner, 2026-12-24: the owner ruled that a defect of zenoh-pico is not to be followed, and fin is one: zenoh-pico documents a Close in response to an OPEN message which is not accepted, and closes the link of a handshake that failed without one, at either end. The approval is of what a session does where its program states no value, and of nothing else.
+
+zext_session_set_history_queryables answers ZEXT_ERR_UNSUPPORTED for every share in a library that keeps
+no row for the queryables of history caches, as its documentation says: a build that states no
+MAX_HISTORY_QUERYABLES. There it answered Z_OK for a share of 0 and Z_EINVAL for any other. A NULL session
+is still answered ZEXT_ERR_NULL first. A library that keeps such rows answers as before.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: a library with no such row now says that the call does nothing in it, as its header promised. The ruling adds no public function.
+
+The session policy `link-tie-order` no longer takes `zid-bytes`, in any build. Stated by
+name, through zext_config_set_policy or in a config document, it is answered
+Z_ERR_CONFIG_INVALID_VALUE and the config is left as it was.
+`zid-number`, the default, is unchanged. `package` takes the order a package linked into the build
+states, and a build that links none refuses it.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: zid-bytes was an order of two ids no original keeps on the wire, so a node that stated it could lose both of two crossed links to a peer that orders them as zenoh does; a build that needs another order states it whole. The ruling adds no public function.
+
+The session policy `multicast-loopback` no longer takes `on` or `off` in a build without the capability
+`multicast-loopback`: such a build leaves each socket of a group as the operating system made it, so the
+policy holds `os-default` there. Stated by
+name, through zext_config_set_policy or in a config document, it is answered
+Z_ERR_CONFIG_INVALID_VALUE and the config is left as it was.
+A build with the capability takes the three values as before.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: a build that sets no loopback refuses the values that ask it to, when they are stated. The ruling adds no public function.
+
+The session profile `fixed-keys` is retired: the library declares it no more, and a program that names it,
+through zext_config_set_profile or in a config document, is answered Z_ERR_CONFIG_INVALID_VALUE, the
+config left as it was. A build whose own file of profiles declares one of that name takes it as that
+file states it. A program can state each of its values by itself, except `zid-bytes` of
+`link-tie-order`, which no build takes any more.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: the profile was the set of values one deployment needs, which the build of that deployment states for itself. The ruling adds no public function.
+
+The session policy `retraction-naming` no longer takes `whole`, in any build. Stated by
+name, through zext_config_set_policy or in a config document, it is answered
+Z_ERR_CONFIG_INVALID_VALUE and the config is left as it was.
+`none` and `declared`, the default, are unchanged. `package` takes the form a package linked into the
+build states for each kind of entity, and a build that links none refuses it.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: no original names a whole key where it declared the key by an id, and every peer finds the entity by its id; a build that needs that form states it for each kind of entity. The ruling adds no public function.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

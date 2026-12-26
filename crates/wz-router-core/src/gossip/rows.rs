@@ -151,8 +151,6 @@ pub trait FaceNumbers: Default {
     fn set(&mut self, psid: u64, zid: Zid) -> bool;
     /// The zid `psid` stands for.
     fn get(&self, psid: u64) -> Option<Zid>;
-    /// Whether any number stands for a zid.
-    fn any(&self) -> bool;
 }
 
 /// What a face is still to be told: which fields ([`Details`]) of the entry of which node rows.
@@ -233,12 +231,13 @@ pub enum NodeSlot<L, K> {
 }
 
 /// A face the table holds: its id, the zid of its far end where the handshake gave a usable one,
-/// whether that far end is a node the table links to, its role, whether it announced itself
-/// south of this node, its numbers for the nodes, and what it is still to be told.
+/// whether that far end is a node the table links to, whether it told a list, its role, whether it
+/// announced itself south of this node, its numbers for the nodes, and what it is still to be told.
 pub struct GossipFaceRow<M, D> {
     face: u64,
     zid: Option<Zid>,
     linked: bool,
+    told: bool,
     whatami: WhatAmI,
     south: bool,
     numbers: M,
@@ -448,10 +447,6 @@ impl<const N: usize> FaceNumbers for FixedNumbers<N> {
             }
             _ => false,
         }
-    }
-
-    fn any(&self) -> bool {
-        self.len != 0
     }
 
     fn get(&self, psid: u64) -> Option<Zid> {
@@ -700,10 +695,6 @@ impl FaceNumbers for GrownNumbers {
             None => self.known.push((psid, zid)),
         }
         true
-    }
-
-    fn any(&self) -> bool {
-        !self.known.is_empty()
     }
 
     fn get(&self, psid: u64) -> Option<Zid> {
@@ -1630,6 +1621,7 @@ impl<S: GossipStore> GossipTable<S> {
             face,
             zid: neighbour,
             linked: false,
+            told: false,
             whatami,
             south: false,
             numbers: S::Numbers::default(),
@@ -1882,12 +1874,13 @@ impl<S: GossipStore> GossipTable<S> {
         }
     }
 
-    /// Whether the far end of `face` told this node a list since the face came up: the first one a
-    /// node sends on a link numbers itself.
+    /// Whether the far end of `face` told this node a list since the face came up, one of no entry
+    /// among them: a zenoh router tells a peer that one (`zenoh/src/net/protocol/gossip.rs` @
+    /// `.terminate_peer_connector_zid(src);`, reached whatever the list holds).
     pub fn told_by(&self, face: u64) -> bool {
         self.face_at(face)
             .and_then(|at| self.face_row(at))
-            .is_some_and(|row| row.numbers.any())
+            .is_some_and(|row| row.told)
     }
 
     /// `list` arrived on `face`: what it tells is taken in, what that changed is passed on, and
@@ -1914,6 +1907,7 @@ impl<S: GossipStore> GossipTable<S> {
         if !row.linked {
             return;
         }
+        row.told = true;
         for entry in list.link_states.iter() {
             if let Some(bytes) = entry.zid.as_option() {
                 if let Ok(zid) = Zid::try_from(bytes.as_slice()) {
@@ -3058,7 +3052,8 @@ mod tests {
 
     /// A face reads its OAMs where their frames lie: a topology list is taken in and answered on
     /// the face it came on, and an OAM of another id is not gossip's. Turned red by an inbound that
-    /// takes an OAM of another id for a list, or drops a list.
+    /// takes an OAM of another id for a list, or drops a list, or by one of no entry that counts as
+    /// none.
     #[test]
     fn a_face_takes_in_topology_lists_and_nothing_else() {
         let list = hub_bootstrap(&[locator(1)], &[2]);
@@ -3099,6 +3094,13 @@ mod tests {
         assert!(!fresh.owes_lists(), "and is answered on no face");
         assert_eq!(fresh.node_count(), 2, "this node and the hub alone");
         assert!(!fresh.told_by(5), "nor a list the hub told");
+
+        owing
+            .table_mut()
+            .received(5, &view(&[0]), &mut Owed::growing(&mut Vec::new()));
+        let fresh = owing.table();
+        assert!(fresh.told_by(5), "a list of no entry is one it told");
+        assert_eq!(fresh.node_count(), 2, "and it names nobody");
     }
 
     /// A list written after the dials owed is read whole however long, in grown bytes and in a lent

@@ -1659,7 +1659,7 @@ fn the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once() {
         let router = sim.stand_in(CatchAll::None);
         let config = sim.config();
         let policy = crate::engine::resolve_policy(&config);
-        let list = Arc::new(KeyIds::new(ids).expect("a valid list"));
+        let list = KeyIds::new(ids).expect("a valid list");
         let engine = sim
             .open_ip_keyed(
                 super::sim::SESSION_HOST,
