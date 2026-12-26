@@ -13348,13 +13348,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn reaches_node(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
         let facts = FaceRec::facts(face);
         let peer = facts.and_then(|facts| facts.peer.as_ref());
-        // A gated publisher's put passes over the links whose gate was closed as it was decided,
-        // read in the gates' own table.
         #[cfg(feature = "link-history-gate")]
-        let passes = self
-            .engine
-            .history_gates
-            .passes(reach.gate(), facts.map(|facts| facts.generation));
+        let passes = history_gates::passes_gate(self, reach.gate(), face);
         #[cfg(not(feature = "link-history-gate"))]
         let passes = true;
         passes && reach.reaches_peer(|| peer)
@@ -20256,13 +20251,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Run the callback of the queryable `entity`, a call begun on it, on `query`, answered by
     /// `row`, unless the queryable was undeclared since. What its replies are built from
     /// lies in the query's row (`Self::answering`), so a reply by the row the callback is handed is
-    /// made the same from any thread. The caller ends the call.
+    /// made the same from any thread. `link` is the generation of the link the query came over.
+    /// The caller ends the call.
     #[cfg(feature = "queryable")]
     fn ask_queryable(
         &self,
         entity: &EntityLatched<Abi>,
         query: &impl wz_session_core::query_sink::ShownQuery,
         row: wz_capi_port::QueryRow,
+        #[cfg(feature = "link-history-gate")] link: u64,
     ) {
         if entity.retired() {
             return;
@@ -20270,7 +20267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A gated publisher's history holds the gate of the query's link closed while it answers,
         // and opens it as it returns (`history_gates`).
         #[cfg(feature = "link-history-gate")]
-        let held = self.history_began(entity, row.generation);
+        let held = self.history_began(entity, link);
         query::ask::<Abi>(entity, query, row);
         #[cfg(feature = "link-history-gate")]
         if let Some(held) = held {
@@ -20283,12 +20280,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::answer`]). A peer's query and the session's own get are held by their arrival alone
     /// (`Self::run_peer_queryable`).
     #[cfg(all(feature = "queryable", feature = "router"))]
-    fn run_queryable(&self, entity: &EntityLatched<Abi>, query: &QueryRef<'_>, generation: u64) {
+    fn run_queryable(
+        &self,
+        entity: &EntityLatched<Abi>,
+        query: &QueryRef<'_>,
+        generation: u64,
+        #[cfg(feature = "link-history-gate")] link: u64,
+    ) {
         let row = wz_capi_port::QueryRow {
             generation,
             rid: query.rid,
         };
-        self.ask_queryable(entity, query, row);
+        self.ask_queryable(
+            entity,
+            query,
+            row,
+            #[cfg(feature = "link-history-gate")]
+            link,
+        );
         // The router's query is not answered on a link of the session's, so no reply to it holds a
         // link's replies.
         self.answer(generation, query.rid, query::Release::Hold, false);

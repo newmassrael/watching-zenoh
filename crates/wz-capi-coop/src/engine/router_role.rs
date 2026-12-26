@@ -32,6 +32,7 @@
 
 mod becomes;
 
+use super::push::PutOn;
 use super::*;
 use alloc::sync::Arc;
 use core::convert::Infallible;
@@ -65,13 +66,15 @@ use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
+#[cfg(feature = "link-history-gate")]
+use super::history_gates::GatedBy;
 #[cfg(feature = "query")]
 use super::pinned::GetHand;
 use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
-use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply};
+use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply, RoutedTo};
 use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
@@ -1331,11 +1334,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 return;
                             };
                             let rid = local.next_rid();
+                            let to = RoutedTo {
+                                row,
+                                // Read while the face's own read routes its query, so the link
+                                // is the one that carried it.
+                                #[cfg(feature = "link-history-gate")]
+                                link: held.read_asker(|face| direct::link_generation(face.face())),
+                            };
                             let reply: RoutedReply =
                                 Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
                                     held.reply(answer);
                                 });
-                            local.hand_query(RoutedQuery::of(row, rid, query, reply));
+                            local.hand_query(RoutedQuery::of(to, rid, query, reply));
                             owed.rouse();
                         },
                     );
@@ -1417,9 +1427,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
+    /// Send the session's own `put` on `keyexpr` by `opts` to the faces, through
     /// its `router`, which routes it as a put of its local face: to each face whose peer declared
-    /// its key. A payload that lies in the buffer of shared memory `shm` is routed as the buffer
+    /// its key. A payload that lies in a buffer of shared memory is routed as the buffer
     /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
     /// descriptor, any other its bytes, as the session's own legs send it without the router. The
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
@@ -1428,14 +1438,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face shares. A put addressed to one node, by its options or by its publisher's row (`node`),
     /// is sent to that node's face alone, where that node declared its key.
     pub(super) fn route_own_put(
+        &self,
         router: &CoopRouter<L, C, Abi>,
         keyexpr: &str,
-        payload: &[u8],
-        shm: InShm<'_>,
+        put: &PutOn<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
+        #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
     ) -> Result<(), FanoutError> {
+        let payload = put.payload;
+        #[cfg(feature = "transport-shm")]
+        let shm = put.shm;
         let remote = opts.clone().with_locality(Locality::Remote);
+        // A gated publisher's put goes to the faces its gates admit alone, asked as the router
+        // picks each.
+        #[cfg(feature = "link-history-gate")]
+        if let Some(gate) = gate {
+            #[cfg(feature = "publish-target")]
+            let to = node.as_ref().map(SessionZid::as_slice);
+            #[cfg(not(feature = "publish-target"))]
+            let to = None;
+            let goes = |face: RouterFaceId| {
+                usize::try_from(face.0).map_or(true, |at| self.gate_admits(gate, at))
+            };
+            #[cfg(feature = "transport-shm")]
+            if let Some(buffer) = shm {
+                return router
+                    .publish_shm_gated(keyexpr, buffer.clone(), &remote, to, &goes)
+                    .map_err(|_| FanoutError::ExceedsCapacity);
+            }
+            return router
+                .publish_gated(keyexpr, payload, &remote, to, &goes)
+                .map_err(|_| FanoutError::ExceedsCapacity);
+        }
         // A put addressed to one node goes to that node's face alone, and only where that node
         // declared its key (`FaceRouter::publish_to`).
         #[cfg(feature = "publish-target")]
@@ -1456,8 +1491,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .publish_shm_with(keyexpr, buffer.clone(), &remote)
                 .map_err(|_| FanoutError::ExceedsCapacity);
         }
-        #[cfg(not(feature = "transport-shm"))]
-        let _ = shm;
         router
             .publish_with(keyexpr, payload, &remote)
             .map_err(|_| FanoutError::ExceedsCapacity)
@@ -1957,7 +1990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .begin_answer(query.rid(), Arc::clone(query.reply()));
         let call = self.live().and_then(|held| {
             let handle =
-                wz_session_core::session_tables::SubscriberHandle::from_bits(query.row().row)?;
+                wz_session_core::session_tables::SubscriberHandle::from_bits(query.to().row.row)?;
             tables(&held.0.app)
                 .subscriber(handle)?
                 .callback()
@@ -1966,7 +1999,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match call {
             Some(call) => {
                 let call = super::EntityInHand::new(self, call);
-                self.run_queryable(call.row(), &query.record(), ROUTED_QUERY);
+                self.run_queryable(
+                    call.row(),
+                    &query.record(),
+                    ROUTED_QUERY,
+                    // No gate names a query that came over no link of the session's.
+                    #[cfg(feature = "link-history-gate")]
+                    query.to().link.unwrap_or(ROUTED_QUERY),
+                );
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
         }

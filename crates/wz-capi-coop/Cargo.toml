@@ -697,6 +697,7 @@ link-history-gate = [
     "queryable",
     "wz-session-core/link-history-gate",
     "wz-capi-port/link-history-gate",
+    "wz-router-core?/link-history-gate",
 ]
 # `replay-cache`: what the replay cache of a message asks of the engine: what the program runs once an
 # answer's Final left (`wz_capi_port::SessionApi::after_answer`), and the declaration of one entity
