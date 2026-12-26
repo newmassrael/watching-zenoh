@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A turn, a record and an open lent a readiness set, a draw, a clock and a TLS stream as trait objects, and each type of them had a table of functions in the library's relocated data. They are lent as a place and the calls it answers now, made where the borrow is made, so no table is left; and a build with no task cell compiles no walk over none.
+'''
+changes = '''
+- AnySet, Drawer and Lent replace dyn ReadySet, dyn DrawsEntropy and the channel's dyn Transport
+- a paced clock is one call by its address, and a TLS policy names the type its values are kept in
+- the executor's table of no cell and the walks over it are gone
+- the RL-8d1 row of the size register, its pending record and section 3.6.7 of its design document
+'''
+verification = '''
+- wz-capi-coop with every feature: 273 listen tests passed; wz-runtime-coop: 23 of the executor, session_runtime, tls_stream and session_drive; wz-tls-mbedtls stream: 7 passed
+- clippy exit 0 for wz-capi-coop by default and with every feature and for wz-tls-mbedtls; the exit of each static gate is 0
+- nostd -230 with the memory step, RAM 0; pdef, api and ship are being measured, and at the commit before main was merged pdef was +122 with the memory step
+- the library's own 232 bytes of relocated data are read in the code and not measured; the Windows type check was not run
+- land_preflight --tip: exit 0
+'''
+carry = '''
+- the reading of the library's written and relocated data on the landed change
+- the hidden C of the TLS channel, the statics that start at a value, and the generated chain sites
+'''

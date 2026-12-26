@@ -8054,7 +8054,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         base: usize,
         mine: &mut owners::OwnedRun,
         came: &[usize],
-        set: &dyn wz_runtime_coop::session_drive::ReadySet,
+        set: &wz_runtime_coop::session_drive::AnySet,
     ) -> owners::Pass {
         Session::own_pass(self, member, run, base, mine, came, set)
     }

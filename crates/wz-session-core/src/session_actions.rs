@@ -6192,7 +6192,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .tx
                 .is_paced()
                 .then_some(crate::transport_tx::RoutePacing {
-                    clock: &self.clock,
+                    clock: crate::fragment_pacing::PaceClock::over(&self.clock, |clock| {
+                        clock.now_monotonic_us()
+                    }),
                     state: &self.link,
                 }),
             // A send stamps its link only where the keep-alive is paced after the last one.

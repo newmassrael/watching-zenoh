@@ -5,14 +5,12 @@ status = "not-started"
 families = ["payload", "links", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
-# Read on the shared library at 12b609b2c825: SendTo 192, ReadySet 72, TLS Transport 40,
-# DrawsEntropy 32, BodyPlace 32 B. A get and an answer pass
-# SendTo, a turn ReadySet and a record Transport: each is counted in instructions first.
-estimate = [0, 368]
+# Read on the shared library at 12b609b2c825: SendTo 192 B. A get and an answer pass SendTo:
+# counted in instructions first. Withdrawn from the step: BodyPlace, 32 B, whose trait some 200
+# places of the links' code name, and a constant of assemble_read, 24 B. The library's written data
+# is under the reference's by 536 B without them once the generated chain sites are numbers.
+estimate = [0, 192]
 deletes = [
     "the dyn places of SendTo",
-    "the dyn places of ReadySet",
-    "the dyn places of the TLS stream's Transport",
-    "the dyn places of DrawsEntropy and BodyPlace",
 ]
-after = ["RL-8c"]
+after = ["RL-8d1"]

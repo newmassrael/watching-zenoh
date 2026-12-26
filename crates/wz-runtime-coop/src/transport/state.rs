@@ -65,7 +65,7 @@ use crate::session_drive::{
     DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
-use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
+use crate::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::error::SpawnRefusal;
@@ -423,7 +423,7 @@ pub struct TransportState<T: TransportFaces> {
 /// ([`TransportState::place_wire`]): the namespace it is made in, and what it borrows of
 /// the session's driver (the set whose runtime the session runs on, its source of entropy, its
 /// clock and the deadlines of its handshake).
-pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
+pub struct WireMaking<'a, C: ClockSource + 'static, N: CountKind = OneTask> {
     /// The namespace the link's session is made in, which it keeps for its life
     /// (`wz_session_core::session_actions::HalvesMaking::made_in`).
     pub made_in: MadeIn,
