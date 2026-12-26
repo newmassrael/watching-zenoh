@@ -1313,6 +1313,7 @@ unsafe fn held_prepared<'a>(place: *mut SessionPlace) -> Option<&'a PicoSessionH
 /// # Safety
 /// `place` is the place an open made a handle in ([`place_in`]), prepared; no other thread is in
 /// this call for it or lets it go meanwhile.
+#[cfg(feature = "open-declared")]
 #[inline(never)]
 unsafe fn make_tables(place: *mut SessionPlace) {
     SessionPlace::hold(place, |handle| {
@@ -7451,7 +7452,7 @@ unsafe fn assemble_read(
             Err(ref refused) => return Err(purpose.refused(refused)),
         };
     // Nothing of the open refuses from here: what follows states on the session what its tables are
-    // made with, once this frame has returned (`make_tables`).
+    // made with.
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     if let Some(catalogue) = cfg.key_set {
@@ -7504,10 +7505,17 @@ unsafe fn assemble_read(
         });
     }
     let own = prepared.own();
+    // No session of a build without `open-declared` waits for its start, so its tables are made
+    // here, by the rows its open laid out: parked, those rows would be read again by a body that no
+    // longer knows them.
+    #[cfg(not(feature = "open-declared"))]
+    let engine = prepared.build().engine;
     // SAFETY: the holder goes into the handle, which nothing reads through before the session's
     // tables are made: its place holds nothing until then (`make_tables`), and is let go of by
     // `release_handle` alone, which has them made first.
-    let drive = wz_capi_coop::Session::into_drive(unsafe { prepared.park() });
+    #[cfg(feature = "open-declared")]
+    let engine = unsafe { prepared.park() };
+    let drive = wz_capi_coop::Session::into_drive(engine);
     // The handle is made where it lies, in the place of it the session's memory holds: never a
     // value in this frame.
     // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
@@ -7599,6 +7607,7 @@ unsafe fn steps_past_place(
 ) -> Result<(), OpenShort> {
     // The session's tables, which a session left prepared has made by the first door that comes to
     // it: its start, or a declaration below.
+    #[cfg(feature = "open-declared")]
     if !opening.starts_later() {
         make_tables((*zs)._val as *mut SessionPlace);
     }

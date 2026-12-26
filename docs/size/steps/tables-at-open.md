@@ -1070,6 +1070,11 @@ session and starts it later pays for what may refuse and for nothing else.
   state, a close. The first of them makes the tables, one door where two threads come at once, and the
   rest find the place holding its handle by the one read they made before.
 - An open that starts its session itself makes them in its own call, as before.
+- **A build whose sessions never wait for a start has no second body.** Without `open-declared` the
+  open builds where it prepared, by the rows it laid out, nothing is parked, and the place of the
+  handle holds it as it is filled. A chip's session lies in places of the build's, so there is no
+  time between the two halves to win there, and a build read from its parking place kept the whole
+  table of regions and lost what the compiler knew of the one it stood on.
 
 What an open states of a session it does not start (that the program drives it, that its links wait
 for the start or for the first step, its closed set of keys) is stated on what was prepared, and the
@@ -1084,7 +1089,7 @@ release of the session and its close do.
 through the ordinary doors, so an open with such an array makes the tables inside its prepare. The
 step that has a declaration judged and written, to be told by the build, takes that branch out.
 
-**Sizes and instructions: not measured at the step's tip.** They are filed in its row when read.
+**Sizes and instructions** are filed in its row as they are read.
 
 ## 7. The steps
 

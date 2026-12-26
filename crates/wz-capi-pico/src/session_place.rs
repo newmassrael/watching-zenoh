@@ -5,10 +5,12 @@
 //! (`crate::session_places`), lent of its arena, which the open reserves with the rest of the
 //! session, so the handle takes no memory of its own and an open with no room for it opens nothing.
 //!
-//! Beside the handle lies a word that says whether the place holds it. An open leaves it saying the
-//! session is prepared: its memory taken and its tables not made, so no door reads the handle until
-//! the tables are made ([`HeldPlace::hold`]), once, by the open or by the first door that comes to
-//! the session (`crate::session::session_handle`). `z_session_drop`
+//! Beside the handle lies a word that says whether the place holds it. In a build whose sessions may
+//! wait for their start (`open-declared`) an open leaves it saying the session is prepared: its
+//! memory taken and its tables not made, so no door reads the handle until the tables are made
+//! (`HeldPlace::hold`), once, by the open or by the first door that comes to the session
+//! (`crate::session::session_handle`). In any other the open made the tables before the handle, and
+//! the place holds it as it is filled. `z_session_drop`
 //! clears the word and then lets the handle go, so a copy of the owned session kept past the drop
 //! finds the place vacant and is refused rather than read. The place stands as long as the
 //! session's memory does, which an entity declared on the session, or a closure the session
@@ -26,7 +28,14 @@ const VACANT: u8 = 0;
 /// The place holds its value.
 const HELD: u8 = 1;
 /// The value lies in the place, and what it names is not made ([`HeldPlace::hold`]).
+#[cfg(feature = "open-declared")]
 const PREPARED: u8 = 2;
+/// What a place says once its value lies in it.
+#[cfg(feature = "open-declared")]
+const FILLED: u8 = PREPARED;
+/// What a place says once its value lies in it: all the value names was made before it.
+#[cfg(not(feature = "open-declared"))]
+const FILLED: u8 = HELD;
 
 /// A value of `T` in a place it does not own, and whether the place holds it. Each is read
 /// through the place's pointer alone: a reference to the whole place would reach the value while
@@ -42,8 +51,9 @@ impl<T> HeldPlace<T> {
     pub(crate) const LAYOUT: Layout = Layout::new::<Self>();
 
     /// Make the value in the place at `at` with `make`, which writes it where it lies, so a value
-    /// however large is never on the stack of what makes it; the place holds it once
-    /// [`Self::hold`] says so, and is answered.
+    /// however large is never on the stack of what makes it, and answer the place. It holds the
+    /// value once `Self::hold` says so in a build with `open-declared`, and at once in any other,
+    /// where the value names only what is made.
     ///
     /// # Safety
     /// `at` is valid for writes of [`Self::LAYOUT`], aligned to it, and holds no live value;
@@ -62,7 +72,7 @@ impl<T> HeldPlace<T> {
         unsafe {
             let value = core::ptr::addr_of_mut!((*place).value).cast::<T>();
             make(NonNull::new_unchecked(value));
-            core::ptr::addr_of_mut!((*place).held).write(AtomicU8::new(PREPARED));
+            core::ptr::addr_of_mut!((*place).held).write(AtomicU8::new(FILLED));
         }
         place
     }
@@ -83,6 +93,7 @@ impl<T> HeldPlace<T> {
     /// # Safety
     /// `place` is a place [`Self::fill_in`] made, whose memory stands for the call and which is
     /// prepared; no other thread is in this call, or lets the value go, meanwhile.
+    #[cfg(feature = "open-declared")]
     pub(crate) unsafe fn hold(place: *mut Self, make: impl FnOnce(&T)) {
         // SAFETY: the caller's: the value lies in the place and nothing lets it go.
         unsafe {
@@ -150,6 +161,7 @@ mod tests {
         // SAFETY: the caller's; the value is written whole where it is handed.
         unsafe {
             let place = HeldPlace::<T>::fill_in(at, |place| place.as_ptr().write(value));
+            #[cfg(feature = "open-declared")]
             HeldPlace::hold(place, |_| {});
             place
         }
@@ -158,6 +170,7 @@ mod tests {
     /// A value made in its place is read by nobody, and let go of by nobody, until the place holds
     /// it, and what holds it is handed the value first. Turned red by a filled place that says it
     /// holds its value, or by a `hold` that says so before what the value names is made.
+    #[cfg(feature = "open-declared")]
     #[test]
     fn a_place_filled_holds_its_value_only_once_what_it_names_is_made() {
         let drops = Cell::new(0);
@@ -170,7 +183,6 @@ mod tests {
                 to.as_ptr().write(Counted(&drops));
             });
             let made = Cell::new(false);
-            #[cfg(feature = "open-declared")]
             assert!(HeldPlace::prepared(place));
             assert!(HeldPlace::held(place).is_none(), "nothing it names is made");
             assert!(!HeldPlace::let_go(place), "nor is it let go of");
@@ -180,12 +192,30 @@ mod tests {
                 made.set(true);
             });
             assert!(made.get());
-            #[cfg(feature = "open-declared")]
             assert!(!HeldPlace::prepared(place));
             assert!(HeldPlace::held(place).is_some(), "CONTROL: held");
             assert!(HeldPlace::let_go(place));
-            #[cfg(feature = "open-declared")]
             assert!(!HeldPlace::prepared(place), "vacant, not prepared again");
+        }
+        assert_eq!(drops.get(), 1);
+    }
+
+    /// Where the open made what the value names first, a place holds its value as it is filled.
+    /// Turned red by a place filled as prepared, which no door of such a build would ever hold.
+    #[cfg(not(feature = "open-declared"))]
+    #[test]
+    fn a_place_filled_with_a_made_value_holds_it_at_once() {
+        let drops = Cell::new(0);
+        let mut memory = MaybeUninit::<HeldPlace<Counted<'_>>>::uninit();
+        let at = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: `memory` is a place of the layout, aligned, holding nothing, and stands for the
+        // whole test; the value is written whole where it is handed.
+        unsafe {
+            let place = HeldPlace::<Counted<'_>>::fill_in(at, |to| {
+                to.as_ptr().write(Counted(&drops));
+            });
+            assert!(HeldPlace::held(place).is_some());
+            assert!(HeldPlace::let_go(place));
         }
         assert_eq!(drops.get(), 1);
     }
