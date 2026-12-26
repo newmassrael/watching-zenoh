@@ -12368,6 +12368,63 @@
         "The default of stale-sn-chain for wz-pico moves to keep in the repair of the rejoin; the line of wz-pico is pass then.",
         "Fragments of two sessions, at once and one after the other, are the next step."
       ]
+    },
+    "Round 7863": {
+      "decision_summary": "A build of the session core without its storage profile compiled a method nothing in it calls: the read of the keys held back for a peer's match, which the observer of the session's tables alone asks. The crates that take the core without that feature, checked by themselves, were refused for dead code. The method now carries the feature its one caller carries.",
+      "changes_bullets": [
+        "wz-session-core: held_back_reached is compiled with storage-profile, as its caller is."
+      ],
+      "verification_bullets": [
+        "cargo check of wz-session-control with its tests, and of wz-session-core in its default form: exit 0. Before the change the first was refused for the dead method."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-7-declare-flow"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7864": {
+      "decision_summary": "A red lane of upstream's tests brings back all its failed tests wrote\n\nLayer Z8c runs upstream's own tests on the cooperative engine. A red of it printed the last twelve\nlines of each failed test, and with a backtrace on those are the end of the backtrace: the two\nsides of an assertion and the engine's trace stayed on the machine that ran the lane. The reading of\n2026-12-26 failed five tests of the regions file and four of them could not be told apart from\nits answer. Each failed test's whole run is now a member of one gzip file, which comes back with the\nlane's answer beside its report, and the printed lines hold each panic's message without its\nbacktrace. The run logs, which hold the tests that passed too, stay where they were.",
+      "changes_bullets": [
+        "scripts/lib/z8_upstream_suite.py: show_failure keeps the whole run of a failed test in report/failed.log.gz and prints its panics; measure begins the file empty.",
+        "scripts/lib/postsubmit_forms.py: a unit of Z8c leaves that file beside its report."
+      ],
+      "verification_bullets": [
+        "z8_upstream_suite.py --selftest and postsubmit_forms.py --selftest pass.",
+        "Four mutations, each red once: a run kept in part, a backtrace taken with the message, a second failure written over the first, and another file asked for than the one written.",
+        "Not run: the lane itself. The next red of it shows whether the file comes back."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four of the five failures of the reading of 2026-12-26 are not explained: two getque tests of scenario 1 that ran out of time, and two tests of scenario 5. The next red reads them."
+      ]
+    },
+    "Round 7865": {
+      "decision_summary": "A dictionary of key ids is one counted block, in a place of the library's own",
+      "changes_bullets": [
+        "The rows, the text, the order by key and the count of holders of a KeyIds lie in one block; the Arc around it is gone.",
+        "A dictionary's row is twelve bytes; a key longer than 65,535 bytes is refused by name at the open.",
+        "The pico library's region has one place of 12,352 bytes for the dictionary a document states; a second one, or a wider one, is the heap's.",
+        "An open whose dictionary finds no memory answers the code of an allocation refused, not that of a wrong document.",
+        "Deleted: Arc<KeyIds> with its alias SharedKeyIds, LinkKeys::shared_ids, the three blocks of text, rows and order, and the weak reference to the live dictionary with KeyIds' Drop."
+      ],
+      "verification_bullets": [
+        "wz-session-core key_ids: 68 passed (shared-key-ids, process-runtime); wz-capi-pico process_pool::tests:: 58 passed and dictionary 8 passed; wz-capi-coop dictionary 20 passed with every feature.",
+        "Seen red by a fault put in: ten tests, those of the block, the place lent twice, a refusal of the heap and a key too long among them.",
+        "MEASURED by a weighed test at 24 rows and a list of 745 bytes: 4 blocks of 1,183 bytes before, 1 block of 1,097 after, and no block of the heap in the pico library.",
+        "COMPUTED, not printed by a test: 1,186 to 1,114 bytes at the profile's 762 bytes of text, 72 less for each dictionary of a process and none for a further session that shares it.",
+        "Size of 802d195f9f against dbbe7bbae9: nostd, pdef, api and ship are 0 in flash and in RAM, so a build without the feature pays nothing. What came after it is main's, and the dictionary's count moved within the feature's own cfg."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pages the place touches were not read on a machine; by its layout a dictionary of the profile writes 1,114 of its 12,352 bytes. Windows commits the whole place with the region.",
+        "A dictionary still costs its row's reading at the open; the rows' order and the text between two rows are the next step."
+      ]
     }
   },
   "inventory_entries": {

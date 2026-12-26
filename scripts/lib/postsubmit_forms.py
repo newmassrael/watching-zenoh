@@ -191,8 +191,9 @@ DAY_SECS = 86400.0
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
 #: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
-#: its row, and how many tests of each passed stands in the report alone.
-LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv"]}
+#: its row, and how many tests of each passed stands in the report alone; a red of it names the tests that failed, and what
+#: each wrote is whole in the second file alone (`z8_upstream_suite.FAILED_RUNS`).
+LEFT = {"Z8c": ["target/z8-suite-coop/report.tsv", "target/z8-suite-coop/report/failed.log.gz"]}
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
@@ -1638,7 +1639,7 @@ def selftest() -> int:
         # Red if the report of upstream's tests stays on the machine that made it, or another lane's unit is asked for one.
         expect("a unit of the lane whose pass says no number leaves its report, and no other does",
                {u["name"]: u["artifacts"] for u in plan_lanes(tip, {}, lane_rows) if "artifacts" in u}
-               == {f"Z8c:{part}": ["target/z8-suite-coop/report.tsv"] for part in ("one", "two")}, plan_lanes(tip, {}, lane_rows))
+               == {f"Z8c:{part}": LEFT["Z8c"] for part in ("one", "two")}, plan_lanes(tip, {}, lane_rows))
         # The set of every other lane. Red if a lane that never answered waits behind one that did, a lane is cut, one answered at
         # its stamp takes a place, or a unit the tree lost keeps its lane the first of every turn.
         of_rest = {"R1": ["R1"], "R2": ["R2:a", "R2:b", "R2:c"], "R3": ["R3"], "R4": ["R4"]}
