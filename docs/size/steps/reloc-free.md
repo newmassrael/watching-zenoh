@@ -679,8 +679,8 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
    `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two, named one wide
    while their faces are given, and two wide again. A test of the C ABI that widened the
-   process's pool once its listener had started (`wz-capi-c`'s `blocked_callback`) names the
-   width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
+   process's pool once its listener had started (gone since, its fact held in the engine's own
+   tests) named the width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
    fixed at the first start is a process's, which a test beside it in one process could fix first.
    Unlike the form withdrawn in 3.8 (the pool on the heap at the capacity, its bytes moved and
    none taken off), the places past the width are taken off. Estimated from the layout, measured

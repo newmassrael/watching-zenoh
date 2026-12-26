@@ -47,7 +47,10 @@ name never passes by running nothing.
 Every lane builds with the nightly `crates/wz-fuzz/rust-toolchain.toml` pins, the one nightly of
 the tree: branch coverage, the sanitizers, `-Zbuild-std` and the interpreter exist only there.
 Moving it is a commit of its own, for the fuzz targets and these lanes together.
-Each lane's program installs it and the components the lane needs. The sanitizer lanes also need
+The machine holds it with the components the lane needs (`llvm-tools`, `rust-src`, `miri`): bx.toml's
+`rust-nightly` puts them on a build machine, a step of the job on a hosted runner. No lane installs
+them, and one that finds a component missing names it and ends as not measured (exit 2). The sanitizer
+lanes also need
 `llvm-symbolizer` on PATH (the package `llvm`), which names the functions of a report's stacks, and
 refuse to run without it.
 

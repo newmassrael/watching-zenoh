@@ -1065,8 +1065,11 @@ pub(crate) use owned_row;
 /// The facts of an owned type and the ownership 6-function core over them (`internal_null`,
 /// `internal_check`, `loan`, `loan_mut`, `move`, `take`), for a type whose owned and loaned
 /// forms share one layout. `$drop` is the type's facts' `drop`.
+///
+/// `checked by` names what `internal_check` asks of the block where a type's first word does not say
+/// it by not being null; every other type's asks `obj_check`.
 macro_rules! impl_owned_family {
-    (@doors $Owned:ty, $Loaned:ty, $Moved:ty,
+    (@doors $says:path, $Owned:ty, $Loaned:ty, $Moved:ty,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident) => {
 
@@ -1082,7 +1085,7 @@ macro_rules! impl_owned_family {
         #[no_mangle]
         pub unsafe extern "C" fn $check(obj: *const $Owned) -> bool {
             $crate::abi::owned_row!(check $Owned, $check);
-            $crate::abi::obj_check(obj.cast())
+            $says(obj.cast())
         }
 
         /// Borrow immutably (pico `z_*_loan`). The loaned view has the same
@@ -1117,21 +1120,28 @@ macro_rules! impl_owned_family {
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident) => {
         $crate::abi::impl_type_facts!($Owned, entity);
-        $crate::abi::impl_owned_family!(@doors $Owned, $Loaned, $Moved,
+        $crate::abi::impl_owned_family!(@doors $crate::abi::obj_check, $Owned, $Loaned, $Moved,
             $null, $check, $loan, $loan_mut, $mv, $take);
     };
     ($Owned:ty, $Loaned:ty, $Moved:ty, block $release:path,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident) => {
         $crate::abi::impl_type_facts!($Owned, block $release);
-        $crate::abi::impl_owned_family!(@doors $Owned, $Loaned, $Moved,
+        $crate::abi::impl_owned_family!(@doors $crate::abi::obj_check, $Owned, $Loaned, $Moved,
+            $null, $check, $loan, $loan_mut, $mv, $take);
+    };
+    ($Owned:ty, $Loaned:ty, $Moved:ty, $drop:expr, checked by $says:path,
+     $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
+     $mv:ident, $take:ident) => {
+        $crate::abi::impl_type_facts!($Owned, $drop);
+        $crate::abi::impl_owned_family!(@doors $says, $Owned, $Loaned, $Moved,
             $null, $check, $loan, $loan_mut, $mv, $take);
     };
     ($Owned:ty, $Loaned:ty, $Moved:ty, $drop:expr,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident) => {
-        $crate::abi::impl_type_facts!($Owned, $drop);
-        $crate::abi::impl_owned_family!(@doors $Owned, $Loaned, $Moved,
+        $crate::abi::impl_owned_family!($Owned, $Loaned, $Moved, $drop,
+            checked by $crate::abi::obj_check,
             $null, $check, $loan, $loan_mut, $mv, $take);
     };
 }

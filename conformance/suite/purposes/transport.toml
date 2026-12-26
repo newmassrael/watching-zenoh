@@ -358,7 +358,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "A session of one link is established."
 when = "The LT sends a Close of reason unresponsive (0x06) with S set, and keeps its end of the link open."
-then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."
 
 [[purpose]]
 id = "TP-CLOSE-4"
@@ -370,7 +370,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "A session of one link is established."
 when = "The LT sends a Close of reason generic (0x00) with S clear, and keeps its end of the link open."
-then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."
 
 [[purpose]]
 id = "TP-CLOSE-5"
@@ -383,7 +383,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "A session of one link is established."
 when = "The LT sends a Close of reason unresponsive (0x06) with S set, and with Z set and an extension of an id the base does not define, M clear, and keeps its end of the link open."
-then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."
 
 [[purpose]]
 id = "TP-LEASE-1"

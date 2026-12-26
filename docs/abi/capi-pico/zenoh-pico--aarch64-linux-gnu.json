@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 150,
+ "revision": 151,
  "open_enums": [
   "_z_link_cap_flow_t",
   "_z_link_cap_transport_t",
@@ -2929,7 +2929,7 @@
   "ZENOH_PICO_PATCH": "= 2",
   "ZENOH_PICO_TWEAK": "= 0",
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 150",
+  "ZEXT_ABI_REVISION": "= 151",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

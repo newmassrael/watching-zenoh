@@ -1372,6 +1372,10 @@ pub mod sample;
 #[cfg(feature = "storage-profile")]
 pub mod source_info;
 
+// What tells one publication from every other of its key.
+#[cfg(feature = "storage-profile")]
+pub mod message_name;
+
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
 // rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
 // reaches it (see the module's own header).

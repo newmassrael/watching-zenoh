@@ -18,6 +18,7 @@ mod pico_close_beside_an_open_session;
 mod pico_close_told_twice_and_diff;
 mod pico_close_unread_twice_and_diff;
 mod pico_dropped_facts_twice_and_diff;
+mod pico_encoding_values_twice_and_diff;
 mod pico_key_past_session_twice_and_diff;
 mod pico_link_timeout_twice_and_diff;
 mod pico_lost_link_options_twice_and_diff;

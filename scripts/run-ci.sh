@@ -23848,8 +23848,8 @@ layer_z_zenohd_interop() {
     # R3406 (open-debt item 910) — the pinned zenoh crate's public Rust API, re-emitted from
     # the same source with the dated nightly scripts/rustdoc-json.pin names and compared with
     # the committed surfaces in deploy/upstream-api/. The toolchain is installed here, by the
-    # pin, and without letting rustup update itself: a run must not change the machine it
-    # grades on.
+    # pin, only where it is missing and without letting rustup update itself: a run must not
+    # change the machine it grades on.
     _z_rustdoc_json_toolchain() {
         local rdj_toolchain
         rdj_toolchain="$(sed -n 's/^RUSTDOC_JSON_TOOLCHAIN=//p' scripts/rustdoc-json.pin)"
@@ -23857,7 +23857,9 @@ layer_z_zenohd_interop() {
             echo "  Z FAIL: scripts/rustdoc-json.pin names no RUSTDOC_JSON_TOOLCHAIN"
             return 1
         fi
-        rustup toolchain install "$rdj_toolchain" --profile minimal --no-self-update
+        if ! RUSTUP_AUTO_INSTALL=0 rustup component list --toolchain "$rdj_toolchain" --installed; then
+            rustup toolchain install "$rdj_toolchain" --profile minimal --no-self-update
+        fi
     }
     _runci_leg rustdoc-json-toolchain -- _z_rustdoc_json_toolchain
     _runci_leg rust-api-surface --after rustdoc-json-toolchain -- python3 scripts/lib/rust_api_surface.py --upstream
