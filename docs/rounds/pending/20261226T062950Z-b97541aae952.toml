@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The coverage of the engine's crates is measured by a program of its own, scripts/verify-coverage.sh. The one script of the measured verification held it beside the sanitizers, and where a unit fails it calls the gate that reads the whole tree, to print the rows the units that passed can fill. A lane is keyed by what the programs it runs name, so the lanes of the thread and address sanitizers, which call no gate, moved with every file of the tree and every record the landing queue files. They now move with what their units and programs are built from. The interpreter's lane was split the same way before.
+'''
+changes = '''
+- scripts/verify-coverage.sh: the coverage of Layer Vcov, moved whole out of scripts/verify.sh, which keeps the sanitizers and the interpreter
+- scripts/run-ci.sh: Layer Vcov measures by it
+- docs/verification.md, docs/pico-windows-proof.md: name it
+'''
+verification = '''
+- the files of the key of Layers Vtsan and Vasan: 9,324 before and 6,218 after
+- over the 50 landings and 30 filings before this item each moves with 42 landings instead of 50 and with 3 filings instead of 30
+- the lanes themselves were not run
+'''
+carry = '''
+- the sanitizers' lanes still take in every crate, so a landing that changes one runs them
+'''
