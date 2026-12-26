@@ -147,7 +147,7 @@ use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare, RecordKind};
 use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
-use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd, Walked};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
@@ -4211,22 +4211,18 @@ impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
     for RowRx<'_, L, C, Abi>
 {
-    fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
+    fn take<F: EventSink>(&mut self, now_ms: u64, _on: bool, sink: &mut F) -> TakeEnd {
         let Self { rx, peer, rest } = self;
-        rx.stepped(|pump| pump.take_input_now(peer, now_ms, most, rest, sink))
+        rx.stepped(|pump| pump.take_input_now(peer, now_ms, rest, sink))
     }
 
-    #[cfg(feature = "queryable")]
-    fn leaves_record(&self) -> bool {
-        self.rest.unit.is_some()
+    fn runs<F: EventSink>(&mut self, begun: bool, sink: &mut F) {
+        sink.takes_units(begun);
     }
 
-    #[cfg(feature = "queryable")]
-    fn end<F: EventSink>(&mut self, _sink: &mut F) {
-        if let Some(unit) = self.rest.unit.take() {
-            // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-            unsafe { LinkRx::link_mut(&mut self.rx.held) }.let_go(unit);
-        }
+    fn over(&mut self) -> bool {
+        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
+        unsafe { LinkRx::link_mut(&mut self.rx.held) }.over(&mut self.rest)
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -4234,14 +4230,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         unsafe { LinkRx::link_mut(&mut self.rx.held) }
             .service_due(now_ms, sink)
             .is_some()
-    }
-
-    fn holds_input(&self) -> bool {
-        self.rest.holds_input(
-            // SAFETY: as `LinkRx::lent`'s.
-            || unsafe { self.rx.link() }.link().holds_input(),
-            || self.rx.waits_for_chain_buffer(),
-        )
     }
 
     fn established(&self) -> bool {
@@ -15946,7 +15934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
-        // walk asks it while its receive holds the unit the record lies in (`TakeRest::unit`), before
+        // walk asks it while its receive holds the unit the record lies in (`TakeEnd::Record`), before
         // the link is told the unit is over, and the row's read slot, held for the walk, keeps the
         // link and its buffer from every other reader and from their end, and the row's room from
         // every other walk.

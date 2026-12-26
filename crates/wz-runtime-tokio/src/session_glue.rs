@@ -750,7 +750,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // what its link returned and the time, and it walks the unit where the link read it.
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
-use wz_session_core::face_read::{FaceRead, FaceRx, HandedRx};
+use wz_session_core::face_read::{FaceRead, FaceRx, HandedRx, TakeEnd};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
@@ -1460,15 +1460,15 @@ struct PushedRx<'a, Router> {
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, _sink: &mut F) -> usize {
-        0
+    fn take<F: EventSink>(&mut self, _now_ms: u64, _on: bool, _sink: &mut F) -> TakeEnd {
+        TakeEnd::Nothing
     }
 
     fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
         false
     }
 
-    fn holds_input(&self) -> bool {
+    fn over(&mut self) -> bool {
         false
     }
 

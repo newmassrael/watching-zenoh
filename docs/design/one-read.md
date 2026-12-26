@@ -719,11 +719,22 @@ The set of ready rows and the walk of every row stay: a wait that found a row tu
 came as well, which no entry names. `ReaderOwn::others` stays: it is what sends a port's or a dial's
 mark to the wait.
 
-What is left of the pump and of the take:
+**5i** walks a read in one loop. The walk's loop (`run_rx`) asked its receive for a run of units, and the
+receive ran a loop of its own over the link (`take_input_now`), each with a count, a bound and an answer
+for what the link holds. A take is one unit now (`FaceRx::take`), and the walk's loop is the only one.
+The unit stays the receive's until the next take or the walk's end (`FaceRx::over`), so the link is
+still told of a unit and asked for the next at once (`unit_after`), and still asks nothing twice.
 
-| step | what goes |
+| deleted by 5i | what does its work |
 |---|---|
-| 5i | the second loop of a read: `Session::walk_read` over `RowRx::take_held` |
+| the loop of `take_input_now`, its count and its bound | the loop of `run_rx` |
+| `FaceRx::leaves_record` | what a take ended at (`TakeEnd::Record`) |
+| `FaceRx::holds_input`, `TakeRest::holds_input` | `FaceRx::over`, the link's last word or one ask |
+| `LinkSession::end_unit`, `let_go` of `LinkSession` and of `LinkRecord` | the front of `take_input_now` and `LinkSession::over` |
+| the sink told of a run by each take | the walk, once for a run (`FaceRx::runs`) |
+
+A session that ended at a unit is asked after each unit now and not after a run of them: nothing behind
+the peer's Close is read, where a take read on to what the link held behind it.
 
 The four images hold neither the look nor its marks, so 5e to 5i owe them what 5a and 5d left from
 `row_step`, `walk_read` and the take alone.
