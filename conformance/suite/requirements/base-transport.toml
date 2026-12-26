@@ -933,7 +933,6 @@ comes first.
 sources = [
     '`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`',
     '`commons/zenoh-codec/src/transport/batch.rs` @ `// It is really the finally fragment, reserialize the header`',
-    '`vendor/zenoh-pico/src/transport/common/tx.c` @ `sn = _z_transport_tx_get_sn(ztc, reliability);`',
 ]
 issue = '''
 The definition says nothing of a message given up. The rule is what B-FRAG-4 asks of a sender: a

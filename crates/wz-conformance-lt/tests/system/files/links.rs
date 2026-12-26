@@ -23,7 +23,7 @@ use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
-use crate::world::{batch, environment, linked, listening, octets, rest, Full, KEY};
+use crate::world::{batch, environment, linked, listening, octets, rest, Full, Kept, KEY};
 
 /// The refusal of [`Full`].
 fn full() -> HostError {
