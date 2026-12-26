@@ -2027,11 +2027,10 @@ unsafe fn declared_on(
     use crate::door::PublisherStated;
     use crate::door_links::DoorLinks;
     let refused = |code| {
-        let node = PublisherStated {
-            node: DoorNode::of(Err(code)),
-            ..PublisherStated::NONE
-        };
-        (DoorLinks::NONE, node)
+        (
+            DoorLinks::NONE,
+            PublisherStated::of(DoorNode::of(Err(code))),
+        )
     };
     if ext.is_null() {
         return (DoorLinks::NONE, PublisherStated::NONE);
