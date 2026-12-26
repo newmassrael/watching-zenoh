@@ -168,7 +168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .find(|(_, row)| u64::from(row.id()) == id)?;
         let reads = KnownTokens {
             own: true,
-            ..KnownTokens::of_faces(row.key().as_str(), row.links())
+            ..KnownTokens::of_faces(row.key().asked(), row.links())
         };
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -350,7 +350,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 given: row.id().saturating_sub(1),
                 #[cfg(feature = "liveliness-to-self")]
                 own: core.engine.config.liveliness_to_self.is_some(),
-                ..KnownTokens::of_faces(row.key().as_str(), row.links())
+                ..KnownTokens::of_faces(row.key().asked(), row.links())
             };
             walk.step(&core.app, &core.faces, reads)
         };

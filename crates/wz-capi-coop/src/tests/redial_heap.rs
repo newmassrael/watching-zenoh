@@ -34,7 +34,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
 use super::{client_config, CatchAll, Command, LOOPBACK};
-use crate::arena::AllocatorMemory;
+use crate::arena::{AllocatorMemory, AnyMemory};
 use crate::open_source::{OpenInput, OpenSource, RowText};
 use crate::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 
@@ -795,7 +795,7 @@ fn open_refusing(links: Refusals) -> Option<OpenError> {
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &AllocatorMemory,
+            memory: AnyMemory::of(&AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
@@ -819,7 +819,7 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
                 SessionPolicy::defaults(),
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &AllocatorMemory,
+                    memory: AnyMemory::of(&AllocatorMemory),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )
@@ -915,7 +915,7 @@ fn open_counted(source: impl OpenSource) -> u64 {
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
+                memory: AnyMemory::of(&AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -987,7 +987,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
                 SessionPolicy::defaults(),
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &AllocatorMemory,
+                    memory: AnyMemory::of(&AllocatorMemory),
                     plan: crate::arena::PlanFrom::config(),
                 },
             ),
@@ -1055,7 +1055,7 @@ fn an_open_the_heap_refuses_a_paths_lane_takes_nothing_and_dials_nothing() {
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
+                memory: AnyMemory::of(&AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -1181,7 +1181,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
+                memory: AnyMemory::of(&AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )

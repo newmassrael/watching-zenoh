@@ -95,7 +95,7 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-use wz_capi_coop::arena::ArenaMemory;
+use wz_capi_coop::arena::AnyMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
@@ -1086,11 +1086,11 @@ enum Origin {
     Heap(Layout),
     /// A session arena's memory, one block of this layout, given back to it when the pools are
     /// given up.
-    Memory(&'static dyn ArenaMemory, Layout),
+    Memory(AnyMemory, Layout),
     /// As [`Origin::Memory`], the block's addresses alone: its pages are committed by this door,
     /// the guaranteed slots' as it is laid and the rest as they are first taken (`commit-rows`).
     #[cfg(feature = "commit-rows")]
-    Late(&'static dyn ArenaMemory, Layout, CommitDoor),
+    Late(AnyMemory, Layout, CommitDoor),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
     Program,
@@ -2365,7 +2365,7 @@ fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
 
 /// The memory of pools of `bytes` bytes from `memory`, in one block, and the origin that gives it
 /// back; `None` when `memory` has none to give, or no layout admits the bytes or they are none.
-fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+fn arena_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let base = memory.reserve(layout)?;
     Some((base, Origin::Memory(memory, layout)))
@@ -2392,9 +2392,9 @@ fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
 }
 
 /// [`arena_memory`], the block's pages left to its owner to commit where `memory` commits them in
-/// parts ([`ArenaMemory::reserve_late`]); whole where it does not.
+/// parts ([`AnyMemory::reserve_late`]); whole where it does not.
 #[cfg(feature = "commit-rows")]
-fn late_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+fn late_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let (base, door) = memory.reserve_late(layout)?;
     let origin = match door {
@@ -2407,11 +2407,11 @@ fn late_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNul
 /// The memory of the pools: the region's, unless a program provides another
 /// (`zext_memory_provide`).
 #[cfg(feature = "memory-provider")]
-const POOLS_MEMORY: &dyn ArenaMemory = &crate::memory_provider::OBJECT_POOLS;
+const POOLS_MEMORY: AnyMemory = AnyMemory::of(&crate::memory_provider::OBJECT_POOLS);
 
 /// The memory of the pools: the region's.
 #[cfg(not(feature = "memory-provider"))]
-const POOLS_MEMORY: &dyn ArenaMemory = REGION_MEMORY;
+const POOLS_MEMORY: AnyMemory = REGION_MEMORY;
 
 /// The memory of pools of a program's own counts, `bytes` bytes of it: what it provides for the
 /// pools (`zext_memory_provide`), or else the heap.
@@ -2427,7 +2427,7 @@ fn stated_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
 
 /// The memory of the build's region on a host: its sessions'.
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY;
+pub(crate) const REGION_MEMORY: AnyMemory = crate::session::PRESET_MEMORY;
 
 /// The memory of an image's region: one block of static storage of the region's bytes.
 #[cfg(not(any(
@@ -2435,7 +2435,7 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY
     feature = "event-ring",
     feature = "clock-source"
 )))]
-pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
+pub(crate) const REGION_MEMORY: AnyMemory = AnyMemory::of(&REGION_BLOCK);
 
 /// The memory of an image's region whose tail opens the process's instruments (`event-ring`,
 /// `clock-source`): their slots are counted when the region is reserved, so its bytes are not
@@ -2444,7 +2444,7 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
     not(all(feature = "os-host", any(unix, windows))),
     any(feature = "event-ring", feature = "clock-source")
 ))]
-pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const REGION_MEMORY: AnyMemory = AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory);
 
 /// The block of static storage an image's region lies in ([`REGION_MEMORY`]).
 #[cfg(not(any(
@@ -3053,6 +3053,7 @@ mod lock_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_capi_coop::arena::ArenaMemory;
 
     /// A block is its bytes rounded up to a slot's alignment, at least one alignment, and a size the
     /// address space cannot round is held at the largest multiple. Turned red by a block one
@@ -4325,7 +4326,7 @@ mod tests {
         }
 
         fn kept(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            arena_memory(&Kept, bytes)
+            arena_memory(AnyMemory::of(&Kept), bytes)
         }
 
         assert!(HEAD >= size_of::<Context>() && HEAD.is_multiple_of(SLOT_ALIGN));
@@ -4396,7 +4397,8 @@ mod tests {
 
         let plan = first_plan().expect("the test binary's counts make pools");
         let (places, end) = region_end(plan, Tail::taken()).expect("a region");
-        let mut reserved = Reserved::apart_from(|bytes| arena_memory(&Zeroed, bytes));
+        let mut reserved =
+            Reserved::apart_from(|bytes| arena_memory(AnyMemory::of(&Zeroed), bytes));
         assert!(
             reserved.region().is_some(),
             "the test's heap has the memory"
@@ -4536,7 +4538,7 @@ mod tests {
         }
 
         fn watched(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            arena_memory(&Watched, bytes)
+            arena_memory(AnyMemory::of(&Watched), bytes)
         }
 
         /// A step of the release's wait: the writer lets go at the third.
@@ -4618,7 +4620,7 @@ mod tests {
                     let _ = take_in(holder, kind, size);
                 }
             });
-            arena_memory(&wz_capi_coop::arena::AllocatorMemory, bytes)
+            arena_memory(AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory), bytes)
         }
 
         let (kind, size) = config();
@@ -4882,7 +4884,7 @@ mod tests {
         assert!(heap_memory(0).is_none());
         assert!(heap_memory(usize::MAX).is_none());
         {
-            let memory = &wz_capi_coop::arena::AllocatorMemory;
+            let memory = AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory);
             assert!(arena_memory(memory, 0).is_none());
             assert!(arena_memory(memory, usize::MAX).is_none());
         }
@@ -4992,7 +4994,7 @@ mod tests {
         }
 
         fn doored(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            late_memory(&Doored, bytes)
+            late_memory(AnyMemory::of(&Doored), bytes)
         }
 
         /// A region that guarantees one slot of each pool.
@@ -5130,7 +5132,7 @@ mod tests {
         };
         let mut reserved = Reserved::apart();
         let pools = reserved
-            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .region_from(|bytes| arena_memory(AnyMemory::of(&COUNTED), bytes))
             .expect("the test's heap has the memory")
             .table
             .bytes();
@@ -5170,8 +5172,8 @@ mod tests {
         let bytes = region_bytes(&plan, tail).expect("a region");
         assert_eq!(bytes, BUILT_REGION_BYTES);
         for _ in 0..2 {
-            let (base, origin) =
-                arena_memory(&BLOCK, bytes).expect("the block holds the build's region");
+            let (base, origin) = arena_memory(AnyMemory::of(&BLOCK), bytes)
+                .expect("the block holds the build's region");
             assert!(origin.zeroed(), "laid over as given, zero");
             let mut reserved = Reserved::apart();
             // SAFETY: `base` and `origin` are the block of the region's bytes `arena_memory`
@@ -5179,7 +5181,7 @@ mod tests {
             unsafe { reserved.lay(base, &plan, tail, origin) };
             assert!(reserved.context.is_some(), "laid");
             assert!(
-                arena_memory(&BLOCK, bytes).is_none(),
+                arena_memory(AnyMemory::of(&BLOCK), bytes).is_none(),
                 "one region at a time"
             );
             drop(reserved);
@@ -5215,14 +5217,15 @@ mod tests {
         };
         let mut reserved = Reserved::apart();
         let held = reserved
-            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .region_from(|bytes| arena_memory(AnyMemory::of(&COUNTED), bytes))
             .expect("the test's heap has the memory")
             .table
             .base();
         let plan = first_plan().expect("pools");
         let tail = Tail::taken();
         let bytes = region_bytes(plan, tail).expect("a region");
-        let (base, origin) = arena_memory(&COUNTED, bytes).expect("the test's heap has the memory");
+        let (base, origin) =
+            arena_memory(AnyMemory::of(&COUNTED), bytes).expect("the test's heap has the memory");
         // SAFETY: `base` and `origin` are a block of the region's bytes from `arena_memory`; the
         // slot holds a region, the case under test, so the block is left alone.
         unsafe { reserved.lay(base, plan, tail, origin) };
