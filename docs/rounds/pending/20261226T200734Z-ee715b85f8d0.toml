@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An input a lane reads and its key does not hold was found only when that input moved between two runs of the lane. A night now traces some of the lane steps it runs anyway: each runs under strace in its own step, and every tracked file it opened that its key does not hold is a red of that step, naming the file. No lane runs that would not have run.
+'''
+changes = '''
+- The plan of a night names the lane steps to trace: at most a quarter of the steps that run, those whose key moved first
+- A unit with a red on record is not traced, nor one whose job has no room for three times its last recorded time
+- traced_lane.py runs a drawn lane under strace, hands the trace to the judge, and runs a lane that failed under the tracer again without one
+- A unit that could not be measured keeps its own verdict and is named with the reason in the job's summary
+- The judge reads a run of one part by that part's key, and a whole run of a parted lane by every part's
+- The record of a run keeps the seconds of each step and of its job, by which the next plan knows what has room
+- Every job of a lane step hands the plan's draw on, which the check of the plan's guards holds
+- Layer C1st runs the tracer's own probe, on the machine, beside its selftest
+'''
+verification = '''
+- The selftests of the three changed modules pass: traced_lane 13, lane_input_closure 11, lane_verdicts 130
+- lane_verdicts --check passes on the branch before its last merge of main, run through bx
+- The static gates, the four gates of wz-verify allowed to a lane and the landing preflight pass
+- No lane was traced: the tracer's probe and every hosted run are the lanes' own
+'''
+carry = '''
+- Every hosted key moves once, because each job's env is in its key: the first run after the landing reuses no hosted verdict
+- The first night records times and traces nothing
+- A lane that calls sudo and Layer C1st are not measured; a clean trace over a warm cargo cache does not prove a key whole
+'''
