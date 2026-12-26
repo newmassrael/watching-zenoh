@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three static gates were red after landings that their change path did not judge: doc_revision_consumer_pin, workflow_cache_save_gate and limit_read_gate answered only for the whole tree. Each answers a change now, so the commit hook and the door name what a change brings. limit_read_gate screens the moved sources by their text and judges what the screen finds with the whole reading, which knows the files only tests build.
+'''
+changes = '''
+- the three gates of tools/wz-verify implement Gate::change, limit_read_gate also change_whole
+- workflow_cache_save_gate answers for the workflows and the registry; a script's move is left to the whole reading
+- scripts/lib/change-gates.sh names the three
+'''
+verification = '''
+- cargo test -p wz-verify change: 31 passed, 0 failed; clippy of wz-verify, all targets, -D warnings: exit 0
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0, its change gate 5.5 processor s for the whole tip
+- not measured: the seconds of each of the three alone
+'''
+carry = '''
+- None.
+'''
