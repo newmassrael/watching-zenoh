@@ -164,12 +164,12 @@ faults! {
     KeepsFragments,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
+    /// It sends one KeepAlive in each lease it stated.
+    KeepsLate,
     /// It takes a Close of the link alone for none.
     KeepsLinkAlone,
     /// It sends no KeepAlive.
     KeepsNothing,
-    /// It sends one KeepAlive in each lease it stated.
-    KeepsLate,
     /// It keeps the last link it took, and no other.
     KeepsOneLink,
     /// Its KeepAlive has a reserved bit set.
