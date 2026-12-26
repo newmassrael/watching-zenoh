@@ -1587,23 +1587,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         ended: &core::cell::Cell<Option<super::EndedGets>>,
     ) -> bool {
-        let meta = query.parts.metadata();
         // The router attaches the buffer's descriptor as the value: a query built with the value's
         // bytes as well would carry two, which the chain refuses.
         #[cfg(feature = "transport-shm")]
-        let (meta, shm) = {
-            let mut meta = meta;
-            let shm = shm.map(|buffer| {
-                let encoding = meta.value.take().map(|(encoding, _)| encoding);
-                (buffer.clone(), encoding.unwrap_or_default())
-            });
-            (meta, shm)
+        let shm = shm.map(|buffer| {
+            let encoding = query.parts.value.map(|(encoding, _)| encoding.to_hint());
+            (buffer.clone(), encoding.unwrap_or_default())
+        });
+        #[cfg(feature = "transport-shm")]
+        let asked = wz_session_core::query_parts::QueryParts {
+            value: query.parts.value.filter(|_| shm.is_none()),
+            ..query.parts
         };
+        #[cfg(not(feature = "transport-shm"))]
+        let asked = query.parts;
         let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
-            wz_session_core::request_build::build_request_query_with_meta(
+            wz_session_core::request_build::build_request_query_of(
                 rid,
                 key,
-                &meta,
+                &asked,
                 self.query_form,
             )
             .ok()

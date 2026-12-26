@@ -44,6 +44,8 @@ use crate::qos::{CongestionControl, Priority};
 #[cfg(feature = "request-query")]
 use crate::query_mode::{ConsolidationMode, QueryTarget, TARGET_EXT_ID};
 #[cfg(feature = "request-query")]
+use crate::query_parts::QueryParts;
+#[cfg(feature = "request-query")]
 use crate::request_routing_context::TIMEOUT_EXT_ID;
 use crate::wire::parts::WireexprOwnedVariant;
 #[cfg(feature = "request-query")]
@@ -185,17 +187,29 @@ pub fn build_request_query_with_meta(
     meta: &crate::metadata::QueryMetadata,
     form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
+    build_request_query_of(rid, key, &QueryParts::of_metadata(meta), form)
+}
+
+/// [`build_request_query_with_meta`] of a query whose slots lie with their holder: `query` is read
+/// where it lies, and the Request holds the one copy of its bytes.
+#[cfg(feature = "request-query")]
+pub fn build_request_query_of(
+    rid: crate::wire_id::RequestId,
+    key: WireKey<'_>,
+    query: &QueryParts<'_>,
+    form: crate::policy::QueryForm,
+) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
-    builder.query = QueryBuilder::from_meta(meta).numbered(form.numbering);
-    if let Some(target) = meta.target.filter(|_| form.carries_target()) {
+    builder.query = QueryBuilder::from_parts(query).numbered(form.numbering);
+    if let Some(target) = query.target.filter(|_| form.carries_target()) {
         builder = builder.request_target(target);
     }
-    if meta.timeout_ms != 0 {
-        builder = builder.request_timeout_ms(meta.timeout_ms as u64);
+    if query.timeout_ms != 0 {
+        builder = builder.request_timeout_ms(query.timeout_ms as u64);
     }
     // Request-level QoS ext threading. UNGATED, matching the
     // [`RequestQueryBuilder::request_qos`] setter it feeds and the
-    // `QueryMetadata::qos` slot itself — there is no `query-qos` cargo atom;
+    // `QueryParts::qos` slot itself — there is no `query-qos` cargo atom;
     // the Request outer QoS ext is part of the Request envelope every query
     // build already emits into, not a separately composable codec vertical.
     //
@@ -205,13 +219,11 @@ pub fn build_request_query_with_meta(
     // so emitting `QosLevel::DEFAULT` explicitly would put bytes on the wire
     // that carry no information and would make an options-default `z_get`
     // wire-differ from a no-options one.
-    if let Some(qos) = meta.qos {
-        if qos != crate::sample::QosLevel::DEFAULT {
-            builder = builder.request_qos(qos.raw);
-        }
+    if query.qos != crate::sample::QosLevel::DEFAULT {
+        builder = builder.request_qos(query.qos.raw);
     }
     #[cfg(feature = "pubsub-ts-stack")]
-    if let Some(stack) = &meta.ts_stack {
+    if let Some(stack) = query.ts_stack {
         builder = builder.request_ts_stack(stack);
     }
     builder.build()
@@ -573,40 +585,35 @@ impl QueryBuilder {
         Self::default()
     }
 
-    /// The Query body `meta` states: its consolidation, value, source info, attachment and
+    /// The Query body `parts` states: its consolidation, value, source info, attachment and
     /// selector parameters, each under the feature that composes it. An attachment or parameters
     /// of no bytes state that there are none.
-    pub fn from_meta(meta: &crate::metadata::QueryMetadata) -> Self {
+    pub fn from_parts(parts: &QueryParts<'_>) -> Self {
         let mut query = Self::new();
-        if let Some(consolidation) = meta.consolidation {
+        if let Some(consolidation) = parts.consolidation {
             query = query.consolidation(consolidation);
         }
         // The builder applies zenoh-pico's `.body` empty-value predicate at `build()`, so a
         // fully-empty value threads through as no extension.
         #[cfg(feature = "query-value")]
-        if let Some((encoding, payload)) = meta.value.as_ref() {
-            query = query.query_value(payload, encoding.clone());
+        if let Some((encoding, payload)) = parts.value {
+            query = query.query_value(payload, encoding.to_hint());
         }
         #[cfg(feature = "query-source-info")]
-        if let Some(ref source_info) = meta.source_info {
+        if let Some(source_info) = parts.source_info {
             query = query.query_source_info(source_info.clone());
         }
         // The setter refuses an empty attachment (zenoh-pico's
-        // `_z_n_msg_query_needed_exts` clears the ext on len=0), so "attachment = Some(empty)
-        // means clear the ext" is honoured by skipping the call.
+        // `_z_n_msg_query_needed_exts` clears the ext on len=0), and an empty slot states none.
         #[cfg(feature = "query-attachment")]
-        if let Some(attachment) = meta.attachment.as_deref() {
-            if !attachment.is_empty() {
-                query = query.query_attachment(attachment);
-            }
+        if !parts.attachment.is_empty() {
+            query = query.query_attachment(parts.attachment);
         }
         // As for the attachment: the setter refuses empty parameters (zenoh-pico's encoder
-        // clears Q_P on len=0), so "parameters = Some(empty) means clear Q_P" skips the call.
+        // clears Q_P on len=0), and parameters sent are never empty.
         #[cfg(feature = "query-selector-parameters")]
-        if let Some(params) = meta.parameters.as_deref() {
-            if !params.is_empty() {
-                query = query.parameters(params);
-            }
+        if let Some(params) = parts.sent_parameters() {
+            query = query.parameters(&params);
         }
         query
     }

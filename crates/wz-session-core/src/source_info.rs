@@ -26,8 +26,7 @@ use crate::vle::read_vle_u64;
 pub struct SourceInfo {
     /// The zid, and zeros past its end.
     zid: [u8; ZID_MAX],
-    /// The entity id and the sequence number, in the order the body says them: its writer lays
-    /// them off here.
+    /// As [`SourceRef`]'s.
     numbers: [u32; 2],
     /// The bytes of the zid.
     len: NonZeroU8,
@@ -111,7 +110,8 @@ impl core::fmt::Debug for SourceInfo {
 pub struct SourceRef<'a> {
     /// 1 to 16 bytes.
     zid: &'a [u8],
-    /// As [`SourceInfo`]'s.
+    /// The entity id and the sequence number, in the order the body says them: its writer lays
+    /// them off here.
     numbers: [u32; 2],
 }
 

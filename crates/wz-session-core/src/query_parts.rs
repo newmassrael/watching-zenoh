@@ -250,43 +250,14 @@ impl<'a> QueryParts<'a> {
     }
 
     /// The parameters as they are sent, in one piece: those stated, followed by the flag when
-    /// [`Self::anyke`] asks for it; none when that is nothing.
-    fn sent_parameters(&self) -> Option<alloc::vec::Vec<u8>> {
-        let suffix = if self.anyke {
-            crate::selector_params::anyke_suffix(self.parameters)
-        } else {
-            &[]
-        };
-        let mut sent =
-            alloc::vec::Vec::with_capacity(self.parameters.len().saturating_add(suffix.len()));
-        sent.extend_from_slice(self.parameters);
-        sent.extend_from_slice(suffix);
-        (!sent.is_empty()).then_some(sent)
-    }
-
-    /// The same query as owned metadata: what the owned builder
-    /// (`request_build::build_request_query_with_meta`) is handed.
-    pub fn metadata(&self) -> crate::metadata::QueryMetadata {
-        crate::metadata::QueryMetadata {
-            target: self.target,
-            consolidation: self.consolidation,
-            attachment: (!self.attachment.is_empty()).then(|| self.attachment.to_vec()),
-            parameters: self.sent_parameters(),
-            source_info: self.source_info.cloned(),
-            value: self.value.map(|(encoding, payload)| {
-                (
-                    crate::sample::EncodingHint {
-                        packed_id: encoding.packed_id,
-                        schema: encoding.schema.map(<[u8]>::to_vec),
-                    },
-                    payload.to_vec(),
-                )
-            }),
-            timeout_ms: self.timeout_ms,
-            qos: Some(self.qos),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: self.ts_stack.cloned(),
+    /// [`Self::anyke`] asks for it; none when that is nothing. Only the two together are copied.
+    pub fn sent_parameters(&self) -> Option<alloc::borrow::Cow<'a, [u8]>> {
+        use alloc::borrow::Cow;
+        if !self.anyke {
+            return (!self.parameters.is_empty()).then_some(Cow::Borrowed(self.parameters));
         }
+        let suffix = crate::selector_params::anyke_suffix(self.parameters);
+        Some(Cow::Owned([self.parameters, suffix].concat()))
     }
 }
 
@@ -414,12 +385,7 @@ impl GetParts<'_> {
         {
             return Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
         }
-        crate::request_build::build_request_query_with_meta(
-            self.rid,
-            self.key,
-            &self.query.metadata(),
-            form,
-        )
+        crate::request_build::build_request_query_of(self.rid, self.key, &self.query, form)
     }
 }
 
@@ -493,26 +459,38 @@ mod tests {
         };
         let parts = QueryParts::of_metadata(&meta);
         assert_eq!(parts.qos, QosLevel::DEFAULT, "no QoS stated is the default");
-        let back = parts.metadata();
-        assert_eq!(back.target, meta.target);
-        assert_eq!(back.consolidation, meta.consolidation);
-        assert_eq!(back.attachment, meta.attachment);
-        assert_eq!(back.parameters, meta.parameters);
-        assert_eq!(back.source_info, meta.source_info);
-        assert_eq!(back.value, meta.value);
-        assert_eq!(back.timeout_ms, meta.timeout_ms);
-        assert_eq!(back.qos, Some(QosLevel::DEFAULT));
+        assert_eq!(parts.target, meta.target);
+        assert_eq!(parts.consolidation, meta.consolidation);
+        assert_eq!(Some(parts.attachment), meta.attachment.as_deref());
+        assert_eq!(
+            parts.sent_parameters().as_deref(),
+            meta.parameters.as_deref()
+        );
+        assert_eq!(parts.source_info, meta.source_info.as_ref());
+        let value = parts
+            .value
+            .map(|(encoding, payload)| (encoding.to_hint(), payload.to_vec()));
+        assert_eq!(value, meta.value);
+        assert_eq!(parts.timeout_ms, meta.timeout_ms);
     }
 
     /// Empty parameters and an empty attachment are none on the way back: the wire has no empty
     /// one to carry.
     #[test]
     fn empty_slices_read_back_as_none() {
-        let back = QueryParts::PLAIN.metadata();
-        assert_eq!(back.parameters, None);
-        assert_eq!(back.attachment, None);
-        assert_eq!(back.value, None);
-        assert_eq!(back.source_info, None);
+        let stated = QueryMetadata {
+            attachment: Some(alloc::vec![]),
+            parameters: Some(alloc::vec![]),
+            ..QueryMetadata::default()
+        };
+        let parts = QueryParts::of_metadata(&stated);
+        assert_eq!(parts, QueryParts::PLAIN);
+        assert_eq!(parts.sent_parameters(), None);
+        let flagged = QueryParts {
+            anyke: true,
+            ..QueryParts::PLAIN
+        };
+        assert_eq!(flagged.sent_parameters().as_deref(), Some(&b"_anyke"[..]));
     }
 
     /// What a Query carries of each slot, in a build that composes it: an empty slot and a value of

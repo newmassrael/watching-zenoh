@@ -1296,15 +1296,11 @@ impl<'a> QueryOptionsOf<'a> {
     pub fn loopback_query(
         &self,
     ) -> Result<crate::wire::parts::QueryOwned, sce_forge_runtime::codec::CodecError> {
-        let full = self.query_metadata();
-        let meta = QueryMetadata {
-            parameters: full.parameters,
-            source_info: full.source_info,
-            attachment: full.attachment,
-            value: full.value,
-            ..Default::default()
+        let parts = crate::query_parts::QueryParts {
+            consolidation: None,
+            ..self.query_parts()
         };
-        crate::request_build::QueryBuilder::from_meta(&meta).build()
+        crate::request_build::QueryBuilder::from_parts(&parts).build()
     }
 }
 

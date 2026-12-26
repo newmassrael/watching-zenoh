@@ -3188,7 +3188,13 @@ mod tests {
         asked(
             parameters,
             stated(Z_CONSOLIDATION_MODE_AUTO, accept_replies),
-            |query| query.parts.metadata().parameters.unwrap_or_default(),
+            |query| {
+                query
+                    .parts
+                    .sent_parameters()
+                    .unwrap_or_default()
+                    .into_owned()
+            },
         )
     }
 
