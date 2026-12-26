@@ -99,8 +99,9 @@ reads them now, of the one session it is handed. No composite but the advanced s
 program declared, so the others hand none.
 
 ship is 280 bytes smaller and api 24; nostd and pdef, which hold no composite, are the same to the byte.
-Static RAM 0. api and ship still owe 272 and 128 of what ODT-4 cost them. 148 of api's stand in the
-declaration of a matching listener, which no other image grew by, and are not read yet.
+Static RAM 0. api and ship still owe 272 and 128 of what ODT-4 cost them. Of api's, 148
+stand in the declaration of a matching listener, which grew by 178 in ship at ODT-4 too and by 16 in
+pdef; why is not read yet.
 
 The door's body declaring a part too, which was this step as it was planned, was built and measured: api
 grew by 416. The door read a part's values out of memory beside its own, 461 bytes more for the 462 of
