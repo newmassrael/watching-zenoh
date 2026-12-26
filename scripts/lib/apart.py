@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""A program of scripts/lib started apart from the call that starts it, which goes on once it is loaded.
+"""R<landing> (no register item) -- a program of scripts/lib started apart from the call that starts it, which goes on once it is loaded.
 
 The caller's tree may be moved to another commit as soon as the caller ends, and python reads a module when it is imported: a
 program that is still loading then reads half of each tree. So the program says when it read everything (`loaded`), and
