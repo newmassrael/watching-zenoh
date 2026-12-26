@@ -640,9 +640,8 @@ pub type TickerId = u64;
 ///
 /// It runs outside the engine's locks, so it may call back into the session (publish, declare).
 /// The engine holds it while the job stands and lets it go once, when the job has ended (stopped,
-/// answered `false`, or its session gone) and no run of it is under way: one an engine runs where
-/// its table holds it moves it out for the run and back after, and one that runs in a task of its
-/// own shares it ([`Self::into_shared`]).
+/// answered `false`, or its session gone) and no run of it is under way: an engine runs it where
+/// its table holds it, moved out for the run and back after.
 pub enum Tick {
     /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
     Raw(RawTick),
@@ -656,8 +655,8 @@ pub enum Tick {
     Shared(Arc<SharedTickFn>),
 }
 
-/// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
-/// ([`Tick::into_shared`]).
+/// A Rust program's periodic job ([`Tick::Shared`]).
+#[cfg(feature = "shared-sinks")]
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
 
 // A job's run as the session core's holder of a periodic job asks for it.
@@ -774,16 +773,6 @@ impl Tick {
             Self::Shared(call) => call(),
         }
     }
-
-    /// The job as a shared closure, for an engine that runs it in a task of its own: a raw job is
-    /// let go of with the last count of the closure.
-    pub fn into_shared(self) -> Arc<SharedTickFn> {
-        #[cfg(feature = "shared-sinks")]
-        if let Self::Shared(call) = &self {
-            return Arc::clone(call);
-        }
-        Arc::new(move || self.call())
-    }
 }
 
 impl Drop for Tick {
@@ -805,26 +794,17 @@ impl Drop for Tick {
 /// It holds the engine, so the engine lives as long as the job can be asked to stop; a job whose
 /// owner is gone does not outlive it. It names the engine by its periodic jobs alone
 /// ([`Tickers`]), so a build that reaches its engine as its own type makes no table of every
-/// operation of the session for it. `H` is what holds the engine: the port's object by count by
-/// default, or a holder of an engine's own type, which a holder generic over its engine keeps,
-/// since an engine it names only as `?Sized` cannot be turned into the object, and an engine
-/// placed in its session's memory is held by no `Arc`.
-pub struct Ticker<H: Deref<Target: Tickers> = Arc<dyn Tickers>> {
+/// operation of the session for it. `H` is what holds the engine, by the
+/// engine's own type: one placed in its session's memory is held by no `Arc`.
+pub struct Ticker<H: Deref<Target: Tickers>> {
     /// `None` once [`Self::detach`] let the job go on without this handle.
     engine: Option<H>,
     id: TickerId,
 }
 
-impl Ticker {
+impl<H: Deref<Target: Tickers>> Ticker<H> {
     /// Start `tick` on `engine` every `period_ms` ([`Tickers::start_ticker`]), refused as the
     /// engine refuses it. The handle keeps `engine`.
-    pub fn start(engine: Arc<dyn Tickers>, period_ms: u64, tick: Tick) -> Result<Self, Refusal> {
-        Self::start_on(engine, period_ms, tick)
-    }
-}
-
-impl<H: Deref<Target: Tickers>> Ticker<H> {
-    /// [`Ticker::start`] on an engine held by `H`.
     pub fn start_on(engine: H, period_ms: u64, tick: Tick) -> Result<Self, Refusal> {
         let id = engine.start_ticker(period_ms, tick)?;
         Ok(Self {
@@ -2051,6 +2031,7 @@ mod shared_sink_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::sync::Arc;
     // Every test that makes a rest of its own is built with the rests.
     #[cfg(feature = "owned-key-rests")]
     use alloc::string::String;
@@ -3025,10 +3006,6 @@ mod tests {
             "a detached job is not stopped"
         );
 
-        let object: Arc<dyn Tickers> = jobs.clone();
-        drop(Ticker::start(object, 5, job()).expect("started"));
-        assert_eq!(jobs.stopped.load(Ordering::SeqCst), 2);
-
         let refusing = Arc::new(CountedJobs {
             refuses: true,
             ..CountedJobs::default()
@@ -3067,9 +3044,7 @@ mod tests {
     }
 
     /// A raw job runs its function with its context each time it is called and is let go of once,
-    /// when the job is dropped; shared for a task of its own, it is let go of with the last count
-    /// of the closure and not before. Turned red by a drop that runs on each call, or by
-    /// `into_shared` letting the raw job go when it wraps it.
+    /// when the job is dropped. Turned red by a drop that runs on each call.
     #[test]
     fn a_raw_job_runs_its_function_and_is_let_go_of_once() {
         use core::sync::atomic::Ordering;
@@ -3086,24 +3061,6 @@ mod tests {
         assert_eq!(counted.drops.load(Ordering::SeqCst), 0, "no run lets it go");
         drop(tick);
         assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
-
-        let counted = RawRuns::default();
-        let context = core::ptr::from_ref(&counted)
-            .cast_mut()
-            .cast::<core::ffi::c_void>();
-        // SAFETY: as above.
-        let shared = unsafe { Tick::raw(counted_run, context, Some(counted_drop)) }.into_shared();
-        let second = Arc::clone(&shared);
-        assert!(shared(), "the shared closure runs the raw job");
-        drop(shared);
-        assert_eq!(
-            counted.drops.load(Ordering::SeqCst),
-            0,
-            "a count of the closure still holds the job"
-        );
-        drop(second);
-        assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
-        assert_eq!(counted.runs.load(Ordering::SeqCst), 1);
     }
 
     /// A word job's run: counts its runs into the context and goes on while the word is odd.
