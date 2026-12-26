@@ -20715,7 +20715,7 @@ mod ring_lend {
     use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer, Reserved};
     use crate::session_init_params::TxQueueConf;
     use crate::transport_tx::{GroupTx, GroupTxLimits, LinkWire, RingLend};
-    use crate::tx_deadline::PushDeadline;
+    use crate::tx_deadline::{FrameAsk, PushDeadline};
 
     /// A link whose ring is one record of 32 bytes, two of them its headroom, lent with its room
     /// as `room` answers it, which keeps each record committed.
@@ -20844,7 +20844,7 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(FrameAsk::Within(&mut deadline))),
             Reserved::Claimed
         );
         assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
@@ -20876,14 +20876,14 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(FrameAsk::Within(&mut deadline))),
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert!(lend.bytes().is_empty(), "nothing claimed");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         *link.room.lock().expect("the room") = LinkRoom::Free;
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(FrameAsk::Within(&mut deadline))),
             Reserved::Claimed
         );
         lend.release(&wire);
@@ -20910,7 +20910,7 @@ mod ring_lend {
             ..batch()
         };
         assert_eq!(
-            lend.reserve(&wire, 1024, frame, Some(&mut deadline)),
+            lend.reserve(&wire, 1024, frame, Some(FrameAsk::Within(&mut deadline))),
             Reserved::Claimed
         );
         assert_eq!(
@@ -20921,7 +20921,7 @@ mod ring_lend {
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
-            lend.reserve(&wire, 1024, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 1024, batch(), Some(FrameAsk::Within(&mut deadline))),
             Reserved::Unlent
         );
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
@@ -21042,7 +21042,7 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(FrameAsk::Within(&mut deadline))),
             Reserved::Claimed
         );
         assert!(!lend.move_off(route.own, 4, route.tx));
