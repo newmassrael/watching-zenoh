@@ -14437,6 +14437,82 @@
       "carry_forward_bullets": [
         "The instructions of the turn, the query and the open are to be read again from the branch's fork to this tip."
       ]
+    },
+    "Round 7961": {
+      "decision_summary": "Two keys of any depth are related by one walk with no chunk bound",
+      "changes_bullets": [
+        "One walk answers the match, the intersection and the inclusion",
+        "Where both keys hold `**` it goes on from the last chunks of both",
+        "The programme over the chunks and the key's shape are deleted",
+        "Two keys past 63 chunks that both hold `**` are answered now",
+        "The table of prefixes left the code for the tests, as their oracle"
+      ],
+      "verification_bullets": [
+        "30, 28, 21 and 17 tests of the matcher pass in its four forms",
+        "The session core's 61 key tests pass on the new walk",
+        "21 of 24 changes of the generated code turn the corpus red",
+        "One left was the ends of two $* chunks; a test now asks them",
+        "Sizes: nostd, api and pdef 624 bytes less each, RAM the same",
+        "Clippy passes on the matcher by default and with every feature",
+        "The core without features is red on main by an unused len_of"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "footprint.tsv has no row yet for the new generated units",
+        "They are keyexpr_tail, keyexpr_tail_schema, keyexpr_chunks_on",
+        "and keyexpr_step_schema; scripts/c11-lane.sh --record writes them",
+        "The lines missed are measured by the measuring lane after landing"
+      ]
+    },
+    "Round 7962": {
+      "decision_summary": "A send that finds no room on a link whose peer was already told gone answers that the link is lost, in the build that writes each frame whole in the call that sends it (the pico C library's form). The session tells a link its peer is gone as its lease ends, and the link then waits for no room. A send already waiting ended as the link lost; one that began its wait a moment later waited for nothing and answered no room, which a put is told as its wait spent. Its caller cannot tell the two apart, and no room will come. zenoh-pico's send fails in both cases as the transport's failure to send (`vendor/zenoh-pico/src/link/link.c` @ `if ((wb == SIZE_MAX) || (wb > n)) {`). A link the session gave a wait of nothing, whose peer is there, still answers no room. A stream that ends inside the link's own wait was right on a host already: its stack wakes the wait for the write that fails. The simulated world spent the whole wait there instead, and now wakes it, so a test holds the answer.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link.rs: the word a link keeps once it waits for its stream no more is apart from a wait of nothing, and StreamFlow::took_nothing answers the writer gone by it",
+        "crates/wz-capi-coop/src/tests/sim.rs: a wait for room on a stream the world ended wakes at once, as one on an end its own side shut did",
+        "crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: a put whose stream ends in its link's own wait is asked its answer under refuse and under accept"
+      ],
+      "verification_bullets": [
+        "the link's test is red before the change: a send that found no room after its peer was told gone answered no room, and passes after it with 73 tests of the stream link in the form that writes in the call and 77 in the QUIC form",
+        "the session's test is red on the simulated world before its change, whose wait slept through the stream's end, and passes after it with the 1278 session tests of the pico C library's form",
+        "1071 session tests of the pico form without threads, 173 tests beside a lost link and of puts, steps and opens in the pico form with every put it can state, and the pico library's 7 writes of a lost link pass",
+        "clippy with all targets, no warning: wz-runtime-coop in two forms, wz-capi-coop in two",
+        "the stream link's 73 and 77 tests, the 1278 session tests, the 173 tests and the 7 writes of a lost link pass again after the merge of the change before this one and of the gateway repair",
+        "flash against main at the merge before the last: nostd +64, RAM +0, a link reading that its peer is gone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the whole path, a lease that ends between a put's write and its wait, is held by the link's test alone: no session test times a lease to that point",
+        "a stream whose peer ends only its own sending half wakes no wait, in this build as in zenoh-pico: the put waits its bound out and answers its wait spent"
+      ]
+    },
+    "Round 7963": {
+      "decision_summary": "A liveliness get of a session that answers its own gets and holds no liveliness token of its own costs what it cost before the session answered itself: the get owes the session no leg, makes no walk for tokens the session does not hold and takes the session's lock no second time, and a peer's answer to it looks for no key of the session's. The session's tables count the tokens standing, so every walk of them knows at its start that there is nothing to read. What a get is handed, and what it answers its caller, is as it was.",
+      "changes_bullets": [
+        "crates/wz-session-core: SessionTables counts its own tokens where a row is written and where one ends; OwnTokens::len and is_empty read the count, iter stops at the last token and next_from reads no row where none stands",
+        "crates/wz-capi-coop: issue_get owes the session a leg only where one of its tokens stands as the get is decided; a token declared later never answered that get",
+        "a get the session answers itself is still counted as answered by it, whether or not it holds a token, so a link that refuses the request is no refusal of the get, as before",
+        "answered_by_tables takes whether a leg was issued, as the call's own answer is read, in place of asking for the session's leg by name",
+        "replies::own_answered asks the count before the get's row and the walk; a liveliness subscriber's history asks it too"
+      ],
+      "verification_bullets": [
+        "the engine with every feature: snapshot, liveliness, south_interest and token 132 passed; the session core's tables 321 passed with every feature",
+        "in the form of get-to-peer, listen, liveliness, liveliness-get, liveliness-to-self, local-queryable, query and queryable 77 passed, read before the count's last rewrite of eight lines in the session core",
+        "red first: the new test on the code before this work reads four takes of the session's lock where one is asked",
+        "clippy, all targets, warnings denied: exit 0 for wz-session-core by default and with every feature; for wz-capi-coop, whose text did not move after, read before that last rewrite",
+        "images against merge base e9f28af64ac, bytes of flash: nostd +0, pdef +192, api +48, ship +224; RAM +0 in each",
+        "land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The official cells token-get, fan-token-get, stream-token-get and token-cancel are to be read again on this commit; no instruction count of them was taken here.",
+        "write_row carries most of the bytes (165 of pdef's 192) for one add; why the compiler lays it out so was not found."
+      ]
     }
   },
   "inventory_entries": {
