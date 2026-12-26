@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A publisher's node is stated the same way in every build. Two places named the node and took every other member from the default; in a build without publisher-metadata the node is the only member, so the update had no effect and clippy refused the form. One constructor now names the node.
+'''
+changes = '''
+- crates/wz-capi-pico/src/door.rs: PublisherStated::of names a publisher's node and nothing else
+- crates/wz-capi-pico/src/publication.rs: the declaration states its node through it
+'''
+verification = '''
+- clippy of wz-capi-pico, all targets, warnings denied, with the profile features and without publisher-metadata: passes; it was refused there before
+- wz-capi-pico in the same form, the door tests: 12 passed
+- the landing preflight: passes
+'''
+carry = '''
+- no test was added: the behaviour does not change, and the lint is what refused the form
+'''
