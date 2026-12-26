@@ -1644,6 +1644,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/policy.rs` | S3 | |
 | `crates/wz-session-core/src/policy_binding.rs` | S10 | |
 | `crates/wz-session-core/src/policy_document.rs` | S10 | |
+| `crates/wz-session-core/src/policy_env.rs` | S10 | |
 | `crates/wz-session-core/src/policy_generated.rs` | S3 | |
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
