@@ -173,8 +173,8 @@ from typing import Callable, Sequence
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {
     "--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv", "deploy/**", "docs/**",
-                "tools/wz-verify/retired-scripts.tsv", "scripts/host-bench/op_stages.tsv", "bx.toml",
-                ".gitattributes", "crates/*/Cargo.toml", "crates/*/tests/**"),
+                "scripts/host-bench/op_stages.tsv", "bx.toml", ".gitattributes",
+                "crates/*/Cargo.toml", "crates/*/tests/**"),
 }
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -221,9 +221,9 @@ LINE_TABLES = {
     "scripts/lib/c1cf_member_weights.tsv": _WORD,
     "scripts/lib/c1cn_census_weights.tsv": _WORD,
     "scripts/lib/c1cs_case_weights.tsv": _WORD,
+    "scripts/lib/retired-scripts.tsv": _COLUMNS,
     "scripts/lib/verdict_leg_killers.tsv": LineShape(cells=2),
     "scripts/lib/z8_row_weights.tsv": _WORD,
-    "tools/wz-verify/retired-scripts.tsv": _COLUMNS,
 }
 #: Each tracked `.tsv` file whose rows have no key, and why.
 UNKEYED_TSV = {

@@ -623,7 +623,10 @@ fn answers_of(out: &str, line: &str) -> Vec<String> {
 /// it does there, and one it stops inside or wraps is held on each arm to that library's own code:
 /// zenoh-pico scouts for the number it made of the text, and wz refuses the text, `Z_EINVAL`, the
 /// cell `z_scout 0 scene-unreadable-number` and the cell `z_open 0 scene-unreadable-number`. A
-/// scout whose options state the two numbers reads neither text on either arm.
+/// scout whose options state the two numbers reads neither text on either arm. No scout can ask on
+/// the locator, so the driver waits for no window, and wz refuses each scout whose numbers it took
+/// for that locator, the cell `z_scout 0 scene-locator-it-cannot-ask-on`: a code of its own, which
+/// says that no number was refused.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each; run by run-ci Layer E"]
@@ -673,6 +676,23 @@ fn a_scouts_config_numbers_are_read_whole_or_refused() {
             own: each("rc=-75 hellos=0 drops=1"),
         },
     );
+    for line in ["readable-scout", "options-scout"] {
+        let asked = answers_of(&reference, line).len();
+        let each = |answer: &str| vec![answer.to_owned(); asked];
+        each_its_own(
+            &[JudgedCell::named(
+                "z_scout 0 scene-locator-it-cannot-ask-on",
+            )],
+            Answer {
+                said: answers_of(&reference, line),
+                own: each("rc=0 hellos=0 drops=1"),
+            },
+            Answer {
+                said: answers_of(&wz, line),
+                own: each("rc=-91 hellos=0 drops=1"),
+            },
+        );
+    }
     // zenoh-pico's open finds nobody, `_Z_ERR_SCOUT_NO_RESULTS`.
     each_its_own(
         &[JudgedCell::named("z_open 0 scene-unreadable-number")],
@@ -685,9 +705,10 @@ fn a_scouts_config_numbers_are_read_whole_or_refused() {
             own: each("rc=-75 live=0"),
         },
     );
+    // What is left is each open whose numbers are read whole: a look that finds nobody.
     let as_one = |out: &str| -> String {
         out.lines()
-            .filter(|line| !line.starts_with("unreadable-"))
+            .filter(|line| !line.starts_with("unreadable-") && !line.contains("-scout "))
             .collect::<Vec<_>>()
             .join("\n")
     };
