@@ -19576,12 +19576,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// decision and after it ([`Self::planned_told`]), those whose links had no room for it noted
     /// (`Self::note_owing`) and standing behind what the operation sends of its own
     /// (`Legs::stand_behind`). Whether a link refused the declaration the operation fails whole.
-    /// Where the operation declares nothing and no face may be owed anything, nothing is to write,
-    /// to note or to stand behind, and no face is walked: every send asks this twice. Nor is a face
-    /// noted where each took what the operation declares, its word saying already that it owes
-    /// nothing.
+    /// Where the operation has no row left to tell and no face may be owed anything, nothing is to
+    /// write, to note or to stand behind: every operation asks this twice, so it is asked where it
+    /// stands and calls nothing.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    #[inline(never)]
+    #[inline(always)]
     fn tell_faces_owed(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -19600,10 +19599,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.assert_goings_handed();
             return false;
         }
+        self.write_faces_owed(core, legs)
+    }
+
+    /// [`Self::tell_faces_owed`] of an operation with rows to tell, or whose faces may be owed
+    /// something. No face is noted where each took what the operation declares, its word saying
+    /// already that it owes nothing.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    #[inline(never)]
+    fn write_faces_owed(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
         let refused = core.tell_rows(legs);
         #[cfg(test)]
         core.assert_goings_handed();
-        if quiet && self.owes_no_face(core) {
+        if self.owes_no_face(core) {
             return refused;
         }
         #[cfg(test)]
