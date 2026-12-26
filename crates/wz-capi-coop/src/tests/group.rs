@@ -3144,12 +3144,12 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
     });
 }
 
-/// The asking and the answering end over the group: a get asked of the group is answered by a
-/// member's queryable, its reply and its Final going back on the group, and a get asked while the
-/// group holds no member reaches nobody.
 #[cfg(feature = "routing-namespace")]
 mod namespace;
 
+/// The asking and the answering end over the group: a get asked of the group is answered by a
+/// member's queryable, its reply and its Final going back on the group, and a get asked while the
+/// group holds no member reaches nobody.
 #[cfg(all(feature = "query", feature = "queryable"))]
 mod asked {
     use std::sync::{Arc, Mutex};
