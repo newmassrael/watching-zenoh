@@ -5497,6 +5497,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8043": {
+      "decision_summary": "What a plan of an after-landing set costs was read off the time between a landing and the turn's first unit, which does not say where it goes. A plan's own words stay on the machine that planned, and bx keeps no output of an answer that passed: it keeps the unit's stamp. So a turn that asks for something has one unit more, which passes and whose stamp holds the seconds of the plan and of each of its steps, and the disk its records take. Every clone reads it in the account, and `--show` prints a line for each set.\n\nThe unit is judged by nothing and compared with nothing: a plan's time moves with the machine it runs on. A turn with nothing to ask still prints no line, since that is how bx takes a landing as read.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: `Steps` counts a plan's steps, `plan_line` is the unit that says them, `plans` the lines of `--show`; the lanes' reader is started here so that its words are heard as they pass",
+        "scripts/lib/lane_digest.py: the report of a run ends with its seconds by kind, whether or not it made an analysis",
+        "scripts/lib/plan_store.py: `kept_bytes` says what the records of every store take"
+      ],
+      "verification_bullets": [
+        "The landing preflight's --tip: exit 0 on the tip.",
+        "Selftests, exit 0: postsubmit_forms.py (337 cases), lane_digest.py (661), plan_store.py. New cases: a plan that says nothing has no such unit, and one bx knows of is not called gone; a turn that asks has it once, one that asks for nothing or for one unit has none; the lanes' reader keeps its exit code, output and words; a stamp too long loses its shortest steps; the records of every store are counted.",
+        "The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0.",
+        "Not run: a turn's plan by hand, and bx reading the new unit; the first turns after the landing do both."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
