@@ -1100,10 +1100,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
  * nothing. Present only in a build with the scout-storage capability and
  * Z_FEATURE_SCOUTING.
  *
- * zext_scout_storage_size answers, in out, the bytes a scout of config takes
- * under the limits its policies resolve to, as z_open resolves them: Z_OK;
- * ZEXT_ERR_NULL for a NULL config or out; the code z_open answers for a
- * config whose policies or limits the build refuses. out is 0 on each error.
+ * zext_scout_storage_size answers, in out, the bytes a scout of config takes:
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or out, with 0 in out.
  * The config is read, not consumed. Ask the size at run time: the window is
  * the library's, and a later library may lay it out otherwise.
  *
