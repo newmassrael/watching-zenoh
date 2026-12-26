@@ -14801,6 +14801,49 @@
         "one-read-5f2, not started: the arms of a step that found no look, beginning with links_tell. one-read-5i after it: the two loops of the read into one.",
         "The step's instructions and lines are not measured on this commit."
       ]
+    },
+    "Round 7978": {
+      "decision_summary": "The no_std shared objects of the C ABI define rust_eh_personality, because the prebuilt core's unwind tables name it, and a no_mangle item of a cdylib is exported: each of the three size cases therefore carried one export that no header declares and no C program calls. The runtime crate now marks the name hidden through the assembler on Linux, so the definition still resolves inside the library and is not part of its interface. A name in the export table can be bound by another library of the same process, and the published interface is the headers' names only; this is a defect fix, not a size step.",
+      "changes_bullets": [
+        "crates/wz-cdylib-runtime/src/lib.rs: rust_eh_personality is marked hidden on Linux by the assembler.",
+        "scripts/lib/capability_cost_gate.py: the three pinned export counts lose that one name (443 to 442, 612 to 611, 1227 to 1226), and the notes say why.",
+        "docs/c-abi-size-diet.md, docs/capi-pico-additional-library.md: the name is hidden in both shared objects."
+      ],
+      "verification_bullets": [
+        "size verdict against merge base 478f214646c: nostd flash +0, pdef flash -16, api flash +0, RAM +0 in all three; 18 fewer symbols in each.",
+        "capability_cost_gate --selftest: exit 0. clippy of wz-cdylib-runtime, all targets, warnings denied: exit 0.",
+        "The fourteen static gates and the four gates of tools/wz-verify a lane runs: exit 0. The landing preflight's --tip: exit 0.",
+        "Not run: the cost lane that links the three cases and compares the pinned export counts. clippy of wz-capi-pico-lib in the capi-small profile stops at a drop of a non-Drop value in crates/wz-capi-coop/src/engine/direct.rs, which this change does not touch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7979": {
+      "decision_summary": "The census of the tests no leg runs takes each leg's names from the lane that runs the leg.",
+      "changes_bullets": [
+        "Layer C1bnl, given a directory for names, writes the tests each leg listed, one closed block a leg.",
+        "The hosted legs hand those files on whatever their verdict, and the census's join needs their job.",
+        "Layer C1cn lists what each crate holds and builds no leg; the join alone says which leg runs a test.",
+        "A test only an unheard leg may run is reported as not known and is red, not as run by no leg.",
+        "The c1cn_part_binding gate holds the join to the jobs that run the legs and to the names they upload.",
+        "The hosted legs run in sixteen shards; in the last whole night six of twelve were cut at 60 minutes."
+      ],
+      "verification_bullets": [
+        "Selftests of nondefault_census.py, nondefault_legs.py and test_sets.py pass.",
+        "wz-verify: clippy over every target, and the named tests of the two gates this changed.",
+        "Not run: the hosted join, which first runs in the night after this lands."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the first night's join: the names each shard kept, the legs not heard, and the shards' minutes.",
+        "The legs that a change reaches are still chosen by package and form, not by the leg's own reach."
+      ]
     }
   },
   "inventory_entries": {
