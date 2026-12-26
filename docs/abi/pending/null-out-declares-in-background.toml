@@ -1,0 +1,8 @@
+summary = '''
+z_declare_subscriber, z_declare_queryable and z_liveliness_declare_subscriber handed NULL for the entity they
+would give back declare it in the background, for the life of the session, and answer Z_OK, as
+ze_advanced_subscriber_detect_publishers does. Until now they answered _Z_ERR_NULL and declared nothing.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico declares the entity so.'''
+approved_by = "the owner, 2026-12-26"

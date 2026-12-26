@@ -1,0 +1,10 @@
+summary = '''
+z_config_default writes the values zenoh-pico writes, so zp_config_get reads them: Z_CONFIG_MODE_KEY client,
+Z_CONFIG_MULTICAST_SCOUTING_KEY true, Z_CONFIG_MULTICAST_LOCATOR_KEY udp/224.0.0.224:7446 and
+Z_CONFIG_SCOUTING_TIMEOUT_KEY 1000. Until now the config held none of the four and the session took the same
+values when it opened. zp_config_insert into a config that holds nothing takes the key and answers Z_OK, where
+it answered _Z_ERR_NULL.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a program that reads the config it was given reads what the session will use.'''
+approved_by = "the owner, 2026-12-26"
