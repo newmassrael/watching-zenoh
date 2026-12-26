@@ -60,8 +60,9 @@ const ANSWERS_INTEREST: u8 = 0x20;
 /// An INTEREST that asks for what stands and for what comes.
 const CURRENT: u8 = 0x20;
 const FUTURE: u8 = 0x40;
-/// An INTEREST held to a key.
+/// An INTEREST held to a key, and one whose answer is one declaration on that key, whatever matches.
 const RESTRICTED: u8 = 0x10;
+const AGGREGATED: u8 = 0x80;
 /// A DECLARE's bodies.
 const D_KEYEXPR: u8 = 0x00;
 const U_KEYEXPR: u8 = 0x01;
@@ -254,7 +255,7 @@ impl PlayedNode {
             key: key.to_owned(),
         };
         if self.is_asked_for(&entity) {
-            self.say(&declaration(&entity, None));
+            self.say(&declaration(kind, id, key, None));
         }
         self.held.borrow_mut().push(entity);
     }
@@ -403,7 +404,10 @@ impl PlayedNode {
     }
 
     /// An INTEREST of the client's: it is told of what stands, under the interest's id, and that
-    /// this was all, and of what comes from here on, as it asks for either.
+    /// this was all, and of what comes from here on, as it asks for either. One that asks for an
+    /// aggregated answer is told of one entity on its own key where any that matches stands, as
+    /// zenoh answers it (`zenoh/src/net/routing/hat/broker/interests.rs` @
+    /// `insert_aggregated_resource(`).
     fn take_interest(&self, header: u8, read: &mut Reader<'_>) {
         let id = read.zint();
         let mode = header & (CURRENT | FUTURE);
@@ -417,9 +421,16 @@ impl PlayedNode {
         read.extensions(header);
         let interest = Interest { id, options, key };
         if mode & CURRENT != 0 {
-            for entity in self.held.borrow().iter() {
-                if interest.asks_for(entity) {
-                    self.say(&declaration(entity, Some(id)));
+            let held = self.held.borrow();
+            let mut asked = held.iter().filter(|entity| interest.asks_for(entity));
+            if let Some(key) = interest.aggregates() {
+                if let Some(entity) = asked.next() {
+                    let one = self.next_id.replace(self.next_id.get() + 1);
+                    self.say(&declaration(entity.kind, one, key, Some(id)));
+                }
+            } else {
+                for entity in asked {
+                    self.say(&declaration(entity.kind, entity.id, &entity.key, Some(id)));
                 }
             }
             let mut last = vec![DECLARE | ANSWERS_INTEREST];
@@ -495,10 +506,19 @@ impl PlayedNode {
         self.said.borrow_mut().push(what);
     }
 
-    /// Whether an interest of the client's in what comes asks for `entity`.
+    /// Whether an interest of the client's in what comes asks for `entity`, which comes or goes. No
+    /// test moves what an aggregated answer stands for, so the node says so and not a wrong answer.
     fn is_asked_for(&self, entity: &Declared) -> bool {
         let interests = self.interests.borrow();
-        interests.iter().any(|interest| interest.asks_for(entity))
+        let mut asking = interests.iter().filter(|of| of.asks_for(entity)).peekable();
+        let asked = asking.peek().is_some();
+        assert!(
+            asking.all(|interest| interest.aggregates().is_none()),
+            "an aggregated answer the node does not keep up: {:?} on {}",
+            entity.kind,
+            entity.key
+        );
+        asked
     }
 
     /// Send the network message `message` in a reliable frame of its own.
@@ -520,6 +540,12 @@ impl Interest {
         let key = self.key.as_deref();
         self.options & entity.kind.asked_by() != 0
             && key.is_none_or(|key| intersects(key, &entity.key))
+    }
+
+    /// The key it asks one answer on, where it asks for an aggregated one.
+    fn aggregates(&self) -> Option<&str> {
+        let key = self.key.as_deref();
+        key.filter(|_| self.options & AGGREGATED != 0)
     }
 }
 
@@ -652,16 +678,17 @@ fn init_ack(init: &[u8]) -> Vec<u8> {
     ack
 }
 
-/// The DECLARE of `entity`, in answer to the interest `of` where there is one.
-fn declaration(entity: &Declared, of: Option<u64>) -> Vec<u8> {
+/// The DECLARE of the entity `id` of `kind` on `key`, in answer to the interest `of` where there is
+/// one.
+fn declaration(kind: Kind, id: u64, key: &str, of: Option<u64>) -> Vec<u8> {
     let mut message = vec![DECLARE];
     if let Some(interest) = of {
         message[0] |= ANSWERS_INTEREST;
         put_zint(&mut message, interest);
     }
-    message.push(entity.kind as u8 | NAMED | SENDERS);
-    put_zint(&mut message, entity.id);
-    put_key(&mut message, &entity.key);
+    message.push(kind as u8 | NAMED | SENDERS);
+    put_zint(&mut message, id);
+    put_key(&mut message, key);
     message
 }
 

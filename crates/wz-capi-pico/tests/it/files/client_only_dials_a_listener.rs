@@ -165,7 +165,8 @@ unsafe fn put(client: &Client, key: &CStr, payload: &CStr) {
     );
 }
 
-/// Each side hears the other's publication, once and on its key. Turned red by a build without
+/// Each side hears the other's publication, once and on its key; the client's own is on a key its
+/// subscriber does not match, as its session may deliver it to itself. Turned red by a build without
 /// `peer` whose session leaves out a part of the dial, the handshake, the declarations or the data
 /// that the builds with it have.
 #[test]
@@ -187,7 +188,10 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
             Z_OK
         );
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/**".as_ptr()), Z_OK);
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut ke, c"demo/from-listener/**".as_ptr()),
+            Z_OK
+        );
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
@@ -201,7 +205,7 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
         );
         client.until_heard(&Said::Declared {
             kind: Kind::Subscriber,
-            key: "demo/**".to_owned(),
+            key: "demo/from-listener/**".to_owned(),
         });
 
         client.node.publish("demo/from-listener", "payload");
@@ -706,6 +710,8 @@ mod admin {
     use wz_capi_pico::admin_space::{zp_start_admin_space, zp_stop_admin_space};
     use wz_capi_pico::z_session_loan_mut;
 
+    use crate::played_node::ZID;
+
     /// Ask the query `rid` on `key` and turn the world until it ended: every reply.
     fn replies(client: &Client, rid: u64, key: &str) -> Vec<String> {
         client.node.ask(rid, key);
@@ -746,10 +752,11 @@ mod admin {
 
         let docs = replies(&client, 2, "@/*/pico/session/transports/0/peers");
         assert_eq!(docs.len(), 1, "{docs:?}");
-        assert!(
-            docs[0].starts_with("[{\"zid\":\"b3b2b1b0"),
-            "the one peer is the listener: {}",
-            docs[0]
+        let zid: String = ZID.iter().rev().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            docs[0],
+            format!("[{{\"zid\":\"{zid:0>32}\",\"whatami\":\"peer\"}}]"),
+            "the one peer is the listener"
         );
 
         // SAFETY: the world's live session.
