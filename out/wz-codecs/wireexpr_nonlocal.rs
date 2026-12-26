@@ -1,8 +1,16 @@
-// SCE-MAP: wireexpr_nonlocal:101 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 597be3d13fb4e617c5913c7b34a8c14ce67b5514afda3d97fe543a434d5d0998
+// source: wireexpr_nonlocal.scxml
+// SCE-MAP: wireexpr_nonlocal.scxml:101 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x597be3d13fb4e617;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -653,14 +661,15 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for WireexprNonlocalWalk {
 
 impl<'f, H: WireexprNonlocalHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for WireexprNonlocalWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        WireexprNonlocalView::read_with(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        WireexprNonlocalView::read_into_with(_r, _out, _a[0], _h);
     }
 }
 
-/// How the scan of a chain of `WireexprNonlocal` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `WireexprNonlocal` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct WireexprNonlocalHeldWalk;
 
@@ -680,8 +689,8 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for WireexprNonlocalHeldWalk {
 
 impl<'f, H: WireexprNonlocalHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for WireexprNonlocalHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        WireexprNonlocalView::read_with_inline(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        *_out = WireexprNonlocalView::read_with_inline(_r, _a[0], _h);
     }
 }
 

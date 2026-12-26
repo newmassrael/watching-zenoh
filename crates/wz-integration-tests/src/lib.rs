@@ -4883,6 +4883,39 @@ pub mod common {
         counted_mid: u8,
         fault: RelayFault,
     ) -> CountingRelay {
+        spawn_relay(upstream_port, counted_mid, fault, Upstream::Listens)
+    }
+
+    /// A faultless [`spawn_counting_relay`] whose upstream may start to listen after the first
+    /// dials reach the relay: a dial the upstream refuses is closed, as it would find that port
+    /// itself, and records nothing; the dialler's next one is relayed.
+    pub fn spawn_counting_relay_to_a_later_upstream(
+        upstream_port: u16,
+        counted_mid: u8,
+    ) -> CountingRelay {
+        spawn_relay(
+            upstream_port,
+            counted_mid,
+            RelayFault::None,
+            Upstream::MayListenLater,
+        )
+    }
+
+    /// Whether a relay's upstream listens before the first dial reaches the relay.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Upstream {
+        /// It does, so a refused dial to it is a defect of the leg.
+        Listens,
+        /// Not always, so a refused dial to it ends that one connection.
+        MayListenLater,
+    }
+
+    fn spawn_relay(
+        upstream_port: u16,
+        counted_mid: u8,
+        fault: RelayFault,
+        upstream: Upstream,
+    ) -> CountingRelay {
         assert_eq!(
             counted_mid & !TRANSPORT_MID_MASK,
             0,
@@ -4959,8 +4992,13 @@ pub mod common {
             // the investigation at the fragmenter instead of at the harness —
             // the failure mode every sibling spawn helper in this module
             // deliberately panics to avoid.
-            let acceptor_side = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
-                .expect("counting relay dials its upstream");
+            let dialled = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port));
+            if upstream == Upstream::MayListenLater
+                && matches!(&dialled, Err(refused) if refused.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return;
+            }
+            let acceptor_side = dialled.expect("counting relay dials its upstream");
             // R2226 (open-debt item 575) — BOUND THE KERNEL'S OWN BUFFER when a
             // stall fault is configured.
             //
@@ -10342,17 +10380,30 @@ mod tests {
         );
     }
 
+    /// The connection a relay makes to the stand-in `upstream` behind it.
+    fn relayed_to(upstream: &std::net::TcpListener) -> std::net::TcpStream {
+        upstream
+            .set_nonblocking(true)
+            .expect("the upstream is looked at");
+        let (served, _) =
+            wz_host_test_support::stall::until("the relay's dial to its upstream", || {
+                upstream.accept().ok()
+            });
+        served
+            .set_nonblocking(false)
+            .expect("the relayed connection blocks");
+        served
+    }
+
     /// The counting relay serves every dial made to it with the same taps: a client that dials
     /// again is relayed, and what each connection carried is read off the one relay, batch by
     /// batch.
     #[test]
     fn the_counting_relay_serves_each_dial_and_reads_each_batch() {
-        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
-        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10366,8 +10417,7 @@ mod tests {
         for batch in sent {
             let mut client =
                 TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-            let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
-                .expect("the relay dials the upstream");
+            let mut served = relayed_to(&upstream);
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             client.write_all(&length).unwrap();
             client.write_all(batch).unwrap();
@@ -10386,18 +10436,47 @@ mod tests {
         assert_eq!(relay.acceptor_to_dialer_count(), 2);
     }
 
+    /// A relay whose upstream may listen later closes a dial made before it does, and relays the
+    /// next one. Red on a relay that panics at the refusal, which ends the process, or that keeps
+    /// the refused dial open.
+    #[test]
+    fn a_relay_to_a_later_upstream_closes_a_refused_dial_and_relays_the_next() {
+        use super::common::{spawn_counting_relay_to_a_later_upstream, PortReservation};
+        use super::wire_tap::Side;
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+
+        let reserved = PortReservation::pick();
+        let relay = spawn_counting_relay_to_a_later_upstream(reserved.port(), 0x06);
+        let mut early = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
+        assert_eq!(
+            early
+                .read(&mut [0_u8; 1])
+                .expect("the relay closes the dial"),
+            0,
+            "a dial the upstream refused is closed"
+        );
+        let upstream =
+            TcpListener::bind(("127.0.0.1", reserved.port())).expect("the upstream listens");
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("it dials again");
+        let mut served = relayed_to(&upstream);
+        client.write_all(&[2, 0, 0x66, 1]).unwrap();
+        let mut received = [0_u8; 4];
+        served.read_exact(&mut received).unwrap();
+        assert_eq!(received, [2, 0, 0x66, 1], "the batch is forwarded whole");
+        assert_eq!(relay.batch_lengths(Side::FromDialer), [2]);
+    }
+
     /// The session's batches are read past the handshake on each side: a batch that opens with
     /// an INIT (`0x01`) or an OPEN (`0x02`), whatever its flags, is left out, and every other batch
     /// is kept, in order. Red on a reading that keeps the handshake (it then equals
     /// `batch_lengths`) or that reads the MID off the length prefix instead of the header.
     #[test]
     fn the_counting_relay_reads_the_session_batches_past_the_handshake() {
-        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
-        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10406,8 +10485,7 @@ mod tests {
             .port();
         let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-        let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
-            .expect("the relay dials the upstream");
+        let mut served = relayed_to(&upstream);
         let relay_batch = |from: &mut TcpStream, to: &mut TcpStream, batch: &[u8]| {
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             from.write_all(&length).unwrap();

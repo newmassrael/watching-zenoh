@@ -1884,6 +1884,9 @@ def selftest() -> int:
             ("the two registrations will FAIL on\n  this host\n" + failed + "error[E1]: this\n" + failed + "error[E2]: later\n" + over, "error[E1]: this"),
             ("the two registrations will FAIL on\n  this host\n" + failed + failed.replace("p:t", "q:t") + over, "nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)"),
             ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nerror[E1]: later\n" + over, "error[E1]: later"),
+            # Red if a leg whose tests were ended is told by what a test before it let through.
+            ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 124)\nFAIL: ended, having stood still, in t::a\nthread 't::b' (7) panicked at its line:\n"
+             "no row\ntest t::b - should panic ... ok\n" + over, "FAIL: ended, having stood still, in t::a"),
             ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nrunning 0 tests\n" + over, "nondefault-tests: FAIL -- p:t [p:t:1] no test ran"),
             (began + "error[E0432]: no such import\n  --> its place\nerror: could not compile\n" + ended,
              "leg a: error[E0432]: no such import --> its place"),

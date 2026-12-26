@@ -4389,8 +4389,8 @@ jobs:
       # forge runtime's build script. `cargo tree --workspace --all-features
       # --target all -e normal,build,dev -i libxml` over `crates/` now finds no
       # such package, so nothing this job builds links libxml2 on any target. It
-      # survives only in `xtask` (its own workspace), which this job does not
-      # build. The step is removed, not skipped. This leg is where a wrong
+      # survives only in SCE's generator (its own workspace), which this job does
+      # not build. The step is removed, not skipped. This leg is where a wrong
       # derivation would show first: a red here that names libxml2 means the
       # derivation missed a consumer, and the step comes back WITH that
       # consumer named, not as a precaution.
