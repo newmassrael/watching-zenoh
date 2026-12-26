@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  How far a walk came over two keys: the record keyexpr_walk returns.
+
+  answer - 1 where the two relate, 0 where they do not, and 2 where the walk is
+           to go on with the two keys in each other's place.
+  p_at   - where the first key goes on then: the start of a chunk, or its length.
+  t_at   - the same of the second key.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0"
+       sce:kind="event-schema"
+       name="keyexpr_step_schema"
+       sce:event-name="keyexpr.step">
+  <datamodel>
+    <data id="answer" sce:type="uint8" sce:direction="in"/>
+    <data id="p_at" sce:type="uint32" sce:direction="in"/>
+    <data id="t_at" sce:type="uint32" sce:direction="in"/>
+  </datamodel>
+</scxml>

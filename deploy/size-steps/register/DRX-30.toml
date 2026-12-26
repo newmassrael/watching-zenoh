@@ -1,0 +1,13 @@
+title = "a key named by the dictionary's id keeps its name"
+design = "docs/size/steps/decl-receive.md"
+section = "27"
+status = "branch"
+branch = "drx-30-1226"
+change = "I4b9ba54479288e470ddd93d1ab65b1e5d7772b0e"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-28"]
+# A step for instructions and lines. The images of these cases hold no dictionary.
+estimate = [-64, 16]
+deletes = ["shared_wire_under, the entry read back and both texts compared"]

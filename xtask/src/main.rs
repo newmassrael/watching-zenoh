@@ -278,7 +278,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      second_link, link_state, link_rival_verdict (enums);
 ///                      take_generation_result (union)
 ///   wz-keyexpr-match : key_facts, the keyexpr matcher (algorithms); key_facts_schema,
-///                      keyexpr_shape_schema (event-schemas)
+///                      keyexpr_step_schema, keyexpr_tail_schema (event-schemas)
 ///   wz-app-frame     : e2e_counter_step, e2e_counter_verdict, drop_report_due,
 ///                      replay_reply_admission, counter_after (algorithms)
 ///   wz-runtime-tokio : reassembly_pool_ap, session_rx_pool_ap,
@@ -434,7 +434,7 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
     let std_collection = repo_relative(root, &root.join("vendor/sce/stdlib/collection"));
     codegen.emit_enum("put_outcome", &std_collection, &sc_out);
     // The keyexpr wildcard matcher (wz-keyexpr-match): the three relations over two key texts as
-    // one programme over their chunks and one chunk step, and the facts of a key's text read once
+    // one walk over their chunks and one chunk step, and the facts of a key's text read once
     // (docs/query-answer-path.md L0). A set of its own, in the matcher's crate, which reads no
     // build configuration. Each document names those it calls, and the records it returns, as
     // sibling modules (`super::<name>`), so they are emitted into one directory and included as
@@ -445,19 +445,23 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
             "key_facts",
             "keyexpr_relation",
             "keyexpr_walk",
-            "keyexpr_relation_dp",
+            "keyexpr_tail",
+            "keyexpr_chunks_on",
             "keyexpr_chunk_relate",
             "keyexpr_dsl_matches",
             "keyexpr_range_equal",
             "keyexpr_has_dsl",
-            "keyexpr_shape",
             "keyexpr_chunk_end",
             "keyexpr_chunk_kind",
         ],
         &algorithms,
         &keyexpr_out,
     );
-    for stem in ["key_facts_schema", "keyexpr_shape_schema"] {
+    for stem in [
+        "key_facts_schema",
+        "keyexpr_step_schema",
+        "keyexpr_tail_schema",
+    ] {
         codegen.emit_event_schema(stem, &algorithms, &keyexpr_out);
     }
     // The receiving judge of end-to-end protected frames (wz-app-frame `e2e_judge`): the step of

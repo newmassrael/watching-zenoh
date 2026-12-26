@@ -200,8 +200,8 @@ pub trait ChannelPolicy {
         name: Option<DialName<'_>>,
     ) -> Result<Self::Channel, Refused<PolicyError<Self>>>;
 
-    /// Whether the peer's key is its credential: then a handshake that names no key is no
-    /// handshake, and the stream reports the key's zid as the peer's.
+    /// Whether the peer is known by its key alone: then a handshake that names no key is no
+    /// handshake. Where it is not, the peer's chain was verified, and it may present none.
     fn pinned(&self) -> bool;
 }
 
@@ -284,7 +284,7 @@ pub struct TlsStream<S: StreamSocket + 'static, C: SealedChannel> {
     /// for a chain stream whenever the peer presented a certificate (a server that asked for no
     /// client certificate has none to name).
     peer_zid: Option<Zid>,
-    /// Whether that zid is the peer's credential (pinned), or only the key's name (chain).
+    /// Whether a handshake that named no key is refused ([`TlsPolicy::pinned`]).
     pinned: bool,
     /// How far a stream begun without waiting is in its opening; `Open` for one handed out whole.
     opening: Opening,
@@ -616,10 +616,10 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     fn peer_credential_zid(&self) -> Option<Zid> {
-        // A pinned stream's key names the peer, so the session can report the peer's zid as
-        // verified against it. A chain stream's peer is vouched for by an authority, and its zid
-        // is whatever it states.
-        self.peer_zid.filter(|_| self.pinned)
+        // The handshake had the peer sign with the key, under either trust. Whether the zid the
+        // peer states is the one this names is the session's to judge (`zid_is_bound`): a peer
+        // vouched for by an authority may state another, which is then only a claim.
+        self.peer_zid
     }
 
     #[cfg(feature = "link-expiry")]

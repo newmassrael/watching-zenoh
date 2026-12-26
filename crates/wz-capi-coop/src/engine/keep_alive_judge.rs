@@ -14,6 +14,14 @@ use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
 use wz_session_core::lease::KeepAliveCheckOutcome;
 
 use super::replay::SendTo;
+#[cfg(all(
+    feature = "time-base",
+    any(
+        feature = "link-tasks",
+        all(feature = "lease-beside-read", feature = "std")
+    )
+))]
+use super::{CoopLinks, EngineCallbacks, Session};
 use super::{DynSink, LinkActions};
 
 /// The judge of one turn, as the operation's own message: the instant it judges at, the links it
@@ -54,6 +62,27 @@ impl OnLease {
             u64::MAX => tick_ms,
             due_ms => due_ms.saturating_sub(self.now_ms.get()).min(tick_ms),
         }
+    }
+}
+
+#[cfg(all(
+    feature = "time-base",
+    any(
+        feature = "link-tasks",
+        all(feature = "lease-beside-read", feature = "std")
+    )
+))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// The time base the session's clock reads, a hold of it, and a copy of that clock, for a
+    /// session on one its program supplies: what a thread that makes these turns waits on between
+    /// them, as no wait of the host's comes to an instant of it. `None` for a session on the
+    /// host's clock, and once the session is closed.
+    pub(super) fn program_time(&self) -> Option<(wz_node_time::time_base::TimeBaseHold, C)> {
+        let held = self.live()?;
+        let time_base = held.0.holds.time.as_ref()?.hold().clone();
+        Some((time_base, held.0.engine.clock.clone()))
     }
 }
 

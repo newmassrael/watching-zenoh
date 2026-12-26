@@ -349,8 +349,8 @@ and regenerates `out/`. Nothing under `out/` is edited by hand.
 **What the generated code does.** The algorithm units of the key walks
 (`sources/algorithms/keyexpr_*.scxml`) take their bytes as `&[u8]` and their positions as `u32`.
 The generator narrows the slice's length to the positions' type and compares there: either
-`let n: u32 = k.len() as u32;` and `while i < n && ...` (`keyexpr_chunk_end`, `keyexpr_shape`,
-`keyexpr_walk`, `keyexpr_relation_dp`), or a guard `if e > k.len() as u32 { return ...; }`
+`let n: u32 = k.len() as u32;` and `while i < n && ...` (`keyexpr_chunk_end`, `keyexpr_tail`,
+`keyexpr_walk`), or a guard `if e > k.len() as u32 { return ...; }`
 before a loop to `e` (`keyexpr_chunk_kind`, `keyexpr_range_equal`, `keyexpr_chunk_intersects`,
 `keyexpr_chunk_includes`, `keyexpr_chunk_matches`, `keyexpr_dsl_matches`, `keyexpr_has_dsl`). Each
 read is `proven::at(&k, i)`, which converts the index and calls `get`

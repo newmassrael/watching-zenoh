@@ -387,10 +387,10 @@ pub mod profile_table;
 #[cfg(test)]
 mod profile_rows;
 
-// The names of policies a build's environment states and no policy has, which the build script
+// The names a build's environment states policies and limits by and none has, which the build script
 // refuses; compiled into the crate for its tests alone.
 #[cfg(test)]
-mod policy_env;
+mod stated_names;
 
 // The `zext/limits` members every door that reads a document is held to, and what each kind of
 // creator resolves each one to: support for the tests of the doors, which live in other crates.
@@ -1372,9 +1372,12 @@ pub mod sample;
 #[cfg(feature = "storage-profile")]
 pub mod source_info;
 
+// What tells one publication from every other of its key.
+#[cfg(feature = "storage-profile")]
+pub mod message_name;
+
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
-// rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
-// reaches it (see the module's own header).
+// rule for the wire id (see the module's own header).
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 
