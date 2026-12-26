@@ -675,7 +675,13 @@ impl Implementation {
         // One id for one text, whichever key expressions it named before.
         let id = before.as_bytes()[0] & 0x0f;
         let after = &key[before.len()..];
-        if self.fault == Fault::NamesWhole {
+        // Whole, too, where nothing may come between two messages.
+        let whole = [
+            Fault::NamesWhole,
+            Fault::JoinsCutMessage,
+            Fault::EndsCutMessage,
+        ];
+        if whole.contains(&self.fault) {
             return (0x20, of_text(0, key));
         }
         self.frames(now, &declares(id, before));
