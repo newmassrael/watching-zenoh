@@ -1739,7 +1739,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         policy,
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )

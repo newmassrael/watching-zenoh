@@ -3729,6 +3729,9 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The coalescing window the [`tick_period`](crate::router_inbound::RouterInbound::tick_period)
     /// reports — zenoh's `TREES_COMPUTATION_DELAY_MS`.
     trees_delay: Duration,
+    /// When the pending recomputes are due by the engine's clock, a window after the first change
+    /// that made one, and `u64::MAX` while none is pending. Written under the tables' write.
+    trees_due_us: std::sync::atomic::AtomicU64,
     /// The engine's monotonic clock, the one time the router reads: the pending-query deadlines
     /// are stamped from it and reaped against it, a held message is aged on it, the interceptors
     /// measure their rates on it and a slow path is timed on it. The engine hands it in
@@ -5645,6 +5648,35 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// overrides via [`set_query_timeout`](Self::set_query_timeout).
     pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_millis(10_000);
 
+    /// When the trees whose recompute is pending are due by the engine's clock, in microseconds:
+    /// `None` while none is.
+    pub fn trees_due_us(&self) -> Option<u64> {
+        let due_us = self.trees_due_us.load(std::sync::atomic::Ordering::Relaxed);
+        (due_us != u64::MAX).then_some(due_us)
+    }
+
+    /// [`tick`](crate::router_inbound::RouterInbound::tick) of an engine that ticks when
+    /// [`Self::trees_due_us`] says: trees that are not due yet wait on, so the links that come up in
+    /// one burst are told in one recompute wherever in the engine's period the burst began, as
+    /// upstream computes them a window after the change that asked for it
+    /// (`zenoh/src/net/routing/hat/mod.rs` @ `TREES_COMPUTATION_DELAY_MS`).
+    pub fn tick_due(&self) {
+        self.tick_trees(self.trees_due_us().is_some_and(|due| due <= (self.clock)()));
+    }
+
+    /// One tick, which computes the pending trees where `flushes`.
+    fn tick_trees(&self, flushes: bool) {
+        // The tables are written only where a tree is due: a write publishes a version and has the
+        // node's own face look at the tables again, and a node at rest would do both every period.
+        // A tree made due after the look is the next tick's.
+        if flushes {
+            self.on_tables_mut().flush_trees();
+        }
+        self.on_tables().tick();
+        // Transitions a telling that unwound left queued are told with no write to wait for.
+        self.tell_face_events();
+    }
+
     /// Set the authentication the accept loop installs on every session it opens for this
     /// router, before the first wire byte: the credentials it verifies of the peers it accepts
     /// and the ones it presents to the peers it dials. Read once, when the loop starts, so it is
@@ -6370,6 +6402,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             frame_table_reads: Counter::new(),
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
+            trees_due_us: std::sync::atomic::AtomicU64::new(u64::MAX),
             clock,
             epoch_us,
             policy: *policy,
@@ -6631,7 +6664,7 @@ impl<
                 continue;
             }
             let _ = self.flood_self_links_changed_tier(region);
-            self.tables.mesh_mut(region).trees_dirty = true;
+            self.trees_changed(region);
             moved = true;
         }
         moved
@@ -16900,7 +16933,7 @@ impl<
                 let changes = self.ingest_inbound_linkstate_tier(id, tier, list);
                 let _ = self.propagate_tier(id, tier, &changes);
                 self.purge_detached_interest_tier(tier, &changes.removed);
-                self.tables.mesh_mut(tier).trees_dirty = true;
+                self.trees_changed(tier);
             }
             LinkstateOam::Malformed(_) | LinkstateOam::NotLinkstate => {}
         }
@@ -17065,7 +17098,7 @@ impl<
         if let Some((_, neighbour, neighbour_was_new)) = added {
             if self.plane(tier).is_some() {
                 let _ = self.flood_link_added_tier(id, tier, &neighbour, neighbour_was_new);
-                self.tables.mesh_mut(tier).trees_dirty = true;
+                self.trees_changed(tier);
             }
         }
         let flood_done = self.now_us();
@@ -17342,8 +17375,20 @@ impl<
         // the surviving same-tier faces, and coalesce the recompute onto the
         // tick.
         let _ = self.flood_self_links_changed_tier(tier);
-        self.tables.mesh_mut(tier).trees_dirty = true;
+        self.trees_changed(tier);
         (true, Some(left))
+    }
+
+    /// The links of `region`'s graph changed: its trees are computed anew a window after the first
+    /// change since they last were ([`FaceRouter::tick_due`]).
+    fn trees_changed(&mut self, region: Region)
+    where
+        T: std::ops::DerefMut,
+    {
+        self.tables.mesh_mut(region).trees_dirty = true;
+        let due_us = self.deadline_after(self.trees_delay);
+        self.trees_due_us
+            .fetch_min(due_us, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether some net's recompute is pending: what a tick takes the tables for writing for.
@@ -17379,6 +17424,8 @@ impl<
                 std::mem::take(&mut hat.trees_dirty).then_some(region)
             })
             .collect();
+        self.trees_due_us
+            .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
         for region in dirty {
             self.recompute_and_advertise_tier(region);
         }
@@ -18279,16 +18326,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     }
 
     fn tick(&self) {
-        // The tables are written only where a tree is due: a write publishes a version and has the
-        // node's own face look at the tables again, and a node at rest would do both every period.
-        // A tree made due after the look is the next tick's.
+        // Read before the call, which takes the tables for writing: a hold still in its argument
+        // would be waited for by the thread that has it.
         let due = self.on_tables().trees_due();
-        if due {
-            self.on_tables_mut().flush_trees();
-        }
-        self.on_tables().tick();
-        // Transitions a telling that unwound left queued are told with no write to wait for.
-        self.tell_face_events();
+        self.tick_trees(due);
     }
 
     fn read_gate(&self, id: FaceId) -> Option<crate::router_inbound::SourceGate<L::Wake>> {
@@ -20402,6 +20443,44 @@ mod tests {
         // An idle tick is a no-op poll.
         fwd.tick();
         assert_eq!(fwd.recomputes.get(), 2, "an idle window adds no recompute");
+    }
+
+    /// A tick made when the trees are due computes them a window after the first link of a burst came
+    /// up, whatever tick falls within it, and once for the burst. The CONTROL is a tick with nothing
+    /// pending, which computes none. Turned red by a tick that computes a tree the moment a change
+    /// asked for it (`FaceRouter::tick_due` flushing whatever is pending), or by a window that each
+    /// change of the burst begins again.
+    #[test]
+    fn a_tick_when_due_computes_the_trees_a_window_after_a_burst_began() {
+        use std::sync::atomic::Ordering;
+        let (clock, now_us) = super::test_engine::scripted_clock();
+        let fwd = RouterForwarder::with_clock_keyed(zid(0x01), clock, TEST_KEYS);
+        let (one, _sink_one) = face(zid(0xAA), WIRE_ROUTER);
+        let (two, _sink_two) = face(zid(0xBB), WIRE_ROUTER);
+        assert_eq!(fwd.trees_due_us(), None, "nothing is pending");
+        now_us.store(90_000, Ordering::SeqCst);
+        fwd.register(FaceId(0), &one);
+        assert_eq!(fwd.trees_due_us(), Some(190_000));
+        now_us.store(100_000, Ordering::SeqCst);
+        fwd.tick_due();
+        assert_eq!(fwd.recomputes.get(), 0, "ten milliseconds after the change");
+        now_us.store(140_000, Ordering::SeqCst);
+        fwd.register(FaceId(1), &two);
+        assert_eq!(
+            fwd.trees_due_us(),
+            Some(190_000),
+            "the burst's first change"
+        );
+        now_us.store(189_999, Ordering::SeqCst);
+        fwd.tick_due();
+        assert_eq!(fwd.recomputes.get(), 0, "the window has not passed");
+        now_us.store(190_000, Ordering::SeqCst);
+        fwd.tick_due();
+        assert_eq!(fwd.recomputes.get(), 1, "one recompute for the two links");
+        assert_eq!(fwd.trees_due_us(), None);
+        now_us.store(400_000, Ordering::SeqCst);
+        fwd.tick_due();
+        assert_eq!(fwd.recomputes.get(), 1, "CONTROL: nothing is pending");
     }
 
     /// A tick with nothing due writes no table, so it publishes no version, has the node's own

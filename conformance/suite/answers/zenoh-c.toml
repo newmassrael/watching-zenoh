@@ -126,6 +126,15 @@ cites = [
 why = "The session z_open opens offers the QoS of a unicast session unless its configuration turns it off, which the default one does not."
 
 [[answer]]
+item = "T-GIVES-UP"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`',
+]
+why = "The session z_open opens is the zenoh crate's: a message to drop waits for a batch no longer than its configuration says, and is dropped after the Fragments that left."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [

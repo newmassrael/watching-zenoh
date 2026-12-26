@@ -19,7 +19,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
 use super::{client_config, config_zid, CatchAll, ROUTER_ZID};
-use crate::arena::{AllocatorMemory, ArenaMemory};
+use crate::arena::{AllocatorMemory, AnyMemory, ArenaMemory};
 use crate::{CoopConfig, EngineHold, EngineWeak};
 
 const KEY: &str = "demo/close/beside";
@@ -53,11 +53,7 @@ fn listener(sim: &Sim) -> EngineHold<IpEngine> {
 
 /// The dialling session of `listener`, its block taken of `memory`, both up and at rest, and
 /// neither turned by the world from here on.
-fn dialled(
-    sim: &Sim,
-    listener: &EngineHold<IpEngine>,
-    memory: &'static dyn ArenaMemory,
-) -> EngineHold<IpEngine> {
+fn dialled(sim: &Sim, listener: &EngineHold<IpEngine>, memory: AnyMemory) -> EngineHold<IpEngine> {
     let turned = sim.beside(listener);
     let endpoint = super::listened(listener).pop().expect("one port is bound");
     let dialler = open_of(sim, memory, endpoint).expect("the dialler opens");
@@ -72,7 +68,7 @@ fn dialled(
 /// The open of a session on the dialler's host that dials `endpoint`, its block taken of `memory`.
 fn open_of(
     sim: &Sim,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     endpoint: String,
 ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
     let config = client_config().dial(vec![endpoint]);
@@ -136,7 +132,7 @@ fn the_first_to_close_waits_for_no_peer_and_the_others_steps_read_it_out() {
         sim.close_as_tcp();
         let listener = listener(&sim);
         let heard = heard_by(&listener);
-        let dialler = dialled(&sim, &listener, &AllocatorMemory);
+        let dialler = dialled(&sim, &listener, AnyMemory::of(&AllocatorMemory));
         assert_eq!(sim.stream_ends(), 2, "CONTROL seed {seed:#x}: one stream");
         put(&dialler);
         put(&listener);

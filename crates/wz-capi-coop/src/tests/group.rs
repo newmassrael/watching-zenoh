@@ -2652,8 +2652,10 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
 }
 
 /// A declaration's row is read for the words of a group alone: a session that joined none reads it
-/// not, and one that joined a group reads it once, which it tells the group. Turned red by
-/// `Replays::tell_groups_declared` reading the row before it asks whether a group is joined.
+/// not, and nor does one that joined a group where the declaration answered what its rows are told
+/// as (`own_key::Made::says`), which it tells the group. CONTROL: a write filter's row, which its
+/// declaration says nothing of, is read once. Turned red by `Replays::tell_groups_declared` reading
+/// the row before it asks whether a group is joined, or before what its declaration answered.
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
@@ -2681,10 +2683,25 @@ fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
     let _heard = subscribe(&member, "demo/group/one");
     assert_eq!(
         rows_read_for_groups(),
-        before + 1,
-        "CONTROL: a member reads the declaration's row once"
+        before,
+        "a member reads no row its declaration speaks for"
     );
     assert!(member.groups_told() > told, "and tells its group of it");
+    member
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            "demo/group/one",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares");
+    assert_eq!(
+        rows_read_for_groups(),
+        before + 1,
+        "CONTROL: a write filter's row is read once"
+    );
     SessionDrive::close(&*member);
 }
 
@@ -6526,8 +6543,9 @@ mod cut {
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
     /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
-    /// no marker. The number of the fragment that did not leave is taken and leaves on nothing, since
-    /// a member may read no marker and finds the cut by it. Every JOIN the
+    /// no marker. The marker leaves out the number of the fragment that did not leave, since a member
+    /// may read no marker and finds the cut by it; with no marker the next frame carries it. Every
+    /// JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
     #[test]
@@ -6616,9 +6634,9 @@ mod cut {
             let of_chain = numbers.by_ref().nth(fragments.len().saturating_sub(1));
             assert_eq!(
                 numbers.next(),
-                of_chain.map(|last| last + 2),
-                "the frame after the cut chain leaves the fragment that did not its number: \
-                 {fragments:?}"
+                of_chain.map(|last| last + 1),
+                "the frame after the cut chain carries the number of the fragment that did not \
+                 leave: {fragments:?}"
             );
             &fragments[..]
         };

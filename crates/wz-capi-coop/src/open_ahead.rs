@@ -210,7 +210,10 @@ mod tests {
     #[test]
     fn what_is_read_into_the_block_stands_there() {
         static PAGES: Paged = Paged::new();
-        let mut ahead = Some(taken_ahead::<()>(&client_config(), &PAGES));
+        let mut ahead = Some(taken_ahead::<()>(
+            &client_config(),
+            crate::arena::AnyMemory::of(&PAGES),
+        ));
         let written = read_into(&mut ahead, |places| {
             assert!(places.ahead.is_some());
             let at = (places.limits.as_ptr(), places.config.as_ptr());

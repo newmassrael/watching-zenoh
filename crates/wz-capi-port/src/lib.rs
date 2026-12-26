@@ -2899,8 +2899,9 @@ mod tests {
     }
 
     impl KeyHolds for CountedHolds {
-        fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) {
+        fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) -> bool {
             self.released.push(row);
+            false
         }
 
         // The double counts holds and keeps no tables, so no row declares a key.
