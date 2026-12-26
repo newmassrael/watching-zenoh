@@ -579,6 +579,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/abi.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/config_policy/tests/plain_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/owned_rule.rs` | S7 | |
 | `crates/wz-capi-pico/src/additional.rs` | S12 | |
 | `crates/wz-capi-pico/src/door_reads.rs` | S12 | |
@@ -1532,6 +1533,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/json5_lex.rs` | S3 | |
 | `crates/wz-session-core/src/json5_rows.rs` | S3 | |
 | `crates/wz-session-core/src/judged.rs` | S1 | |
+| `crates/wz-session-core/src/kept_text.rs` | S12 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |
 | `crates/wz-session-core/src/key_catalogue.rs` | S2 | |

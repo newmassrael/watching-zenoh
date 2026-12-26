@@ -441,6 +441,10 @@ pub mod key_allowance;
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
 
+// What a reader keeps of a text it read, for a holder of the process to know the text by.
+#[cfg(feature = "process-runtime")]
+pub mod kept_text;
+
 // How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
 #[cfg(feature = "key-wire-forms")]
