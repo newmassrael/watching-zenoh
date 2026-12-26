@@ -6972,9 +6972,9 @@ unsafe fn place_in(
     let mut reading = unsafe { ValuePlace::new(reading_at).write_with(|_| {}) };
     assemble_read(
         zs,
+        options,
         ConfigRead {
             placed,
-            options,
             #[cfg(feature = "open-declared")]
             start_later,
             reading: &mut reading,
@@ -6992,7 +6992,6 @@ unsafe fn place_in(
 /// value where the open keeps it, and the places of the values the assembly makes.
 struct ConfigRead<'a, 'r, 'cfg> {
     placed: &'a OpenOf,
-    options: *const z_open_options_t,
     #[cfg(feature = "open-declared")]
     start_later: bool,
     reading: &'a mut OpenReading<'r, 'cfg>,
@@ -7014,16 +7013,16 @@ struct ConfigRead<'a, 'r, 'cfg> {
 /// returned, and the config's place has been given back, before any link is opened.
 ///
 /// # Safety
-/// As [`z_open`]'s for `zs` and `read.options`; the config `read.placed` lends is live and unchanged
+/// As [`z_open`]'s for `zs` and `options`; the config `read.placed` lends is live and unchanged
 /// for the call.
 #[inline(never)]
 unsafe fn assemble_read(
     zs: *mut z_owned_session_t,
+    options: *const z_open_options_t,
     read: ConfigRead<'_, '_, '_>,
 ) -> Result<Opening, ZResult> {
     let ConfigRead {
         placed,
-        options,
         #[cfg(feature = "open-declared")]
         start_later,
         reading,
