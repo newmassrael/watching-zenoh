@@ -14513,6 +14513,46 @@
         "The official cells token-get, fan-token-get, stream-token-get and token-cancel are to be read again on this commit; no instruction count of them was taken here.",
         "write_row carries most of the bytes (165 of pdef's 192) for one add; why the compiler lays it out so was not found."
       ]
+    },
+    "Round 7964": {
+      "decision_summary": "A tap of the conformance executor is told how the implementation ended a link, so that a record of a run says whether octets were thrown away by a reset or were never written.",
+      "changes_bullets": [
+        "crates/wz-conformance-lt/src/tap.rs: Tap::ended is told the link, the instant of the last read and Closed::Eof or Closed::Reset. It does nothing unless a tap implements it.",
+        "crates/wz-conformance-lt/src/stream_link.rs: the reader of a link tells it once, after the last octets it read. An end the lower tester made, by a cancel or by the drop of the link, is told to no tap. An error from the tap is heard as a refusal of octets is.",
+        "The live run of the test cases prints the end and what the kernel holds then, beside the octets of a case that did not pass."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-lt --test wz_conformance_lt_system links: 12 tests passed, 3 of them new (an orderly end and a reset are told apart, an end of our own is not told, a refusal is heard).",
+        "cargo test -p wz-conformance-lt --lib tests: 48 tests passed.",
+        "The live run of the test cases on six libraries: every verdict as tabled; it states 24 ends of a link, each of them orderly."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The log of a run has no line for the end of a link whose configuration has no adapter control port: the runtime writes that log and is not told of the end."
+      ]
+    },
+    "Round 7965": {
+      "decision_summary": "The runner of zenoh-pico's own programs no longer declares that a Windows host cannot carry zenoh-pico's multicast peer test, and it takes no verdict from a play in which zenoh-pico's own session did not open. zenoh-pico passes the test on the hosted Windows runners on both widths in the four nights read since 2026-12-13, once the runner names the adapter the host sends by. Where it failed it on one x64 host, six plays in a row, no program came to the test: each of the four sessions printed that it could not be opened. Such a play says nothing of the scenario, so it is a sample of no rate.",
+      "changes_bullets": [
+        "scripts/lib/pico_upstream_programs.py: the row of HOST_CANNOT_CARRY for the multicast peer test on Windows is gone; the library is judged on it there as on any other scenario",
+        "a play of zenoh-pico alone that fails with a session of its own unopened measured nothing; a play with the library in it is still judged, whichever side's session did not open",
+        "in a scenario judged on pairs, a control that measured nothing leaves its pair out of every test and the library unplayed, and counts to the cap; before, it was counted as a failure of the host",
+        "in a scenario no row declares, the library's own play is read alone beside such a control: PASS where it passes, NOT-MEASURED where it fails"
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs.py --selftest: 499 of 499 arms pass, the new ones among them",
+        "land_preflight.py --tip: rc 0",
+        "no play was made of zenoh-pico's programs on a Windows host for this change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Why the six opens failed is read from the source and not measured: zenoh-pico reads the host's adapter table once into 15,000 bytes and ends where the table is larger (vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c @ `unsigned long outBufLen = 15000;`), where the library asks again for the size the host names.",
+        "The row of the test in docs/pico-windows-proof.md still reads unproven on the package's DLL; whoever reads the package's runs for that document moves it."
+      ]
     }
   },
   "inventory_entries": {
