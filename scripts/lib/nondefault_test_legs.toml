@@ -10072,6 +10072,14 @@
 "wz-session-core:pubsub::in_place:::794a5576 rx-push" = ""
 "wz-session-core:pubsub::in_place:::794a5576 rx-response" = ""
 
+# The names a link's read keeps of the ids of a list (`shared-key-ids`, `static-key-ids`) and of those
+# its peer declared, each kept as a place, with the row it reached and none of its text.
+"wz-session-core:pubsub::placed_names:::f0d4e116" = "wz-session-core|hook|pubsub::placed_names::|"
+"wz-session-core:pubsub::placed_names:::f0d4e116 pubsub-put" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 shared-key-ids" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 static-key-ids" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 storage-profile" = ""
+
 # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
 # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in
 # this build and dropped in one without it, which the crate's wide row above builds (`query-get`
