@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A config of the pico C ABI moved its link statements into the tables beside its keys, while the refusal of a path's lease task in a session the application drives still read them from the config itself. Only a build with both link-tasks and config-drive holds that refusal, so only that form stopped compiling. The refusal reads the tables now.
+'''
+changes = '''
+- The open of a session the application drives reads its paths' lease tasks through the config's beside tables.
+- A test of the link statements names the refusal by its module, in the forms that import no name for it.
+- The listen test of a QUIC certificate lends its one entry in place of a copy.
+'''
+verification = '''
+- Clippy of wz-capi-pico in the host form that holds link-tasks and config-drive, every target: exit 0, and exit 101 before the repair.
+- The tests of the link statements and the two of an application-driven open whose path asks a task, in that form: 18 passed.
+- The landing preflight of the tip: exit 0.
+- Not run: the whole suite of the crate, its other forms and the QUIC listen test itself.
+'''
+carry = '''
+- The stop came of two items that each compiled alone, and only a form built on the merged tree shows such a one.
+'''
