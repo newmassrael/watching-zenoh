@@ -136,15 +136,27 @@ socket, as the relay above does (`io/zenoh-transport/tests/unicast_unresponsive_
 
 ### TP-LEASE-1
 
-After the LT's OpenAck, the LT sends nothing. It starts two timers from module parameters: the
-lease less X-TIMER-TOLERANCE-MS, and the lease plus it. This needs the SCE start-timer expression.
-The branches are:
+After the LT's OpenAck, the LT sends nothing. It starts two timers from module parameters
+(`durationexpr` of the SCE test profile, P7): the lease less X-TIMER-TOLERANCE-MS, and the lease
+plus it. The branches are:
 
 - a Close with reason EXPIRED (5), or a KeepAlive, on `link`: keep waiting, because both
   implementations conform;
 - `link-closed` on `ac` before the early timer: fail;
 - `link-closed` between the two timers: pass;
 - the late timer expiring: fail.
+
+### TP-KA-1
+
+The LT states a lease longer than the case and sends nothing more, so the implementation keeps the
+link by the lease it stated itself, the shorter of the two, and has no cause to end it. The LT
+starts a timer of T-LEASE divided by T-KA-PER-LEASE, plus X-TIMER-TOLERANCE-MS, at its OpenAck and
+again at each batch, and one of three times T-LEASE once. The branches are:
+
+- a batch on `link`: start the first timer again, and note a KeepAlive;
+- `link-closed` on `ac`, or the first timer expiring: fail;
+- the second timer expiring: pass where a KeepAlive came, and inconclusive where other messages kept
+  the link.
 
 ## Where the code goes
 

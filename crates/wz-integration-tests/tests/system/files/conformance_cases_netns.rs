@@ -109,7 +109,8 @@ fn batch_size_of_a_link() -> u32 {
     (most - 1) / half * half
 }
 
-/// The answers of this environment: the locators of the two ends, the batch size its link makes, and
+/// The answers of this environment: the locators of the two ends, how far a clock beside a busy host
+/// may be off, the batch size its link makes, and
 /// every other value a session of zenoh's configuration takes when nothing is configured, since no
 /// upper tester configures one.
 fn environment() -> Pixit {
@@ -120,18 +121,19 @@ fn environment() -> Pixit {
         .answers
         .iter()
         .filter_map(|row| Some((row.pixit.clone()?, row.default.clone()?)));
-    let locators = [
+    let of_the_test = [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
         ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
         ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
+        ("X-TIMER-TOLERANCE-MS", "500"),
     ]
-    .map(|(item, locator)| (item.to_owned(), locator.to_owned()));
+    .map(|(item, answer)| (item.to_owned(), answer.to_owned()));
     let batch = (
         "X-IUT-BATCH-UNICAST".to_owned(),
         batch_size_of_a_link().to_string(),
     );
-    configured.chain(locators).chain([batch]).collect()
+    configured.chain(of_the_test).chain([batch]).collect()
 }
 
 /// Each test case of the suite with its verdict on the library of the upper tester `id`, or

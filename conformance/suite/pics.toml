@@ -218,6 +218,8 @@ question = "Which lease, in milliseconds, does the implementation state in its O
 status = "m"
 answer = "value"
 min = 1
+# The bounds of this item and the next keep a duration reckoned with them within 64 bits.
+max = 4294967295
 unit = "millisecond"
 stated_in = ["Open", "Join"]
 reference = ["B-OPEN-1", "B-JOIN-1", "B-LEASE-1"]
@@ -228,6 +230,7 @@ question = "How many keepalives does the implementation send in one lease on an 
 status = "m"
 answer = "value"
 min = 1
+max = 65535
 # The others keep a lease by the host's clock, on which a busy host delays what is timed: the one
 # bound a delay does not break, that a keepalive comes, holds for any number.
 shown_by = "the time between two keepalives of an idle link, on a clock the test alone moves"

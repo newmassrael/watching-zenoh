@@ -554,6 +554,7 @@ pub(crate) mod tests {
             (IUT_LOCATORS, "tcp/127.0.0.1:7448"),
             (GROUP_LOCATOR, "udp/224.0.0.224:7446#iface=lo"),
             (GROUP_INTERFACE, "127.0.0.1"),
+            ("X-TIMER-TOLERANCE-MS", "100"),
         ])
     }
 
