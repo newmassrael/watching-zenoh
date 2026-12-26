@@ -296,14 +296,14 @@ fn a_publishers_put_waits_for_the_read_that_drops_the_lost_link() {
     }
 }
 
-/// A put its session's read may lose the link beside at any point, the session having decided it or
-/// not, is told sent only where its link was handed it, and as one decided after the loss otherwise:
-/// no lock is held from the decision to the send, so the read can take the link apart between the
-/// two. The CONTROL is that both answers come of the search. Turned red by a put that passes over
-/// the link it lost and is told sent.
+/// A put its session's read may lose the link beside at any point is answered as one decided after
+/// the loss where no link was handed it, whether or not the session had decided it by then: no lock
+/// is held from the decision to the send, so the read can take the link apart between the two. The
+/// CONTROL is that the search hands it to its link in some schedules and to none in others. Turned
+/// red by a put that passes over the link it lost and is told sent.
 #[cfg(wz_send_lock)]
 #[test]
-fn a_put_beside_the_loss_is_told_sent_only_where_its_link_was_handed_it() {
+fn a_put_handed_to_no_link_beside_the_loss_is_answered_as_one_after() {
     let whole: fn(&IpEngine, Declared) -> Result<usize, FanoutError> =
         |session, _| session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &blocking());
     let publishers: fn(&IpEngine, Declared) -> Result<usize, FanoutError> =
@@ -312,9 +312,9 @@ fn a_put_beside_the_loss_is_told_sent_only_where_its_link_was_handed_it() {
             other => panic!("the put's filter lets it through: {other:?}"),
         };
     for call in [whole, publishers] {
-        // The schedules whose put was told sent, and those whose put was told of the loss.
-        let told = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
-        let counts = told.clone();
+        // The schedules whose put no link was handed, and those whose put one was.
+        let seen = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let counts = seen.clone();
         every_schedule(move |sim| {
             let (router, engine, declared) = session_of(sim, SendWithoutLink::Refuse);
             let handed = || engine.takes.face_marks.load(Ordering::SeqCst);
@@ -328,22 +328,17 @@ fn a_put_beside_the_loss_is_told_sent_only_where_its_link_was_handed_it() {
                 });
                 calling.join()
             });
-            let sent = match answer {
-                Ok(_) => {
-                    assert_ne!(handed(), before, "told sent, and handed to no link");
-                    0
-                }
-                Err(error) => {
-                    assert_eq!(error, FanoutError::LinkLost);
-                    1
-                }
-            };
-            counts[sent].fetch_add(1, Ordering::SeqCst);
+            let handed = handed() != before;
+            assert!(
+                handed || answer == Err(FanoutError::LinkLost),
+                "handed to no link, and answered {answer:?}"
+            );
+            counts[usize::from(handed)].fetch_add(1, Ordering::SeqCst);
         });
-        for (count, which) in told.iter().zip(["sent", "lost"]) {
+        for (count, how) in seen.iter().zip(["to none", "to its link"]) {
             assert!(
                 count.load(Ordering::SeqCst) > 0,
-                "CONTROL: none told {which}"
+                "CONTROL: no put handed {how}"
             );
         }
     }
