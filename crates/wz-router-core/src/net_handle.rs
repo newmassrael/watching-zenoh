@@ -219,22 +219,26 @@ mod tests {
     }
 
     /// The node a key names in its own rendering is found in a graph, and the wire order of the same
-    /// bytes names another node. Turned red by a key read in wire order.
+    /// bytes, which reads as a zid too, names another node. Turned red by a key read in wire order.
     #[test]
     fn a_key_that_spells_the_wire_order_names_another_node() {
         use wz_session_core::zid_hex::zenoh_hex_to_zid;
 
-        let net: Arc<dyn NetHandle + Send + Sync> = Arc::new(graph_of(&["tcp/a:1"]));
+        // No byte begins with a zero digit, which a key's zid does not either.
+        let node = [0x1a, 0x2b, 0x3c];
+        let mut net = LinkstateNetwork::new(Zid::from_slice(&node), WhatAmI::Router);
+        net.set_self_locators(vec!["tcp/a:1".to_string()]);
+        let net: Arc<dyn NetHandle + Send + Sync> = Arc::new(net);
         let locators = NodeLocators::new(vec![net]);
         let named = |hex: &str| {
             let zid = zenoh_hex_to_zid(hex).expect("a zid");
             locators.of(&Zid::from_slice(&zid))
         };
         assert_eq!(
-            named(&zid_to_zenoh_hex(&NODE)),
+            named(&zid_to_zenoh_hex(&node)),
             Some(vec!["tcp/a:1".to_string()])
         );
-        let wire_order: String = NODE.iter().map(|byte| format!("{byte:02x}")).collect();
+        let wire_order: String = node.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(named(&wire_order), None);
     }
 }
