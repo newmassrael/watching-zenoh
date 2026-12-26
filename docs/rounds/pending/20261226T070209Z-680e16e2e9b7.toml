@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The model's peer keeps what its session refuses, as a host's socket does
+
+A batch a callback reads is counted in the link's queue until the callback returns, so a queue of one batch has no room for a second meanwhile. The teardown search's streams told the sender of the refusal at once, where a host's socket keeps the bytes, and its blocking put of two fragments waited for the callback, so its own control failed. The streams now keep up to one batch and hand it in when the session says it drained. The session's window, 2,050 bytes, is no less than zenoh-pico's 2,048.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/support/program_streams.rs: Streams::keep_refused, off unless a test asks; past its bytes a refusal is heard as before, and a close is heard behind what is kept.
+- crates/wz-capi-pico/tests/model_sessions.rs: the search of puts behind a stopped peer keeps one batch, and asserts at its end that nothing kept is left.
+- docs/size/steps/receive-hand.md section 8.2 counts the window in bytes against zenoh-pico's.
+'''
+verification = '''
+- wz-capi-pico, the teardown leg's three searches: 3 passed, the one that was red among them; the mutual dial over the same streams passed.
+- A copy whose streams never hand the kept bytes in again turned the search red: of 1 tail the peer heard 0.
+- A copy whose walk asks nothing of its link where none was taken turned both tests of the landing before red, which no test had caught when that defect was made.
+- Clippy passed in the search's form, the host form of the bench layer and the config plan's form. The landing preflight passed.
+'''
+carry = '''
+- The link's own buffer lies idle while a batch is read where the queue holds it; giving its storage to the queue would free the whole bound again at no memory. No step is made of it yet.
+'''
