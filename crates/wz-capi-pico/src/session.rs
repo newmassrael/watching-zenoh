@@ -11307,19 +11307,22 @@ mod step_words_tests {
 
     /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
     /// most, and no two of the lines in one set of a cache of 64 sets, which a page of 4 KiB covers:
-    /// sessions that each start at a page, as each does from the pool, so keep the lines of one
-    /// step apart, however many of them the program steps. The handle's, the session's and the
-    /// dialling face's. Turned red by a field put among those words of the session
-    /// (`Session::step_words`) or of the row, or by a place of the arena that lays the row a whole
-    /// number of pages past the session's words.
+    /// the handle's, the session's and the dialling face's, each counted by how far into the
+    /// session's block it lies, so what the memory answered decides nothing. A block of the host's
+    /// pages starts at a page, so its lines are the cache's own and the sets of one step stay apart
+    /// however many sessions the program steps. Turned red by a field put among those words of the
+    /// session (`Session::step_words`) or of the row, by a place of the arena that lays the row a
+    /// whole number of pages past the session's words, or by a host's block that starts within a
+    /// page.
     #[test]
     fn the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache() {
         const LINE: usize = 64;
         const SETS: usize = 64;
+        const PAGE: usize = LINE * SETS;
         let world = World::new();
         let listener = world.listening();
         let client = world.driven();
-        let runs = {
+        let (block, runs) = {
             // SAFETY: a session of the world's, whose handle stands while the test holds the node.
             let (place, handle) = unsafe {
                 (
@@ -11328,17 +11331,21 @@ mod step_words_tests {
                         .expect("an open session has its handle"),
                 )
             };
-            let [engine, face] = engine_ref(handle)
+            let (block, [engine, face]) = engine_ref(handle)
                 .step_words()
                 .expect("a dialling session has its face's row");
             let drive = core::ptr::from_ref(&handle.drive).addr() + size_of::<usize>();
-            [
-                ("handle", (place, drive - place)),
+            let runs = [
+                ("handle", (place - block, drive - place)),
                 ("session", engine),
                 ("face", face),
-            ]
+            ];
+            (block, runs)
         };
         world.end([listener, client]);
+        if cfg!(feature = "os-host") {
+            assert_eq!(block % PAGE, 0, "a session's block is the host's pages");
+        }
         let mut lines = std::vec::Vec::new();
         for (name, (at, bytes)) in runs {
             std::eprintln!("step words {name}: {at:#x}, {bytes} bytes");
