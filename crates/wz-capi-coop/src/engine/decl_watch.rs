@@ -1627,8 +1627,8 @@ mod tests {
         assert_eq!(hand_all(watches), 4, "two watches for each event");
         let [declared_b, _] = told_of(1, "demo/b");
         let [_, retracted_a] = told_of(2, "demo/a");
-        assert_eq!(*lock(&b), [declared_b.clone()]);
-        assert_eq!(*lock(&a), [retracted_a.clone()]);
+        assert_eq!(*lock(&b), core::slice::from_ref(&declared_b));
+        assert_eq!(*lock(&a), core::slice::from_ref(&retracted_a));
         assert_eq!(*lock(&every), [declared_b, retracted_a]);
         assert!(!watches.owes());
     }
