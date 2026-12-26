@@ -489,11 +489,15 @@ mod tests {
         type Abi = wz_capi_port::PortCallbacks;
         type After = AfterArena<Abi>;
         let lines = app_lines::<Abi>();
-        let Some(first) = first_rows_meet(lines.seq_lines()).filter(|_| ROWS_BESIDE) else {
-            assert!(
-                !ROWS_BESIDE || cfg!(not(feature = "query")),
-                "a build that gets has the two"
-            );
+        if !ROWS_BESIDE {
+            return;
+        }
+        let first = first_rows_meet(lines.seq_lines());
+        assert!(
+            first.is_some() || cfg!(not(feature = "query")),
+            "a build that gets has the two"
+        );
+        let Some(first) = first else {
             return;
         };
         let row = |count: RowCount| {
