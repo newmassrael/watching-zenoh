@@ -10,7 +10,7 @@ owner = "one-owner"
 # About 330 instructions of a session's prepare in the plain cell and 1,250 under a profile,
 # estimated of the body that goes. Measured with OD-6 at 65c63f53d6f on 5b62c45df8a in one thread:
 # the plain cell 608 less for the first session and 607 for the second, the profile 3,821 and 1,746.
-# The images are not measured yet.
+# The images are measured with OD-6, which holds the sum of both.
 estimate = [-800, 300]
 deletes = [
     "compose_snapshots, resolve_placed_into and PlacedLayers, the composition at an open",

@@ -1337,8 +1337,9 @@ an id sought by halving a table of every length.
 
 - The grammar and the refusals stay. A number with a sign, a fraction, an exponent or an `x`, and
   one past a `u64`, is read as before, by the text.
-- `DocumentKeys` kept each key's value for all three modes and a lexer for each list, which is what
-  made the frame of `apply_document` 2,208 B (M). It keeps the text of each value, checked as the
+- `DocumentKeys` kept each key's value for all three modes and a lexer for each list. The frame of
+  `apply_document` was 2,208 B before and is after (M): the rows of keys and of listener entries
+  are what fills it, still to be made smaller. It keeps the text of each value, checked as the
   document is read, and the value is read again where the key is written, when the mode is known. A
   document that states keys pays that second reading; the cells' documents state none.
 - The bodies that go: `BARE_NAME` and `is_in_bare_name`, `Lists` with `lists_below`, and the ids'
