@@ -22,10 +22,10 @@ pub trait SampleCallback: Send + Sync {
     /// sample is lent as it lies, and a callback not to see its timestamp leaves it out.
     fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool);
 
-    /// Hand the callback a stretch of samples of one key: `sample` first, then each sample `next`
-    /// writes over it, until `next` answers that it wrote none. Each may differ from the one before in
-    /// any part but the key. What a callback does once a sample beside the program's own call, a sink
-    /// that can does once a stretch.
+    /// Hand the callback a stretch of samples of one key: each sample `next` writes over `sample`, until
+    /// `next` answers that it wrote none. `sample` says the key and nothing else to go by before the first,
+    /// and each may differ from the one before in any part but the key. What a callback does once a sample
+    /// beside the program's own call, a sink that can does once a stretch.
     #[inline]
     fn hand_each<'s>(
         &self,
@@ -35,21 +35,17 @@ pub trait SampleCallback: Send + Sync {
     ) where
         Self: Sized,
     {
-        loop {
+        while next.next(sample) {
             self.hand(sample, shows_timestamp);
-            if !next.next(sample) {
-                break;
-            }
         }
     }
 }
 
-/// The samples of a stretch behind its first ([`SampleCallback::hand_each`]), each written over the
-/// one before it.
+/// The samples of a stretch ([`SampleCallback::hand_each`]), each written over the one before it.
 // A trait, and no closure: a closure is laid in a loop or called from it as the compiler weighs it,
 // and one more thing it did once put the step of every sample behind a call.
 pub trait SampleStretch<'s> {
-    /// Write the next sample over `sample`, the one handed last: whether there was one. Answered no,
+    /// Write the next sample over `sample`, the one handed last if any was: whether there was one. Answered no,
     /// it is not asked again. One that is asked of every sample of a run is `#[inline(always)]`.
     fn next(&mut self, sample: &mut SampleRef<'s>) -> bool;
 
@@ -208,22 +204,22 @@ mod tests {
     }
 
     /// A callback that hands each sample alone is handed every sample of a stretch by the provided
-    /// body, in order, and the first though the step writes no other. Turned red by a stretch
-    /// whose first sample is not handed, or that stops after it.
+    /// body, in order, and none of a stretch that writes none. Turned red by a sample handed before the
+    /// stretch wrote one, or by a stretch that stops after its first.
     #[test]
     fn a_stretch_is_handed_each_sample_by_the_provided_body() {
         let heard = Heard(Mutex::new(Vec::new()));
         let payloads: [&[u8]; 3] = [b"a", b"bb", b"ccc"];
         let mut sample = SampleRef::new(
             "demo/run",
-            payloads[0],
+            b"unsaid",
             SampleKind::Put,
             crate::reliability::Reliability::Reliable,
         );
-        heard.hand_each(&mut sample, true, Rest(&payloads[1..]));
+        heard.hand_each(&mut sample, true, Rest(&payloads));
         assert_eq!(*heard.0.lock().unwrap(), payloads);
         heard.0.lock().unwrap().clear();
         heard.hand_each(&mut sample, true, Rest(&[]));
-        assert_eq!(*heard.0.lock().unwrap(), [b"ccc"], "the first alone");
+        assert!(heard.0.lock().unwrap().is_empty(), "none is written");
     }
 }
