@@ -830,6 +830,11 @@ subject = "zenoh -> default"
 why = "D1 (docs/design/crate-layers-and-hooks.md): a program names zenoh and opens a session, as upstream's does, so the default names an engine, and the engine reaches each runtime under the session's lock (single-context). Without the feature a session takes the program's critical section, which a program of upstream's API fills nowhere. Repaid as the other rows of D1: the section is a type each runtime is made with, named by its owner, and the feature is gone."
 
 [[accepted]]
+rule = "CHOSEN-BELOW"
+subject = "zenoh-ext -> default"
+why = "D1 (docs/design/crate-layers-and-hooks.md): upstream's zenoh-ext turns zenoh's defaults on by its own (default = [zenoh/default], over a dependency that takes none), so a program that names zenoh-ext with its defaults, and zenoh without, opens its sessions still; the forward is that contract, and what it turns on is the row above. Repaid with it."
+
+[[accepted]]
 rule = "RUNTIME"
 subject = "wz-runtime-coop reaches tokio"
 why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
