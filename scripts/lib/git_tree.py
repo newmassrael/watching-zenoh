@@ -601,7 +601,7 @@ def _keep_doc(doc: str, made: object, memory: dict) -> str:
     path = _asked_file(name)
     try:
         try:
-            os.utime(path)
+            _store().mark_used(path)
         except FileNotFoundError:
             _store().write_text(path, doc)
         _KEPT.add(name)
@@ -2133,6 +2133,14 @@ def selftest() -> int:
                    and heard_first and heard_second and sorted(told_first) == [("read", "docs/a.md"), ("under", "docs")]
                    and told == told_first and (_QUESTIONS, _ASKED) == held_in_memory and "_ASKED_OF" not in globals(),
                    (twice, docs, told))
+            # Red if keeping again what another process kept within the day writes to its record.
+            kept_doc = _asked_file(twice[0])
+            os.utime(kept_doc, (kept_doc.stat().st_mtime - 3600,) * 2)
+            hour_old = kept_doc.stat().st_mtime_ns
+            _KEPT.discard(twice[0])
+            again_kept = gather(alike)
+            expect("a document kept within the day is not written to when it is kept again",
+                   again_kept == twice[0] and kept_doc.stat().st_mtime_ns == hour_old)
         finally:
             globals()["PROBES_STORE"] = None
 
