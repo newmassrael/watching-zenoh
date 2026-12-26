@@ -32,7 +32,8 @@ toolchain() {
     command -v rustup >/dev/null || { echo "verify.sh: no rustup on PATH (the lanes need its pinned nightly)" >&2; exit 2; }
     channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$repo_root/crates/wz-fuzz/rust-toolchain.toml")"
     [[ -n "$channel" ]] || { echo "verify.sh: crates/wz-fuzz/rust-toolchain.toml names no channel" >&2; exit 2; }
-    rustup toolchain install "$channel" --profile minimal >/dev/null
+    # Without rustup updating itself: a lane does not change the machine it runs on.
+    rustup toolchain install "$channel" --profile minimal --no-self-update >/dev/null
     if (($#)); then
         rustup component add --toolchain "$channel" "$@" >/dev/null
     fi
