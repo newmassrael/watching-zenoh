@@ -505,11 +505,12 @@ class Checkout:
         return audited_verdict(status, output,
                                missed_reads(arm.module, arm.arm, reads, self.closure(arm.module), declared))
 
-    def pass_key(self, arm: Arm, day: str) -> str | None:
-        """The name a pass of the selftest `arm` is kept under on `day`: the content of all it reads. None
-        where it declares no reads, or where a file it reads is not on disk as the index has it."""
-        declared = self.reads(arm)
-        if arm.arm != SELFTEST or declared is None:
+    def pass_key(self, arm: Arm, day: str, said_of_it: tuple[Read, ...] | None = None) -> str | None:
+        """The name a pass of `arm` is kept under on `day`: the content of all it reads, by what its module declares
+        of its selftest, or by `said_of_it` where another table says it of any arm. None where neither does, or where
+        a file it reads is not on disk as the index has it."""
+        declared = said_of_it if said_of_it is not None else self.reads(arm) if arm.arm == SELFTEST else None
+        if declared is None:
             return None
         closure = self.closure(arm.module)
         reads = all_reads(declared, closure, self.modules)
@@ -716,9 +717,9 @@ if os.environ.get("WZ_ARM_LOOKS"):
             _out.flush()
         return _stat(path, *args, **kwargs)
     os.stat = _look
-_module, _arm = sys.argv[1], sys.argv[2]
+_module, *_arm = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(os.path.abspath(_module)))
-sys.argv = [_module, _arm]
+sys.argv = [_module, *_arm]
 runpy.run_path(_module, run_name="__main__")
 '''
 
@@ -754,7 +755,7 @@ def audited(rel: str, arm: str, python: str, env: Mapping[str, str], out: str, l
             ) -> tuple[list[str], dict[str, str]]:
     """The command and the environment of an arm run under the audit, which writes what it opened to `out`, and
     with `looks` what it asked the presence, the kind or the size of too."""
-    return ([python, "-B", "-c", AUDIT, rel, arm],
+    return ([python, "-B", "-c", AUDIT, rel, *arm.split()],
             {**os.environ, **env, "WZ_ARM_READS_OUT": out, "WZ_ARM_LOOKS": "1" if looks else ""})
 
 
@@ -1201,9 +1202,10 @@ def selftest() -> int:
              "scripts/lib/helper.py": "", "scripts/lib/alone.py": 'p.add_argument("--selftest")\n',
              "scripts/lib/changed_gate_selftests.py": "", "t/a": "", "u/other": ""}
 
-    def name(arm: str = SELFTEST, module: str = "judge", day: str = "d", moved: tuple[str, ...] = (), **ids: str) -> str | None:
+    def name(arm: str = SELFTEST, module: str = "judge", day: str = "d", moved: tuple[str, ...] = (),
+             table: tuple[str, ...] | None = None, **ids: str) -> str | None:
         listing = [f"100644 {ids.get(Path(rel).stem, '1')} 0\t{rel}" for rel in files]
-        return Checkout(ours, listing, list(moved), files.get).pass_key(Arm(f"scripts/lib/{module}.py", arm, ""), day)
+        return Checkout(ours, listing, list(moved), files.get).pass_key(Arm(f"scripts/lib/{module}.py", arm, ""), day, table)
 
     first = name()
     expect("a pass is found over the same content, whatever else moved", first is not None and first == name(other="2"))
@@ -1211,6 +1213,9 @@ def selftest() -> int:
            len({first, name(a="2"), name(helper="2"), name(day="e")}) == 4)
     expect("no pass is kept of a check, of a selftest that declares nothing, or of files the index has not",
            [name("--check"), name(module="alone"), name(moved=("t/a",))] == [None] * 3 and name(moved=("u/other",)) == first)
+    alone = [name(module="alone", table=table, **ids) for table, ids in ((("t/*",), {}), (("t/*",), {"a": "2"}), ((), {}), ((), {"a": "2"}))]
+    expect("one that declares nothing is named by what another table says it reads, a check too",
+           len(set(alone[:3])) == 3 and alone[2] == alone[3] is not None and name("--check", table=("t/*",)) not in {None, first}, alone)
     files |= {"scripts/lib/part.py": 'ARM_READS = {"--selftest": (("u/other", r"^x = .*$"),)}\n', "u/other": "x = 1\ny = 1\n"}
     first = name(module="part")
     files["u/other"] = "x = 1\ny = 2\n"

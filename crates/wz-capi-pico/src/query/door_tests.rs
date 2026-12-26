@@ -814,7 +814,7 @@ fn a_clone_past_the_most_a_count_holds_is_refused() {
     // SAFETY: the kept query is live and owned here; its count is restored before its drop.
     unsafe {
         let marshal = &*first.handle.cast::<QueryMarshal>();
-        let copies = &marshal.deferred.as_ref().expect("a kept query").copies;
+        let copies = &marshal.deferred().expect("a kept query").copies;
         copies.store(u32::MAX - 1, Ordering::SeqCst);
         let mut taken: z_owned_query_t = core::mem::zeroed();
         assert_eq!(
@@ -894,8 +894,7 @@ fn a_take_of_an_owned_query_moves_it_and_leaves_it_null() {
     unsafe {
         let kept = first.handle;
         let copies = &(*kept.cast::<QueryMarshal>())
-            .deferred
-            .as_ref()
+            .deferred()
             .expect("a kept query")
             .copies;
         let owners = copies.load(Ordering::SeqCst);
@@ -1067,7 +1066,7 @@ fn refused_escapes_leave_the_next_one_its_place() {
                 )
             };
             let mut gone = QueryMarshal::new(&record);
-            gone.call = Some(Route {
+            gone.answered = Answered::Call(Route {
                 session: EngineHandle::vacant(),
                 row: QueryRow {
                     generation: 1,

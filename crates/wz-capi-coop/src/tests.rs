@@ -630,20 +630,26 @@ enum Command {
         &'static str,
         &'static str,
     ),
-    /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space and the
-    /// rest `.2`, which no declaration precedes: an id of the key ids both ends share. Sent only
-    /// by the shared key ids' tests (`tests::shared_key_ids`), and compiled where they are.
+    /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space, declared
+    /// before it or one of the key ids both ends share, and the rest `.2` where one follows. Sent
+    /// by the shared key ids' tests (`tests::shared_key_ids`) and by the direct receive's, and
+    /// compiled where they are.
     #[cfg(all(
         feature = "queryable",
-        feature = "shared-key-ids",
-        feature = "listen",
-        feature = "query",
-        feature = "threads"
+        any(
+            feature = "push",
+            all(
+                feature = "shared-key-ids",
+                feature = "listen",
+                feature = "query",
+                feature = "threads"
+            )
+        )
     ))]
     QueryById(
         wz_session_core::wire_id::RequestId,
         wz_session_core::wire_id::ExprId,
-        &'static str,
+        Option<&'static str>,
     ),
     /// Ask a query of request id `.0` naming id `.1` in the RECEIVER's space, as a peer does for a
     /// key the session under test declared to it. Sent only by the tests of a session that becomes a
@@ -2703,13 +2709,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "queryable",
-                feature = "shared-key-ids",
-                feature = "listen",
-                feature = "query",
-                feature = "threads"
+                any(
+                    feature = "push",
+                    all(
+                        feature = "shared-key-ids",
+                        feature = "listen",
+                        feature = "query",
+                        feature = "threads"
+                    )
+                )
             ))]
             Command::QueryById(rid, id, rest) => {
-                let _ = self.actions.send_request_query(rid, id, Some(rest));
+                let _ = self.actions.send_request_query(rid, id, rest);
             }
             #[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
             Command::QueryReceiverAlias(rid, id) => {

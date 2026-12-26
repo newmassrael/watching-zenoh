@@ -16353,6 +16353,14 @@ layer_c1br_uring_fixed_buffers() {
         cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
         stream_link::ring_selection:: udp_pipeline::ring_selection::
+    # The datagram receive counted by the allocator with the dial half on the ring, and the control
+    # that counts the ring's worker: a leg of C1bnl compiles the ring in on a machine that may give
+    # none, where the dialed links are read through tokio and the control has no worker to count.
+    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
+    _runci_leg datagram-receive-allocation --after memlock-provision -- \
+        _runci_guarded_test "C1br datagram receive allocation" cargo test -p wz-runtime-tokio \
+        --features runtime-tokio-uring,transport-link-udp \
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
     # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
     # gates, and nothing selected a `reassembly`-without-transport build until

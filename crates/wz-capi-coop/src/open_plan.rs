@@ -960,7 +960,7 @@ mod tests {
             reply_keys: ReplyKeyDialect::Zenoh,
             wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
-            liveliness_to_self: Some(crate::LivelinessToSelf),
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             #[cfg(not(feature = "liveliness-to-self"))]
             liveliness_to_self: None,
             clock_moves: None,
