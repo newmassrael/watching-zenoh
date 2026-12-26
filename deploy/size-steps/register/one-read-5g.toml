@@ -1,7 +1,8 @@
 title = "one read, step 5g: a take of a link's units costs less than the bodies it replaced"
 design = "docs/design/one-read.md"
 section = "6.1"
-status = "not-started"
+status = "folded"
+into = ["one-read-5i"]
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"

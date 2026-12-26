@@ -7,6 +7,7 @@ change = "I0e612688d69a17400388ef02d2ddf81dd51c8035"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
+measured = ["nostd=+0", "pdef=-224", "api=-240", "ship=-80"]
 # A step of the replacement one-read, judged where that is complete (note 6.1).
 # Read of a step with nothing to do, with threads, at 81988fb4501: zext_session_step 129 instructions, step_at 134.
 # Estimated after, not measured: the two at most 175. The door asks no row for its end or its bytes owed.

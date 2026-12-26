@@ -34,10 +34,11 @@
     <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
     <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
     <data id="T_BATCH_UNICAST" sce:type="uint16" sce:module-parameter="true"/>
-    <data id="T_LEASE" sce:type="uint64" sce:module-parameter="true"/>
+    <data id="T_LEASE" sce:type="uint32" sce:module-parameter="true"/>
     <data id="seq" sce:type="uint64" expr="0"/>
     <data id="close_reason" sce:type="uint8" expr="0"/>
     <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="lease_ms" sce:type="uint64" expr="0"/>
     <data id="lease_s" sce:type="uint64" expr="0"/>
     <data id="in_ms" sce:type="bool" expr="false"/>
     <data id="in_s" sce:type="bool" expr="true"/>
@@ -84,12 +85,13 @@
   <state id="acking">
     <onentry>
       <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
+      <assign location="lease_ms" expr="T_LEASE"/>
       <assign location="lease_s" expr="T_LEASE / 1000"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendInitAck"
             sce:template-args="resolution T_BATCH_UNICAST"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
-    <transition sce:receive="link" sce:test-template="OpenSynOf" sce:template-args="in_ms T_LEASE"
+    <transition sce:receive="link" sce:test-template="OpenSynOf" sce:template-args="in_ms lease_ms"
                 target="closing">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
