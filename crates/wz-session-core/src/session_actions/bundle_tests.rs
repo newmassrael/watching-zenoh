@@ -707,6 +707,73 @@ fn the_place_of_the_parameters_is_taken_with_the_rest_of_the_kernel_zeroed() {
     }
 }
 
+/// A kernel made in a kept place that another was made in and let go of before starts as one made
+/// in new memory: its counters at their start and nothing said of its end, which `init_core` leaves
+/// as they lie. New memory is told from a place a kernel was made in. Turned red by a kept place
+/// not zeroed for its second kernel, or by a kernel whose making leaves no mark of it.
+#[test]
+fn a_kernel_made_where_another_was_starts_anew() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+    let mut place = core::mem::MaybeUninit::<Kernel>::zeroed();
+    let at = place.as_mut_ptr();
+    for made_before in [false, true] {
+        // SAFETY: the place is this test's, reached by nothing else, and its bytes are zero or as
+        // the kernel read out of it below left them.
+        let written = unsafe {
+            assert_eq!(Kernel::was_made_at(at), made_before);
+            Kernel::kept_params_place(at)
+        }
+        .write(params().held_by::<<PlainRuntime as SessionRuntime>::Settings>());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let mut half = core::mem::MaybeUninit::<super::LinkState<PlainRuntime>>::uninit();
+        let made = Actions::build_placed(
+            <PlainRuntime as SessionRuntime>::place_link(sink),
+            written,
+            StillClock,
+            |halves| {
+                // SAFETY: both places are this test's and apart; the kernel holds its parameters
+                // alone, laid there, and each half is read out once, whole.
+                let (half, kernel, started) = unsafe {
+                    halves.write(half.as_mut_ptr(), at);
+                    let started = (
+                        (*at)
+                            .next_outbound_request_id
+                            .fetch_add(1, Ordering::Relaxed),
+                        (*at).next_outbound_token_id.fetch_add(1, Ordering::Relaxed),
+                        (*at)
+                            .next_outbound_entity_id
+                            .fetch_add(1, Ordering::Relaxed),
+                        (*at).end_cause.fetch_add(1, Ordering::Relaxed),
+                    );
+                    (half.assume_init_read(), at.read(), started)
+                };
+                assert_eq!(started, (0, 1, 0, 0), "a kernel before: {made_before}");
+                Ok::<_, HeapRefused>((Actions::hold_link(half)?, Actions::hold_core(kernel)?))
+            },
+        );
+        assert!(made.is_ok(), "the heap has room");
+    }
+}
+
+/// A place said to be new memory that holds a byte of something else is caught where the build
+/// checks it. Turned red by a check that stops short of the kernel's last byte.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a place nothing was made in")]
+fn a_kept_place_that_holds_another_values_bytes_is_no_new_memory() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    let mut place = core::mem::MaybeUninit::<Kernel>::zeroed();
+    let at = place.as_mut_ptr();
+    // SAFETY: the place is this test's, and the byte lies in it.
+    unsafe {
+        at.cast::<u8>()
+            .add(core::mem::size_of::<Kernel>() - 1)
+            .write(1);
+        let _ = Kernel::kept_params_place(at);
+    }
+}
+
 /// A kernel made of its parameters as a value keeps what the value owned: the cookie's bytes, on
 /// the heap in a build without `session-fixed-storage`, and the key its cookies are signed with,
 /// which wipes itself as it goes. Turned red by `KernelParams::lay` of a value letting go of the
@@ -5493,8 +5560,9 @@ mod lent_frame_refusal {
     /// A Put sent from the head its link kept leaves as the frame its parts make, for every QoS
     /// byte, for a key's id of each length it is written in and for a payload of none, of one byte
     /// and past what a length of one byte counts; its parts' writer runs only for a Put its head's
-    /// word does not lay. Turned red by a kept put whose message rides, sizes or writes otherwise
-    /// than the one send of its parts (`KeptPut::of`), or one that writes the parts.
+    /// word does not lay, and once for each where the link judges it by its parts (an egress gate).
+    /// Turned red by a kept put whose message rides, sizes or writes otherwise than the one send of
+    /// its parts (`KeptPut::of`), or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5546,12 +5614,13 @@ mod lent_frame_refusal {
                 value.len()
             );
             // A head and a payload's length past a word, or a Put short of one, are the parts' to
-            // write (`PutHead::write`).
+            // write (`PutHead::write`), and so is every Put of a link that may judge it: its gate
+            // reads the parts and may set another QoS than the head's (`send_kept`).
             let laid = kept.0.len_with(&parts.value);
             let word = core::mem::size_of::<u64>();
             assert_eq!(
                 runs() - before,
-                usize::from(laid < word || laid - value.len() > word),
+                usize::from(cfg!(wz_egress_gate) || laid < word || laid - value.len() > word),
                 "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
                 value.len()
             );
@@ -5813,11 +5882,13 @@ mod lent_frame_refusal {
 
     /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
     /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
-    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames. A
+    /// link that judges the put (an egress gate) sends its parts, whose writer counts them past
+    /// the batch's end.
     #[cfg(all(
         feature = "storage-profile",
         feature = "transport-batching",
-        not(feature = "transport-stats")
+        not(any(wz_egress_gate, feature = "transport-stats"))
     ))]
     #[test]
     fn a_stream_of_long_puts_lays_each_of_them_once() {
@@ -10383,6 +10454,53 @@ mod facts_lock {
             assert_eq!(actions.known_on_link(key), Some(named), "{form:?}");
             assert_eq!(actions.named_on_link(key), named, "{form:?}");
         }
+    }
+
+    /// Where the session keeps its declarations, a link notes what its peer was told only under
+    /// `on-use`, where a send reads it, and one with no row left to note another by names the key
+    /// whole and declares nothing. Turned red by a link of another form that fills a list nobody
+    /// reads, or by a declaration sent whose retraction the link would not know it owes.
+    #[cfg(all(
+        feature = "keyexpr-declare-on-use",
+        feature = "session-keeps-keyexprs",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_link_with_no_row_for_a_told_id_names_the_key_whole() {
+        use crate::caps::MAX_DECLARED_KEYEXPRS;
+        use crate::named_key::{NamedKey, Prefix};
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        use crate::wire_id::ExprId;
+        use core::sync::atomic::Ordering;
+        let rows = ExprId::try_from(MAX_DECLARED_KEYEXPRS).expect("the build's rows fit an id");
+        let last = crate::wire_key::MappedId::new(rows + 1).expect("not zero");
+        let key = NamedKey::under("lab/rig/a", Prefix::of(last, "lab/rig")).expect("under it");
+        let whole = NamedKey::literal("lab/rig/a").expect("a key");
+
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::Declared));
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert!(!actions.with_facts(|facts| facts.own_keyexprs.was_told(3)));
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::OnUse));
+        actions
+            .with_facts(|facts| (1..=rows).for_each(|id| facts.own_keyexprs.told_declaration(id)));
+        let before = link.written.load(Ordering::SeqCst);
+        assert_eq!(actions.named_on_link(key), whole);
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before,
+            "nothing declared"
+        );
+        actions.with_facts(|facts| facts.own_keyexprs.sent_retraction(1));
+        assert_eq!(actions.named_on_link(key), key, "CONTROL: a row was freed");
+        assert!(link.written.load(Ordering::SeqCst) > before);
     }
 }
 

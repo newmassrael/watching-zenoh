@@ -70,9 +70,8 @@ use core::ptr::{addr_of_mut, NonNull};
     all(not(feature = "std"), not(feature = "os-sys"))
 ))]
 use crate::lodge::StaticPlaces;
-use crate::lodge::{Lent, NoPlace, Strong};
+use crate::lodge::{NoPlace, Strong};
 use wz_platform::os::{Condvar, Mutex, MutexGuard};
-use wz_platform::sync::Lock;
 #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
 use wz_session_core::bounded::Profile;
 #[cfg(any(
@@ -305,15 +304,11 @@ impl TokenRef {
 
 /// What the engine of a link knows the link's get by, named by that engine as the link is
 /// registered ([`TokenLink::register`]) and handed back to it when the get is cancelled or the link
-/// is over: the get's row where the engine keeps one ([`Self::of_row`]), whose generation tells a
-/// later get in the same row apart, or a serial of its own ([`Self::serial`]). A link's place is
-/// given back with its get and may hold the next get's link, so a cancel still running for the
-/// first must not name the second: either form tells them apart.
+/// is over: the get's row in the engine's tables ([`Self::of_row`]), whose generation tells a
+/// later get in the same row apart. A link's place is given back with its get and may hold the
+/// next get's link, so a cancel still running for the first must not name the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FanKey(u64);
-
-/// The serials [`FanKey::serial`] hands out, one each.
-static SERIALS: Lock<u64> = Lock::new(0);
 
 impl FanKey {
     /// The key of the get the engine keeps as the row `word` names, a handle of its tables as one
@@ -325,14 +320,6 @@ impl FanKey {
     /// The row word a key of [`Self::of_row`] holds.
     pub const fn row(self) -> u64 {
         self.0
-    }
-
-    /// A key no other serial is, for an engine that keeps no row of the link's get to name it by.
-    pub fn serial() -> Self {
-        Self(SERIALS.with(|next| {
-            *next = next.wrapping_add(1).max(1);
-            *next
-        }))
     }
 }
 
@@ -354,7 +341,7 @@ pub trait FanCanceller: Send + Sync {
 
 /// What names a session's engine in the table of engines its own crate keeps, which keeps nothing
 /// of the engine standing: a row and the generation the row was at when the engine was put in it.
-/// The port only hands it back to that crate ([`Canceller::Engine`]).
+/// The port only hands it back to that crate ([`Canceller`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineAt {
     /// The row of the table, null for none: a pointer and not an address, so that the crate that
@@ -389,26 +376,20 @@ impl FanEnd {
     }
 }
 
-/// The engine end a link names: one that stands for the whole process, or a session's
-/// engine named in its crate's table ([`EngineAt`]), which keeps nothing of the engine standing
-/// and reaches nothing once its session closed.
+/// The engine end a link names: a session's engine named in its crate's table ([`EngineAt`]),
+/// which keeps nothing of the engine standing. It is told a link's end by `ends`, its crate's:
+/// under a count of the engine taken for the call while its session is open, and not at all once
+/// it closed.
 #[derive(Clone, Copy)]
-pub enum Canceller {
-    /// A canceller of the process's, which every engine of a kind shares.
-    Static(&'static dyn FanCanceller),
-    /// The engine `at` names, told a link's end by `ends`, its crate's: under a count of the
-    /// engine taken for the call while its session is open, and not at all once it closed.
-    Engine {
-        /// The engine, in its crate's table.
-        at: EngineAt,
-        /// What reaches the engine `at` names and tells it the end.
-        ends: fn(EngineAt, FanEnd),
-    },
+pub struct Canceller {
+    /// The engine, in its crate's table.
+    pub at: EngineAt,
+    /// What reaches the engine `at` names and tells it the end.
+    pub ends: fn(EngineAt, FanEnd),
 }
 
 /// Tell the engine `target` names the end of the get of its key, the link's over where `over`
-/// and its cancel otherwise: at once for a static canceller, through its crate for an engine's.
-/// Nothing for a link that names no engine.
+/// and its cancel otherwise, through the engine's crate. Nothing for a link that names no engine.
 ///
 /// # Safety
 /// `target` is readable, and written by nothing, until it is read here, before the engine is
@@ -427,10 +408,7 @@ unsafe fn tell(target: *const Option<(Canceller, FanKey)>, over: bool) {
     } else {
         FanEnd::Cancel(key)
     };
-    match canceller {
-        Canceller::Static(canceller) => end.tell(canceller),
-        Canceller::Engine { at, ends } => ends(at, end),
-    }
+    (canceller.ends)(canceller.at, end);
 }
 
 /// A link's place in its token's list, read and written under the token's lock.
@@ -629,33 +607,6 @@ impl Drop for TokenLink {
     }
 }
 
-/// The link of a get asked under `token` ([`crate::SessionApi::issue_get`]), in a box of its own and
-/// registered on it naming `canceller` under a serial of its own ([`FanKey::serial`]), for an
-/// engine that keeps the get's legs on the heap and no row of the get to keep the link in:
-/// `Ok(None)` for a get of no token, [`crate::Refusal::Cancelled`] when the token started
-/// cancelling already, and [`crate::Refusal::NoRoom`] when the heap has no room for the link. The
-/// engine holds the link until after the get's callback is let go of, so a cancel waiting on it
-/// returns after the callback's drop.
-pub fn fan_on(
-    token: Option<TokenRef>,
-    canceller: Canceller,
-) -> Result<Option<Strong<TokenLink>>, crate::Refusal> {
-    let Some(token) = token else {
-        return Ok(None);
-    };
-    let link = Strong::new_at(
-        Lent::try_boxed().map_err(|NoPlace| crate::Refusal::NoRoom)?,
-        TokenLink::new(),
-    );
-    // SAFETY: the link lies in its box, which does not move until its last count drops it, and no
-    // engine has it yet.
-    if unsafe { link.register(token, canceller, FanKey::serial()) } {
-        Ok(Some(link))
-    } else {
-        Err(crate::Refusal::Cancelled)
-    }
-}
-
 /// How many tokens a kernel's build on the fixed storage policy holds at once, read off the
 /// build's limits: a token is held to cancel gets, and a process has at most this many gets
 /// pending at once, each of its engines' rows ([`caps::ENGINE_ROWS`]) as many as its session's
@@ -760,6 +711,8 @@ unsafe fn lodge_token(
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    use crate::lodge::Lent;
+    use core::sync::atomic::{AtomicU64, Ordering};
     use wz_host_sync::model::{check, scope};
 
     /// An engine that writes down what it was asked to do, by link.
@@ -797,20 +750,44 @@ mod tests {
         }
     }
 
-    /// A stand-in engine for the whole test process, as a static canceller is: each test's own.
+    /// A stand-in engine that stands for the whole test process: each test's own.
     fn engine() -> &'static Seen {
         Box::leak(Box::default())
     }
 
-    fn canceller_of(engine: &'static Seen) -> Canceller {
-        Canceller::Static(engine)
+    /// A key no other call hands out, as a get's row and its generation is.
+    fn fresh_key() -> FanKey {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        FanKey::of_row(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// `engine` as a link names it: an engine that stands for the whole test process is its own row.
+    fn canceller_of<E: FanCanceller + 'static>(engine: &'static E) -> Canceller {
+        Canceller {
+            at: EngineAt {
+                row: core::ptr::from_ref(engine).cast(),
+                generation: 0,
+            },
+            // SAFETY: `at` names the `E` above, which stands for the whole test process.
+            ends: |at, end| end.tell(unsafe { &*at.row.cast::<E>() }),
+        }
     }
 
     /// A link in a box of its own, registered on `token` naming `engine`.
     fn registered(token: &Strong<CancellationToken>, engine: &'static Seen) -> Strong<TokenLink> {
-        fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine))
-            .expect("a fresh token registers")
-            .expect("a token's get has a link")
+        asked_under(token, engine).expect("a fresh token registers")
+    }
+
+    /// As [`registered`], and none where the token refuses the link.
+    fn asked_under(
+        token: &Strong<CancellationToken>,
+        engine: &'static Seen,
+    ) -> Option<Strong<TokenLink>> {
+        let lent = Lent::try_boxed().expect("the heap holds a link");
+        let link = Strong::new_at(lent, TokenLink::new());
+        let token = TokenRef::shared(token.clone());
+        // SAFETY: the link lies in its box, which does not move until its last count drops it.
+        unsafe { link.register(token, canceller_of(engine), fresh_key()) }.then_some(link)
     }
 
     /// A registered link's get is cancelled through the engine it names, by its key, and the
@@ -839,10 +816,7 @@ mod tests {
             assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
             assert!(token.is_cancelled());
             assert_eq!(token.active(), 0);
-            assert!(matches!(
-                fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine)),
-                Err(crate::Refusal::Cancelled)
-            ));
+            assert!(asked_under(&token, engine).is_none());
         });
     }
 
@@ -857,7 +831,7 @@ mod tests {
         let engine = engine();
         let left = Box::new(TokenLink::new());
         let listed = Box::new(TokenLink::new());
-        let (left_key, listed_key) = (FanKey::serial(), FanKey::serial());
+        let (left_key, listed_key) = (fresh_key(), fresh_key());
         // SAFETY: each link lies in its box and moves only once taken off the list.
         unsafe {
             assert!(left.register(
@@ -921,27 +895,6 @@ mod tests {
         });
     }
 
-    /// A get of no token is given no link; one asked under a token gets a link registered on it,
-    /// counted by the token until the link's drop; one whose token was cancelled already is
-    /// refused as cancelled. Turned red by a link made for a get of no token, a link left
-    /// unregistered, or a cancelled token read as want of room.
-    #[test]
-    fn a_gets_token_gives_it_a_registered_link_or_refuses_it_cancelled() {
-        let engine = engine();
-        assert!(matches!(fan_on(None, canceller_of(engine)), Ok(None)));
-        let token = CancellationToken::new().expect("a token place is free");
-        let link = registered(&token, engine);
-        assert_eq!(token.active(), 1, "the link is registered");
-        drop(link);
-        assert_eq!(token.active(), 0);
-        token.cancel();
-        assert!(matches!(
-            fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine)),
-            Err(crate::Refusal::Cancelled)
-        ));
-        assert_eq!(token.active(), 0, "a refused get registered nothing");
-    }
-
     /// A cancel that does not wait cancels every registered link's get through its engine and
     /// returns with a link still standing; the link's drop later closes the token's group as it
     /// would have under a waiting cancel. Turned red by a cancel without waiting that waits for the
@@ -976,7 +929,7 @@ mod tests {
             let engine = engine();
             let canceller = canceller_of(engine);
             let mut links: Vec<Box<TokenLink>> = (0..3).map(|_| Box::default()).collect();
-            let keys: Vec<FanKey> = links.iter().map(|_| FanKey::serial()).collect();
+            let keys: Vec<FanKey> = links.iter().map(|_| fresh_key()).collect();
             for (link, key) in links.iter().zip(&keys) {
                 // SAFETY: each link is its box's and is not moved; the token is dropped after them.
                 assert!(unsafe { link.register(TokenRef::placed(&token), canceller, *key) });
@@ -1032,7 +985,7 @@ mod tests {
     #[test]
     fn a_link_of_no_token_is_cancelled_by_its_owner_through_its_engine() {
         let engine = engine();
-        let key = FanKey::serial();
+        let key = fresh_key();
         let link = TokenLink::to(canceller_of(engine), key);
         link.cancel();
         drop(link);
@@ -1091,17 +1044,13 @@ mod tests {
                 moves,
                 ..DropsInTell::default()
             }));
-            let key = FanKey::serial();
+            let key = fresh_key();
             let mut slot = engine.link.lock();
             let link = slot.insert(Box::new(TokenLink::new()));
             // SAFETY: the link lies in its box, in the engine's slot, until the engine moves it
             // off its token.
             assert!(unsafe {
-                link.register(
-                    TokenRef::shared(token.clone()),
-                    Canceller::Static(engine),
-                    key,
-                )
+                link.register(TokenRef::shared(token.clone()), canceller_of(engine), key)
             });
             drop(slot);
             token.cancel();
@@ -1127,7 +1076,7 @@ mod tests {
         token.cancel_without_waiting();
         assert_eq!(token.active(), 1, "CONTROL: the standing link is counted");
         let refused = Box::new(TokenLink::new());
-        let key = FanKey::serial();
+        let key = fresh_key();
         // SAFETY: the link lies in its box and is dropped before the token.
         let linked =
             unsafe { refused.register(TokenRef::shared(token.clone()), canceller_of(engine), key) };
@@ -1178,15 +1127,11 @@ mod tests {
         let token = CancellationToken::new().expect("a token place is free");
         let engine: &'static CancelsInTell = Box::leak(Box::default());
         *engine.token.lock() = Some(token.clone());
-        let key = FanKey::serial();
+        let key = fresh_key();
         let link = Box::new(TokenLink::new());
         // SAFETY: the link lies in its box and is dropped before the token.
         assert!(unsafe {
-            link.register(
-                TokenRef::shared(token.clone()),
-                Canceller::Static(engine),
-                key,
-            )
+            link.register(TokenRef::shared(token.clone()), canceller_of(engine), key)
         });
         token.cancel_without_waiting();
         assert_eq!(
@@ -1224,7 +1169,7 @@ mod tests {
             generation: 8,
         };
         let key = FanKey::of_row(0x0003_0007);
-        let link = TokenLink::to(Canceller::Engine { at, ends: told }, key);
+        let link = TokenLink::to(Canceller { at, ends: told }, key);
         link.cancel();
         drop(link);
         assert_eq!(

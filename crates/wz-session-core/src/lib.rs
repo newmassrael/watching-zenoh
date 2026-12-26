@@ -1377,8 +1377,7 @@ pub mod source_info;
 pub mod message_name;
 
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
-// rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
-// reaches it (see the module's own header).
+// rule for the wire id (see the module's own header).
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 

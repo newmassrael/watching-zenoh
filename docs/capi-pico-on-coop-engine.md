@@ -962,9 +962,10 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     chain dial beside `TlsDial::new` (pinned), and the same value listens once it has an
     `AcceptBudget`: `StreamDial::listen` wraps the platform's listener in a `TlsListener`
     (`TlsDial::listener` does the same for the slot profile, which has no box). Decisions the
-    code states: (1) a chain stream offers NO credential zid (`peer_credential_zid` is `None`,
-    `peer_zid` is only the key's name), because a router's zid is its own and the session must
-    take the zid the peer states, the chain having been the proof; a pinned stream is unchanged.
+    code states: (1) a chain stream reports the zid of the key the peer proved as a pinned one does
+    (`peer_credential_zid`), and the session takes the zid the peer states either way: a peer that
+    states its key's zid is verified, and a router whose zid is its own is a claim the chain let
+    in.
     (2) The name a stream dial has is the address, so `verify_name` matches the dialled address
     against the certificate's IP SAN; a hostname locator is the engine's to resolve in T3 and
     T4, not guessed here. (3) A mutual policy missing its identity or its roots is

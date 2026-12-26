@@ -1978,16 +1978,14 @@ const LEG_REACH_BYTES: usize = 32 << 20;
 /// The bytes of what [`lane_graph::gated_off`] left out of their packages.
 const GATED_OFF_BYTES: usize = 4 << 20;
 
-/// The legs of a table, each by its part ([`row_table::leg_part`]).
-type LegTable = Result<HashMap<String, row_table::Leg>, String>;
+/// The legs of a table, those of each part ([`row_table::legs_by_part`]).
+type LegTable = Result<HashMap<String, Vec<row_table::Leg>>, String>;
 
 /// `_legs`: the legs of the table of legs `text` is, or why it is none.
 fn legs_of(text: &str) -> LegTable {
-    let legs = row_table::parse(text).and_then(|t| row_table::legs(&t))?;
-    Ok(legs
-        .into_iter()
-        .map(|leg| (row_table::leg_part(&leg.name), leg))
-        .collect())
+    row_table::parse(text)
+        .and_then(|t| row_table::legs(&t))
+        .and_then(row_table::legs_by_part)
 }
 
 /// `_leg_ask`: what a leg asks of its package: every feature token of its row, and the default
@@ -3015,13 +3013,13 @@ impl Digester {
         Ok(narrowed)
     }
 
-    /// `_leg_narrow`: the analysis of a part of a lane of [`runci_plan::LEG_TABLE_PARTED`], one leg
-    /// of the table of legs its entry declares, the leg whose part [`row_table::leg_part`] names.
-    /// Of the files of local packages it keeps what the leg's build reads ([`Digester::leg_reach`]:
+    /// `_leg_narrow`: the analysis of a part of a lane of [`runci_plan::LEG_TABLE_PARTED`], the
+    /// legs of one build of the table of legs its entry declares ([`row_table::legs_by_part`]).
+    /// Of the files of local packages it keeps what that build reads ([`Digester::leg_reach`]:
     /// no module a `cfg` of a feature the form leaves off gates, which is a selection the night's
-    /// whole run of the lane holds), and it lists the table with that leg's rows alone
-    /// ([`LEG_ROWS`]), so a row another leg owns moves no other part; the rest of the key is the
-    /// whole lane's. An error for a part no leg of
+    /// whole run of the lane holds), and it lists the table with those legs' rows alone
+    /// ([`LEG_ROWS`]), so a row of another part's leg moves this one not; the rest of the key is the
+    /// whole lane's. An error for a part no build of
     /// the table is, or of a package that is no one member of `crates/`.
     fn leg_narrow(
         &mut self,
@@ -3054,14 +3052,14 @@ impl Digester {
                 short(commit_of(tree))
             ))
         })?;
-        let Some(leg) = legs.get(part) else {
+        let Some((of_part, leg)) = legs.get(part).and_then(|of| Some((of, of.first()?))) else {
             let named = if table.is_empty() {
                 "its table"
             } else {
                 table.as_str()
             };
             return Err(digest_error(format!(
-                "lane {lane} at {}: part {part} is no leg of {named} (row_table.leg_part)",
+                "lane {lane} at {}: part {part} is no part of {named} (row_table.legs_by_part)",
                 short(commit_of(tree))
             )));
         };
@@ -3083,7 +3081,11 @@ impl Digester {
             .collect();
         files.remove(&table);
         let mut scripts = whole.scripts.clone();
-        let rows = format!("{}\0{}", leg.name, leg.row());
+        let rows = of_part
+            .iter()
+            .map(|leg| format!("{}\0{}", leg.name, leg.row()))
+            .collect::<Vec<_>>()
+            .join("\0");
         scripts.insert(table, format!("{LEG_ROWS}{}", sha(rows.as_bytes())));
         Ok(Analysis {
             runci: whole.runci.clone(),

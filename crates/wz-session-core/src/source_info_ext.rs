@@ -24,7 +24,6 @@ use alloc::vec::Vec;
 
 use crate::lent_layout::Layout;
 use crate::session_zid::ZID_MAX;
-use crate::source_info::SourceRef;
 use sce_forge_runtime::codec::{Bytes, CodecError};
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
@@ -51,7 +50,7 @@ pub fn encode_source_info_ext_body(zid: &[u8], eid: u32, sn: u32) -> Option<Vec<
     // is 27 bytes, so that length is one.
     let mut room = [0; 1 + 1 + ZID_MAX + 2 * 5];
     let mut out = Layout::window(&mut room);
-    out.source(SourceRef::of_parts(zid, eid, sn));
+    out.identity(zid, &[eid, sn]);
     let end = out.stored().ok()?;
     room.get(1..end).map(<[u8]>::to_vec)
 }

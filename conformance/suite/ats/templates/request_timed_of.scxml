@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one Frame of one Request, whose one extension is the timeout (id 0x6, a 64-bit integer,
+  not mandatory) of `timeout` milliseconds.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="request_timed_of"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="timeout" sce:type="uint64" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="frame">
+            <sce:record-match>
+              <sce:any-value field="header_r"/>
+              <sce:any-value field="header_x6"/>
+              <sce:any-value field="sn"/>
+              <sce:any-value-or-none field="extensions"/>
+              <sce:list-match field="messages">
+                <sce:record-match>
+                  <sce:union-match field="arm" variant="request">
+                    <sce:record-match>
+                      <sce:any-value field="header_m"/>
+                      <sce:any-value field="request_id"/>
+                      <sce:any-value field="key"/>
+                      <sce:list-match field="extensions">
+                        <sce:record-match>
+                          <sce:union-match field="arm" variant="other">
+                            <sce:record-match>
+                              <sce:specific field="header" value="38"/>
+                              <sce:union-match field="arm" variant="body_z64">
+                                <sce:record-match>
+                                  <sce:specific field="value" param="timeout"/>
+                                </sce:record-match>
+                              </sce:union-match>
+                            </sce:record-match>
+                          </sce:union-match>
+                        </sce:record-match>
+                      </sce:list-match>
+                      <sce:any-value field="body"/>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

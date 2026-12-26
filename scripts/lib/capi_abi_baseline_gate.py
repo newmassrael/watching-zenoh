@@ -2579,7 +2579,7 @@ MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
 # Each single file is named whole: the planner of the lanes reads a path out of this text, and the
 # half of one an alternation leaves (`deploy/`) is a directory to it, the test records under it too.
 MACRO_TREE_FILES = ("bx.toml", "deploy/wz-config.toml",
-                    "crates/wz-capi-core/src/lib.rs", "crates/wz-capi-pico/src/lib.rs",
+                    "crates/wz-capi-pico/src/lib.rs",
                     "crates/wz-capi-c/src/lib.rs", "crates/wz-capi-c/include/wz_capi_c.h",
                     "crates/wz-zenoh/DEFAULT_CONFIG.json5", "scripts/requirements-kconfig.txt")
 MACRO_TREE_RE = re.compile("|".join([

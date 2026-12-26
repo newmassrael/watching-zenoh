@@ -700,6 +700,7 @@
 # the message before it was lost, so one loss takes two messages.
 "z_declare_subscriber 0 scene-first-fragment-after-a-gap" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (!consecutive && _z_wbuf_len(dbuf) > 0) {` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `fragment-first-after-gap` = `restart`"
 "z_declare_subscriber 0 scene-fragment-missing" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `// Defrag errors don't close transport` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_missing_fragment_costs_its_message_alone_on_wz"
+"z_declare_subscriber 0 scene-fragment-twice" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_INFO(\"Reliable message dropped because it is out of order\");` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn(\"Fragment\", sn, &mut guard)? {` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_fragment_that_comes_twice_costs_nothing_on_wz"
 
 # Read by a subscriber: a message whose fragments all came is not handed on where a Frame or a
 # Fragment whose number is behind the channel's last came amid them, a duplicate among them.
@@ -1237,6 +1238,10 @@
 # unread, an OpenSyn of a node that saw no InitAck opens the accept another node's InitSyn began.
 "z_open 0 scene-foreign-cookie" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_initial_sn_rx = tmsg._body._open._initial_sn;` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `The cookie MUST be the same received in the` by crates/wz-integration-tests/tests/it/files/handshake_cookie_twice_and_diff.rs::another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `handshake-cookie` = `drawn`"
 
+# Answered by a peer that listens, to an InitSyn that offers no extension: zenoh-pico's InitAck says in
+# its header that extensions follow and ends at its cookie, for the patch it takes back is still counted.
+"z_open 0 scene-init-ack-no-extension" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `iam._body._init._patch = tmsg._body._init._patch;` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `- Z: Extensions   if Z==1 then zenoh extensions will follow.` by crates/wz-integration-tests/tests/system/files/pico_listening_peer_twice_and_diff.rs::a_peer_nobody_dialled_puts_and_answers_an_init_on_each_library"
+
 # The one-thread build's `zp_send_keep_alive`, which the reference, built with threads, has not, on
 # the session of a listener nobody dialled: zenoh-pico writes the KeepAlive on its listening socket
 # and answers -100, and wz has no link to write one on and answers 0.
@@ -1374,6 +1379,11 @@
 "z_publisher_put_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_put_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_put 0 scene-peer-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Messages are not dropped in case of` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone"
+
+# The put of a peer that has no session with anyone, nobody having dialled it or its last link gone:
+# sent to nobody and answered Z_OK. zenoh-pico's header promises 0 for a success and says nothing of a
+# link that is not there.
+"z_put 0 scene-peer-no-link" = "compared crates/wz-integration-tests/tests/system/files/pico_listening_peer_twice_and_diff.rs::a_peer_nobody_dialled_puts_and_answers_an_init_on_each_library"
 "z_put 0 scene-unnamed-congestion" = "stronger crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::a_closed_sessions_doors_answer_as_zenoh_pico_does"
 "z_put 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_put 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `return _z_session_close(_Z_RC_IN_VAL(zs));` against `zenoh-c/src/session.rs` @ `for entites declared on this session will return a error.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

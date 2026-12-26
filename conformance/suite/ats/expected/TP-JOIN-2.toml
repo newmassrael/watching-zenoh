@@ -11,6 +11,7 @@ wz-zenoh-c = "pass"
 
 [faults]
 TakesAnyMember = "fail"
+LeavesGroup = "pass"
 GivesNoSample = "inconc"
 MakesNoEntity = "inconc"
 LosesObservations = "inconc"

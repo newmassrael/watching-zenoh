@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The command `seq` that puts `payload`, with `attachment` beside it, on `keyexpr` in the session
+  `session` (SESSION-PUT, asp.toml), which waits for room rather than be dropped, and is else of the
+  default quality of service.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_session_put_attached"
+       sce:type="record:TmpLower">
+  <sce:import kind="codec" src="../../tmp/tmp_lower.scxml" as="TmpLower"/>
+  <datamodel>
+    <data id="seq" sce:type="uint64" sce:direction="in"/>
+    <data id="session" sce:type="uint64" sce:direction="in"/>
+    <data id="keyexpr" sce:type="string[1024]" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
+    <data id="attachment" sce:type="bytes[4096]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="command">
+      <sce:record-match>
+        <sce:specific field="sequence_number" param="seq"/>
+        <sce:union-match field="request" variant="SESSION_PUT">
+          <sce:record-match>
+            <sce:specific field="session" param="session"/>
+            <sce:specific field="keyexpr" param="keyexpr"/>
+            <sce:specific field="payload" param="payload"/>
+            <sce:omit field="encoding"/>
+            <sce:specific field="attachment" param="attachment"/>
+            <sce:omit field="priority"/>
+            <sce:specific field="congestion" value="block"/>
+            <sce:omit field="express"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

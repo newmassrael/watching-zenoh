@@ -123,7 +123,7 @@ this build's size.
 
 `zext_encoding_name` answers the text of the id and nothing else: the handle's word, one read of the
 table of starts. The table keeps where each name starts in place of where it ends, and in a build with
-the capability a zero byte after each, 53 bytes; a name's length is the next one's start less that byte.
+the capability a zero byte after each, 53 bytes.
 A build without it has neither the byte nor the function.
 
 ## 6. ET: a text made and let go
@@ -146,3 +146,29 @@ measuring lane reads it.
 | encoding-parts | 250 | 154 | 130 |
 | encoding-text | 293 | 262 | 239 to 245 |
 | encoding-join | 304 | 303 | 250 to 254 |
+
+## 8. ET-4: made and read with no call
+
+What section 7 counted came short: at `e9f28af64ac` encoding-text is 278 against 262 and encoding-parts
+164 against 154, read instruction by instruction with callgrind, our caller of 28 and 27 among them.
+
+| where the instructions go | encoding-text | what ends them |
+|---|---:|---|
+| `store_split` called with the encoding in memory: the call, its registers saved, the encoding written and read, the length asked twice | about 26 | a schema the words hold is written there by `z_encoding_from_substr` itself |
+| registers saved for the ways a text seldom goes | 14 | those ways are one body the door ends in, handed what the door read |
+| the struct nulled before it is written | 5 | nulled where it is refused |
+| a name's bounds, taken from the next name's start | 9 | a name's length lies in the six bits its start leaves of the entry, so a name is one entry and one bound and the table is no byte more |
+| the last word of a name compared twice | 6 | the words before it alone |
+| the drop: the words after the handle cleared, the default id told by a range | 6 | the handle's word alone, and nothing for an encoding of no schema |
+
+| where the instructions go | encoding-parts | what ends them |
+|---|---:|---|
+| registers and a struct on the stack for a program's shorter struct | 14 | that way is a body of its own the door ends in |
+| the handle read again, and asked again which form it is, for the split | 6 | the id, the schema and the split read once |
+| a name's bounds, as above, and whether its place is null | 9 | as above |
+
+Counted off the code, plus or minus a tenth: 200 for encoding-text and 135 for encoding-parts. The
+measuring lane reads both.
+
+Deleted: `split_of`'s first reading of the handle, the second search of a name in `lookup_id`'s body
+beside the first, and the null written before every encoding made of a text.

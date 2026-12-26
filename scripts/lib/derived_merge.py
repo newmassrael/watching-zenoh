@@ -299,7 +299,7 @@ from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, tool_entry,
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {
     "--check": ("bx.toml", "mnemosyne.toml", ".gitattributes", ".gitmodules", ".githooks/**", "scripts/**",
-                "configs/**", "deploy/**", "vendor/zenoh-pico", "crates/wz-capi-core/src/lib.rs",
+                "configs/**", "deploy/**", "vendor/zenoh-pico",
                 "crates/wz-capi-pico/src/lib.rs", "crates/wz-session-core/src/static_key_ids/fixture.json",
                 "crates/*/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
 }

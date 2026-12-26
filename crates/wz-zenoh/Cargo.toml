@@ -275,6 +275,16 @@ storage-placement = ["plugins"]
 declaration-watch = [
     "wz-capi-coop?/remote-declaration-watch",
 ]
+# A wz-only door, not upstream's: `Session::host_session_lifecycle`, which has the node answer the
+# queries by which a commander its policy grants closes or resets the sessions the node has with a
+# peer and reads what it holds with one (`session_lifecycle`, docs/session-lifecycle-intent.md). It
+# is off by default for the reason `link-restriction` is. The engine tells each query whom the key
+# of its link proved, so the door builds beside a link that proves one, `transport_tls` or
+# `transport_quic`, and a build with no engine refuses it (`build.rs`).
+session-lifecycle = [
+    "wz-capi-coop?/session-close-ingress",
+    "wz-open-plan?/session-close-ingress",
+]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
 # own layer of policies over the document's `wz` member, and `Session::resolved_policies`, the
 # snapshot an open resolved with the layer each value came from (`Origin`, in `config`). It is off
@@ -602,6 +612,7 @@ workspace = true
 # Why wz has a feature upstream does not, one line a feature.
 [package.metadata.wz.basis]
 transport_quic_datagram = "upstream: zenoh's feature of the name turns on its link of QUIC datagrams, refused without it (`io/zenoh-link/src/lib.rs` @ `Cannot use unreliable QUIC without enabling the transport_quic_datagram feature`)"
+session-lifecycle = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 test-support = "use: The tests of a crate that stands on this API open its sessions in a simulated network and time, so that no test waits on a socket or a clock of the host."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
@@ -609,9 +620,14 @@ test-support = "use: The tests of a crate that stands on this API open its sessi
 # (scripts/lib/each_feature.py).
 
 [[package.metadata.wz.each-feature.needs]]
-when = ["admission-retry", "advanced-host", "atomic-publish", "declaration-watch", "link-restriction", "open-policies", "shared-key-ids", "targeted-query"]
+when = ["admission-retry", "advanced-host", "atomic-publish", "declaration-watch", "link-restriction", "open-policies", "session-lifecycle", "shared-key-ids", "targeted-query"]
 one-of = ["engine-coop"]
 says = "is a door of an engine, and this build has none"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["session-lifecycle"]
+one-of = ["transport_tls", "transport_quic"]
+says = "(the session lifecycle verbs) needs"
 
 [[package.metadata.wz.each-feature.needs]]
 when = ["plugins"]

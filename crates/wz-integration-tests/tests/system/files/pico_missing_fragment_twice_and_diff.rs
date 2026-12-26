@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A subscriber whose peer's message lost a Fragment on the way, on wz's pico ABI and on the real
-//! `libzenohpico.so`: the cell `z_declare_subscriber 0 scene-fragment-missing`.
+//! A subscriber whose peer's message lost a Fragment on the way, or came with one twice, on wz's pico
+//! ABI and on the real `libzenohpico.so`: the cell `z_declare_subscriber 0 scene-fragment-missing` and
+//! the cell `z_declare_subscriber 0 scene-fragment-twice`.
 //!
 //! The test is the peer the program dials. It agrees no patch, so no Fragment is marked as a
-//! message's first, and sends three of a put's four Fragments and then another put whole.
+//! message's first, and sends three of a put's four Fragments, or the four with the first sent twice,
+//! and then another put whole.
 
 use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
@@ -23,7 +25,7 @@ use super::one_dialled_peer::{send, session_of};
 use super::pico_node_lists_twice_and_diff::compiled;
 
 /// A client that says over its link that its subscriber stands, and then that the subscriber was
-/// handed a sample.
+/// handed a sample, of so many bytes.
 const PROBE: &str = r#"#include <stdatomic.h>
 #include <stdio.h>
 #include "zenoh-pico.h"
@@ -31,9 +33,9 @@ const PROBE: &str = r#"#include <stdatomic.h>
 static atomic_int heard;
 
 static void on_sample(z_loaned_sample_t *sample, void *context) {
-    (void)sample;
     (void)context;
-    atomic_store(&heard, 1);
+    int none = 0;
+    atomic_compare_exchange_strong(&heard, &none, (int)z_bytes_len(z_sample_payload(sample)));
 }
 
 static void say(const z_loaned_session_t *session, const char *word) {
@@ -62,7 +64,9 @@ int main(int argc, char **argv) {
 
     say(z_loan(session), "subscribed");
     while (atomic_load(&heard) == 0) z_sleep_ms(1);
-    say(z_loan(session), "handed");
+    char word[32];
+    snprintf(word, sizeof word, "handed %d", atomic_load(&heard));
+    say(z_loan(session), word);
     getchar();
     return 0;
 }
@@ -99,8 +103,9 @@ pub(super) fn which<'w>(link: &mut TcpStream, words: &[&'w [u8]]) -> &'w [u8] {
     found
 }
 
-/// What the program of the library in `libdir` does with the two puts.
-fn answer(dir: &Path, libdir: &Path, name: &str) -> &'static str {
+/// What the program of the library in `libdir` does with the pieces of [`CUT`] `sent` names, each the
+/// Fragment of its own number, and with the put whole behind them.
+fn answer(dir: &Path, libdir: &Path, name: &str, sent: &[u64]) -> &'static str {
     let program = compiled(dir, libdir, name, PROBE);
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
     let address = listener.local_addr().expect("the port the kernel chose");
@@ -115,26 +120,20 @@ fn answer(dir: &Path, libdir: &Path, name: &str) -> &'static str {
         .unwrap_or_else(|status| panic!("the program ended ({status}) and never dialled"));
     which(&mut link, &[b"subscribed"]);
 
-    for (sn, piece) in (0..).zip(CUT) {
-        if sn != 1 {
-            send(&mut link, &craft_fragment_wire(true, sn < 3, sn, piece));
-        }
+    for &sn in sent {
+        let piece = CUT[usize::try_from(sn).expect("a small number")];
+        send(&mut link, &craft_fragment_wire(true, sn < 3, sn, piece));
     }
     send(&mut link, &[&craft_frame_wire(4, true), WHOLE].concat());
-    match which(&mut link, &[b"handed", CLOSED]) {
-        b"handed" => "the put after it",
+    match which(&mut link, &[b"handed 16", b"handed 4", CLOSED]) {
+        b"handed 16" => "the put it was cut from",
+        b"handed 4" => "the put after it",
         _ => "the session's end",
     }
 }
 
-/// wz drops the message a Fragment is missing of and hands the subscriber the put after it, as
-/// zenoh does; zenoh-pico reads the Fragments it kept as a message and closes the session. Turned
-/// red by a wz whose session ends with a message it could not join.
-// wz-proves: api-compat-pico wz->pico partial
-#[test]
-#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
-            whose ignored-test sweep carries no --skip token this file matches"]
-fn a_missing_fragment_costs_its_message_alone_on_wz() {
+/// Each library held to its own answer to `sent` in `cell`.
+fn each_answers(cell: JudgedCell, sent: &[u64], pico: &'static str, wz: &'static str) {
     // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class off
     // the resolver functions its call graph names.
     let reference = zenoh_pico_shared_library();
@@ -146,16 +145,47 @@ fn a_missing_fragment_costs_its_message_alone_on_wz() {
     let cdylib = wz_capi_pico_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent");
     each_its_own(
-        &[JudgedCell::named(
-            "z_declare_subscriber 0 scene-fragment-missing",
-        )],
+        &[cell],
         Answer {
-            said: answer(dir.path(), &zenoh_pico_library_dir(), "zenohpico"),
-            own: "the session's end",
+            said: answer(dir.path(), &zenoh_pico_library_dir(), "zenohpico", sent),
+            own: pico,
         },
         Answer {
-            said: answer(dir.path(), wz_libdir, "wz_capi_pico"),
-            own: "the put after it",
+            said: answer(dir.path(), wz_libdir, "wz_capi_pico", sent),
+            own: wz,
         },
+    );
+}
+
+/// wz drops the message a Fragment is missing of and hands the subscriber the put after it, as
+/// zenoh does; zenoh-pico reads the Fragments it kept as a message and closes the session. Turned
+/// red by a wz whose session ends with a message it could not join.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_missing_fragment_costs_its_message_alone_on_wz() {
+    each_answers(
+        JudgedCell::named("z_declare_subscriber 0 scene-fragment-missing"),
+        &[0, 2, 3],
+        "the session's end",
+        "the put after it",
+    );
+}
+
+/// wz passes over a Fragment that came twice and hands the subscriber the put its four were cut from,
+/// as zenoh does; zenoh-pico lets go of what it had joined, reads the Fragments after it as a message
+/// and closes the session. Turned red by a wz that drops the message, or ends the session, for a
+/// Fragment it already has.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_fragment_that_comes_twice_costs_nothing_on_wz() {
+    each_answers(
+        JudgedCell::named("z_declare_subscriber 0 scene-fragment-twice"),
+        &[0, 0, 1, 2, 3],
+        "the session's end",
+        "the put it was cut from",
     );
 }

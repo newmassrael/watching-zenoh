@@ -54,7 +54,8 @@ pub(super) struct PassedGateway {
     /// The other faces the put went to.
     pub(super) beside: Vec<FaceId>,
     pub(super) msg: NetworkMessage,
-    pub(super) egress: Egress,
+    /// Held back from no face: the gateway was picked as one the put goes to.
+    pub(super) egress: Egress<'static>,
 }
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {

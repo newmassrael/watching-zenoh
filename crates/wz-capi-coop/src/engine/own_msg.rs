@@ -7,7 +7,6 @@
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
-use wz_session_control::ControlMsg;
 
 #[cfg(feature = "queryable")]
 use core::cell::Cell;
@@ -95,7 +94,9 @@ where
             Self::Lease(lease) => lease.send_to(actions),
             #[cfg(feature = "lease-beside-read")]
             Self::Paced(paced) => paced.send_to(actions),
-            Self::KeepAlive(_) => ControlMsg::KeepAlive.send_to(actions),
+            Self::KeepAlive(_) => actions
+                .send_keep_alive(&mut wz_session_core::driver_loop::Unread)
+                .is_ok(),
             #[cfg(any(
                 all(feature = "query", not(wz_request_after_take)),
                 all(
