@@ -580,6 +580,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let named = stated.named(key);
         let given = match named == own {
             true => own_row.map(|(handle, _, told)| (handle, told)),
+            // The id `0` names no declaration, so none is looked for.
+            false if named.id == 0 => None,
             false => self
                 .keyexpr_row_at(named)
                 .map(|(handle, row)| (handle, !self.holds_local() || row.told())),
