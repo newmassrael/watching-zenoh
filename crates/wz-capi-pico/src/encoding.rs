@@ -666,11 +666,11 @@ pub(crate) unsafe fn store_encoding(
     unsafe { store_split(dst, encoding, Split::UNKNOWN) }
 }
 
-/// Keep `encoding` in the owned encoding at `dst`: here, in its own words, where they hold it, else
-/// in a slot of the pool of encodings, its schema split at `split`. An empty schema is none, as
-/// zenoh-pico holds it; one longer than the words is told by the wire word's flag, as whoever read
-/// or made `encoding` gave it. `Z_OK`, or `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with `dst` as it was when
-/// the schema is longer than a slot has room for or the pool has none free.
+/// Keep `encoding` in the owned encoding at `dst`: here, in its own words, where they hold it, else in
+/// a slot of the pool of encodings, its schema split at `split`. An empty schema is none, as zenoh-pico
+/// holds it; one longer than the words is told by the wire word's flag, as whoever read or made
+/// `encoding` gave it. `Z_OK`, or `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with `dst` as it was when the schema is longer
+/// than a slot has room for or the pool has none free.
 ///
 /// One body out of line: every door that hands an encoding back stores it this way, but a text read into
 /// the encoding's own words, and so does the set of a schema over an encoding that has no slot, whose
