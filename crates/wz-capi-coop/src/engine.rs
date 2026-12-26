@@ -3406,6 +3406,11 @@ pub struct Session<
     /// answer is then no ([`Self::answers_current_once`]).
     #[cfg(any(feature = "interest-answer", feature = "group"))]
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
+    /// Whether a reply a program left bare is stamped by the session's clock, as the
+    /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
+    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    #[cfg(all(feature = "queryable", feature = "node-clock"))]
+    stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -17013,6 +17018,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answers_current_once = [core.engine.policy.repeated_current_interest()
             == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
             replay::ANSWER_ONCE_ALLOWED as usize];
+        #[cfg(all(feature = "queryable", feature = "node-clock"))]
+        let stamps_replies =
+            [wz_session_core::timestamp_visibility::stamps_replies(&core.engine.policy);
+                wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize];
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -17135,6 +17144,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
             #[cfg(any(feature = "interest-answer", feature = "group"))]
             addr_of_mut!((*at).answers_current_once).write(answers_current_once);
+            #[cfg(all(feature = "queryable", feature = "node-clock"))]
+            addr_of_mut!((*at).stamps_replies).write(stamps_replies);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(feature = "sample-verdict")]
@@ -17356,6 +17367,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_link_interests: _,
                 #[cfg(any(feature = "interest-answer", feature = "group"))]
                     answers_current_once: _,
+                #[cfg(all(feature = "queryable", feature = "node-clock"))]
+                    stamps_replies: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
                 #[cfg(feature = "sample-verdict")]
@@ -22049,6 +22062,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .and_then(|by| by.callback.owned_context())
                     .and_then(|at| column_hold_of(&core.app, at));
                 let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
+                // A querier's gets are bounded apart from the session's, so one busy querier takes
+                // no other's rows. Judged under the hold that reserves the row, so two threads that
+                // ask of one querier are never both let in to its last place.
+                let owner = query.and_then(|query| query.owner);
+                if let (Some(most), Some(querier)) = (
+                    core.engine.limits.querier_max_pending_queries().most(),
+                    owner.filter(|owner| owner.is_querier()),
+                ) {
+                    if tables(&core.app).standing_gets_of(querier) >= most {
+                        return Err(Err(Declined::TableFull));
+                    }
+                }
                 // The row reserved and judged before the callback is handed: a refused get's
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {
@@ -22104,7 +22129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (_, kept) = slot.fill(
                     sink,
                     expose,
-                    query.and_then(|query| query.owner),
+                    owner,
                     #[cfg(feature = "pubsub-ts-stack")]
                     by.arrival,
                 );
@@ -25096,6 +25121,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answers_current_once()
                 == (state.policy.repeated_current_interest()
                     == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce),
+        )]);
+        #[cfg(all(feature = "queryable", feature = "node-clock"))]
+        let copies = copies.chain([(
+            "stamps_replies",
+            self.stamps_replies.contains(&true)
+                == wz_session_core::timestamp_visibility::stamps_replies(&state.policy),
         )]);
         #[cfg(wz_leaders)]
         let copies = copies.chain([(

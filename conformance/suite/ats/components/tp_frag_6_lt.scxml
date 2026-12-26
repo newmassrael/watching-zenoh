@@ -10,8 +10,9 @@
   a/** and then a Push on fence: the sample of that Push shows that the implementation has taken the
   Declare before it, with no wait on a time. The upper tester then puts 2000 bytes on a/b, each put
   once the last Fragment of the one before it was read, until a Fragment of 0 follows a message of
-  127. Every Frame and Fragment the client sends must be of the number after the one before it on its
-  channel, the first on a channel of the one its OpenSyn states.
+  127 and a whole message follows another: where the initial number is near 127, the first comes
+  within the first message. Every Frame and Fragment the client sends must be of the number after the
+  one before it on its channel, the first on a channel of the one its OpenSyn states.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -67,6 +68,7 @@
     <data id="misnumbered" sce:type="bool" expr="false"/>
     <data id="begun_again" sce:type="bool" expr="false"/>
     <data id="framed" sce:type="bool" expr="false"/>
+    <data id="wholes" sce:type="uint32" expr="0"/>
   </datamodel>
   <state id="greeting">
     <onentry>
@@ -238,7 +240,7 @@
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'a put of 2000 bytes came in no Fragments'"/>
     </transition>
-    <transition cond="begun_again" target="resetting">
+    <transition cond="begun_again &amp;&amp; wholes > 1" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
     </transition>
@@ -291,6 +293,7 @@
           </if>
           <if cond="!transport.arm.header_m">
             <assign location="pushed" expr="true"/>
+            <assign location="wholes" expr="wholes + 1"/>
           </if>
         </if>
       </foreach>

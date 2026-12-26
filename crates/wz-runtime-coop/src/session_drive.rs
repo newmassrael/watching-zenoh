@@ -247,11 +247,9 @@ impl HeldUnit {
 /// What a link does with the unit its session held ([`SessionDatagramLink::unit_over`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterUnit {
-    /// The unit is passed over, and the session asks for no other now: a place of its stack's own
-    /// the link read the unit in is the stack's again.
+    /// The unit is passed over: a place of its stack's own the link read the unit in is the stack's
+    /// again.
     Passed,
-    /// The unit is passed over, and the session asks for the next where the link holds more.
-    ReadOn,
     /// The unit stays, and is the next unit again, before any other.
     Keep,
 }
@@ -328,6 +326,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// passes over it or keeps it as `after` says: whether the link holds input the next unit is
     /// read of without a wait ([`Self::holds_input`]).
     fn unit_over(&self, unit: HeldUnit, after: AfterUnit) -> bool;
+
+    /// The session is done with `unit` and reads on: it is passed over, and the next unit is handed
+    /// as [`Self::next_unit`] hands it, where the link holds input. A link that reads the front behind a
+    /// unit to pass over it hands what it read there, so each front is read once.
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        if !self.unit_over(unit, AfterUnit::Passed) {
+            return None;
+        }
+        self.next_unit()
+    }
 
     /// Hand the next unit to `f` where the link holds it, passed over once `f` returns; `false` when
     /// nothing is queued.
@@ -1135,6 +1143,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).unit_over(unit, after)
     }
 
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        (**self).unit_after(unit)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
     }
@@ -1237,6 +1249,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        (**self).unit_after(unit)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
     }
@@ -1337,6 +1353,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn unit_over(&self, unit: HeldUnit, after: AfterUnit) -> bool {
         (**self).unit_over(unit, after)
+    }
+
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        (**self).unit_after(unit)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -5091,61 +5111,54 @@ impl<
         // The unit the last take left a record in, that record handed and the sink asked whether it
         // reads on: from there in the same unit, or, of one read to its end, from the next.
         let mut held = left.take();
+        let mut resumes =
+            held.is_some_and(|unit| runs && turn.ready() && Self::is_short(&mut turn, unit));
         loop {
-            let resumed = held.take();
-            let reads = match resumed {
+            let unit = match held.take() {
+                Some(unit) if core::mem::take(&mut resumes) => unit,
                 Some(unit) => {
-                    runs && units < most && turn.ready() && Self::is_short(&mut turn, unit)
-                }
-                None => turn.ready(),
-            };
-            let unit = match resumed {
-                Some(unit) => unit,
-                None if !reads => break,
-                None => {
-                    let Some(unit) = self.link.next_unit() else {
-                        if units == 0 {
-                            if let Some(cause) = self.link.lost() {
-                                turn.lose(&mut self.engine, cause, on_event);
-                            }
-                        }
+                    let Some(next) = self.end_unit(&mut turn, unit, runs && units < most) else {
                         break;
                     };
                     // Asked of a unit the link found and not after the one before it: most takes
                     // find one unit, and those ask nothing.
                     if units != 0 && !on_event.reads_on() {
                         core::hint::cold_path();
-                        self.link.unit_over(unit, AfterUnit::Keep);
+                        self.link.unit_over(next, AfterUnit::Keep);
                         break;
                     }
+                    next
+                }
+                None if !turn.ready() => break,
+                None => {
+                    let Some(unit) = self.link.next_unit() else {
+                        if let Some(cause) = self.link.lost() {
+                            turn.lose(&mut self.engine, cause, on_event);
+                        }
+                        break;
+                    };
                     unit
                 }
             };
-            if reads {
-                units = units.wrapping_add(1);
-                // SAFETY: the link is this session's, and is told the unit is over once its records
-                // are handed (`Self::end_unit`).
-                let bytes = unsafe { unit.bytes() };
-                // The link keeps the unit where it lies for as long as its session holds it, so
-                // whether another record is taken is the session's sink's alone to say.
-                let datagram =
-                    wz_session_core::drive::LentDatagram::bytes(bytes).kept_by_link(true);
-                turn.datagram(datagram, &mut self.engine, actions, peer, &mut *on_event);
-                // The unit that established the lean transport is the last one of the universal
-                // framing: the link reads the front of the next one once this one is over.
-                #[cfg(feature = "transport-lowlatency")]
-                if actions.is_lowlatency() && actions.is_established() {
-                    self.link.lean_framing();
-                }
-                // The record the dispatch stopped at for the sink to hand
-                // (`EventSink::ask_place`): the take ends, so the program is called on none of its
-                // frames, the unit held still.
-                if on_event.ask_place().is_some_and(|place| place.holds()) {
-                    *left = Some(unit);
-                    break;
-                }
+            units = units.wrapping_add(1);
+            // SAFETY: the link is this session's, and is told the unit is over once its records
+            // are handed (`Self::end_unit`).
+            let bytes = unsafe { unit.bytes() };
+            // The link keeps the unit where it lies for as long as its session holds it, so whether
+            // another record is taken is the session's sink's alone to say.
+            let datagram = wz_session_core::drive::LentDatagram::bytes(bytes).kept_by_link(true);
+            turn.datagram(datagram, &mut self.engine, actions, peer, &mut *on_event);
+            // The unit that established the lean transport is the last one of the universal
+            // framing: the link reads the front of the next one once this one is over.
+            #[cfg(feature = "transport-lowlatency")]
+            if actions.is_lowlatency() && actions.is_established() {
+                self.link.lean_framing();
             }
-            if !self.end_unit(&mut turn, unit, runs && units < most) {
+            held = Some(unit);
+            // The record the dispatch stopped at for the sink to hand (`EventSink::ask_place`): the
+            // take ends, so the program is called on none of its frames, the unit held still.
+            if on_event.ask_place().is_some_and(|place| place.holds()) {
+                *left = held;
                 break;
             }
         }
@@ -5173,23 +5186,24 @@ impl<
     }
 
     /// Tell the link that the session is done with `unit`: kept where its dispatch stopped short of
-    /// its end, as a later walk is handed it again, passed over else. Whether the link holds the next
-    /// unit of a take that `goes_on`.
+    /// its end, as a later walk is handed it again, passed over else. The next unit the link holds,
+    /// for a take that `goes_on`.
     #[inline(always)]
     fn end_unit<R: RxReassembly>(
         &self,
         turn: &mut InputTurn<'_, R>,
         unit: HeldUnit,
         goes_on: bool,
-    ) -> bool {
+    ) -> Option<HeldUnit> {
         let after = if Self::is_short(turn, unit) {
             AfterUnit::Keep
-        } else if goes_on {
-            AfterUnit::ReadOn
+        } else if goes_on && turn.ready() {
+            return self.link.unit_after(unit);
         } else {
             AfterUnit::Passed
         };
-        self.link.unit_over(unit, after) && after == AfterUnit::ReadOn
+        self.link.unit_over(unit, after);
+        None
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
@@ -5987,6 +6001,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn unit_over(&self, unit: HeldUnit, after: AfterUnit) -> bool {
         self.0.unit_over(unit, after)
+    }
+
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        self.0.unit_after(unit)
     }
 
     fn lost(&self) -> Option<LostCause> {
