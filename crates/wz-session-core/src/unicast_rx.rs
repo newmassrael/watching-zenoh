@@ -127,10 +127,11 @@ where
 /// A receive whose fragments rejoin in its face's own buffers, one for each channel: a
 /// message under way waits for its next fragment with no deadline, so there is no chain to sweep.
 #[cfg(feature = "reassembly")]
-impl<const SLOTS: usize, const CAP: usize, S> RxReassembly
-    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+impl<const SLOTS: usize, const CAP: usize, S, P> RxReassembly
+    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>
 where
     S: ChainStaging<SLOTS, CAP>,
+    P: core::borrow::BorrowMut<crate::face_rejoin::PeerRejoin<S::Chain>>,
 {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
 

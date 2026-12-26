@@ -5599,16 +5599,16 @@ impl<D, H> MakeRouter<wz_session_core::unicast_rx::RouterLend<D, H>>
 /// A link's own buffers, one for each channel (`wz_session_core::face_rejoin`), are their own
 /// maker: the pump holds them as the receive's stage, and nothing is lent to it.
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-impl<const SLOTS: usize, const CAP: usize, S>
-    MakeRouter<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>
-    for wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+impl<const SLOTS: usize, const CAP: usize, S, P>
+    MakeRouter<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>>
+    for wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>
 where
     S: wz_session_core::chain_staging::ChainStaging<SLOTS, CAP>,
 {
     fn make_in(
         self,
-        place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>,
-    ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S> {
+        place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>>,
+    ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P> {
         place.write(self)
     }
 }
