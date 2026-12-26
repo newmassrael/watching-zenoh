@@ -646,7 +646,6 @@
 "feature wz-capi-coop listen-host-names" = "unclassified"
 "feature wz-capi-coop listen-in-background" = "unclassified"
 "feature wz-capi-coop liveliness" = "unclassified"
-"feature wz-capi-coop liveliness-by-key" = "unclassified"
 "feature wz-capi-coop liveliness-get" = "unclassified"
 "feature wz-capi-coop liveliness-to-self" = "unclassified"
 "feature wz-capi-coop local-queryable" = "unclassified"
