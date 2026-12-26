@@ -1468,8 +1468,8 @@ impl<'u> LentDatagram<'u> {
 /// then each unit dispatched where it lies. A message rejoined from fragments lies in its stage's
 /// buffer, no range of the frame.
 ///
-/// One body whichever stage a receive holds, which is asked of a fragment and of the channel of a
-/// `Frame` the SN gate dropped, and of nothing on the path of the traffic.
+/// One body whichever stage a receive holds, which is asked of a fragment and of nothing on the
+/// path of the traffic.
 #[cfg(feature = "codec-frame")]
 #[inline]
 pub fn dispatch_datagram_in<
@@ -1668,8 +1668,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
 /// ([`dispatch_datagram`], [`dispatch_datagram_reassembling`]): its header read once
 /// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
-/// does with a `Fragment` and with the channel of a `Frame` its SN gate dropped
-/// ([`RxReassembly`]). Answered with the path the unit took, how many bytes of `unit` it was, and
+/// does with a `Fragment` ([`RxReassembly`]), which a build that rejoins none leaves unread. Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
 /// of the datagram; a `Frame` consumes its records, and a control message its own length, the
 /// datagram being read on from where it ended. For a datagram the link keeps, a `Frame` may stop
@@ -1694,6 +1693,8 @@ fn dispatch_unit<
     stage: &mut G,
     on_event: &mut F,
 ) -> UnitRead {
+    #[cfg(not(feature = "reassembly"))]
+    let _ = stage;
     // What the link takes where it stands is one table, read here for every unit
     // ([`crate::link_step`]): off an open session every unit is judged by it before it is read,
     // and an open session, which takes its data, judges the units that carry none below.
