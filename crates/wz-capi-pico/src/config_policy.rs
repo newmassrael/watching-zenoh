@@ -2852,10 +2852,10 @@ mod tests {
     }
 
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
-    /// `reply-ext-chain`, `stale-sn-chain` and `consolidation-numbering` are names no policy has:
-    /// the policy door refuses each with the code it gives any unknown policy and records nothing.
-    /// The CONTROL is the same of a name no policy ever had. Turned red by a policy brought back
-    /// under one of the names.
+    /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering` and
+    /// `held-replies-at-deadline` are names no policy has: the policy door refuses each with the
+    /// code it gives any unknown policy and records nothing. The CONTROL is the same of a name no
+    /// policy ever had. Turned red by a policy brought back under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2865,6 +2865,7 @@ mod tests {
             "reply-ext-chain",
             "stale-sn-chain",
             "consolidation-numbering",
+            "held-replies-at-deadline",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2874,6 +2875,7 @@ mod tests {
             "reply-ext-chain",
             "stale-sn-chain",
             "consolidation-numbering",
+            "held-replies-at-deadline",
             "no-such-policy",
         ] {
             for value in [
@@ -2884,6 +2886,8 @@ mod tests {
                 "end",
                 "keep",
                 "none-at-zero",
+                "deliver",
+                "discard",
             ] {
                 let mut config = Config::new();
                 assert_eq!(

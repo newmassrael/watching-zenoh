@@ -1239,12 +1239,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "implied",
     ),
     (
-        "held-replies-at-deadline",
-        "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
-        &["deliver", "discard"],
-        "discard",
-    ),
-    (
         "consolidation-tie",
         "WZ_POLICY_CONSOLIDATION_TIE",
         &["first", "last"],
@@ -1584,8 +1578,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh", "off"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-c", "stamped"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh", "stamped"),
-    ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh-c", "deliver"),
-    ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh", "deliver"),
     ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh-c", "last"),
     ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh", "last"),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-c", "once"),

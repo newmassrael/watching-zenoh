@@ -4405,12 +4405,9 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
     assert!(tables.time_out_get(silent.handle));
     let claim = tables.take_ended_gets().expect("the gets ended");
     let (mut cursor, mut told) = (0, Vec::new());
-    while let Some(taken) = tables.take_get(
-        GetsPicked::Claim(claim),
-        &mut cursor,
-        crate::policy::HeldRepliesAtDeadline::Deliver,
-        &mut Ender::default(),
-    ) {
+    while let Some(taken) =
+        tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut Ender::default())
+    {
         let reply = taken.timeout_reply(request_of(taken.handle));
         if let Some(reply) = &reply {
             assert_eq!(reply.payload, b"Timeout");
@@ -4844,7 +4841,6 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     while let Some(get) = tables.take_get(
         GetsPicked::Owner(GetsOwner::of_filter(7)),
         &mut cursor,
-        crate::policy::HeldRepliesAtDeadline::Deliver,
         &mut ender,
     ) {
         assert!(get.callback.is_some(), "no call runs");
@@ -4875,23 +4871,13 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     );
     let mut cursor = 0;
     let one = tables
-        .take_get(
-            GetsPicked::One(other),
-            &mut cursor,
-            crate::policy::HeldRepliesAtDeadline::Deliver,
-            &mut Ender::default(),
-        )
+        .take_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
         .expect("a cancel of one get takes it with no walk");
     assert_eq!(one.handle, other);
     assert!(!one.more, "and finds no other");
     assert!(
         tables
-            .take_get(
-                GetsPicked::One(other),
-                &mut cursor,
-                crate::policy::HeldRepliesAtDeadline::Deliver,
-                &mut Ender::default()
-            )
+            .take_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
             .is_none(),
         "nor takes it again"
     );
@@ -4911,12 +4897,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
     let retired = held
-        .take_get(
-            GetsPicked::Each,
-            &mut 0,
-            crate::policy::HeldRepliesAtDeadline::Deliver,
-            &mut Ender::default(),
-        )
+        .take_get(GetsPicked::Each, &mut 0, &mut Ender::default())
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
     assert!(retired.callback.is_none(), "a call runs");
@@ -5186,7 +5167,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
 /// held lent whole and, for a get told by reply, its deadline's reply, each get marked once with
 /// how it stood, the first saying another follows and the last none. The CONTROL is the rows the
 /// get holds before the take. Turned red by a take that retires a get before it lent what it held
-/// (`GetFate::hands_held` unread in `SessionTables::take_get`), one that hands a timeout to a get
+/// (the chain left on the row by `SessionTables::take_get`), one that hands a timeout to a get
 /// told silently, a lent row freed before it is given back, or a give back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -5235,21 +5216,13 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     let mut ender = Ender::default();
     let mut cursor = 0;
     let mut taken = Vec::new();
-    // A build whose domain leaves `deliver` out lends nothing a timed out get held.
-    let delivers = crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
-        == crate::policy::HeldRepliesAtDeadline::Deliver;
-    while let Some(get) = tables.take_get(
-        GetsPicked::Claim(claim),
-        &mut cursor,
-        crate::policy::HeldRepliesAtDeadline::Deliver,
-        &mut ender,
-    ) {
+    while let Some(get) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
         assert!(
             get.callback.is_some(),
             "no call of it runs, so its callback is in hand"
         );
         assert!(get.call.is_none(), "and no call is begun");
-        if get.handle == replied && delivers {
+        if get.handle == replied {
             assert_eq!(
                 held(&mut tables),
                 2,
@@ -5271,14 +5244,10 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
                 replied,
                 GetFate::TimedOut,
                 DeadlineTold::Reply,
-                if delivers {
-                    std::vec![
-                        std::string::String::from("k/0"),
-                        std::string::String::from("k/1")
-                    ]
-                } else {
-                    Vec::new()
-                },
+                std::vec![
+                    std::string::String::from("k/0"),
+                    std::string::String::from("k/1")
+                ],
                 Some(true),
                 true
             ),
@@ -5349,12 +5318,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         .begin_reply(get)
         .expect("a call begun on the get's row");
     let taken = tables
-        .take_get(
-            GetsPicked::Claim(claim),
-            &mut 0,
-            crate::policy::HeldRepliesAtDeadline::Deliver,
-            &mut Ender::default(),
-        )
+        .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
         .expect("the claim's get");
     assert!(
         taken.callback.is_none(),
@@ -5365,14 +5329,6 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         "a get told by reply"
     );
     assert!(!taken.more, "the claim's one get");
-    // A build whose domain leaves `deliver` out lends nothing a timed out get held, so no row
-    // stays lent past it: what follows reads lent rows.
-    if crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
-        != crate::policy::HeldRepliesAtDeadline::Deliver
-    {
-        assert!(lent_keys(&taken.held).is_empty());
-        return;
-    }
     assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
     let own = taken
         .call
@@ -5399,96 +5355,6 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         "given back, the other get's rows stand"
     );
     assert_eq!(held_by(&mut tables, other).len(), 2);
-}
-
-/// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
-/// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
-/// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
-/// hands what it held under either value. A value the build's domain leaves out is read as the
-/// build's. Turned red by a `GetFate::hands_held` that reads no
-/// policy, or one that holds back what an answered get held.
-#[cfg(feature = "storage-profile")]
-#[test]
-fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
-    use crate::policy::HeldRepliesAtDeadline;
-    use crate::reply_sink::{ReplyKind, ReplyRef};
-    for at_deadline in [
-        HeldRepliesAtDeadline::Deliver,
-        HeldRepliesAtDeadline::Discard,
-    ] {
-        assert!(GetFate::Answered.hands_held(at_deadline), "{at_deadline:?}");
-        assert!(GetFate::Standing.hands_held(at_deadline), "{at_deadline:?}");
-    }
-    // A value the build's domain leaves out is read as the build's.
-    let delivers = |at_deadline| {
-        crate::policy_binding::in_build(at_deadline) == HeldRepliesAtDeadline::Deliver
-    };
-    for at_deadline in [
-        HeldRepliesAtDeadline::Deliver,
-        HeldRepliesAtDeadline::Discard,
-    ] {
-        assert_eq!(
-            GetFate::TimedOut.hands_held(at_deadline),
-            delivers(at_deadline),
-            "{at_deadline:?}"
-        );
-    }
-
-    let mut tables = of_build::<Calls>();
-    let held = rows_held;
-    for at_deadline in [
-        HeldRepliesAtDeadline::Deliver,
-        HeldRepliesAtDeadline::Discard,
-    ] {
-        let handed = usize::from(delivers(at_deadline));
-        let get = tables
-            .begin_get(
-                PendingGetAsk {
-                    kind: GetKind::Query,
-                    accept: ReplyAcceptance::Any,
-                    mode: ConsolidationMode::Latest,
-                    deadline: 10,
-                    told: DeadlineTold::Reply,
-                },
-                1,
-            )
-            .unwrap()
-            .handle;
-        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
-        let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
-        assert!(matches!(
-            tables.admit_reply(get, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
-            ReplyAdmitted::Held
-        ));
-        assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
-        assert!(tables.time_out_get(get));
-        let claim = tables.take_ended_gets().expect("the get ended");
-        let taken = tables
-            .take_get(
-                GetsPicked::Claim(claim),
-                &mut 0,
-                at_deadline,
-                &mut Ender::default(),
-            )
-            .expect("the get ended");
-        assert_eq!((taken.handle, taken.end), (get, GetFate::TimedOut));
-        assert_eq!(
-            lent_keys(&taken.held).len(),
-            handed,
-            "{at_deadline:?}: what is handed before the timeout"
-        );
-        assert!(
-            taken.timeout_reply(request_of(get)).is_some(),
-            "{at_deadline:?}: the timeout is owed under either value"
-        );
-        assert!(taken.callback.is_some());
-        tables.give_held_back(taken.held);
-        assert_eq!(
-            held(&mut tables),
-            0,
-            "{at_deadline:?}: the retired get's rows are free, read or not"
-        );
-    }
 }
 
 /// A reply passes to a get that does not consolidate, and an Err to any get, each with a call
@@ -13214,12 +13080,7 @@ fn a_claim_of_one_get_is_taken_by_its_name() {
         .collect();
     let take = |tables: &mut Tables, claim, cursor: &mut usize| {
         tables
-            .take_get(
-                GetsPicked::Claim(claim),
-                cursor,
-                crate::policy::HeldRepliesAtDeadline::Discard,
-                &mut Ender::default(),
-            )
+            .take_get(GetsPicked::Claim(claim), cursor, &mut Ender::default())
             .map(|taken| (taken.handle, taken.end, taken.more))
     };
     assert!(tables.time_out_get(gets[2]));
