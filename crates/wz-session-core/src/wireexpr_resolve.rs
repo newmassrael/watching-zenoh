@@ -650,6 +650,9 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
     /// session table shares does (`crate::id_map::IdMap`); an `ExprId` is
     /// looked up widened, under the sender the space reads ([`crate::wire_id::sender_peer_key`]).
     /// Our own table standing in the sender's half is keyed by our ids alone.
+    // Out of line: the resolver that composes a key and the reader of one that lies whole look a
+    // literal up by this one body.
+    #[inline(never)]
     fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         let key = crate::wire_id::sender_peer_key(self.sender, id);
         match self.repr {

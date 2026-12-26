@@ -96,6 +96,9 @@ struct PeerQuery<'a, 'q> {
 }
 
 impl wz_session_core::query_sink::ShownQuery for PeerQuery<'_, '_> {
+    // Out of line: an ABI's callback may show the record to its program and to its library, each in
+    // a frame of its own, and both are made by this one body.
+    #[inline(never)]
     fn shown(&self) -> wz_session_core::query_sink::QueryRef<'_> {
         #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
         let mut record = self.query.record();

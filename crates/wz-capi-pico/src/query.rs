@@ -253,6 +253,7 @@ struct EscapedParts {
 /// ([`QueryMarshal::escaped_parts`]). The owned queries that hold it are counted, as zenoh-pico counts
 /// the clones of its `_z_query_rc_t`: a clone of a kept query is one count more of the same object,
 /// and the last let go of drops it, with its keep, so the query's Final leaves once.
+#[repr(C)]
 struct Deferred {
     /// The route of the keep: its row, on the query's session.
     route: Route,
@@ -358,6 +359,9 @@ pub(crate) struct QueryMarshal {
 }
 
 /// How a query a marshal shows is answered ([`QueryMarshal::answered`]).
+// Laid out as C lays it, as [`Kept`] and [`Deferred`] are, their first field first: the route of a
+// call and that of a keep lie at one place, so reading it asks nothing of which the query has.
+#[repr(C)]
 enum Answered {
     /// By nothing: built outside a dispatch (a test's fixture), which can neither answer nor be
     /// escaped ([`clone_query_marshal`]).
@@ -374,6 +378,7 @@ enum Answered {
 /// long after goes through, then the block its bytes lie in. Each escape from a callback is its own
 /// hold (pushing the same query into two channels is legal); a clone of an escaped marshal is one
 /// count more of it ([`Deferred::hold_once_more`]), and the hold is released with the last of them.
+#[repr(C)]
 struct Kept {
     deferred: Deferred,
     /// Held for its drop alone: the one block the copy's bytes were copied into
