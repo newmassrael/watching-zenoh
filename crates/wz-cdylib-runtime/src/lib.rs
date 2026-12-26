@@ -704,7 +704,26 @@ macro_rules! c_library_runtime {
             $crate::panicked(info)
         }
 
-        #[cfg(unix)]
+        // The personality routine, by the assembler on Linux: a `#[no_mangle]` item of a `cdylib`
+        // is exported whatever its visibility, and this name is none of the C ABI's. Hidden, it
+        // answers every object of the link (the prebuilt crates' tables name it from their own)
+        // and stands in no table of the library's exports.
+        // Named only by the assembly below, a use the dead-code pass need not see.
+        #[cfg(target_os = "linux")]
+        #[allow(dead_code)]
+        extern "C" fn personality_unreached() -> ! {
+            $crate::abort()
+        }
+
+        #[cfg(target_os = "linux")]
+        ::core::arch::global_asm!(
+            ".globl rust_eh_personality",
+            ".hidden rust_eh_personality",
+            ".set rust_eh_personality, {}",
+            sym personality_unreached
+        );
+
+        #[cfg(all(unix, not(target_os = "linux")))]
         #[no_mangle]
         extern "C" fn rust_eh_personality() -> ! {
             $crate::abort()

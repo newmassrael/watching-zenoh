@@ -3229,6 +3229,7 @@ pub(crate) fn facts_of(
     feature = "push",
     any(
         wz_atomic_tx,
+        all(wz_promises, feature = "threads", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -3247,6 +3248,7 @@ const SHORT_BATCH: usize =
     feature = "push",
     any(
         wz_atomic_tx,
+        all(wz_promises, feature = "threads", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -8198,6 +8200,13 @@ mod get_target;
 ))]
 #[cfg(feature = "push")]
 mod link_peer;
+// The session lifecycle queries, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "session-close-ingress",
+    feature = "listen",
+    feature = "query"
+))]
+mod session_lifecycle;
 // A session's judge of the samples it receives, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "sample-verdict",

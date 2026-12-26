@@ -22,7 +22,6 @@ datagram lies.
 | the `Frame` arm: gate the head, then lend the records | `frame_in_place` 2343, `admit_head_in_place` 985 | `member_frame_in_place` 861 |
 | lend the records | `walk_records_in_place` 2536 | `lend_member_records` 951 |
 | the `Fragment` arm | `RxReassembly::take_fragment`, `fragment_in_face` 1933 | `stage_member_fragment` 1410 |
-| a gate-dropped channel | `RxReassembly::frame_dropped` | `clear_member_channel` 1352 |
 | the control arm | `control_unit` 2077, `read_control_in_place` 2158 | `group_control` 533, `member_closed` 1375 |
 | a refused head | `refused_unit` 2096 | `Head::Refused` in `walk_kept` |
 
@@ -50,7 +49,6 @@ Each kind's own half becomes one seam, the receive's kind. It extends `RxReassem
 | the head's gate | the session's SN gate (`admit_head_in_place`) | the member's row (`admit_member_head`, `multicast_dispatch.rs` 2435), and `gap_lets_go`'s let-go |
 | the records' ingress | the session's namespace | the member's scope, ingress and aliases |
 | a fragment | the face's chains | the member's chains (`ingest_multicast_fragment_in_place` 2781) |
-| a dropped channel | the face's chain | `clear_member_channel` |
 | a control message | the session machine | JOIN, KeepAlive, Close (`group_control`) |
 | a refused head, a bad payload | the session's framing error | nothing: a member has no session to tell |
 
@@ -147,7 +145,7 @@ The tests that judge the group's kept walk in `multicast_rx.rs` stay and must pa
 red one being this step's defect. That includes
 `a_members_fragments_rejoin_in_its_own_buffers_on_the_kept_walk`,
 `a_members_two_frames_in_one_datagram_are_both_lent`,
-`a_members_stale_frame_and_its_close_end_its_partial_message_on_the_kept_walk` and
+`a_members_close_and_no_stale_frame_ends_its_partial_message_on_the_kept_walk` and
 `a_reliable_jump_lets_the_member_go_from_the_walks_that_reassemble`. So do the link's
 `drive.rs` and `unicast_rx.rs` tests and `group_step.rs`'s. New tests:
 

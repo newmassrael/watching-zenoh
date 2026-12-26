@@ -510,6 +510,9 @@ struct NetState {
     /// The accepted stream ends that end their stream once their first write left.
     end_after_write: BTreeSet<usize>,
     writes_lost: BTreeSet<SocketAddr>,
+    /// The zids of the keys the hosts' streams prove (`Sim::prove`).
+    #[cfg(feature = "session-close-ingress")]
+    proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
@@ -1208,6 +1211,13 @@ impl NetState {
     /// Whether the end `id` was shut by its own side ([`Self::shut_stream`]).
     fn shut(&self, id: usize) -> bool {
         self.streams.get(&id).is_some_and(|end| end.shut)
+    }
+
+    /// Whether a write on the end `id` fails: its own side shut it, or its stream ended.
+    fn takes_no_more(&self, id: usize) -> bool {
+        self.streams
+            .get(&id)
+            .is_some_and(|end| end.shut || end.ended)
     }
 
     /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
@@ -1918,7 +1928,7 @@ pub(super) fn unbound_streams() {
 #[cfg(all(
     feature = "threads",
     any(
-        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(feature = "push", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -3173,6 +3183,11 @@ impl StreamSocket for SimStream {
         Ok(!self.net.state().opening.contains(&self.id))
     }
 
+    #[cfg(feature = "session-close-ingress")]
+    fn peer_credential_zid(&self) -> Option<[u8; 16]> {
+        self.net.state().proven.get(&self.peer.ip()).copied()
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
         let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
         if taken > 0 {
@@ -3187,20 +3202,20 @@ impl StreamSocket for SimStream {
         self.net.state().stream_waits += 1;
     }
 
-    // A wait on an end its own side shut ends at once, as a host's stack wakes it, whether the
-    // shutdown came before the wait or inside it.
+    // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
+    // ends at once, as a host's stack wakes it for the write that fails, whether the end came before
+    // the wait or inside it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let (room, shut) = {
+        let ends = || {
             let state = self.net.state();
-            (state.has_room(WaitOn::Socket(self.id)), state.shut(self.id))
+            state.has_room(WaitOn::Socket(self.id)) || state.takes_no_more(self.id)
         };
-        if room || shut {
+        if ends() {
             return (true, 0);
         }
         if timeout_us > 0 {
             run_beside_withheld_room();
-            let state = self.net.state();
-            if state.has_room(WaitOn::Socket(self.id)) || state.shut(self.id) {
+            if ends() {
                 return (true, 0);
             }
         }
@@ -4913,6 +4928,13 @@ impl Sim {
             .values()
             .filter(|woken| **woken)
             .count()
+    }
+
+    /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
+    /// on, as a secure channel's is; a host none is stated for proves nobody.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
+        self.net.state().proven.insert(host, zid);
     }
 
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its

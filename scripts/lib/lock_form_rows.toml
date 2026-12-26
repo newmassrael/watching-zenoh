@@ -169,6 +169,7 @@
 "class scout-survey" = "none"
 "class scouting-ext-read-past" = "none"
 "class serial-host" = "wire"
+"class session-close-ingress" = "none"
 "class session-counts" = "none"
 "class session-extqos" = "wire"
 "class session-state" = "none"

@@ -1336,7 +1336,7 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
 /// A step after one that found nothing ends with nothing asked of the rows or of the links' stack,
 /// whether the session dialled or listens, and the one after a put hands the sample out and leaves
 /// what the steps after it end by. The CONTROL is the sample. Turned red by a look kept nowhere, by a
-/// step that asks no mark of its links (`Session::stands_quiet`), whose sample never comes, and by a
+/// step that asks no mark of its links (`Session::door`), whose sample never comes, and by a
 /// turning step that leaves no look.
 #[test]
 fn a_short_step_finds_what_came_since_the_last() {
@@ -1669,10 +1669,9 @@ fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     // A step bounded at nothing whose seat is taken only after `between` ran, its door having
     // looked before: what another thread's step does beside it.
     fn steps_after(engine: &Engine, between: impl FnOnce()) {
-        let mut at = Default::default();
-        let quiet = engine.stands_quiet(&mut at);
+        let mut at = engine.door();
         between();
-        if !quiet {
+        if !at.is_quiet() {
             let _ = engine.read_direct(0, &mut at);
         }
     }
@@ -1733,7 +1732,7 @@ fn a_short_step_takes_no_seat() {
 
 /// A due a send wrote anew on its link's row, with nothing of the session held, is read by the next
 /// step, which asks everything once, and the steps after it end by that look. Turned red by a step
-/// that reads no due of the rows (`Session::stands_quiet`).
+/// that reads no due of the rows (`Session::door`).
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -1755,7 +1754,7 @@ fn a_short_step_reads_a_due_a_send_brought_forward() {
 
 /// A row whose life is made due beside the seat, though it rested, is turned by the next step.
 /// Turned red by a writer of a row's due that leaves it unsaid (`Session::arm_life` without
-/// `Session::stirred`).
+/// `QuietKept::stir`).
 #[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
@@ -1766,6 +1765,91 @@ fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
     world.subject.engine.look_at_the_first_face_next();
     let (came, _) = counted(&world.subject, 1);
     assert!(came[2] > 0, "the step walks the rows");
+}
+
+/// An end asked of a link with no read told, as a call that lets go of another face's link asks it,
+/// is carried out by the next step. Turned red by an end asked that leaves the row's due word
+/// standing (`DirectEnd::abort` without `due_word::rearm_lent`).
+#[test]
+fn a_short_step_ends_at_a_links_end_asked_with_no_read_told() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let dialled = &world.peers[0];
+    let _ = dialled.step();
+    assert_eq!(short(dialled, 2), [2, 0], "CONTROL: nothing moved");
+    dialled.engine.end_dial_unwoken();
+    let (came, _) = counted(dialled, 1);
+    assert!(came[2] > 0, "the step walks the rows");
+}
+
+/// A step after a read task began is refused for the task, and one after the session's close as
+/// closed, though the step before each found nothing to do. Turned red by a task begun
+/// (`Session::begin_run`) or a close that leaves the look of that step standing
+/// (`QuietKept::stir`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_short_step_ends_at_a_read_task_begun_and_at_the_sessions_close() {
+    use wz_capi_port::{SessionDrive, StepRefused};
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let engine = &world.subject.engine;
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    engine.arm_program_reader().expect("the task is armed");
+    assert_eq!(
+        engine.step_reported(0).err(),
+        Some(StepRefused::ReadTaskRuns)
+    );
+    engine
+        .cancel_program_reader()
+        .expect("the task is withdrawn");
+    world
+        .subject
+        .steps_until_not_due("the look after the task's");
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    SessionDrive::close(&**engine);
+    assert_eq!(engine.step_reported(0).err(), Some(StepRefused::Closed));
+}
+
+/// In the one-lock form a put dropped on a face whose send holds the session is kept for the other
+/// face, and the next step sends it there, though the step before the put found nothing to do.
+/// Turned red by a put kept that leaves the look of that step standing (`Session::hand_off`
+/// without `QuietKept::stir`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_one_lock
+))]
+#[test]
+fn a_short_step_ends_at_a_put_kept_for_another_face() {
+    use wz_session_core::policy::HeldPublishDrop;
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+        .expect("the build's domain holds the value");
+    let world = World::new(2, client_config().limits, policy, true);
+    let heard: Vec<_> = world.peers.iter().map(|peer| hears(&peer.engine)).collect();
+    world.settles("the declarations to cross", |_| true);
+    let session = &world.subject.engine;
+    // A put that may be dropped waits in a session its program drives, and is kept for no face.
+    session.driven_by_the_library();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    let options = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(wz_session_core::qos::CongestionControl::Drop);
+    let mut put = None;
+    // The put only tries the session it finds held, so the holder's own thread makes it.
+    session.holding_as_a_send_on(0, || {
+        put = Some(session.publish_on_wire_all(KEY, &WireKey::literal(), &[7], &options));
+    });
+    assert_eq!(
+        (put, session.handed_owed()),
+        (Some(Ok(0)), true),
+        "CONTROL: the put is kept"
+    );
+    assert_eq!(short(&world.subject, 1)[0], 0, "the step sends it");
+    world.settles("the put to cross", |_| {
+        heard.iter().any(|each| !each.lock().unwrap().is_empty())
+    });
 }
 
 /// A due that came is served by the step that finds it come, and no step before it walks a row:

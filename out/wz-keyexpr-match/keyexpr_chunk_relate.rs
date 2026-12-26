@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 881ef6dbf7ec98d5391b5e0a6d2747d6bc45689eb77b8a4a5ca3be4a7183ba8f
+// source-hash: 15bcbc1bfe6f32e7816184c2a9513f4c07e68983459d06507de0dd6bf3492f87
 // source: keyexpr_chunk_relate.scxml
-// SCE-MAP: keyexpr_chunk_relate.scxml:29 :: _forge_body
+// SCE-MAP: keyexpr_chunk_relate.scxml:27 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -18,11 +18,11 @@ use super::keyexpr_dsl_matches;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x881ef6dbf7ec98d5;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x15bcbc1bfe6f32e7;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-pub fn keyexpr_chunk_relate(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32, relation: u8, wild_single: bool, wild_dsl: bool) -> bool {
+pub fn keyexpr_chunk_relate(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32, relation: u8, wild_dsl: bool) -> bool {
     if a_end as usize > a.len() {
         return false;
     }
@@ -37,16 +37,6 @@ pub fn keyexpr_chunk_relate(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_star
     }
     if sce_forge_runtime::algorithm::proven::at(&a, a_start as i128) == 64 || sce_forge_runtime::algorithm::proven::at(&b, b_start as i128) == 64 {
         return false;
-    }
-    if wild_single {
-        let a_next: u32 = sce_forge_runtime::algorithm::proven::u32::add(a_start, 1);
-        let b_next: u32 = sce_forge_runtime::algorithm::proven::u32::add(b_start, 1);
-        if sce_forge_runtime::algorithm::proven::at(&a, a_start as i128) == 42 && a_next == a_end {
-            return true;
-        }
-        if relation != 0 && sce_forge_runtime::algorithm::proven::at(&b, b_start as i128) == 42 && b_next == b_end {
-            return relation == 1;
-        }
     }
     if !wild_dsl {
         return false;

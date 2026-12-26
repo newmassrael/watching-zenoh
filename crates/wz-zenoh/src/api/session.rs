@@ -633,6 +633,14 @@ impl Engine {
         match *self {}
     }
 
+    #[cfg(feature = "session-lifecycle")]
+    fn host_session_lifecycle(
+        &self,
+        _policy: crate::api::session_lifecycle::LifecyclePolicy,
+    ) -> ZResult<crate::api::session_lifecycle::HostedLifecycle> {
+        match *self {}
+    }
+
     fn declare_liveliness_token(
         &self,
         _key: &str,
@@ -916,6 +924,14 @@ impl Engine {
     #[cfg(feature = "declaration-watch")]
     fn undeclare_decl_watch(&self, row: u64) {
         self.coop().undeclare_decl_watch(row)
+    }
+
+    #[cfg(feature = "session-lifecycle")]
+    fn host_session_lifecycle(
+        &self,
+        policy: crate::api::session_lifecycle::LifecyclePolicy,
+    ) -> ZResult<crate::api::session_lifecycle::HostedLifecycle> {
+        self.coop().host_session_lifecycle(policy)
     }
 
     fn declare_liveliness_token(
@@ -2750,6 +2766,23 @@ impl Session {
             key_expr: None,
             handler: DefaultHandler::default(),
         }
+    }
+}
+
+/// The door to the lifecycle queries of the session's node, wz's beyond upstream's surface
+/// (`crate::session_lifecycle`).
+#[cfg(feature = "session-lifecycle")]
+impl Session {
+    /// Answer, for as long as the node lives, the queries by which a commander `policy` grants
+    /// closes or resets the sessions the node has with a peer and reads what it holds with one
+    /// (`@/<zid>/<whatami>/session/**`). A close ends the links the peer has now and holds no peer
+    /// away: one that dials again is taken again. Refused where the node hosts them already, and
+    /// where the host gives no entropy, in place of a node a peer could crowd or replay to.
+    pub fn host_session_lifecycle(
+        &self,
+        policy: crate::api::session_lifecycle::LifecyclePolicy,
+    ) -> ZResult<crate::api::session_lifecycle::HostedLifecycle> {
+        self.0.engine.host_session_lifecycle(policy)
     }
 }
 

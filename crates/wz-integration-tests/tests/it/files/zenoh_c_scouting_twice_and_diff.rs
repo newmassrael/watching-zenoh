@@ -1272,10 +1272,11 @@ fn a_node_answers_a_scout_with_the_hello_the_real_library_sends_on_wz_and_libzen
     let programs = programs();
     // The address of the stack's one device beside the loopback: that of the declared network, or
     // that of the namespace the legs are re-run in.
-    let (device, loopback_scouts) = if TcpListener::bind((DEVICE_V4, 0)).is_ok() {
-        (DEVICE_V4, true)
+    let loopback_scouts = TcpListener::bind((DEVICE_V4, 0)).is_ok();
+    let device = if loopback_scouts {
+        DEVICE_V4
     } else {
-        (NO_ROUTE_V4, false)
+        NO_ROUTE_V4
     };
     // To an asker on the loopback the loopback is an address like another. The device `lo` of the
     // declared network has multicast on, so the asker scouts by it as well.
