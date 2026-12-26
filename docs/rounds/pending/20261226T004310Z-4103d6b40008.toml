@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two settings a document could state were kept by the tokio engine alone; the cooperative engine took them and did nothing. A session whose policy turns reply-auto-timestamp on now stamps a program's reply that states no timestamp with the session's clock, in the one place every reply leaves by, before the ways to a peer, to the session's own query and to a routed one part; an answer the engine itself makes is not stamped. QUERIER_MAX_PENDING_QUERIES now bounds the gets of one querier that stand at once: the next is refused, with nothing sent, and another querier or an owner that is no querier is not counted against it.
+'''
+changes = '''
+- wz-session-core: timestamp_visibility::stamps_replies and STAMPS_REPLIES, AnswerParts::of_program and wants_stamp, GetsOwner::of_querier and is_querier, SessionTables::standing_gets_of
+- wz-capi-coop: Session::reply_query stamps a bare reply of the program; the issue of a get judges its querier's bound under the hold that reserves its row
+- wz-capi-pico, wz-capi-c, wz-zenoh: a program's reply is told as one, and a querier's place as a querier's
+- deploy/wz-config.toml says which gets the bound counts; deploy/Kconfig.limits is generated from it
+- A group member's token its session has no row for has its publisher's cache asked for: a test, and the leg that runs it
+'''
+verification = '''
+- wz-capi-coop with all features: the named set of 82 passed before the last test-only commit, and its two changed tests after it
+- wz-capi-coop with advanced, app-transport, group, liveliness, query, queryable, the new leg's form: 1 passed
+- wz-session-core with all features 5 passed, wz-capi-pico 1, wz-capi-c 3
+- Under a mutation of the line each names, each red: the bare reply's stamp, the querier's bound, the member's refused token, the late publishers past the rows of tokens, the missed tokens' one get, the two queries too long to keep
+- clippy with -D warnings, all targets: wz-session-core, wz-capi-coop (default, all features, and advanced, ticker, query, queryable, liveliness, push, read-team, listen), wz-capi-pico, wz-capi-c, zenoh
+- The static gates and the landing preflight of the tip pass
+- Size, against the merge base: nostd 0, pdef +96 (a policy that may be on is compiled there), api -80, RAM 0
+- Not run: a_reply_states_the_source of wz-capi-pico, which needs unstable-api
+'''
+carry = '''
+- none
+'''
