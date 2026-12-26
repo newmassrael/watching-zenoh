@@ -15196,7 +15196,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                crate::interest_build::asked_once(interest.header()),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
                 encode,
             ),

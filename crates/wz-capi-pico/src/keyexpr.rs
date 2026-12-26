@@ -29,7 +29,8 @@ use crate::abi::{
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 
@@ -161,11 +162,14 @@ pub(crate) unsafe fn wire_key_on(
 /// row's count, or to the session when it is the last, as pico's refcount retracts the
 /// declaration with its last holder
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `void _z_keyexpr_wire_declaration_clear(`). A hold
-/// with no engine went with its session.
-fn give_back(hold: KeyHold, engine: Option<&Engine>) {
+/// with no engine went with its session. Whether a retraction it made was taken by no link.
+fn give_back(hold: KeyHold, engine: Option<&Engine>) -> bool {
     match engine {
         Some(engine) => hold.release(engine),
-        None => hold.outlived_its_session(),
+        None => {
+            hold.outlived_its_session();
+            false
+        }
     }
 }
 
@@ -564,13 +568,30 @@ impl Drop for DeclaredKeyexpr {
     // which the field's own drop does after this.
     fn drop(&mut self) {
         // SAFETY: the key is let go of once, here, and the engine it holds stands for the call.
-        unsafe { self.let_go(self.engine.as_deref()) }
+        let _ = unsafe { self.let_go(self.engine.as_deref()) };
     }
 }
 
 impl DeclaredKeyexpr {
+    /// Let go of the key as its drop does, answering what its undeclaration answers: a retraction no
+    /// link took is zenoh-pico's failed send
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    fn undeclare(self) -> ZResult {
+        let mut key = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the key is let go of once, here, its own drop never run, and the engine it holds
+        // stands until it is dropped below.
+        let unsent = unsafe { key.let_go(key.engine.as_deref()) };
+        drop(key.engine.take());
+        if unsent {
+            Z_ERR_TRANSPORT_TX_FAILED
+        } else {
+            Z_OK
+        }
+    }
+
     /// Give back the hold of the declaration and the text the key keeps, to `engine`, the engine
-    /// of the session it was made on, or to no session for a copy of its own.
+    /// of the session it was made on, or to no session for a copy of its own. Whether a retraction
+    /// it made was taken by no link.
     ///
     /// # Safety
     /// Called once, with the key read no more after; `engine` is the engine the key was made on,
@@ -578,20 +599,20 @@ impl DeclaredKeyexpr {
     // Out of line: every drop of a declared key reaches it, and each copy inlined would carry the
     // release of the hold and of the text.
     #[inline(never)]
-    unsafe fn let_go(&self, engine: Option<&Engine>) {
+    unsafe fn let_go(&self, engine: Option<&Engine>) -> bool {
         let at_row = self.reads_its_row();
         // SAFETY: the parts are the hold this key keeps apart, given back here once, and the engine
         // it was taken of stands for the call, held by the caller.
-        give_back(
+        let unsent = give_back(
             unsafe { KeyHold::from_parts(self.row, self.row_address()) },
             engine,
         );
-        if at_row {
-            return;
+        if !at_row {
+            // SAFETY: the text is taken here, once, and the field is not read again; with no engine
+            // it is a copy of its own (`Self::keeping`).
+            unsafe { release_text(core::ptr::read(&self.text), engine) }
         }
-        // SAFETY: the text is taken here, once, and the field is not read again; with no engine it
-        // is a copy of its own (`Self::keeping`).
-        unsafe { release_text(core::ptr::read(&self.text), engine) }
+        unsent
     }
 }
 
@@ -1174,11 +1195,10 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
             return Z_ERR_NULL;
         }
         match session_handle(zs) {
-            Some(state) if key.declared_on(engine_ref(state)) => Z_OK,
+            Some(state) if key.declared_on(engine_ref(state)) => key.undeclare(),
             _ => Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
         }
-        // `key` drops here, retracting the declaration if it was the last
-        // holder.
+        // A key refused above drops here, retracting the declaration if it was the last holder.
     })
 }
 

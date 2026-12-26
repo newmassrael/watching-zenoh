@@ -1487,21 +1487,22 @@ fn a_key_is_declared_and_told_as_the_session_is_handed_it() {
 
 /// A declaration a link refuses fails whole in a client's session, whose one link is every
 /// destination it has, and stands in a peer's, nothing taken back from a destination that took
-/// it. The link's writer is lost (`Sim::lose_writes_to`): the first declaration's write is
-/// dropped, which closes the session's gate, and the second declaration is refused at it, at the
-/// write of the plan it was decided into where the build writes plans. In the
-/// client's session the refusal is the caller's (`Refusal::ExceedsCapacity`, the failed send
-/// zenoh-pico's client answers), the callback is let go of, and the row goes back, so a third
-/// declaration is refused by the link again and not as one past a table of two. In the peer's the
-/// declaration is made and its callback held; where a refusal excludes
+/// it. The link's writer is lost (`Sim::lose_writes_to`): the next declaration's write is
+/// dropped, which closes the session's gate, and the ones after it are refused at the gate, at the
+/// write of the plan each was decided into where the build writes plans. In the
+/// client's session each refusal is the caller's (`Refusal::ExceedsCapacity`, the failed send
+/// zenoh-pico's client answers), the callback is let go of, and the row goes back, so as many are
+/// refused by the link as the table has rows and not one as past the table. In the peer's the
+/// declarations are made and their callbacks held; where a refusal excludes
 /// (`declaration-refusal-excludes`) the refusing link leaves the view and is ended, while the
-/// client's, whose refused declaration went back whole, stays in it. The CONTROL is the first
-/// declaration, made in both. Turned red by a client's refused declaration kept and reported made
+/// client's, whose refused declarations went back whole, stays in it. The CONTROL is the
+/// declaration before the loss, made in both. Turned red by a write the link dropped answered as
+/// made (`OutboundMessage::told`), by a client's refused declaration kept and reported made
 /// (its take-back not reached, under the lock or after a plan's write: `Session::planned_whole`),
-/// by a row not given back (the third refused as
+/// by a row not given back (a later one refused as
 /// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
 /// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
-/// that excludes its one link, the third then made with no link told (`Replays::tell_owed`'s
+/// that excludes its one link, the next then made with no link told (`Replays::tell_owed`'s
 /// `whole`, `LegRefused::whole_refused`; the face counted as left the view
 /// where the refusal is found under the session's lock).
 #[cfg(feature = "query")]
@@ -1521,45 +1522,50 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
     use super::sim::STAND_IN_AT;
     let sim = Sim::new(seed);
     let _router = sim.stand_in(CatchAll::None);
-    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(3)));
     let engine = sim.open(
         sim.config()
             .with(|config| CoopConfig { whatami, ..config })
             .under(limits),
     );
-    sim.lose_writes_to(STAND_IN_AT);
     let dropped = Arc::new(AtomicUsize::new(0));
     assert!(
         declare_subscriber(&engine, "demo/r/a", &dropped).is_ok(),
-        "{whatami:?}: CONTROL: the first declaration is made"
+        "{whatami:?}: CONTROL: the declaration before the loss is made"
     );
-    let refused = declare_subscriber(&engine, "demo/r/b", &dropped);
+    sim.lose_writes_to(STAND_IN_AT);
     if whatami == WhatAmI::Client {
-        assert_eq!(
-            refused,
-            Err(Refusal::ExceedsCapacity),
-            "the client's one link refused it"
-        );
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "its callback is let go of"
-        );
-        #[cfg(feature = "declaration-refusal-excludes")]
-        assert_eq!(
-            engine.excluded_faces(),
-            0,
-            "a refusal that fails the declaration whole leaves the link in the view"
-        );
-        assert_eq!(
-            declare_subscriber(&engine, "demo/r/c", &dropped),
-            Err(Refusal::ExceedsCapacity),
-            "its row went back: the third is refused by the link, not past a full table"
-        );
+        for (refused, key) in ["demo/r/b", "demo/r/c", "demo/r/d"].iter().enumerate() {
+            assert_eq!(
+                declare_subscriber(&engine, key, &dropped),
+                Err(Refusal::ExceedsCapacity),
+                "{key}: the client's one link refused it, and each row before it went back"
+            );
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                refused + 1,
+                "{key}: its callback is let go of"
+            );
+            #[cfg(feature = "declaration-refusal-excludes")]
+            assert_eq!(
+                engine.excluded_faces(),
+                0,
+                "{key}: a refusal that fails the declaration whole leaves the link in the view"
+            );
+        }
         return;
     }
-    assert!(refused.is_ok(), "{whatami:?}: the declaration stands");
-    assert_eq!(dropped.load(Ordering::SeqCst), 0, "its callback is held");
+    for key in ["demo/r/b", "demo/r/c"] {
+        assert!(
+            declare_subscriber(&engine, key, &dropped).is_ok(),
+            "{whatami:?}: {key}: the declaration stands"
+        );
+    }
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        0,
+        "their callbacks are held"
+    );
     #[cfg(feature = "declaration-refusal-excludes")]
     {
         use wz_capi_port::PeerLists;
@@ -1612,9 +1618,8 @@ fn a_retraction_a_link_refuses_ends_a_peers_link() {
 
 /// A client's one link that refused a retraction left the view, as one that refused a get's leg
 /// did, so a declaration made before the link is gone is told to no link and stands for its next
-/// one, in every form of the session. The link's writer is lost (`Sim::lose_writes_to`): the
-/// first retraction's write is dropped, which closes the session's gate, and the second is
-/// refused at it. The CONTROL is the link in the view after the first. Turned red by a refused
+/// one, in every form of the session. The link's writer is lost (`Sim::lose_writes_to`), which
+/// drops the retraction's write. The CONTROL is the link in the view before it. Turned red by a refused
 /// retraction that ends the link and leaves its face in the view (`at_once::tell` where each change
 /// is told as it is made): the declaration is sent on the ended link, whose refusal fails it whole.
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
@@ -1631,18 +1636,16 @@ fn a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link() {
         let dropped = Arc::new(AtomicUsize::new(0));
         let before = router.seen(|s| s.declares);
         let first = declare_subscriber(&engine, "demo/r/a", &dropped).expect("a row is free");
-        let second = declare_subscriber(&engine, "demo/r/b", &dropped).expect("a row is free");
-        sim.reads_until(&engine, "the router to see both subscribers", || {
-            router.seen(|s| s.declares) >= before + 2
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > before
         });
         sim.lose_writes_to(STAND_IN_AT);
-        engine.undeclare_entity(first);
         assert_eq!(
             engine.excluded_faces(),
             0,
-            "CONTROL: the dropped retraction's link is in the view"
+            "CONTROL: the link is in the view before the retraction"
         );
-        engine.undeclare_entity(second);
+        engine.undeclare_entity(first);
         let third = declare_subscriber(&engine, "demo/r/c", &dropped);
         assert!(third.is_ok(), "the declaration stands: {third:?}");
         assert_eq!(
@@ -1657,8 +1660,7 @@ fn a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link() {
 /// a retraction did ([`a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link`]),
 /// so a declaration made before the link is gone is told to no link and stands for its next one.
 /// The link's writer is lost (`Sim::lose_writes_to`) once the router opened it and before the
-/// session read that it did: the replay's first declaration is dropped, which closes the session's
-/// gate, and its second is refused at it. The CONTROL is the link not up when its writer is lost.
+/// session read that it did, which drops the write of the replay's declarations. The CONTROL is the link not up when its writer is lost.
 /// Turned red by a refused replay that ends the link and leaves its face in the view
 /// (`at_once::transfer` where each change is told as it is made).
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
@@ -1761,13 +1763,14 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
 /// A key expression declaration a link refuses fails whole in a client's session and stands in a
 /// peer's, as an entity's does
 /// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The link's
-/// writer is lost (`Sim::lose_writes_to`): the first key's write is dropped, which closes the
-/// session's gate, and the second key's declaration is refused at it: as it is sent, under the
+/// writer is lost (`Sim::lose_writes_to`): the next key's write is dropped, which closes the
+/// session's gate, and the one after it is refused at the gate: as each is sent, under the
 /// session's lock, where the build writes no plans, or at the write of the plan it was decided
 /// into, after the lock. In the client's session the hold is refused
-/// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
-/// The session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in
-/// both. Turned red by a refusal at a plan's write the hold is not told of
+/// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the keys are held.
+/// The session is paced, so a refusal keeps its replay. The CONTROL is the key before the loss,
+/// held in both. Turned red by a write the link dropped answered as made (`OutboundMessage::told`),
+/// by a refusal at a plan's write the hold is not told of
 /// (`Session::planned_whole`, `Legs::fails_whole_at_write`), by a client's refused key kept, or
 /// by a peer's key failed for one link's refusal.
 #[test]
@@ -1796,30 +1799,161 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
             )
             .expect("CONTROL: a build that reaches a pace takes one");
     }
-    sim.lose_writes_to(STAND_IN_AT);
     let _first = engine
         .acquire_keyexpr("demo/kr/a")
         .unwrap_or_else(|why| panic!("{whatami:?}: CONTROL: the first key is held: {why:?}"));
-    let used = engine.key_counts().used;
-    let refused = engine.acquire_keyexpr("demo/kr/b");
-    if whatami == WhatAmI::Client {
-        assert_eq!(
-            refused.err(),
-            Some(Refusal::ExceedsCapacity),
-            "the client's one link refused it"
-        );
-        assert_eq!(
-            engine.key_counts().used,
-            used,
-            "the refused key keeps no block"
-        );
-    } else {
-        assert!(refused.is_ok(), "{whatami:?}: the key stands");
-        assert!(
-            engine.key_counts().used > used,
-            "{whatami:?}: the key keeps its block"
-        );
+    sim.lose_writes_to(STAND_IN_AT);
+    for key in ["demo/kr/b", "demo/kr/c"] {
+        let used = engine.key_counts().used;
+        let refused = engine.acquire_keyexpr(key);
+        if whatami == WhatAmI::Client {
+            assert_eq!(
+                refused.err(),
+                Some(Refusal::ExceedsCapacity),
+                "{key}: the client's one link refused it"
+            );
+            assert_eq!(
+                engine.key_counts().used,
+                used,
+                "{key}: the refused key keeps no block"
+            );
+        } else {
+            assert!(refused.is_ok(), "{whatami:?}: {key}: the key stands");
+            assert!(
+                engine.key_counts().used > used,
+                "{whatami:?}: {key}: the key keeps its block"
+            );
+        }
     }
+}
+
+/// What a session declares, each told its link in one message of its own.
+#[derive(Clone, Copy, Debug)]
+enum Told {
+    Key,
+    Subscriber,
+    #[cfg(feature = "queryable")]
+    Queryable,
+    #[cfg(feature = "liveliness")]
+    Token,
+    #[cfg(feature = "liveliness")]
+    LivelinessSubscriber,
+    Filter,
+}
+
+/// A declaration of [`Told`] that was made, by what undeclares it.
+enum Made {
+    Key(wz_session_core::session_tables::KeyHold),
+    Entity(EntityRow),
+    Filter,
+}
+
+impl Told {
+    const EVERY: &[Self] = &[
+        Self::Key,
+        Self::Subscriber,
+        #[cfg(feature = "queryable")]
+        Self::Queryable,
+        #[cfg(feature = "liveliness")]
+        Self::Token,
+        #[cfg(feature = "liveliness")]
+        Self::LivelinessSubscriber,
+        Self::Filter,
+    ];
+
+    /// Declare it on a key of its own.
+    fn declare(self, engine: &SimEngine) -> Result<Made, Refusal> {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let key = "demo/unsent";
+        match self {
+            Self::Key => engine.acquire_keyexpr(key).map(Made::Key),
+            Self::Subscriber => declare_subscriber(engine, key, &dropped).map(Made::Entity),
+            #[cfg(feature = "queryable")]
+            Self::Queryable => declare_queryable(engine, key, &dropped).map(Made::Entity),
+            #[cfg(feature = "liveliness")]
+            Self::Token => engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| Made::Entity(declared.id)),
+            #[cfg(feature = "liveliness")]
+            Self::LivelinessSubscriber => {
+                declare_liveliness_subscriber(engine, key, &dropped).map(Made::Entity)
+            }
+            Self::Filter => filter(engine, FilterPlane::Subscribers, key).map(|_| Made::Filter),
+        }
+    }
+}
+
+/// Every declaration of a client's session, and every undeclaration that answers, whose one
+/// message its link drops answers the failed send in the call itself, as zenoh-pico's client
+/// answers it from the send: the declaration refused, the undeclaration
+/// `Retraction::Unsent`. The link's writer is lost (`Sim::lose_writes_to`) before the one message,
+/// in a world of its own, so no message before it closed the session's gate. A write filter's
+/// undeclaration answers nothing, as zenoh-pico's reads no answer of its send. The CONTROL is each
+/// declared and undeclared on a link that takes its messages. Turned red by a message whose sender
+/// is not told its link failed it (`OutboundMessage::told`), by a refused ask of a liveliness
+/// subscriber that fails nothing (`Declarations::ask_liveliness_subscriber`), or by a refused
+/// retraction the undeclaration is not told of (`Legs::retraction_unsent`, `MadeRows::whole`).
+#[test]
+fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
+    use super::sim::STAND_IN_AT;
+    /// Which message the link drops.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Lost {
+        Nothing,
+        Declaration,
+        Undeclaration,
+    }
+    each_seed(|seed| {
+        for &told in Told::EVERY {
+            for lost in [Lost::Nothing, Lost::Declaration, Lost::Undeclaration] {
+                let sim = Sim::new(seed);
+                let _router = sim.stand_in(CatchAll::None);
+                let engine = sim.open(sim.config().with(|config| CoopConfig {
+                    whatami: WhatAmI::Client,
+                    ..config
+                }));
+                if lost == Lost::Declaration {
+                    sim.lose_writes_to(STAND_IN_AT);
+                }
+                let made = match told.declare(&engine) {
+                    Ok(made) => made,
+                    Err(why) => {
+                        assert_eq!(
+                            (lost, why),
+                            (Lost::Declaration, Refusal::ExceedsCapacity),
+                            "{told:?}: seed {seed:#x}"
+                        );
+                        continue;
+                    }
+                };
+                assert_ne!(
+                    lost,
+                    Lost::Declaration,
+                    "{told:?}: seed {seed:#x}: a declaration its link dropped was answered as made"
+                );
+                if lost == Lost::Undeclaration {
+                    sim.lose_writes_to(STAND_IN_AT);
+                }
+                let unsent = match made {
+                    Made::Key(hold) => hold.release(&*engine),
+                    Made::Entity(row) => {
+                        engine.undeclare_entity(row) == wz_capi_port::Retraction::Unsent
+                    }
+                    Made::Filter => continue,
+                };
+                assert_eq!(
+                    unsent,
+                    lost == Lost::Undeclaration,
+                    "{told:?}: {lost:?}: seed {seed:#x}"
+                );
+            }
+        }
+    });
 }
 
 /// A write filter's id names its row and no row that takes the slot after it: once undeclared,

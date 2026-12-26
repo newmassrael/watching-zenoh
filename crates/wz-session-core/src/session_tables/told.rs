@@ -377,8 +377,9 @@ enum Left {
 #[derive(Debug)]
 pub struct MadeRows<const ROWS: usize> {
     rows: [Option<Owed>; ROWS],
-    /// The declaration the operation fails whole where a link refuses it.
-    pub whole: Option<DeclaredRow>,
+    /// The change whose refusal by a link is the operation's answer: the declaration it fails whole,
+    /// or the retraction of the row it undeclares.
+    pub whole: Option<Owed>,
 }
 
 impl<const ROWS: usize> MadeRows<ROWS> {
@@ -407,7 +408,7 @@ impl<const ROWS: usize> MadeRows<ROWS> {
         true
     }
 
-    /// Let go of the rows, each told or marked owed: what fails whole stays.
+    /// Let go of the rows, each told or marked owed: the one whose refusal is the answer stays.
     pub fn take_rows(&mut self) {
         self.rows = [None; ROWS];
     }
@@ -1401,6 +1402,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         told_slot(row)
             .and_then(|(table, handle)| self.told_row(table, handle))
             .is_some_and(|told| told.has(at))
+    }
+
+    /// Whether `face`, the face at `at`, has not taken `owed` yet: a declaration it is told and was
+    /// not told, or the retraction of a row that went, which it was told.
+    pub fn untaken(&self, at: usize, face: ToldFace, owed: Owed) -> bool {
+        match owed {
+            Owed::Declared(row) => self.tells(row, face) && !self.is_told(row, at),
+            Owed::Retraction(row) => self.owed_retraction(row).is_some() && self.is_told(row, at),
+        }
     }
 
     /// The faces the row `row` names is told to.

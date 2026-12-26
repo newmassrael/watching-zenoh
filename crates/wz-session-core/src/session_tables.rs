@@ -1914,8 +1914,9 @@ const _: () = assert!(
 /// first is then no hold of the second.
 pub trait KeyHolds: Send + Sync {
     /// Let go of one hold on the declaration in row `row`; the last one retracts it. A row that
-    /// went, whatever row took its slot since, is let go of by nothing.
-    fn release_keyexpr(&self, row: KeyexprHandle);
+    /// went, whatever row took its slot since, is let go of by nothing. Whether the retraction was
+    /// taken by no link of a client's session, whose undeclaration answers so.
+    fn release_keyexpr(&self, row: KeyexprHandle) -> bool;
 
     /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
     /// bytes of `key` it covers, read in the session's tables ([`SessionTables::declared_prefix`]).
@@ -2057,19 +2058,17 @@ impl KeyHold {
     /// Give the hold back to `session`, the session it was taken of; the last one retracts the
     /// declaration. A hold that names where its row lies and is not the last is given back there,
     /// with no lock of the session; the last goes back to the session, whose table removes the row.
-    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) {
+    /// Whether a retraction it made was taken by no link ([`KeyHolds::release_keyexpr`]).
+    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) -> bool {
         let Some(row) = self.row else {
-            return;
+            return false;
         };
         // SAFETY: `session` is the session this hold was taken of, standing for the call. The count
         // alone is read, by its place, where the hold is given back.
         let shared = self
             .at
             .is_some_and(|at| unsafe { KeyexprFacts::count_at(at) }.release_shared(row));
-        if shared {
-            return;
-        }
-        session.release_keyexpr(row);
+        !shared && session.release_keyexpr(row)
     }
 
     /// Let go of a hold whose session is gone: the count it was one of went with the session, so

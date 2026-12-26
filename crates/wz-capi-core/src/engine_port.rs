@@ -48,8 +48,10 @@ impl SharedSession {
 }
 
 impl wz_capi_port::KeyHolds for SharedSession {
-    fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) {
-        SharedSession::release_keyexpr(self, row)
+    // Each face's retraction waits in its own queue, so no link refuses it in the call.
+    fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) -> bool {
+        SharedSession::release_keyexpr(self, row);
+        false
     }
 
     fn declared_prefix(

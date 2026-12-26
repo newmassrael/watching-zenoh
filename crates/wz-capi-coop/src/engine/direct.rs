@@ -16398,11 +16398,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read, made due when it was left owing, writes it after. An operation's write, the one that
     /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
     /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
-    /// for (`Self::waits_holder`). Whether the link refused `whole`, the declaration the operation
-    /// fails whole, which is the operation's to take back.
+    /// for (`Self::waits_holder`). Whether the link refused `whole`, the change whose refusal is the
+    /// operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<DeclaredRow>) -> bool {
+    pub(super) fn write_told_of(
+        &self,
+        at: usize,
+        wait: bool,
+        whole: Option<wz_session_core::session_tables::told::Owed>,
+    ) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -16466,13 +16471,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `Self::write_told_of` writes one under a take of its own: the places are tried alone, since
     /// another thread may wait for the session's lock inside one. The faces whose place another
     /// send holds, and those owed a topology list, which are written once the take is let go of, and
-    /// whether a link refused `whole`, the declaration the operation fails whole.
+    /// whether a link refused `whole`, the change whose refusal is the operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told_decided(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        whole: Option<DeclaredRow>,
+        whole: Option<wz_session_core::session_tables::told::Owed>,
     ) -> (super::ToldFaces, bool) {
         #[cfg(test)]
         self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
@@ -18316,7 +18321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The decision `planning` made is done: the rows it declares, `made`, told to the faces, then
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
-    /// given back: whether a write refused the declaration the operation fails whole
+    /// given back: whether a write refused the change whose refusal is the operation's answer
     /// (`Made::whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -18338,7 +18343,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         core.assert_goings_handed();
         if !self.owes_no_face(core) {
-            // The operation takes back what a link refused, so what it left owed is not written.
+            // The operation takes back a declaration a link refused, so what it left owed is not
+            // written, and the reader writes what is left after a refused retraction.
             if !refused {
                 (waits, refused) = self.write_told_decided(core, whole);
             }
