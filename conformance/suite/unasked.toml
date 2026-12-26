@@ -222,24 +222,6 @@ session.
 '''
 
 [[unasked]]
-requirement = "B-KA-2"
-because = "waits"
-purpose = "TP-KA-1"
-why = '''
-The case waits a time the PICS or the case states, and a timer takes one from a parameter only
-from a later pin of the test profile on.
-'''
-
-[[unasked]]
-requirement = "B-LEASE-1"
-because = "waits"
-purpose = "TP-LEASE-1"
-why = '''
-The case waits a time the PICS or the case states, and a timer takes one from a parameter only
-from a later pin of the test profile on.
-'''
-
-[[unasked]]
 requirement = "B-TOAM-1"
 because = "unwritten"
 why = "No case sends or reads a transport OAM."
@@ -339,12 +321,6 @@ why = "No key expression of the cases has a character of more than one byte."
 
 [[unasked]]
 requirement = "B-NET-4"
-text = "clear for drop"
-because = "unwritten"
-why = "The Push the case reads was put to block, and none sends or reads one to drop."
-
-[[unasked]]
-requirement = "B-NET-4"
 text = "(do not batch)"
 because = "unwritten"
 why = "The case reads that the bit is set, and not that the Push went out on its own."
@@ -357,15 +333,9 @@ why = "No case asks for it, and no primitive does."
 
 [[unasked]]
 requirement = "B-NET-4"
-text = '''
-exactly when the message's QoS is other than priority 5 (data), drop and not express, and a
-receiver takes a message without it as that, whatever the message's kind
-'''
+text = ", whatever the message's kind"
 because = "unwritten"
-why = '''
-It is read written for another QoS: no case reads it left out for this one, and none asks which
-QoS the implementation took.
-'''
+why = "The case that reads it left out, and sends a message without it, does so of a Push alone."
 
 [[unasked]]
 requirement = "B-NET-5"
@@ -427,12 +397,9 @@ why = "No case sends or judges one of them."
 
 [[unasked]]
 requirement = "B-DECL-4"
-text = '''
-A queryable declaration may carry the queryable info extension, id 0x01, a 64-bit integer with M
-= 0, whose bit 0 says the queryable is complete and whose bits 23 to 8 are its distance.
-'''
+text = "and whose bits 23 to 8 are its distance"
 because = "unwritten"
-why = "The case that sends it judges nothing that rests on it, and none reads one."
+why = "No primitive gives a queryable a distance, and the declarations the cases send leave it 0."
 
 [[unasked]]
 requirement = "B-DECL-6"

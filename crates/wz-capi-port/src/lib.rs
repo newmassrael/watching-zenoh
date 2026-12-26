@@ -3,9 +3,8 @@
 
 //! The port between a wz C ABI and the engine that runs its sessions.
 //!
-//! A C ABI describes what a C program asks of a session; an engine runs the session. Today the
-//! one engine is `wz-capi-core` (one OS thread and one tokio runtime per session); the next is
-//! the cooperative engine, which the application steps as zenoh-pico's single-threaded arm does
+//! A C ABI describes what a C program asks of a session; an engine runs the session: the
+//! cooperative engine (`wz-capi-coop`), which the application steps as zenoh-pico's single-threaded arm does
 //! (`docs/capi-pico-on-coop-engine.md`). This crate is what both sides name: the vocabulary a
 //! request and its answer are spelled in, independent of any engine, async runtime or thread.
 //!
@@ -16,8 +15,7 @@
 //! and the entity ids the wire names ([`SubId`], [`TokenId`]), the callbacks and callback factories an ABI hands an engine
 //! ([`SubscriberSink`], [`MatchingSink`], [`LivelinessSink`]), the
 //! form a key takes on the wire ([`WireKey`]), what a write filter counts ([`FilterPlane`]) and
-//! what a filtered put did ([`FilteredPut`], [`FanoutError`]). They lived in `wz-capi-core`'s
-//! face registry, which re-exports them, so the zenoh-c ABI keeps its paths. Why an engine refused
+//! what a filtered put did ([`FilteredPut`], [`FanoutError`]). Why an engine refused
 //! a declaration is a [`Refusal`], which no id stands for. The multicast groups
 //! an ABI asks a session to join, and what it tells them, are [`group`]'s, read by either engine.
 //!
@@ -73,6 +71,8 @@
 use wz_test_panics as _;
 
 extern crate alloc;
+#[cfg(all(not(feature = "std"), any(test, feature = "test-doors")))]
+extern crate std;
 
 #[cfg(feature = "shared-sinks")]
 use alloc::boxed::Box;
@@ -112,6 +112,8 @@ pub mod answering;
 // have told each other their declarations.
 mod link_facts;
 pub mod lodge;
+// The body of a payload, its blocks and its writer, over the memory an ABI names.
+pub mod payload;
 mod peers;
 mod query;
 mod refusal;

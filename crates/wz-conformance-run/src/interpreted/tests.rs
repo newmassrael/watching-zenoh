@@ -56,6 +56,8 @@ faults! {
     AnswersTwice,
     /// It answers a Request that reaches none of its queryables before it ends it.
     AnswersUnmatched,
+    /// It says of a put to drop that it blocks.
+    BlocksDropped,
     /// It sends its Close before the last put it was given.
     ClosesFirst,
     /// Its Close is of another reason than generic.
@@ -113,6 +115,8 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends the link before the lease its peer stated has passed.
+    EndsLeaseEarly,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
@@ -170,6 +174,8 @@ faults! {
     KeepsFragments,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
+    /// It sends one KeepAlive in each lease it stated.
+    KeepsLate,
     /// It takes a Close of the link alone for none.
     KeepsLinkAlone,
     /// It sends no KeepAlive.
@@ -192,6 +198,8 @@ faults! {
     LeavesBody,
     /// It writes the body of a query with no encoding before it.
     LeavesBodyEncoding,
+    /// It does not say of a queryable that it is complete.
+    LeavesComplete,
     /// It sends a get with no consolidation, whatever its user gave.
     LeavesConsolidation,
     /// It sends a put with no encoding, whatever its user gave.
@@ -264,6 +272,8 @@ faults! {
     OtherSizes,
     /// Its InitSyn is of another version.
     OtherVersion,
+    /// It goes on with a link its peer said nothing on for the lease the peer stated.
+    OutlivesLease,
     /// A next sequence number of its Join is past the resolution.
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
@@ -288,6 +298,10 @@ faults! {
     RoutesTwice,
     /// It sends a Push on to a face that declared nothing the Push matches.
     RoutesUnmatched,
+    /// It says the quality of service of a put that has the default one.
+    SaysDefaultQos,
+    /// It says of every queryable that it is complete.
+    SaysEveryComplete,
     /// It says the priority of a message on the first of its Fragments alone.
     SaysPriorityOnce,
     /// It sends the timeout of a get in seconds.
@@ -348,6 +362,8 @@ faults! {
     TakesHalfOn,
     /// It sends a Request to all complete to a queryable that is not complete.
     TakesIncomplete,
+    /// It takes a message that says no quality of service for one of the last it was told.
+    TakesLastQos,
     /// It gives a reply that comes after the end of its get.
     TakesLateReply,
     /// It steps over a mandatory extension it does not know.
@@ -364,6 +380,8 @@ faults! {
     TakesRepeated,
     /// It answers an InitSyn of the reserved role.
     TakesReservedRole,
+    /// It takes a lease its peer states in seconds for one in milliseconds.
+    TakesSecondsForLess,
     /// It takes a Frame that says no priority for one of the priority 0.
     TakesUnsaidApart,
     /// It opens over an InitAck wider than its InitSyn.
@@ -447,17 +465,38 @@ struct Implementation {
     line: Vec<Vec<u8>>,
     /// The number of the command it answers once its peer reads again.
     owed: Option<u16>,
+    /// The quality of service of the last Push that said one.
+    told_qos: Option<u8>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
+    /// What it holds of the time on the link of a session it dialled, while the session is open.
+    idle: Option<Idle>,
 }
+
+/// The time on a link, as one end of it reckons.
+struct Idle {
+    /// The lease its peer stated.
+    lease: Instant,
+    /// When it last took a batch of its peer.
+    heard: Instant,
+    /// When it last sent one.
+    spoke: Instant,
+}
+
+/// The lease the made implementation states, and how often it keeps an idle link in one, which is
+/// what a pico-family build answers the PICS.
+const LEASE: Instant = 10_000_000;
+const KEEPS_PER_LEASE: Instant = 3;
 
 /// A subscriber, a queryable or a token of the made implementation.
 struct Entity {
     handle: u8,
     /// The id of its declaration's kind, after which comes that of its undeclaration.
     kind: u8,
+    /// Whether its declaration says that it is complete, which a queryable may be.
+    complete: bool,
     /// The id it declared it under.
     id: u8,
     key: String,
@@ -471,6 +510,8 @@ const DATA: usize = 5;
 /// The header of the QoS extension of a Frame or a Fragment: id 1, M and a 64-bit integer.
 const SAID: u8 = 0x31;
 
+/// The congestion control of a put that waits for room.
+const BLOCK: u8 = 1;
 /// The flag of a Put that an encoding follows.
 const ENCODED: u8 = 0x40;
 /// The flag of what extensions follow.
@@ -483,6 +524,10 @@ const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
 const SUBSCRIBER: u8 = 0x02;
 const QUERYABLE: u8 = 0x04;
 const TOKEN: u8 = 0x06;
+/// The kind of a declaration, and whether it says of a queryable that it is complete.
+type Declared = (u8, bool);
+/// True, in CBOR.
+const TRUE: u8 = 0xf5;
 
 /// A get of the made implementation.
 struct Get {
@@ -506,7 +551,50 @@ impl Implementation {
         // Nothing arrives at the instant of what it answers, and no two things at one instant.
         let last = self.sent.iter().map(|(at, ..)| *at).max();
         let at = last.unwrap_or(now).max(now) + 1000;
+        if let (Some(idle), true) = (&mut self.idle, port == self.link) {
+            idle.spoke = at;
+        }
         self.sent.push((at, port, octets));
+    }
+
+    /// When the lease its peer stated ends, and when its link is to be kept, where nothing comes and
+    /// nothing goes before. Neither while its peer reads nothing, or once the session is over.
+    fn due(&self) -> Option<(Instant, Instant)> {
+        /// So many leases as no test case lasts.
+        const NEVER: Instant = 100;
+        let is_idle = self.room.is_none() && !self.closed;
+        let idle = self.idle.as_ref().filter(|_| is_idle)?;
+        let lease = match self.fault {
+            Fault::EndsLeaseEarly => idle.lease * 3 / 4,
+            Fault::OutlivesLease => idle.lease * NEVER,
+            _ => idle.lease,
+        };
+        let kept = match self.fault {
+            Fault::KeepsLate => LEASE,
+            Fault::KeepsNothing => LEASE * NEVER,
+            _ => LEASE / KEEPS_PER_LEASE,
+        };
+        Some((idle.heard + lease, idle.spoke + kept))
+    }
+
+    /// Ends the link whose lease has passed by `now`, or keeps it where it was idle.
+    fn idles(&mut self, now: Instant) {
+        match self.due() {
+            Some((ends, _)) if ends <= now => self.ends_link(now),
+            Some((_, keeps)) if keeps <= now => self.keeps(now),
+            _ => {}
+        }
+    }
+
+    /// Sends what keeps its link.
+    fn keeps(&mut self, now: Instant) {
+        match self.fault {
+            Fault::KeepsNothing => {}
+            Fault::KeepsReserved => self.puts(now, &[0x24]),
+            // The final Interest of an id nothing has.
+            Fault::KeepsByFrames => self.frames(now, &[0x19, 1]),
+            _ => self.puts(now, &[0x04]),
+        }
     }
 
     fn puts(&mut self, now: Instant, message: &[u8]) {
@@ -881,7 +969,11 @@ impl Implementation {
 
     /// The octets of the first of the Pushes on a key written whole that `messages` holds.
     fn length_of_push(messages: &[u8]) -> usize {
-        let body = &messages[3 + usize::from(messages[2])..];
+        let keyed = &messages[3 + usize::from(messages[2])..];
+        let body = match messages[0] & EXTENDED {
+            0 => keyed,
+            _ => past_extensions(keyed),
+        };
         let encoded = &body[past_encoding(body)..];
         let rest = match body[0] & EXTENDED {
             0 => encoded,
@@ -1036,8 +1128,14 @@ impl Implementation {
     }
 
     /// Indicates the sample of the Push `message` to each subscriber whose key expression matches,
-    /// with `attachment` beside its payload.
-    fn takes_push(&mut self, message: &[u8], attachment: Option<&[u8]>, now: Instant) {
+    /// with `attachment` beside its payload and of the quality of service `qos`, where it says one.
+    fn takes_push(
+        &mut self,
+        message: &[u8],
+        attachment: Option<&[u8]>,
+        qos: Option<u8>,
+        now: Instant,
+    ) {
         const NAMED: u8 = 0x20;
         const PUT: u8 = 0x01;
         assert!(message[0] & NAMED != 0);
@@ -1085,9 +1183,20 @@ impl Implementation {
         let attachment = attachment.filter(|_| self.fault != Fault::GivesNoAttachment);
         let attachment =
             attachment.map_or(Vec::new(), |of| [text("attachment"), bytes_of(of)].concat());
-        let fields = 4 + u8::from(!encoding.is_empty()) + u8::from(!attachment.is_empty());
+        let last = self.told_qos;
+        self.told_qos = qos.or(last);
+        let qos = match self.fault {
+            Fault::TakesLastQos => qos.or(last),
+            _ => qos,
+        };
+        let priority = [
+            text("priority"),
+            vec![qos.map_or(DATA as u8, |of| of & 0x07)],
+        ]
+        .concat();
+        let fields = 5 + u8::from(!encoding.is_empty()) + u8::from(!attachment.is_empty());
         for handle in matching {
-            let sample: [&[u8]; 12] = [
+            let sample: [&[u8]; 13] = [
                 &[0xa0 | fields],
                 &keyexpr,
                 &key,
@@ -1095,6 +1204,7 @@ impl Implementation {
                 count,
                 payload,
                 &encoding,
+                &priority,
                 &attachment,
                 &subscriber,
                 &[handle],
@@ -1184,13 +1294,19 @@ impl Implementation {
             }
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            self.declares(now, number, SUBSCRIBER, keyexpr);
+            self.declares(now, number, (SUBSCRIBER, false), keyexpr);
         } else if holds("QUERYABLE_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            self.declares(now, number, QUERYABLE, keyexpr);
+            let complete = after("complete").is_some_and(|of| of[0] == TRUE);
+            let complete = match self.fault {
+                Fault::LeavesComplete => false,
+                Fault::SaysEveryComplete => true,
+                _ => complete,
+            };
+            self.declares(now, number, (QUERYABLE, complete), keyexpr);
         } else if holds("TOKEN_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            self.declares(now, number, TOKEN, keyexpr);
+            self.declares(now, number, (TOKEN, false), keyexpr);
         } else if holds("KEYEXPR_DECLARE") {
             self.makes(now, number);
         } else if holds("SUBSCRIBER_UNDECLARE") {
@@ -1219,8 +1335,13 @@ impl Implementation {
             }
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
-            // Its quality of service, where the command gives a priority: that, and block.
-            let qos = after("priority").map(|priority| [0x21, 0x08 | priority[0]]);
+            // Its quality of service, where the command gives a priority: that, and whether it
+            // blocks.
+            let blocks = self.fault == Fault::BlocksDropped
+                || after("congestion").is_some_and(|congestion| congestion[0] == BLOCK);
+            let qos = after("priority").map(|priority| u8::from(blocks) << 3 | priority[0]);
+            let qos = qos.filter(|of| *of != DATA as u8 || self.fault == Fault::SaysDefaultQos);
+            let qos = qos.map(|of| [0x21, of]);
             let qos: &[u8] = qos.as_ref().map_or(&[], |qos| qos);
             let staged = match self.fault {
                 Fault::ClosesFirst | Fault::LosesLastPut => self.staged.replace((keyexpr, payload)),
@@ -1238,6 +1359,7 @@ impl Implementation {
                 self.confirms(now, number, failed);
             }
         } else if holds("SESSION_CLOSE") {
+            self.idle = None;
             if self.fault != Fault::ClosesUnsaid {
                 let reason = u8::from(self.fault == Fault::ClosesOtherReason);
                 self.puts(now, &[0x23, reason]);
@@ -1345,8 +1467,9 @@ impl Implementation {
         }
     }
 
-    /// Declares an entity of the kind `kind` on `keyexpr`, which the command `number` asked for.
-    fn declares(&mut self, now: Instant, number: u16, kind: u8, keyexpr: String) {
+    /// Declares an entity on `keyexpr`, which the command `number` asked for.
+    fn declares(&mut self, now: Instant, number: u16, declared: Declared, keyexpr: String) {
+        let (kind, complete) = declared;
         let made = self.makes(now, number);
         let id = match self.fault {
             Fault::RepeatsId => 1,
@@ -1359,17 +1482,18 @@ impl Implementation {
             && self.fault != Fault::SendsNothing;
         match interest {
             Some(interest) if self.fault == Fault::TellsLaterUnderId => {
-                self.tells_under(now, interest, kind, id, &keyexpr);
+                self.tells_under(now, interest, declared, id, &keyexpr);
             }
-            _ if told => self.tells(now, kind, id, &keyexpr),
+            _ if told => self.tells(now, declared, id, &keyexpr),
             _ => {}
         }
         if told && self.fault == Fault::DeclaresTwice {
-            self.tells(now, kind, id + 0x10, &keyexpr);
+            self.tells(now, declared, id + 0x10, &keyexpr);
         }
         self.entities.push(Entity {
             handle: self.handle,
             kind,
+            complete,
             id,
             key: keyexpr,
             told,
@@ -1377,16 +1501,32 @@ impl Implementation {
     }
 
     /// Sends the declaration of an entity.
-    fn tells(&mut self, now: Instant, kind: u8, id: u8, keyexpr: &str) {
-        let (flags, key) = self.names(now, keyexpr);
-        self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+    fn tells(&mut self, now: Instant, declared: Declared, id: u8, keyexpr: &str) {
+        let declaration = self.declaration(now, declared, id, keyexpr);
+        self.frames(now, &[&[0x1e], &declaration[..]].concat());
     }
 
     /// Sends the declaration of an entity under the id of the Interest `interest`.
-    fn tells_under(&mut self, now: Instant, interest: u8, kind: u8, id: u8, keyexpr: &str) {
+    fn tells_under(
+        &mut self,
+        now: Instant,
+        interest: u8,
+        declared: Declared,
+        id: u8,
+        keyexpr: &str,
+    ) {
+        let declaration = self.declaration(now, declared, id, keyexpr);
+        self.frames(now, &[&[0x3e, interest], &declaration[..]].concat());
+    }
+
+    /// The declaration of an entity, with the queryable info where it is complete.
+    fn declaration(&mut self, now: Instant, of: Declared, id: u8, keyexpr: &str) -> Vec<u8> {
         let (flags, key) = self.names(now, keyexpr);
-        let head = [0x3e, interest, kind | flags, id];
-        self.frames(now, &[&head[..], &key].concat());
+        let (extended, info): (u8, &[u8]) = match of {
+            (_, true) => (EXTENDED, &[0x21, 1]),
+            _ => (0, &[]),
+        };
+        [&[of.0 | flags | extended, id], &key[..], info].concat()
     }
 
     /// The id of the Interest of its peer's that asks for what follows of the kind `kind` on
@@ -1409,15 +1549,15 @@ impl Implementation {
         }
         let entities = self.entities.iter();
         let told: Vec<_> = entities
-            .map(|of| (of.kind, of.id, of.key.clone()))
+            .map(|of| ((of.kind, of.complete), of.id, of.key.clone()))
             .collect();
         for entity in &mut self.entities {
             entity.told = true;
         }
-        for (kind, id, key) in told {
-            self.tells(now, kind, id, &key);
+        for (declared, id, key) in told {
+            self.tells(now, declared, id, &key);
             if self.fault == Fault::DeclaresTwice {
-                self.tells(now, kind, id + 0x10, &key);
+                self.tells(now, declared, id + 0x10, &key);
             }
         }
     }
@@ -1659,10 +1799,10 @@ impl Implementation {
         let mut held = Vec::new();
         for entity in entities.filter(|of| every || of.key.starts_with(before)) {
             entity.told |= future;
-            held.push((entity.id, entity.key.clone()));
+            held.push(((asked, entity.complete), entity.id, entity.key.clone()));
         }
-        for (id, key) in held {
-            self.tells_under(now, interest, asked, id, &key);
+        for (declared, id, key) in held {
+            self.tells_under(now, interest, declared, id, &key);
         }
         if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
             self.frames(now, &ends);
@@ -1754,6 +1894,7 @@ impl Implementation {
         }
         let target = target_of(message);
         let held = held_beside(message);
+        let qos = qos_of(message);
         let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
@@ -1830,7 +1971,7 @@ impl Implementation {
                     self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
                 }
             }
-            _ => self.takes_push(message, held.as_deref(), now),
+            _ => self.takes_push(message, held.as_deref(), qos, now),
         }
     }
 
@@ -1860,6 +2001,9 @@ impl Implementation {
 
     fn receives_batch(&mut self, batch: &[u8], now: Instant) {
         const KEEP_ALIVE: u8 = 0x04;
+        if let Some(idle) = &mut self.idle {
+            idle.heard = now;
+        }
         let mut rest = batch;
         while !rest.is_empty() {
             let (message, after) = rest.split_at(Self::length_of_message(rest));
@@ -1908,16 +2052,24 @@ impl Implementation {
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
+                const IN_SECONDS: u8 = 0x40;
                 self.handle = 1;
-                // The lease is of one byte, and the first number is the one after `taken`.
-                let (first, _) = read_number(&message[2..]);
+                let (lease, rest) = read_number(&message[1..]);
+                let of_one = match message[0] & IN_SECONDS {
+                    0 => 1000,
+                    _ if self.fault == Fault::TakesSecondsForLess => 1000,
+                    _ => 1_000_000,
+                };
+                self.idle = Some(Idle {
+                    lease: Instant::try_from(lease).unwrap() * of_one,
+                    heard: now,
+                    spoke: now,
+                });
+                // The first number is the one after `taken`.
+                let (first, _) = read_number(rest);
                 self.taken = [[first.wrapping_sub(1) & self.largest; PRIORITIES]; 2];
                 self.confirms_made(now, 1, 1);
-                return match self.fault {
-                    Fault::KeepsNothing => {}
-                    Fault::KeepsReserved => self.puts(now, &[0x24]),
-                    _ => self.puts(now, &[0x04]),
-                };
+                return self.keeps(now);
             }
             of @ (FRAME | FRAGMENT) => {
                 let channel = match message[0] & RELIABLE {
@@ -2189,6 +2341,21 @@ fn target_of(message: &[u8]) -> Option<u8> {
     (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
 }
 
+/// The value of the QoS extension of the Push `message`, where it begins with one.
+fn qos_of(message: &[u8]) -> Option<u8> {
+    const PUSH: u8 = 0x1d;
+    const QOS: u8 = 0x21;
+    if message[0] & (EXTENDED | 0x1f) != EXTENDED | PUSH {
+        return None;
+    }
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let extensions = &message[of.past_key(1)..];
+    (extensions[0] & !EXTENDED == QOS).then(|| extensions[1])
+}
+
 /// The network message `message` with no extension on it or on what it holds, as what reads one here
 /// takes it. A message that nothing here reads with an extension is given back as it is.
 fn without_extensions(message: &[u8]) -> Vec<u8> {
@@ -2293,10 +2460,13 @@ impl SystemAdapter for Implementation {
     }
 
     fn next_input(&self) -> Option<Instant> {
-        self.sent.iter().map(|(at, ..)| *at).min()
+        let sent = self.sent.iter().map(|(at, ..)| *at);
+        let due = self.due().map(|(ends, keeps)| ends.min(keeps));
+        sent.chain(due).min()
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        self.idles(now);
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
             if *at <= now && port.starts_with("ac") {
@@ -2374,8 +2544,10 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         room: None,
         line: Vec::new(),
         owed: None,
+        told_qos: None,
         first_write: None,
         closed: false,
+        idle: None,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
@@ -2595,6 +2767,23 @@ fn a_lease_longer_than_the_case_watches_a_link_is_judged_in_no_way() {
     };
     for (lease, expected) in [("11000", Verdict::Fail), ("11001", Verdict::Inconclusive)] {
         let result = verdict(lease);
+        assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+#[test]
+fn three_leases_longer_than_the_case_are_judged_in_no_way() {
+    let mut pics = pics("pico");
+    for (lease, expected) in [
+        ("15000", Verdict::Pass),
+        ("15001", Verdict::Inconclusive),
+        // One in which the made implementation keeps its link too seldom.
+        ("9000", Verdict::Fail),
+    ] {
+        let of = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), of);
+        let prepared = prepare("TP-KA-1", &pics, &environment()).unwrap();
+        let (result, _) = recorded_of(&prepared, Fault::None);
         assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
     }
 }

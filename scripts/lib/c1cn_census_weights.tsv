@@ -28,7 +28,6 @@ wz-app-schema                   12
 wz-auth                         30
 wz-capi-c                      734   # interval: its census failed
 wz-capi-coop                  1625   # at least: cancelled at the timeout
-wz-capi-core                   204   # interval: its census failed
 wz-capi-pico                  1584   # at least: cancelled at the timeout
 wz-capi-pico-ext                 0
 wz-capi-port                    48

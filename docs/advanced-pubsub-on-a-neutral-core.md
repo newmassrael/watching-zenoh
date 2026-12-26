@@ -9,7 +9,7 @@ lives; and what a host must give it. The crates' own docs own the mechanism.
 ## 1. Why one neutral core
 
 Both C ABIs and the Rust API host the advanced plane, and a zenoh-pico C ABI build on the
-cooperative engine must not link the tokio engine (the size gate refuses `wz_capi_core::` and
+cooperative engine must not link the tokio engine (the size gate refuses
 `wz_runtime_tokio::` symbols in an `os-host` build). Writing the plane a second time for the
 cooperative engine would let two readings of zenoh-ext drift, so its mechanism left the tokio crate
 and every engine hosts the one copy, as an extension protocol over the session's own pub/sub, query
@@ -120,8 +120,7 @@ defect of this plane; it is documented on the plane and not worked around with a
   teardown sets a closing flag before it cancels the gets in flight, because a get ended by a
   cancellation is indistinguishable from one that ended by itself.
 - Both C ABIs host the neutral crate's publisher and subscriber (the zenoh-c ABI's publisher as the
-  composite on `CPlane`); the face registry's per-face advanced entities of `wz-capi-core` are
-  gone. The tokio runtime keeps the Rust API's typed publisher and subscriber, `SessionPlane` and
+  composite on `CPlane`). The tokio runtime keeps the Rust API's typed publisher and subscriber, `SessionPlane` and
   the session-bound `AdvancedCache`, over the same machine.
 
 ## 6. Why the two hosts are not run against each other

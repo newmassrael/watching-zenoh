@@ -1691,3 +1691,102 @@ the call's answer; the end of the operation writes only what a link had no room 
 Bodies deleted: `hand_declared` and the asking half of `tell_faces_owed`. No memory changes.
 
 The step itself is not measured.
+
+## 29. A declaration read against no filter where none was ever made: DRX-31, withdrawn
+
+For every subscriber and queryable a peer declares, the session asks through a thin callback whether the key meets one of
+its own write filters or a key held back for a match. The step answered off the count of those filters' moves
+(`FilterMoves`) where none was ever made, and did not enter the callback.
+
+It was measured on both threadings before it was landed, and no case fell:
+
+| form | cases that fell | cases that rose | by how much |
+|---|---:|---:|---|
+| one thread, default | 0 | 16 | +2 to +6 instructions an operation, all of them with one session or an open |
+| several threads, the named profile | 0 | declarations and undeclarations of one session, opens, recovery, liveliness queries | +5 to +40 an operation, +483 in all |
+
+Before the step only its image was estimated, -16 to +32 bytes. That the callback is entered with no filter ever made was
+read off the source and the size of the callback, 526 bytes, and not asked of a case. The callback is 77 instructions of
+the declaration of a subscriber a session receives (2505b20893b, several threads, default). That case rose by 2 and did
+not fall by 77, so the callback still ran: the count is past its start there, and the comparison is added to the call.
+Why the opens rose is not known: no table of theirs by function was made after the step.
+
+No body would have been deleted. Nothing of it is in the tree.
+
+## 30. No filter judged where none stands: DRX-33
+
+A declaration and an undeclaration of a subscriber or a queryable move what the write filters' verdicts are read off, so
+the hold that lets the session go judges every filter again. Where the session keeps no filter there is none to judge, and
+the body forgot the prepared puts and the plans, cleared the words of the filters that went and called the body that tells
+the listeners all the same.
+
+A hold that finds no filter kept and no word of one written leaves after it has noted what the verdicts stand at and
+looked at the keys held back for a match. The question whether a filter is kept stood in the body already and is only
+asked earlier; the second one, whether a word is written, is asked where none is kept. So a session with a filter asks
+nothing it did not ask before. An operation that moved no listener's status no longer asks whether its kind is counted a
+second time, nor calls the body that tells the listeners.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run |
+|---|---:|---:|
+| `write_verdicts_at` | 83 | 12 |
+| `keep_words` | 36 | 4 |
+| `matching_moved`, which stays | 25 | 3 |
+| `tell_matching` | 3 | 2 |
+
+Read off that table the step takes about nine to eleven lines from the case, as an estimate. No body is deleted and no memory
+changes.
+
+The step itself is not measured.
+
+## 31. The key a declaration keeps taken with no call: DRX-34
+
+An entity's row is written after the declaration of its key was found or made, and that declaration keeps the text the row
+needs. The row asked the key arena for it through `key_beside`, which compared the two texts and answered one holder more
+of the block. The row's own write, `write_row`, does so where it stands, and calls the arena only for a text the
+declaration does not keep: one whose declaration covers a prefix of it, or none. Where a policy's keys are each their own
+text nothing is compared, and the row makes its copy as before.
+
+A declaration named by no key of the caller's asked `keyexpr_row_at` for the declaration of the id 0, which names none.
+The answer is now given at the caller.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run | lines if they lay together |
+|---|---:|---:|---:|
+| `key_beside` | 46 | 5 | 2.1 |
+| `keyexpr_row_at` | 19 | 3 | 0.6 |
+
+The search of the arena's blocks (`kept`, 6 lines) and the making of a block (`block`, 7 lines) stay two bodies. A
+declaration searches, looks for its row, and makes a block only once the table has room for the row; making it with the
+search would take room for a declaration that is then refused.
+
+Body deleted: `key_beside`. No memory changes.
+
+The step itself is not measured.
+
+## 32. A change sent by one body: DRX-35
+
+A change told to a face went through four bodies between the walk that reads the tables and the session's send of its
+kind: `Offer::change`, which laid out what is said and three cells for its answers; `Reach::send`, which chose the link;
+`lend_on`, which lent the link's session to a send behind a table of functions; and `OwedSend::send_to`, which read what is
+said again, asked for room and read the answers. The change itself was then written by `send_change`. What the four pass on
+is one change, and its answer is one word (`Wrote`).
+
+`send_change` is now the one body of a change: it asks for room as its caller says, makes the message, and answers with
+the word. `Reach::send` chooses the link and runs it in place, with no table of functions. A session told at once calls the
+same body. A gossip list, a question to the gateway and a keep-alive are no changes: each calls its own send of the
+session.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run | lines if they lay together |
+|---|---:|---:|---:|
+| `Offer::change` | 54 | 5 | 2.9 |
+| `Reach::send` | 42 | 3 | 2.3 |
+| `lend_on` | 36 | 3 | 1.5 |
+| `OwedSend::send_to` | 60 | 10 | 3.3 |
+| `send_change` | 70 | 7 | 4.2 |
+
+The estimate is six lines and about sixty instructions: `lend_on`, the second reading of what is said and the three cells
+go whole, and the asking for room moves into `send_change`.
+
+Bodies deleted: `OwedSend` and its send, `Said`, `Told`, `Beside`, `lend_on`, `send_on`, `lent_took`, `tell_face_by`, and
+`ControlMsg` with its module. No memory changes.
+
+The step itself is not measured.

@@ -2644,11 +2644,11 @@ jobs:
           minutes: "11"
           save: ${{ !inputs.sha }}
 
-  # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
-  # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
-  # five builds of `wz-capi-pico` (the example, and the client test with and without the
-  # answering end on each engine), and the job beside each candidate home was measured near its
-  # ceiling: `nondefault-legs` spent 1332s of its 1800s on Layer C1bnl alone.
+  # Layer C1co, in a job of its own: the pico build without `peer` dials a node its test plays and
+  # publishes, answers and asks through it, and upstream's own programs dial the full build's
+  # listener (`hold_a_listener`). Each form is a build of `wz-capi-pico`, and the job beside each
+  # candidate home was measured near its ceiling: `nondefault-legs` spent 1332s of its 1800s on
+  # Layer C1bnl alone.
   #
   # NO apt step: `cargo tree -e normal,build,dev -i` names no `bindgen`, `cmake`, `pkg-config`,
   # `openssl-sys` or `libz-sys` in the package's graph, so the runner's own C compiler (for

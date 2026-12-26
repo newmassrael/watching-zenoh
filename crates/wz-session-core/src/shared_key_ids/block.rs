@@ -2,15 +2,21 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one block a dictionary of key ids lies in: the count of its holders, its rows, its text, and
-//! what the document the text is states beside its list.
+//! what the document the text is states beside its list ([`Making::keep_beside`]).
 //! The caller that reads the dictionary says where the block is taken and given back
 //! ([`BlockDoor`]), so one that holds memory for its objects already lends it there.
 
 use core::alloc::Layout;
+#[cfg(feature = "process-runtime")]
+use core::any::TypeId;
 use core::fmt;
+#[cfg(feature = "process-runtime")]
+use core::mem::MaybeUninit;
 use core::mem::{align_of, size_of};
 use core::ops::Range;
 use core::ptr::NonNull;
+#[cfg(feature = "process-runtime")]
+use core::sync::atomic::{fence, Ordering};
 
 use wz_own::{CountLayout, DynCount, Owed};
 
@@ -91,11 +97,16 @@ struct Head {
     /// the keys alone.
     list_at: u32,
     list: u32,
-    /// How many bytes past the text are what a document states beside its list.
+    /// How many bytes past the text are what a document states beside its list; 0 for a text no
+    /// document is known by.
+    #[cfg(feature = "process-runtime")]
     stated: u32,
     /// Whether the door answered more bytes than were asked for: a place of its own size, which a
     /// smaller block would not spare it.
     placed: bool,
+    /// Whether the process has named the block ([`live`]): what it holds is then written no more.
+    #[cfg(feature = "process-runtime")]
+    named: bool,
 }
 
 // A row lies where the head ends.
@@ -180,25 +191,36 @@ impl IdsBlock {
         (len != 0).then(|| at..at.saturating_add(len))
     }
 
-    /// The document the text is; `None` where it is a list or keys alone. A document's list is a
-    /// member of its, so no list begins one.
+    /// The document the text is, for one its reader kept ([`Making::keep_beside`]).
     #[cfg(feature = "process-runtime")]
     pub(super) fn document(&self) -> Option<&str> {
-        (self.head().list_at != 0).then(|| self.text())
+        (self.head().stated != 0).then(|| self.text())
     }
 
-    /// What the document states beside its list, as its reader wrote it.
+    /// What the document states beside its list, as its reader had it kept: the value, and the
+    /// numbers after it. `None` where nothing is kept, and for another type than the value's.
     #[cfg(feature = "process-runtime")]
-    pub(super) fn stated(&self) -> &[u8] {
+    pub(super) fn beside<T: Copy + Send + Sync + 'static>(
+        &self,
+    ) -> Option<(T, impl Iterator<Item = usize> + '_)> {
         let head = self.head();
-        // SAFETY: that many bytes past the text are written, and changed only by a block's one
-        // holder.
-        unsafe {
+        // SAFETY: that many bytes past the text lie in the block, changed only by its one holder,
+        // and none is read as more than room.
+        let mut beside = ReadBesideList(unsafe {
             core::slice::from_raw_parts(
-                self.text_at().as_ptr().add(head.text as usize),
+                self.text_at().add(head.text as usize).cast().as_ptr(),
                 head.stated as usize,
             )
+        });
+        // SAFETY: `Making::keep_beside` alone puts anything there, the type of its value first.
+        if unsafe { beside.next::<TypeId>() }? != TypeId::of::<T>() {
+            return None;
         }
+        // SAFETY: the value of that type follows it.
+        let value = unsafe { beside.next::<T>() }?;
+        // SAFETY: numbers alone follow the value.
+        let numbers = core::iter::from_fn(move || unsafe { beside.next::<usize>() });
+        Some((value, numbers))
     }
 
     /// How many bytes a text beside the rows may be and take no more memory than the block is: what
@@ -255,22 +277,28 @@ impl Making {
                 text: 0,
                 list_at: 0,
                 list: 0,
+                #[cfg(feature = "process-runtime")]
                 stated: 0,
                 placed: bytes != asked,
+                #[cfg(feature = "process-runtime")]
+                named: false,
             });
             IdsBlock(Owed::from_raw(head))
         };
         Some(Self(block))
     }
 
-    /// The block of `block`, to be written again by its one holder; `block` where it has more.
+    /// The block of `block`, to be written further by its one holder before the process names it;
+    /// `block` where it has more, or was named.
     #[cfg(feature = "process-runtime")]
     pub(super) fn again(block: IdsBlock) -> Result<Self, IdsBlock> {
-        if live::taken_alone(&block) {
-            Ok(Self(block))
-        } else {
-            Err(block)
+        if block.0.holders() != 1 || block.head().named {
+            return Err(block);
         }
+        // What a holder that let go read of the block is read before it is written again. No other
+        // holder is made of it meanwhile: it is named nowhere to be found by.
+        fence(Ordering::Acquire);
+        Ok(Self(block))
     }
 
     pub(super) fn rows(&self) -> &[Entry] {
@@ -340,54 +368,48 @@ impl Making {
         Some(())
     }
 
-    /// The text is a document's list.
-    pub(super) fn text_is_list(&mut self) {
+    /// Put `text`, in which a document's list lies at `list`, in the block that holds none.
+    pub(super) fn hold(&mut self, text: &str, list: Range<usize>) -> Option<()> {
+        let at = u32::try_from(list.start).ok()?;
+        let bytes = u32::try_from(list.len()).ok()?;
+        self.push_text(text)?;
         let head = self.head_mut();
-        head.list = head.text;
-    }
-
-    /// Put `document`, whose bytes from `list_at` on are the list the block holds, in the text's
-    /// place, and `stated` past it. The block is as it was where this is refused.
-    #[cfg(feature = "process-runtime")]
-    pub(super) fn keep_document(
-        &mut self,
-        document: &str,
-        list_at: u32,
-        stated: &[u8],
-    ) -> Option<()> {
-        let whole = document.len().checked_add(stated.len())?;
-        let (text, beside) = (
-            u32::try_from(document.len()).ok()?,
-            u32::try_from(stated.len()).ok()?,
-        );
-        if whole > self.0.head().text_room as usize {
-            let rows = self.rows().len();
-            if !self.redivided(rows, whole) {
-                *self = self.moved(rows, whole)?;
-            }
-        }
-        let from = self.0.head().list_at;
-        for row in self.rows_mut() {
-            // Within the text, whose length a place in it was just read as.
-            row.at = row.at.saturating_sub(from).saturating_add(list_at);
-        }
-        // SAFETY: the room holds both, one after the other, and this is the block's one holder, so
-        // neither is any of it.
-        unsafe {
-            let at = self.0.text_at().as_ptr();
-            core::ptr::copy_nonoverlapping(document.as_ptr(), at, document.len());
-            core::ptr::copy_nonoverlapping(stated.as_ptr(), at.add(document.len()), stated.len());
-        }
-        let head = self.head_mut();
-        head.text = text;
-        head.list_at = list_at;
-        head.stated = beside;
+        head.list_at = at;
+        head.list = bytes;
         Some(())
     }
 
-    /// The block as it was written, to be shared.
+    /// Have the document the text is known again by it, with `value` and `numbers` beside it, past
+    /// the text. Nothing is kept where the block has no room for them, and where the text is not a
+    /// document's: its list is a member of its, so no list begins one.
     #[cfg(feature = "process-runtime")]
-    pub(super) fn written(self) -> IdsBlock {
+    pub(super) fn keep_beside<T: Copy + Send + Sync + 'static>(
+        &mut self,
+        value: &T,
+        mut numbers: impl Iterator<Item = usize>,
+    ) {
+        if self.0.head().list_at == 0 {
+            return;
+        }
+        let mut beside = BesideList {
+            block: self,
+            bytes: 0,
+        };
+        let kept = beside
+            .put(&TypeId::of::<T>())
+            .and_then(|()| beside.put(value))
+            .and_then(|()| numbers.try_for_each(|number| beside.put(&number)));
+        if kept.is_some() {
+            let bytes = beside.bytes;
+            self.head_mut().stated = bytes;
+        }
+    }
+
+    /// The block as it was written, named for the process to find ([`live::held`]).
+    #[cfg(feature = "process-runtime")]
+    pub(super) fn named(mut self) -> IdsBlock {
+        self.head_mut().named = true;
+        live::name(&self.0);
         self.0
     }
 
@@ -446,6 +468,60 @@ impl Making {
     }
 }
 
+/// What a document states beside its list, put where it lies: past the document's text, in the room
+/// its block has there.
+#[cfg(feature = "process-runtime")]
+struct BesideList<'b> {
+    block: &'b mut Making,
+    bytes: u32,
+}
+
+#[cfg(feature = "process-runtime")]
+impl BesideList<'_> {
+    /// Put `value` after what was put before it; `None` where the block has no room for it.
+    fn put<T: Copy + Send + Sync + 'static>(&mut self, value: &T) -> Option<()> {
+        let head = self.block.0.head();
+        let from = head.text.checked_add(self.bytes)?;
+        let bytes = self
+            .bytes
+            .checked_add(u32::try_from(size_of::<T>()).ok()?)?;
+        if head.text.checked_add(bytes)? > head.text_room {
+            return None;
+        }
+        // SAFETY: the room holds the value past the text and what was put before it, and this is the
+        // block's one holder, so `value` is none of it.
+        unsafe {
+            let at = self.block.0.text_at().add(from as usize);
+            core::ptr::copy_nonoverlapping(
+                core::ptr::from_ref(value).cast::<MaybeUninit<u8>>(),
+                at.cast().as_ptr(),
+                size_of::<T>(),
+            );
+        }
+        self.bytes = bytes;
+        Some(())
+    }
+}
+
+/// What a document states beside its list, read where it was put, in the order it was
+/// ([`BesideList::put`]).
+#[cfg(feature = "process-runtime")]
+struct ReadBesideList<'b>(&'b [MaybeUninit<u8>]);
+
+#[cfg(feature = "process-runtime")]
+impl ReadBesideList<'_> {
+    /// The value put after the ones read; `None` past the last.
+    ///
+    /// # Safety
+    /// That value was put as a `T`.
+    unsafe fn next<T: Copy + Send + Sync + 'static>(&mut self) -> Option<T> {
+        let (value, rest) = self.0.split_at_checked(size_of::<T>())?;
+        self.0 = rest;
+        // SAFETY: the caller's contract: the bytes of a `T`, at whatever place they lie.
+        Some(unsafe { value.as_ptr().cast::<T>().read_unaligned() })
+    }
+}
+
 /// The bytes of the block of a dictionary of `rows` entries and `text` bytes of text.
 #[cfg(all(test, not(feature = "heap-tables-refused")))]
 pub(super) fn held_bytes(rows: usize, text: usize) -> usize {
@@ -464,8 +540,6 @@ impl fmt::Write for Making {
 /// document is read and where a dictionary's last holder lets go of it.
 #[cfg(feature = "process-runtime")]
 pub(super) mod live {
-    use core::sync::atomic::{fence, Ordering};
-
     use super::{Head, IdsBlock, NonNull, Owed};
     use wz_platform::sync::Lock;
 
@@ -490,21 +564,6 @@ pub(super) mod live {
     /// Name the block `block` holds.
     pub(crate) fn name(block: &IdsBlock) {
         LIVE.with(|live| *live = Some(Named(block.0.at())));
-    }
-
-    /// Whether `block` is the block's one holder; its name is then taken out, so it stays the one.
-    pub(super) fn taken_alone(block: &IdsBlock) -> bool {
-        LIVE.with(|live| {
-            if block.0.holders() != 1 {
-                return false;
-            }
-            // What a holder that let go read of the block is read before it is written again.
-            fence(Ordering::Acquire);
-            if live.as_ref().is_some_and(|named| named.0 == block.0.at()) {
-                *live = None;
-            }
-            true
-        })
     }
 
     /// Take the name of the block at `at` out, where it is the one named.
