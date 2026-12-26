@@ -5,8 +5,7 @@
 //! record as the codec's view (`wz_codecs::response::ResponseView`), read by the generated read
 //! with the crate's one chain hook (`ChainAdmission`), which judges each chain against its own
 //! space as the read shows it: the Response's own, then a Reply's own before its Put's or Del's,
-//! or an Err's. A Reply's own is refused whole where the rules say so, off the view
-//! ([`reply_refusal`]).
+//! or an Err's.
 //!
 //! What it reads, and how it refuses what it does not, is the generated read's; its verdict is
 //! the one the rule gives the view it reads. The tests hold it to both over every shape a Response
@@ -36,36 +35,7 @@ pub(super) fn read_response_view<'f>(
     let read = hook.judged(cursor, |cursor, hook| {
         ResponseView::decode_with(cursor, &mut out.view, hook)
     });
-    // Asked of a read that failed too: it leaves in the view the entries before the one it stopped
-    // at, and the first of them is what the rule refuses.
-    match reply_refusal(rules, &out.view) {
-        Some(refusal) => Err(refusal),
-        None => hook.admitted(read),
-    }
-}
-
-/// The refusal of the first entry of a Reply's own chain, where `rules` refuse every entry of one
-/// ([`crate::ext_admit::ChainRules::refuses_every_entry`]). Read off the view: a Reply's document
-/// names no identity, so the read passes over each entry of it without showing it to the hook, and
-/// the set the read judges by is the whole record's, whose other chains read past such an entry.
-#[inline(always)]
-fn reply_refusal(
-    rules: crate::ext_admit::ChainRules,
-    view: &ResponseView<'_>,
-) -> Option<InboundParseError> {
-    use wz_codecs::response::ResponseViewVariant as B;
-    if !rules.refuses_every_entry(crate::ext_admit::ExtCarrier::Zenoh(
-        crate::ext_admit::ZenohBody::Reply,
-    )) {
-        return None;
-    }
-    let (B::CodecZenohReply(reply) | B::Default { body: reply, .. }) = &view.body else {
-        return None;
-    };
-    let first = crate::ext_view::walked(Some(reply.extensions.as_option()?)).next()?;
-    Some(InboundParseError::UnknownMandatoryExt {
-        eid: crate::ext_header::ext_eid(first.header),
-    })
+    hook.admitted(read)
 }
 
 #[cfg(test)]
@@ -78,17 +48,9 @@ mod tests {
 
     /// What the reader reads from `bytes`: the view and how far it read, or its refusal.
     fn reading(bytes: &[u8]) -> Result<(ResponseView<'_>, usize), InboundParseError> {
-        reading_by(ChainRules::BUILD, bytes)
-    }
-
-    /// [`reading`] by `rules`.
-    fn reading_by(
-        rules: ChainRules,
-        bytes: &[u8],
-    ) -> Result<(ResponseView<'_>, usize), InboundParseError> {
         let mut cursor = SceCursor::new(bytes);
         let mut read = ResponseRead::default();
-        read_response_view(rules, &mut cursor, &mut read)?;
+        read_response_view(ChainRules::BUILD, &mut cursor, &mut read)?;
         Ok((read.view, bytes.len() - cursor.remaining()))
     }
 
@@ -251,50 +213,35 @@ mod tests {
         );
     }
 
-    /// A Reply's own chain is refused for its first entry under `reply-ext-chain` = `refuse`,
-    /// mandatory or not, whether a later entry ends the read or none does, and read past under
-    /// `read-past` up to a mandatory one; a Reply with no chain, a Response's own chain, a Put's
-    /// and an Err's are read under both. Turned red by a reader that leaves the chain to the hook,
-    /// which is not shown an entry the document does not name, and by one that refuses another
-    /// chain for it.
+    /// A Reply's own chain is read past up to a mandatory entry, which refuses the message, where
+    /// it lies first or behind another; a Reply with no chain and the chains of a Response, a Put
+    /// and an Err are read as well. Turned red by a reader that refuses an entry the document does
+    /// not name for the chain it lies on, or that reads past a mandatory one of a Reply.
     #[test]
-    fn a_replys_chain_is_refused_whole_or_read_past_as_its_rule_says() {
-        use crate::policy::ReplyExtChain;
-        use crate::policy_binding::PolicyValue;
+    fn a_replys_chain_is_read_past_up_to_a_mandatory_entry() {
         const PUT: [u8; 3] = [0x01, 1, b'p'];
         const ENVELOPE: [u8; 3] = [0x1b, 1, 3];
-        let unknown = |eid| Some(InboundParseError::UnknownMandatoryExt { eid });
-        let mut judged = 0;
-        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-            if !ReplyExtChain::DOMAIN.contains(rule) {
-                continue;
-            }
-            judged += 1;
-            let refuses = rule == ReplyExtChain::Refuse;
-            let rules = ChainRules::BUILD.reading_replies_by(rule);
-            for (reply, refused, read_past) in [
-                (&[0x04u8][..], None, None),
-                (&[0x84, 0x05], unknown(0x05), None),
-                (&[0x84, 0x26, 7], unknown(0x26), None),
-                (&[0x84, 0x1f], unknown(0x1f), unknown(0x1f)),
-                (&[0x84, 0x85, 0x1f], unknown(0x05), unknown(0x1f)),
-                // A body tag no arm names is read as a Reply.
-                (&[0x06], None, None),
-                (&[0x86, 0x05], unknown(0x05), None),
-            ] {
-                let bytes = [&ENVELOPE[..], reply, &PUT].concat();
-                let want = if refuses { refused } else { read_past };
-                assert_eq!(reading_by(rules, &bytes).err(), want, "{bytes:02x?}");
-            }
-            for other in [
-                &[0x9bu8, 1, 3, 0x05, 0x04, 0x01, 1, b'p'][..],
-                &[0x1b, 1, 3, 0x04, 0x81, 0x05, 1, b'p'],
-                &[0x1b, 1, 3, 0x85, 0x05, 1, b'e'],
-            ] {
-                assert_eq!(reading_by(rules, other).err(), None, "{other:02x?}");
-            }
+        let refused = Some(InboundParseError::UnknownMandatoryExt { eid: 0x1f });
+        for (reply, want) in [
+            (&[0x04u8][..], None),
+            (&[0x84, 0x05], None),
+            (&[0x84, 0x26, 7], None),
+            (&[0x84, 0x1f], refused),
+            (&[0x84, 0x85, 0x1f], refused),
+            // A body tag no arm names is read as a Reply.
+            (&[0x06], None),
+            (&[0x86, 0x05], None),
+        ] {
+            let bytes = [&ENVELOPE[..], reply, &PUT].concat();
+            assert_eq!(reading(&bytes).err(), want, "{bytes:02x?}");
         }
-        assert!(judged >= 1, "the build's domain holds a value");
+        for other in [
+            &[0x9bu8, 1, 3, 0x05, 0x04, 0x01, 1, b'p'][..],
+            &[0x1b, 1, 3, 0x04, 0x81, 0x05, 1, b'p'],
+            &[0x1b, 1, 3, 0x85, 0x05, 1, b'e'],
+        ] {
+            assert_eq!(reading(other).err(), None, "{other:02x?}");
+        }
     }
 
     /// A binding that held a Response read before is read into as it is, and reads each Response as

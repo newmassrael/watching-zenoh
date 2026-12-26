@@ -3290,6 +3290,7 @@ fn case_resolved_spans(s: &mut Sel) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change;
 
     /// The candidate segments the own-source case is judged against without a tree.
     fn proxy_candidates() -> BTreeSet<String> {
@@ -3928,5 +3929,35 @@ mod tests {
                 usage()
             )
         );
+    }
+
+    #[test]
+    fn change_refuses_the_last_anchored_citation_and_no_citation_with_no_anchor() {
+        let (fx, _) = change::repository();
+        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/");
+        let anchored = format!("`{cited}` @ `fn open`\n");
+        let held = fx.commit(&[("docs/up.md", Some(&anchored))], &[]);
+        let gone = fx.commit(&[("docs/up.md", Some("prose\n"))], &[]);
+        let report = change::judged(GATE, &fx, &gone, &[&held]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let none = "no citation uses the anchored form, so the arm that grades it could never fail";
+        assert!(report.stderr.contains(none), "{}", report.stderr);
+        // Red when a citation with no anchor is refused here: the landing counts it beside main's.
+        let line = format!("{anchored}{cited}:1\n");
+        let added = fx.commit(&[("docs/up.md", Some(&line))], &[]);
+        let report = change::judged(GATE, &fx, &added, &[&held]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+    }
+
+    /// The descriptor of a round, alone in its commit and in a folder nothing else is tracked in.
+    #[test]
+    fn change_asks_no_count_of_the_tree_of_a_round_not_filed() {
+        let (fx, first) = change::repository();
+        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/") + ":1\n";
+        let second = fx.commit(&[("docs/rounds/pending/a.toml", Some(&cited))], &[]);
+        let report = change::judged(GATE, &fx, &second, &[&first]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        // Red when the citation, or the folder that is new with the file, has the whole tree counted.
+        assert_eq!(report.stdout, change::NOT_ASKED);
     }
 }

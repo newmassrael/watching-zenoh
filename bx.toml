@@ -1752,6 +1752,7 @@ run = "bash scripts/abi-file.sh"
 inputs = [
     "configs/*_defconfig",
     "configs/profiles/**",
+    "configs/session-profiles/**",
     "crates/wz-capi-c/include/**",
     "crates/wz-capi-dissect/include/**",
     "crates/wz-capi-pico/Cargo.toml",
@@ -1821,7 +1822,9 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
            "crates/wz-capi-c/src/revision_generated.rs"]
-# The registers and the baselines beside them only grow: what a landing filed there is taken away by no run.
+# Not the registers nor the baselines (`docs/abi/capi-pico/*--*.json`): each is written from what it held, its rows and its
+# `changes` with the filing's own put after them. One run gives all its records one revision (`abi_register.assign`), so the
+# derive of two items holds one entry where the landing of the first alone had filed its own, and would take that one away.
 rewrites = ["crates/wz-capi-port/include/zext/revision.h",
             "crates/wz-capi-pico/src/revision_generated.rs",
             "crates/wz-capi-pico/src/capabilities_generated.rs",

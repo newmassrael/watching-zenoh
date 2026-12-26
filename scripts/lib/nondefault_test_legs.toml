@@ -2681,6 +2681,16 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# A member's token the session has no row for (`tests::group::alive::`), which an advanced
+# subscriber (`advanced`) asks its publisher's cache for by a get over the group.
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1 advanced" = ""
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1 group" = ""
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1 query" = ""
+"wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1 queryable" = ""
+
 # A get that asks a session's own queryable and no group joined in zenoh's dialect
 # (`local-queryable` beside `group`), in the build of `searches::`.
 "wz-capi-coop:tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one:a23613bd" = "wz-capi-coop|hook|tests::group::asked::a_get_asks_no_group_joined_as_zenoh_joins_one|"
@@ -3083,6 +3093,20 @@
 "wz-capi-coop:tests::key_table:::038b7548" = "wz-capi-coop|hook|tests::key_table::|"
 "wz-capi-coop:tests::key_table:::038b7548 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
 "wz-capi-coop:tests::key_table:::038b7548 static-key-ids" = ""
+
+# The same table where a build of one thread hands Pushes as runs (`push-runs`): the table's ids a
+# link's read keeps, each with the row it reached. Its build is the one-thread leg's of
+# `tests::push_runs::` with the table and the plans of declared keys (`rx-key-plans`).
+"wz-capi-coop:tests::key_table:::4bc9aec2" = "wz-capi-coop|hook|tests::key_table::|"
+"wz-capi-coop:tests::key_table:::4bc9aec2 -default" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 app-transport-lend" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 listen" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 push" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 push-runs" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 rx-key-plans" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 static-key-ids" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 std" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
@@ -3747,6 +3771,18 @@
 "wz-capi-coop:tests::push_runs:::b063026c push-runs" = ""
 "wz-capi-coop:tests::push_runs:::b063026c std" = ""
 "wz-capi-coop:tests::push_runs:::b063026c threads" = ""
+
+# A build of one thread given the plans of declared keys (`rx-key-plans`) and a list of key ids at the
+# open (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
+"wz-capi-coop:tests::push_runs:::f13f8ccf" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::f13f8ccf -default" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf listen" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf push" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf push-runs" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf rx-key-plans" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf shared-key-ids" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf std" = ""
 
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
@@ -10106,6 +10142,14 @@
 "wz-session-core:serde_format:::1940528c" = "wz-session-core|hook|serde_format::|"
 "wz-session-core:serde_format:::1940528c ext-pubsub-serde-codec" = ""
 "wz-session-core:serde_format:::1940528c serialize-quota" = ""
+
+# What each cause a link drops a write for leaves of its send gate, in the build of the count of
+# the frames a link did not write below.
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone|"
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 session-unicast" = ""
 
 # Two Finals on one conduit, one of them blocking, in every schedule of the two senders under the
 # model checker (`model`); the form of the crate's other searches.
