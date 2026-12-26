@@ -18126,20 +18126,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// room taken first (`plan::PlanRoom::take`, which waits for one while every slot is taken),
     /// the plan's legs written to each face once the lock is let go of (`Self::write_plan`): no
     /// face's send place is held across the decision, nor across another face's write, and a
-    /// group's row is told by a leg of the plan as a face is. `None` once the session is closed.
+    /// group's row is told by a leg of the plan as a face is. `own` is the operation's own message,
+    /// where it has one, which `decide` tells the faces it chooses (`Legs::own`) and the plan's
+    /// write writes to each of them. `None` once the session is closed.
     // Inlined whole, around the two bodies every operation shares:
     // the slot and the hold taken before the decision, and the plan written after it.
-    #[cfg(wz_plans)]
-    #[inline(always)]
-    pub(super) fn planned<U>(
-        &self,
-        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<U> {
-        self.planned_with(None, decide)
-    }
-
-    /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
-    /// the faces it chooses (`Legs::own`) and the plan's write writes to each of them.
     #[cfg(wz_plans)]
     #[inline(always)]
     pub(super) fn planned_with<U>(
@@ -18156,7 +18147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(decided)
     }
 
-    /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
+    /// [`Self::planned_with`] of an operation whose declaration fails whole where a link refuses it
     /// (`Replays::announce`), and whether a write refused it after the lock: the operation's
     /// to take back, as it does one refused under the lock.
     #[cfg(wz_plans)]
