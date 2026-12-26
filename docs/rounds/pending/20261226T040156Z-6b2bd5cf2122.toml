@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A client's put that its lost link left unsent is answered as a write no link took, whenever the link was lost. The `send-without-link` policy decides that answer: `refuse` answers the link lost, `accept` answers it sent. Before, a put decided while the link was up and finding no link when its turn came was passed over and answered as sent, where one decided a moment later was refused, and its caller cannot tell the two apart. zenoh-pico's client answers such a put with an error (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`, then `vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). The put's walk of its faces now asks the session what a missing link comes to, by a flag fixed at the open and read with no lock. A put that waited for its link's room, or paused between the passes of its admission retry, while the link went is answered so in every form of the locks. A put another face or a group took is still answered as sent, and a peer's answer does not change.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: Session::without_link says what a put comes to on a face that holds no link by now, and Session::past_no_link applies it where the faces share the send lock
+- crates/wz-capi-coop/src/engine/direct.rs: a walk of faces with places of their own asks its leg the same, and a waiting put of the dial role's only face hears its later pass
+- crates/wz-capi-coop/src/engine/push/put.rs: the passes after a wait or a retry's pause answer a lost link
+- crates/wz-capi-coop/src/engine/image_layout.rs: the flag is a part of the image in every form that sends a kept put
+- crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: the puts are held to one answer under refuse and under accept, two tests lose the link in a wait and in a pause
+- scripts/lib/nondefault_test_legs.toml: four more legs of these tests, one for each other form of the locks
+'''
+verification = '''
+- calls_beside_a_loss passes in five forms: the pico C library's (3 tests), the default (4), the faces' shared send lock, each face's own send place and the one lock (5 each)
+- on the engine before the change the same tests are red: the publisher's put in the pico form and in both listening forms, the put that waits and the put whose retry pauses in the three listening forms, the put that waits in the default form
+- the neighbouring tests of puts, steps, congestion, opens and listeners pass in four forms (138, 80, 130 and 130), and the pico library's writes of a lost link (7)
+- clippy with all targets of wz-capi-coop in eight forms, no warning; three of them (pico, each face's own send place, default) and the five forms' tests run again after main was merged in
+- images of this change against main dbbe7bbae9b, before the last merge of main into it, flash: nostd +0, pico default +80, pico API +64, the shipped DLL +0; RAM +0 in all four. What grew is the open, which reads the flag, and the walk of a put's faces
+'''
+carry = '''
+- a put that states the all-or-none form or a set of nodes still takes a face whose link went after its take as one that takes no part, and is not held to this answer by a test
+- a put whose link waits for room in place, as in the pico C library's form, answers its wait spent when the stream ends inside that wait, an error but not the link lost
+- the race of zenoh-pico itself was read in its code and not reproduced, so its answers beside a half-cleared transport have no row in the differential cells
+'''
