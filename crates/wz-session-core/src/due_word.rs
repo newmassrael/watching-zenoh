@@ -47,6 +47,8 @@ const OWN_MARK: u64 = 0;
 const VALUE: u64 = (1 << MARK_SHIFT) - 1;
 /// The value of a word with no due.
 const NONE: u64 = VALUE;
+/// The bit of a table's word that is clear while the word is lent to a link.
+const LENT_BIT: u64 = 1 << MARK_SHIFT;
 
 /// The lend mark of `word`, in place.
 #[inline(always)]
@@ -54,10 +56,17 @@ const fn mark_of(word: u64) -> u64 {
     word & !VALUE
 }
 
-/// The mark after `word`'s.
+/// The mark of `word` lent to no link: that of the lend it ends, or its own where none stands, so a
+/// row that lets go of no link leaves its word as the next lend expects it.
 #[inline(always)]
-const fn next_mark(word: u64) -> u64 {
-    mark_of(word).wrapping_add(1 << MARK_SHIFT)
+const fn ended_mark(word: u64) -> u64 {
+    mark_of(word) | LENT_BIT
+}
+
+/// The mark of the lend after every one `word` was marked with, one never ended among them.
+#[inline(always)]
+const fn next_lend(word: u64) -> u64 {
+    ended_mark(word).wrapping_add(LENT_BIT)
 }
 
 /// When a wait over `word`, a row's lent due, is to end, on the session's clock in the word's
@@ -95,14 +104,16 @@ impl LeastDue {
         Self(self.0.min(word.load(Ordering::Acquire) & VALUE))
     }
 
-    /// The instant, in microseconds on the clock whose reading `epoch_us` the words' milliseconds
-    /// count from, at which the least of them is due: `epoch_us` or before any reading after it
-    /// for a word to be read anew, and nine thousand years past it for none.
+    /// The instant, in microseconds on the clock whose reading `epoch_us` the words count from, at
+    /// which the least of them or `own`, a word its holder keeps in microseconds ([`hold_own`]), is
+    /// due: `epoch_us` or before any reading after it for a word to be read anew, and nine years
+    /// past it for none.
     #[inline(always)]
-    pub const fn due_us(self, epoch_us: u64) -> u64 {
+    pub fn due_us<W: WordCell>(self, own: &W, epoch_us: u64) -> u64 {
         // No product of a value of the word's bits runs over.
         const { assert!(VALUE <= u64::MAX / 1000) };
-        epoch_us.saturating_add(self.0.wrapping_mul(1000))
+        let own_us = own.load(Ordering::Acquire) & VALUE;
+        epoch_us.saturating_add(self.0.wrapping_mul(1000).min(own_us))
     }
 }
 
@@ -129,11 +140,32 @@ pub fn end_lend<W: WordCell>(word: &W) {
     let mut seen = word.load(Ordering::Acquire);
     while let Err(now) = word.compare_exchange(
         seen,
-        next_mark(seen) | NONE,
+        ended_mark(seen) | NONE,
         Ordering::AcqRel,
         Ordering::Acquire,
     ) {
         seen = now;
+    }
+}
+
+/// Have the due of the link `word` is lent to read anew at its next step, for its lender, from any
+/// thread: once what the step is to find is written, as [`DueWord::rearm`]. Nothing where `word` is
+/// lent to no link, whose step alone reads it anew.
+#[inline]
+pub fn rearm_lent<W: WordCell>(word: &W) {
+    // A word is made as one lent to no link.
+    const { assert!(NO_DUE & LENT_BIT != 0 && OWN_MARK & LENT_BIT == 0) };
+    let mut seen = word.load(Ordering::Acquire);
+    while seen & LENT_BIT == 0 {
+        match word.compare_exchange(
+            seen,
+            mark_of(seen) | DUE_READ_ANEW,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return,
+            Err(now) => seen = now,
+        }
     }
 }
 
@@ -198,7 +230,7 @@ impl<W: WordCell> DueWord<W> {
         let word = unsafe { lend.word.as_ref() };
         let mut seen = word.load(Ordering::Acquire);
         loop {
-            let mark = next_mark(seen);
+            let mark = next_lend(seen);
             match word.compare_exchange(
                 seen,
                 mark | DUE_READ_ANEW,
@@ -707,21 +739,64 @@ mod tests {
         assert_eq!(wait_due_ms(&row), NO_DUE, "a lend ended takes nothing");
     }
 
+    /// A lender has the due of the link its word is lent to read anew, one being read among them, and
+    /// leaves the word of no link alone: before the first lend and after a lend's end. CONTROL: a
+    /// hold with nothing said between takes. Turned red by a re-arm of a word no link holds, which
+    /// no step reads anew, by one a read under way holds over, and by a mark that says of a word
+    /// whose lend was ended twice, or lent again with no end, that no link holds it.
+    #[test]
+    fn a_lender_has_the_due_of_a_lent_word_alone_read_anew() {
+        let row = AtomicU64::new(NO_DUE);
+        for lend in 1..=3 {
+            rearm_lent(&row);
+            assert_eq!(wait_due_ms(&row), NO_DUE, "no link before lend {lend}");
+            // SAFETY: `row` outlives `link`, which alone writes it while lent.
+            let link = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row)) }));
+            link.begin_read();
+            link.hold(900);
+            assert_eq!(wait_due_ms(&row), 900, "CONTROL: lend {lend} holds");
+            rearm_lent(&row);
+            assert_eq!(wait_due_ms(&row), DUE_READ_ANEW, "lend {lend}");
+            link.begin_read();
+            rearm_lent(&row);
+            link.hold(900);
+            assert_eq!(link.held(), None, "a read under way in lend {lend}");
+            // As a row does before it places its next link, whether or not it held one.
+            end_lend(&row);
+            end_lend(&row);
+        }
+        rearm_lent(&row);
+        assert_eq!(wait_due_ms(&row), NO_DUE, "no link after the last");
+        for unended in ["the first", "one placed over it"] {
+            // SAFETY: `row` outlives `link`, and the link of the lend before it writes no more.
+            let link = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row)) }));
+            link.begin_read();
+            link.hold(900);
+            assert_eq!(wait_due_ms(&row), 900, "CONTROL: {unended} holds");
+            rearm_lent(&row);
+            assert_eq!(wait_due_ms(&row), DUE_READ_ANEW, "{unended}");
+        }
+    }
+
     /// The least due of several words is the one a wait over each of them ends at first, whatever
     /// marks they carry, on the epoch their milliseconds count from: at the epoch where one is to
     /// be read anew, past every reading of a clock where none holds a due, one being read among
-    /// them. CONTROL: the words' own readings are the ones compared. Turned red by a mark left in
-    /// a value (`LeastDue::and` without `VALUE`), or by a none that reads as due.
+    /// them; and the word a holder keeps in microseconds is compared with them in its own unit.
+    /// CONTROL: the words' own readings are the ones compared. Turned red by a mark left in
+    /// a value (`LeastDue::and` without `VALUE`), by a none that reads as due, and by one word of
+    /// the two units read in the other's.
     #[test]
     fn the_least_due_of_several_words_is_the_first_a_wait_ends_at() {
         const EPOCH_US: u64 = 7_000;
         let rows = [AtomicU64::new(NO_DUE), AtomicU64::new(NO_DUE)];
+        let own = AtomicU64::new(NO_DUE);
         let least = || {
             rows.iter()
                 .fold(LeastDue::NONE, |least, row| least.and(row))
-                .due_us(EPOCH_US)
+                .due_us(&own, EPOCH_US)
         };
-        let past_every_clock = u64::from(u32::MAX) * 1_000_000;
+        // Eight years, a year short of what a word of microseconds holds.
+        let past_every_clock = 8 * 365 * 24 * 3_600 * 1_000_000;
         assert!(least() > past_every_clock, "words with no due");
         // SAFETY: `rows` outlive the links, each of which alone writes its word while lent.
         let links = rows
@@ -737,6 +812,13 @@ mod tests {
             "CONTROL: what a wait over each reads"
         );
         assert_eq!(least(), EPOCH_US + 400_000);
+        hold_own(&own, 399_999);
+        assert_eq!(least(), EPOCH_US + 399_999, "the holder's own is first");
+        hold_own(&own, DUE_READ_ANEW);
+        assert_eq!(least(), EPOCH_US, "and is looked at at once");
+        hold_own(&own, 400_001);
+        assert_eq!(least(), EPOCH_US + 400_000, "a link's is first");
+        hold_own(&own, NO_DUE);
         links[1].begin_read();
         assert_eq!(least(), EPOCH_US + 900_000, "one being read holds none");
         links[0].begin_read();

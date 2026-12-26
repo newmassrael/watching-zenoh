@@ -347,7 +347,7 @@ wrote moves nothing.
 
 A node that verifies sealed commands holds the key of its zid. On the heap profile the sealed
 commands are made with it (`SealedCommands::new`, which refuses a key of another zid as
-`WrongNode`; `lifecycle_seal_from_os_entropy` in `crates/wz-runtime-tokio/src/lifecycle_seal.rs`
+`WrongNode`; `lifecycle_seal_from_os_entropy` in `crates/wz-open-plan/src/lifecycle_seal.rs`
 takes the key of the node's TLS identity), and `LifecycleQueries::with_seal` takes a `SealHost`,
 the verifier with its key, so a heap node with no such key verifies no sealed command and refuses
 every query that carries one as `NotVerified`. On the fixed profile the key is the node's TLS

@@ -1237,7 +1237,7 @@ impl<'a> QueryOptionsOf<'a> {
                     payload.as_deref().unwrap_or(&[]),
                 )),
             },
-            source_info: self.source_info.as_ref().map(SourceInfo::view),
+            source_info: self.source_info.as_ref(),
             attachment: self.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.as_ref().or(self.ts_stack.as_ref()),
@@ -1279,7 +1279,7 @@ impl<'a> QueryOptionsOf<'a> {
     /// dispatch beside it (`QueryEnvelope`), the consolidation is applied at the requester's sink
     /// on both origins, and the timeout arms the pending entry's deadline.
     ///
-    /// Only the body is built ([`crate::request_build::QueryBuilder`]): the loopback's request id
+    /// Only the body is built ([`crate::request_build::build_query`]): the loopback's request id
     /// and key ride the dispatch's arguments. Its caller-error asserts are the wire's too, so a
     /// selector longer than the wire's bound panics here as it would on the link: a selector that
     /// no wire queryable could receive is not one a local queryable should. A part the codec
@@ -1296,15 +1296,11 @@ impl<'a> QueryOptionsOf<'a> {
     pub fn loopback_query(
         &self,
     ) -> Result<crate::wire::parts::QueryOwned, sce_forge_runtime::codec::CodecError> {
-        let full = self.query_metadata();
-        let meta = QueryMetadata {
-            parameters: full.parameters,
-            source_info: full.source_info,
-            attachment: full.attachment,
-            value: full.value,
-            ..Default::default()
+        let parts = crate::query_parts::QueryParts {
+            consolidation: None,
+            ..self.query_parts()
         };
-        crate::request_build::QueryBuilder::from_meta(&meta).build()
+        crate::request_build::build_query(&parts)
     }
 }
 
@@ -1339,7 +1335,7 @@ impl QueryAsk<'_> {
             attachment: (!parts.attachment.is_empty())
                 .then(|| Cow::Owned(parts.attachment.to_vec())),
             parameters: (!parameters.is_empty()).then_some(Cow::Owned(parameters)),
-            source_info: parts.source_info.map(crate::sample::SourceRef::to_info),
+            source_info: parts.source_info.cloned(),
             timeout_ms: parts.timeout_ms,
             // Left unset only where it is the default the options read for none, so a query
             // that states `Drop` keeps it.

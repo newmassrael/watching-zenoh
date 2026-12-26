@@ -1669,3 +1669,25 @@ it names a prefix, and is still set against the longest entry by the text (`shar
 Body deleted: `shared_wire_under`. No memory changes.
 
 The step itself is not measured.
+
+## 28. A declaration told with fewer bodies: DRX-32
+
+A table of the lines one declaration runs (8392b127fc3, one thread, the full feature set, two sessions) named three things
+the telling did that say nothing to a peer:
+
+| what | where | measured before the step |
+|---|---|---:|
+| the change a face is told, copied out of the answer of the tables | `tell_made` | 37 instructions, 223 bytes of code |
+| a call for each declared row, to hand it to the operation | `hand_declared` | 33 instructions of a subscriber's two rows, 18 of a token's one |
+| a call at each end of an operation, to find that no face is owed anything | `tell_faces_owed` | 53 instructions, 3 lines |
+
+The change is read by reference where `owed_as` answered it. `hand_declared` is laid out in `announce`, and once more in
+the body that tells a declaration again. The question at each end is asked where it stands: the set of the faces owed
+something and the operation's own rows. What answers it otherwise is `write_faces_owed`.
+
+What a call promises stands. A client's declaration is written under the take that made it, and the refusal of its link is
+the call's answer; the end of the operation writes only what a link had no room for.
+
+Bodies deleted: `hand_declared` and the asking half of `tell_faces_owed`. No memory changes.
+
+The step itself is not measured.

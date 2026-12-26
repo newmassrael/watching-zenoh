@@ -860,9 +860,10 @@ pub const LOOK_US: u64 = 1_000;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[inline]
 pub fn wait_ms(timeout_us: u64) -> u32 {
-    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer, and a
-    // bound the sum stops short of is past a `u32` either way.
-    u32::try_from(timeout_us.saturating_add(999) / 1_000).unwrap_or(u32::MAX)
+    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer. Held to
+    // the most first, so neither the sum nor the quotient is past its word.
+    const MOST_US: u64 = u32::MAX as u64 * 1_000;
+    (timeout_us.min(MOST_US).wrapping_add(999) / 1_000) as u32
 }
 
 /// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An

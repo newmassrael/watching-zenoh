@@ -8200,6 +8200,13 @@ mod get_target;
 ))]
 #[cfg(feature = "push")]
 mod link_peer;
+// The session lifecycle queries, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "session-close-ingress",
+    feature = "listen",
+    feature = "query"
+))]
+mod session_lifecycle;
 // A session's judge of the samples it receives, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "sample-verdict",
@@ -8448,6 +8455,14 @@ mod listen_locators;
 // A port to listen on whose endpoint names its host.
 #[cfg(feature = "listen-host-names")]
 mod listen_names;
+// How long an open that tries again goes on under a schedule's rule and under zenoh-pico's.
+#[cfg(all(
+    feature = "retry-schedule",
+    feature = "link-times",
+    feature = "listen-in-background",
+    feature = "listen-host-names"
+))]
+mod retry_budget;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
