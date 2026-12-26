@@ -13426,6 +13426,57 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7915": {
+      "decision_summary": "A second session no longer pays for what its configuration does not state. A policy value's name carries its length, so a search reads only the names as long as the one it looks for; a configuration's connect addresses are counted once; one that is let go drops only what was made of it. A configuration answers once whether its document states tables of key ids, links or groups, and an open enters the body that admits them only then. A limit that is not stated has no number written. The smallest image grows by 16 bytes, which the next step of the same replacement is to repay; the three others shrink.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_binding.rs, policy_generated.rs, scripts/lib/wz_config.py: a value's id follows a byte of its length; the walks to the next NUL are gone",
+        "crates/wz-session-core/src/policy_document.rs: LimitSet writes the numbers of stated limits alone",
+        "crates/wz-session-core/src/profile_table.rs: its tests read the names as they are spelt now",
+        "crates/wz-capi-pico/src/config_policy.rs, config.rs, session.rs: the tables of a document are made by the first member that states one; the second count of the connect addresses is gone",
+        "docs/size/steps/reloc-free.md, deploy/size-steps, scripts/lib/nondefault_test_legs.toml: the steps OD-9, OD-14 and OD-17 with their measured sizes, OD-16, OD-19 and OD-20 planned, and the leg of the tables' test"
+      ],
+      "verification_bullets": [
+        "wz-session-core: policy_document 74 passed, policy_binding 34 passed, profile tables 38 passed",
+        "wz-capi-pico with the profile features: session 276 passed and 3 ignored, config 194 passed, publication 12 passed; the tables' test in its own leg 1 passed",
+        "clippy of wz-session-core, and of wz-capi-pico in the default and the profile form, warnings denied: passes",
+        "images against the merge base: nostd +16, pdef -64, api -96, ship -32 bytes; RAM unchanged in all four",
+        "the static gates and the landing preflight: pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the 16 bytes of the smallest image are the wipe of a session's place, which the replacement's next step is to repay",
+        "the instruction counts of a prepare are estimates until the tip is measured"
+      ]
+    },
+    "Round 7916": {
+      "decision_summary": "Four tests stop asking more than their link or lane can give. The order of one thread's declaration and put is searched over every schedule of two threads in the simulated world: over a host's datagram socket the system dropped puts that were answered as sent, and the test waited for them for ever. The droppable row tells a dropped put from one a link's end lost. A test marked ignored is run by the layer that runs ignored tests, in both builds it speaks of, and no more by two legs that run none. The pin pair case of the host goes, held closer to its refusal.",
+      "changes_bullets": [
+        "wz-capi-coop tests/program_order.rs: a search of the model checker in the simulated world, in place of a run over a host's UDP socket",
+        "tests/system droppable: asserts that the put behind the burst came, so a cut link is no drop",
+        "wz-capi-pico serial_link_roundtrip: the pin pair case is deleted; wz-runtime-posix, wz-capi-coop and the session's own answer hold it",
+        "run-ci.sh, Layer C1ch: two legs of a build that names the Router and the lease's Close",
+        "nondefault_test_legs.toml and the two C1bnl weight tables: two legs that selected only an ignored test go"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, program_order::searches in the features of the searches leg: 1 passed",
+        "the same with a declaration left to the reader and named by its id all the same: red, a put before its declaration",
+        "the same with the declaration left alone: red, the puts on declared ids",
+        "a held reader over UDP on one host: 264 puts Ok, 220 seen, 44 dropped by the system",
+        "wz-capi-c, the two library-names tests with both features: 2 passed",
+        "wz-integration-tests, droppable: 1 passed, before the last rebase; red under its mutation",
+        "cargo clippy, warnings denied: wz-capi-coop default and with the searches features, wz-integration-tests: exit 0",
+        "not run: Layer C1ch itself, land_preflight.py --tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the history gate of an advanced publisher holds nothing once its session has become a node",
+        "a blocking put behind a stalled callback waits earlier since a program's stream is read in its queue"
+      ]
     }
   },
   "inventory_entries": {
