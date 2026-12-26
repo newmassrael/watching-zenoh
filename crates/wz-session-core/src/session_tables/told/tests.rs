@@ -5,8 +5,8 @@ use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
-    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
-    Unpublished, Watching, RETIRES,
+    kind, Declared, FilterOwner, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present,
+    TableRows, Unpublished, Watching, RETIRES,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
