@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open of the pico interface made every table of its session before it returned, though a program that prepares a session and starts it later pays for them long before it needs them. What may refuse still happens in the open, all of the memory with it. The tables are made by the start, or by the first door that comes to the session before it, once, whichever thread comes first. The session counts no holder until then, and one that no door came to is closed and dropped as any other. No path of a declaration or of a send takes memory it did not take before.
+'''
+changes = '''
+- A prepared session is parked in its own memory, where its runtime will lie, and takes no byte for it.
+- The place of the session's handle says that the session is prepared, and the first door that reads it makes the tables.
+- The makers are kept out of one another by a lock only in a build that more than one thread enters.
+- What holds links back and the closed key set are said to the prepared session, and their doors on the engine are gone.
+- The node's clock is built by the prepare where the engine keeps it.
+'''
+verification = '''
+- wz-own, the test of a count held back: 1 passed.
+- wz-runtime-coop in the form that builds the kept value, the test of a promised holder: 1 passed.
+- wz-session-core with every feature, the tests of the listener rows, two declares at one unmade row among them: 9 passed.
+- wz-capi-coop with every feature, the tests of regions, holders, ended and parked sessions and the closed key set: 141 passed.
+- wz-capi-pico in the form that starts a session later, two threads first at a prepared session among the tests: 25 and 8 passed, and its 7 tests of the start again at the tip.
+- wz-capi-pico in its region form and its memory form: 3 passed and 1 passed.
+- Clippy of the five crates in fifteen forms, every target: exit 0; the start form at the tip, the others two test commits before it.
+- The static gates and the landing's preflight of the tip: exit 0.
+- Not run: the whole suites, the size of the images, and what the open costs.
+'''
+carry = '''
+- An open handed an array of declarations still makes the tables inside itself, until its step of the declarations lands.
+- What the prepare, the start and the links cost together is not measured at this tip.
+'''
