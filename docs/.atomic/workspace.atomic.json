@@ -5990,6 +5990,22 @@
         "23.8 more lines of branches that some other declaration runs are left where they lie",
         "The four images of this step are not sized. Sizes of the steps before it that their own rounds left open: DRX-33 +48 nostd, +176 pdef, +176 api, +208 ship; DRX-34 +144, -16, -32, +220; DRX-35 -16 nostd, -64 pdef, -64 api; no RAM in any of them"
       ]
+    },
+    "Round 8066": {
+      "decision_summary": "The arena's host tests name their memories as an open takes them\n\nAn open takes the memory of its session by value since the memory lost its table, and four places of\nthe tests that read which pages an open touched still handed it as before: two by the borrow, two by\na name their module did not import. The library's tests did not compile where a session listens and\nits links are lent.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/arena_host.rs: two opens name their memory by AnyMemory::of, and the module of a listener's first use imports the type."
+      ],
+      "verification_bullets": [
+        "Red before: cargo test of wz-capi-coop with listen, connectivity and transport-multilink stopped at the four places (E0433 twice, E0308 twice).",
+        "cargo check --tests of wz-capi-coop in the same form passes. The tests of the file were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
