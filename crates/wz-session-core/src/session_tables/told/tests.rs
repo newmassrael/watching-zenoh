@@ -7,8 +7,8 @@ use crate::locality::Locality;
 #[cfg(feature = "declare-queryable")]
 use crate::session_tables::EntityAsk;
 use crate::session_tables::{
-    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
-    Unpublished, Watching, RETIRES,
+    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, SubscriberRow,
+    TableRows, Unpublished, Watching, RETIRES,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.

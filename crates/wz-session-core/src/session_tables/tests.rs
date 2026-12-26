@@ -3541,6 +3541,24 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
 /// filter's. Turned red by a match that reads another plane's filter, that reads the declaration's
 /// key against no filter's (`SessionTables::write_filters_meet`), or that asks the
 /// filter's own key again.
+/// An entity's row answers whether its key meets another by what was read of the key as the entity was
+/// declared: a key equal to it is met with neither text read again. CONTROL: the same key asked of the
+/// text alone is read. Turned red by a row that asks with its text and not its facts
+/// (`EntityKey::asked`).
+#[test]
+fn a_rows_key_is_asked_with_what_its_declaration_read_of_it() {
+    use crate::keyexpr_match::keys_read;
+    let mut tables = of_build::<Calls>();
+    let of = tables.declare_token("demo/a", KeyForm::default()).unwrap();
+    let key = tables.tokens().get(of.handle).expect("declared").key();
+    let start = keys_read();
+    assert!(key.asked().meets("demo/a"));
+    assert!(!key.asked().meets("demo/b"));
+    assert_eq!(keys_read(), start);
+    assert!(AskedKey::new("demo/a").meets("demo/a"));
+    assert_eq!(keys_read(), start + 1, "CONTROL");
+}
+
 #[test]
 fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;
@@ -16906,6 +16924,222 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     );
 }
 
+/// What a declaration tells a peer, as its words: every part its teller is handed.
+#[derive(Debug, PartialEq, Eq)]
+struct Words(std::string::String);
+
+impl<'t> told::OwedAs<'t> for Words {
+    fn keyexpr(id: ExprId, key: &'t str) -> Self {
+        Self(std::format!("keyexpr {id} {key}"))
+    }
+
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    fn entity(
+        kind: crate::declare_form::DeclaredKind,
+        id: EntityId,
+        key: Option<NamedKey<'t>>,
+        complete: bool,
+        origin: Locality,
+    ) -> Self {
+        Self(std::format!(
+            "entity {kind:?} {id} {key:?} {complete} {origin:?}"
+        ))
+    }
+
+    fn ask(id: EntityId, key: &'t str, form: WireForm<'t>, history: bool) -> Self {
+        let WireForm { mapping, suffix } = form;
+        Self(std::format!("ask {id} {key} {mapping}+{suffix} {history}"))
+    }
+
+    fn filter(
+        plane: Plane,
+        links: Option<FilterInterest<'t>>,
+        groups: Option<FilterInterest<'t>>,
+    ) -> Option<Self> {
+        Some(Self(std::format!("filter {plane:?} {links:?} {groups:?}")))
+    }
+
+    fn keyexpr_gone(id: ExprId) -> Self {
+        Self(std::format!("keyexpr gone {id}"))
+    }
+
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    fn entity_gone(
+        kind: crate::declare_form::DeclaredKind,
+        id: EntityId,
+        names: Option<(ExprId, &'t str)>,
+        key: Option<&'t str>,
+    ) -> Self {
+        Self(std::format!("entity gone {kind:?} {id} {names:?} {key:?}"))
+    }
+
+    fn interest_ends(id: EntityId) -> Self {
+        Self(std::format!("interest ends {id}"))
+    }
+}
+
+/// What `says`, answered for a declaration on `key`, says of the declaration `row` names, held to
+/// what the row's one reader says of it and to the links it is told on; `None` where it leaves the
+/// row to that reader.
+fn said_as_read<F: RowCallbacks, P: Storage>(
+    tables: &SessionTables<F, P>,
+    says: &told::MadeSays,
+    row: DeclaredRow,
+    key: &str,
+) -> Option<Words> {
+    let (on, words) = says.said::<Words>(row, key)?;
+    let read = tables.declared_as::<Words>(row, Telling::AsMade);
+    assert_eq!(read.as_ref(), Some(&words), "of {row:?} on {key}");
+    assert_eq!(tables.told_on(row), Some(on), "the links of {row:?}");
+    Some(words)
+}
+
+/// What a declaration answers its rows are told as is what their one reader says of them, for each
+/// kind, each cut of the key and each way it is named: by the entity's own declaration, whole, by the
+/// caller's, one that covers the cut and one that begins the key. An entity told to no peer and a
+/// write filter are left to the reader, a key of either told all the same. Turned red by a value
+/// that names a key by a declaration the peers were not told, measures it from the wrong end, or
+/// mixes up a fact (`SessionTables::declare`, `MadeSays::said`).
+#[test]
+fn a_declaration_answers_what_its_rows_are_told_as() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use own_key::OwnPrefix;
+    type OrderedFor = ListenerAsk<OrderOf<Calls>>;
+    let kinds: [(fn() -> OrderedFor, bool); 7] = [
+        (
+            || ListenerAsk::subscriber(Locality::Any, 1),
+            cfg!(feature = "declare-subscriber"),
+        ),
+        (
+            || ListenerAsk::subscriber(Locality::Remote, 1),
+            cfg!(feature = "declare-subscriber"),
+        ),
+        (|| ListenerAsk::subscriber(Locality::SessionLocal, 1), false),
+        (
+            || ListenerAsk::queryable(Locality::Any, true, false, 2),
+            cfg!(feature = "declare-queryable"),
+        ),
+        (|| ListenerAsk::token(()), cfg!(feature = "declare-token")),
+        (|| ListenerAsk::liveliness_subscriber(true, 3), true),
+        (|| ListenerAsk::liveliness_subscriber(false, 3), true),
+    ];
+    let key = "demo/a/**";
+    let announces = [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
+    ];
+    for announce in announces {
+        for (order, told) in kinds {
+            for cut in [OwnPrefix::Whole, OwnPrefix::NonWild, OwnPrefix::Nothing] {
+                // What the caller holds, by the bytes of the key it covers, and whether the entity
+                // is announced on it.
+                for (covers, announced) in [(0, false), (0, true), (4, true), (6, false), (6, true)]
+                {
+                    let mut tables = of_build::<Calls>();
+                    tables.rule(&keys_policy(
+                        announce,
+                        DeclaredKeyRetire::AtUndeclare,
+                        RedeclaredKeyAnnounce::Once,
+                    ));
+                    let held = (covers != 0).then(|| {
+                        let held = tables.declare_keyexpr(&key[..covers]).expect("a key");
+                        own_key::HeldDeclaration {
+                            declaration: KeyexprRef {
+                                id: held.id,
+                                row: Some(held.handle),
+                            },
+                            prefix_len: covers,
+                        }
+                    });
+                    let stated = own_key::KeyStated {
+                        announced,
+                        ..own_stated(cut, held, false)
+                    };
+                    let ask = Asked {
+                        key,
+                        stated,
+                        links: None,
+                    };
+                    let made = declare_in(&mut tables, ask, Entity::Listener(order()))
+                        .expect("a row with room");
+                    let case = std::format!(
+                        "{announce:?} {:?} {cut:?} {covers} {announced}",
+                        made.entity.row.table
+                    );
+                    let entity = said_as_read(&tables, &made.says, made.entity.row, key);
+                    let asks = made.entity.row.table == DeclaredTable::LivelinessSubscribers;
+                    // One announced on the caller's key while its row holds its own declaration may
+                    // be told once the caller's went.
+                    let own_covers = match cut {
+                        OwnPrefix::Whole => key.len(),
+                        OwnPrefix::NonWild => 6,
+                        OwnPrefix::Nothing => 0,
+                    };
+                    let apart =
+                        asks && announced && covers != 0 && own_covers != 0 && covers != own_covers;
+                    assert_eq!(entity.is_some(), told && !apart, "{case}");
+                    if !told {
+                        let row = made.entity.row;
+                        let read = tables.declared_as::<Words>(row, Telling::AsMade);
+                        assert_eq!(read, None, "CONTROL: {case} is told to no peer");
+                    }
+                    // The declaration made of the key here is spoken for, and no other.
+                    let own = made.told[0].filter(|_| made.made);
+                    for told in made.told.into_iter().flatten() {
+                        let said = said_as_read(&tables, &made.says, DeclaredRow::of(told), key);
+                        assert_eq!(said.is_some(), Some(told) == own, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    let mut tables = of_build::<Calls>();
+    let ask = Asked {
+        key,
+        stated: own_stated(OwnPrefix::Whole, None, false),
+        links: None,
+    };
+    let made = declare_in(&mut tables, ask, numbered()).expect("a filter with room");
+    let own = DeclaredRow::of(made.told[0].expect("its key is told"));
+    assert!(said_as_read(&tables, &made.says, own, key).is_some());
+    assert_eq!(
+        said_as_read(&tables, &made.says, made.entity.row, key),
+        None,
+        "a write filter's row is read"
+    );
+}
+
+/// What the program's own declaration of a key answers its row is told as is what the row's reader
+/// says of it. Turned red by a value that states other links, or that speaks of a row it was not
+/// made for (`MadeSays::of_keyexpr`).
+#[test]
+fn a_key_declared_alone_answers_what_it_is_told_as() {
+    let key = "demo/alone";
+    let mut tables = of_build::<Calls>();
+    let declared = tables.declare_keyexpr(key).expect("a key with room");
+    let row = DeclaredRow::of(declared.handle);
+    let says = told::MadeSays::of_keyexpr(&declared, key.len(), RowLinks::ANY);
+    assert!(said_as_read(&tables, &says, row, key).is_some());
+    let other = tables
+        .declare_keyexpr("demo/other")
+        .expect("a key with room");
+    assert_eq!(
+        said_as_read(&tables, &says, DeclaredRow::of(other.handle), key),
+        None,
+        "it speaks of its own row alone"
+    );
+}
+
 /// A key an entity's declaration holds once more is told once, and a declaration's id skips each
 /// one the shared ids hold. Under `redeclared-key-announce` `again` a told key held once more is
 /// answered to be told again, one made now is not. Turned red by an id the usable ids refuse, or a
@@ -17803,8 +18037,10 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 }
 
 /// A closed key set is asked for an entity whose own declaration names its key, and not for one on
-/// a key its caller named, which its caller judged. Turned red by a declaration that asks the gate
-/// whatever its key's statement says (`KeyStated::gated`), or never.
+/// a key its caller named, which its caller judged, nor for a liveliness subscriber, whose key is
+/// the pattern of an Interest; an open one refuses none. Turned red by a declaration that asks the
+/// gate whatever its key's statement says (`KeyStated::gated`), whatever the entity's kind
+/// (`SessionTables::admit_closed`), or never.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
@@ -17826,6 +18062,20 @@ fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
     );
     let callers = asked(given_stated(KeyexprRef::default()));
     declare_in(&mut tables, callers, numbered()).expect("a key its caller named");
+
+    let mut tables = of_build::<Calls>();
+    tables.set_key_gate(KeyGate::closed(&crate::key_catalogue::tests::TABLE));
+    let subscriber = || Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
+    assert_eq!(
+        declare_in(&mut tables, own, subscriber())
+            .expect_err("outside the set")
+            .at,
+        RefusedAt::Entity(Unnamed::Gate(Refusal::OutsideSet))
+    );
+    let tokens = Entity::Listener(ListenerAsk::liveliness_subscriber(false, 2));
+    declare_in(&mut tables, own, tokens).expect("a pattern, which no gate judges");
+    tables.set_key_gate(KeyGate::open());
+    declare_in(&mut tables, own, subscriber()).expect("an open gate");
 }
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,

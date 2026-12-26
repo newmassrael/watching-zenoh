@@ -81,6 +81,7 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{"mutants":["session-core-sequence","session-core-establishment","session-core-liveness","codecs-hand-written","capi-pico-doors"]}' }}
+      traced: ${{ steps.plan.outputs.traced || '{}' }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -122,7 +123,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
-            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            printf 'jobs=\nreuse=\nmatrices=\ntraced=\n' >> "$GITHUB_OUTPUT"
             mkdir -p lane-verdicts-plan
             jq -n --arg workflow mutation.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
               --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
@@ -159,6 +160,8 @@ jobs:
       matrix:
         scope: ${{ fromJSON(needs.plan.outputs.matrices).mutants }}
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.scope }}
       WZ_CMUT_PART: ${{ matrix.scope }}
     steps:
       - name: Give the tools' pools the runner's CPUs
