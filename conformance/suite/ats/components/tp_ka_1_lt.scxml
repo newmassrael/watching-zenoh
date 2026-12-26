@@ -11,7 +11,8 @@
   client starts t_due anew: it leaves the link idle no longer than the lease divided by
   T-KA-PER-LEASE, and X-TIMER-TOLERANCE-MS more. A client that keeps the link by other messages
   owes no KeepAlive, so one that sent none is not judged. Nor is one whose three leases the guard
-  leaves no time for.
+  leaves no time for, nor one that ends the link: to send a KeepAlive in time is a recommendation,
+  and a fail says that alone.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -156,7 +157,7 @@
     <transition sce:receive="ac" cond="opened" target="resetting">
       <sce:stop-timer timer="t_due"/>
       <sce:stop-timer timer="t_watched"/>
-      <sce:setverdict value="fail" reason="'the client ended the link'"/>
+      <sce:setverdict value="inconclusive" reason="'the client ended the link'"/>
     </transition>
     <transition sce:receive="ac" target="resetting">
       <sce:stop-timer timer="t_due"/>

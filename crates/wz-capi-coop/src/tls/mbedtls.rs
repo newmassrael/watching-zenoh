@@ -124,7 +124,9 @@ enum AtStart {
     Left,
 }
 
-/// Where the library starts, and whether it has.
+/// Where the library starts, and whether it has. Its tag is a byte of its own, zero for nothing
+/// placed, so the process's one is zero before it starts, and a library's file holds none of it.
+#[repr(u8)]
 enum ArenaState {
     /// Nothing placed: the first start takes [`HOST_ARENA`] bytes of the heap.
     Heap,
@@ -356,8 +358,14 @@ impl HostChannel for MbedTls {
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
     fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
         type Entry = (Vec<u8>, &'static Kept<Trust>);
-        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        // None until the first, so the library's file holds none of its bytes.
+        #[allow(
+            clippy::box_collection,
+            reason = "an absent box is zero, and an empty or absent vector is not"
+        )]
+        static MADE: Mutex<Option<Box<Vec<Entry>>>> = Mutex::new(None);
         let mut made = MADE.lock();
+        let made = made.get_or_insert_default();
         if let Some((_, kept)) = made.iter().find(|(r, _)| r == roots) {
             return Ok(&kept.0);
         }
@@ -436,6 +444,16 @@ mod tests {
 
         assert_eq!(TlsPsk::KEY_MAX, channel::PSK_KEY_MAX);
         assert_eq!(TlsPsk::IDENTITY_MAX, channel::PSK_IDENTITY_MAX);
+    }
+
+    /// The state the process's arena starts in has a tag of zero, so the arena takes no bytes of a
+    /// library's file. Turned red by a state declared before it, or by a tag the compiler chooses.
+    #[test]
+    fn the_arena_starts_with_a_tag_of_zero() {
+        let state = ArenaState::Heap;
+        // SAFETY: the state is `repr(u8)`, so its first byte is its tag, which is always written.
+        let tag = unsafe { NonNull::from(&state).cast::<u8>().read() };
+        assert_eq!(tag, 0);
     }
 
     /// Memory a test places, leaked so that a start on it may keep it.
