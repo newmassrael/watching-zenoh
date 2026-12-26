@@ -671,12 +671,13 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
     assert_eq!(heard.len(), 5, "the five replies answered");
 }
 
-/// Each reply door reads its options through its own row: a Put's attachment is moved into its
-/// reply and heard with it, and a Del's is consumed and carried by none, as a Del body encodes
-/// none. Turned red by a Put's options read at another offset than its own (its attachment lost)
-/// or a Del that carries or leaks the caller's attachment.
+/// Each reply door reads its options through its own row: the attachment moved into a Put's and the
+/// one moved into a Del's are heard each with its own reply. zenoh-pico alone sends the Del without
+/// it (the cell `z_query_reply_del 0 scene-attachment`). Turned red by either's options read at
+/// another offset than its own, a Del that lets its attachment go unsent, or a door that leaves the
+/// caller holding what it moved.
 #[test]
-fn a_puts_attachment_rides_its_reply_and_a_dels_is_consumed() {
+fn a_puts_attachment_and_a_dels_each_ride_their_reply() {
     let answering = Answering::open(c"demo/q");
     let mut answered = Vec::new();
     let heard = answering.ask(c"", &mut |query| {
@@ -691,7 +692,7 @@ fn a_puts_attachment_rides_its_reply_and_a_dels_is_consumed() {
                 z_query_reply(query, own, crate::bytes::z_bytes_move(&mut value), &put),
                 crate::bytes::z_internal_bytes_check(&attachment),
             ));
-            let mut attachment = payload(c"gone");
+            let mut attachment = payload(c"del-att");
             let mut del: z_query_reply_del_options_t = core::mem::zeroed();
             z_query_reply_del_options_default(&mut del);
             del.attachment = crate::bytes::z_bytes_move(&mut attachment);
@@ -712,7 +713,10 @@ fn a_puts_attachment_rides_its_reply_and_a_dels_is_consumed() {
             .iter()
             .map(|heard| (heard.form, heard.attachment.clone()))
             .collect::<Vec<_>>(),
-        [("put", Some(b"att".to_vec())), ("del", None)]
+        [
+            ("put", Some(b"att".to_vec())),
+            ("del", Some(b"del-att".to_vec()))
+        ]
     );
 }
 

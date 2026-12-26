@@ -479,6 +479,14 @@ enum Command {
     /// it. Sent where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
+    /// Two Pushes naming id `.0` of the router's space, the place of each its payload, and behind them
+    /// what each of `.1` says of that id, a key it declares or that it undeclares it, in one batch window,
+    /// so that one frame carries them all. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushThenName(
+        wz_session_core::wire_id::ExprId,
+        &'static [Option<&'static str>],
+    ),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -702,6 +710,14 @@ enum Command {
     /// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`).
     #[cfg(feature = "liveliness-get")]
     InitialTokens(&'static [(u64, &'static str)]),
+    /// Tell the encoded link-state list whole, as a node does a new link: one of no entry is what
+    /// a zenoh router tells a peer.
+    #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+    TellList(&'static [u8]),
+    /// End the initial declarations, of which it made none: the Final of the initial interest, as
+    /// a zenoh peer that holds nothing tells a peer it meets.
+    #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+    EndDeclarations,
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
     #[cfg(all(
@@ -2271,6 +2287,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+            Command::TellList(list) => {
+                let _ = self.actions.send_linkstate_list(list, true);
+            }
+            #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+            Command::EndDeclarations => {
+                use wz_session_core::extbound::INITIAL_INTEREST_ID;
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+            }
             #[cfg(feature = "liveliness")]
             Command::HoldToken(id, key) => {
                 let _ = self
@@ -2381,6 +2407,32 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .expect("a publication");
                     let _ = self.actions.send_network_message(
                         NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushThenName(id, says) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for place in 0..2u8 {
+                    let push = wz_session_core::push_build::build_push_aliased(id, None, &[place])
+                        .expect("a Push naming an id");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                for said in says {
+                    let declare = match said {
+                        Some(key) => fx::declare(fx::decl_kexpr(id.into(), key)),
+                        None => fx::declare(fx::undecl_kexpr(id.into())),
+                    };
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(fx::stamped(declare))),
                         true,
                         false,
                     );
@@ -3720,6 +3772,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3749,7 +3802,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
                 assert_eq!(named, id, "upstream: the put names the declaration");
                 assert_eq!(router.seen(|s| s.keyexprs.clone()), [u64::from(id)]);
             }
-            DeclaredKeyAnnounce::AtFirstEntity => {
+            DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
                 assert_eq!(
                     (named, rest.as_deref()),
                     (0, Some("demo/first")),
@@ -3863,16 +3916,17 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
     }
 }
 
-/// What a session receives is read alike under either `declared-key-announce` value: a key the
+/// What a session receives is read alike under every `declared-key-announce` value: a key the
 /// router declares, then a push naming it, reaches the session's subscriber. Turned red by a
 /// policy that reaches the peers' declarations of the session (read in `DeclareKeyexpr`).
 #[test]
 #[cfg(feature = "push")]
-fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
+fn a_peers_declared_key_is_read_alike_under_every_announce_value() {
     use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3918,6 +3972,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3941,7 +3996,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
         let (named, rest) = router.seen(|s| s.request_wire[0].clone());
         match announce {
             DeclaredKeyAnnounce::AtDeclare => assert_eq!(named, id),
-            DeclaredKeyAnnounce::AtFirstEntity => {
+            DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
                 assert_eq!((named, rest.as_deref()), (0, Some("demo/asked")));
             }
         }
@@ -8535,6 +8590,9 @@ mod let_go;
 mod key_table;
 #[cfg(feature = "push")]
 mod plain_put;
+// A key told the peers as one first declares what it reaches (`at-first-match`).
+#[cfg(feature = "push")]
+mod key_at_first_match;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]

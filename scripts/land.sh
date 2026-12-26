@@ -51,9 +51,7 @@
 #      it cannot be asked here (gate 0m makes the item's own merges again, some seconds for each whose
 #      generated files are derived, once in this clone),
 #      and one that changes what the generator of out/** reads and the generator refuses: the integrator
-#      derives out/**, so an item carries its sources alone, and the generator is run on that merge
-#      here, once nothing else refuses the item. bx keeps the result and the integrator takes it. Kept,
-#      it is an answer of seconds; not kept, this waits for the run, minutes;
+#      derives out/**, so an item carries its sources alone, and it is derived before it is submitted, in 4;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
@@ -74,7 +72,11 @@
 #      A landing with no round and one of the ledger alone carry none; what cannot be read is said
 #      and holds nothing back, and what can be read no more is named, and the item not submitted;
 #   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
-#      prints `LAND_ITEM=<id>` and ends: it does not wait.
+#      prints `LAND_ITEM=<id>` and ends: it does not wait. An item whose generated code has to be made first is handed
+#      to a process of its own (`scripts/lib/land_making.py`), which has it derived as the integrator will
+#      (`previewed` of the preflight) and submits it once that took it. Kept already, that is seconds and ends as above. After
+#      SEAT_SECS this call ends instead, with `LAND_MAKING=<commit>` and 0, and nobody has to come back: the item is
+#      submitted by itself, or `--status` says why it was not. `--wait <commit>` waits for that, then for the item.
 #
 # Waiting is a request of its own (docs/design/land-submit-side.md, 7): a session that submits
 # and returns leaves the queue deep, so independent items are judged side by side and the rest
@@ -128,6 +130,9 @@
 #                                                 # a round of the ledger with no change beside
 #                                                 # it, from a branch at origin/main
 #   bash scripts/land.sh --wait <item>            # its end; once landed, the branch moves
+#   bash scripts/land.sh --wait <commit>          # the same of what `LAND_MAKING=` named, once it is an item
+#   bash scripts/land.sh --cancel <commit>        # what `LAND_MAKING=` named is not submitted when it is made; an
+#                                                 # item is taken back with `bx --land-cancel <item>`
 #   bash scripts/land.sh --status                 # the queue (`bx --land-queue`), and what its tip's
 #                                                 # compile said of its items
 #   bash scripts/land.sh --commit <sha> --land-after <item>   # never before that open item (repeatable): a
@@ -143,13 +148,15 @@
 #
 # `bx` is the one on PATH, else `~/.local/bin/bx`.
 #
-# Exit codes, submitting: 0 submitted (or nothing to land); 1 a step refused before anything
+# Exit codes, submitting: 0 submitted (or nothing to land, or LAND_MAKING, above); 1 a step refused before anything
 # was submitted (the commit named is not HEAD, the preflight, the descriptor); 2 usage (no
 # `--commit` among it), a dirty tree or no bx; 3 the queue did not take the item.
 # Waiting: 0 landed; 1 the queue returned the item; 2 usage; 3 it was cancelled, is not in
 # the queue or its end is not known; 4 it landed, and the branch was not moved onto
 # main's tip because that conflicted (aborted) or the tree had uncommitted changes; 5 a form does not
 # compile at the queue's tip since this item: it is still in the queue, and this is said once.
+# Cancelling: 0 the commit is not submitted; 1 it is an item already, or main holds it; 2 usage; 3 only the
+# queue knows; 5 nothing is made of that commit.
 
 set -euo pipefail
 
@@ -163,6 +170,7 @@ fi
 
 status=0
 wait_item=""
+cancel_commit=""
 commit_arg=""
 ledger_only=0
 ledger_args=()
@@ -179,6 +187,14 @@ while [[ $# -gt 0 ]]; do
             exit 2
         fi
         wait_item="$2"
+        shift 2
+        ;;
+    --cancel)
+        if [[ $# -ne 2 || ! "$2" =~ ^[0-9a-f]{40,64}$ ]]; then
+            echo "land: --cancel takes the whole commit id LAND_MAKING named, and nothing beside it (see the header of scripts/land.sh)" >&2
+            exit 2
+        fi
+        cancel_commit="$2"
         shift 2
         ;;
     --commit)
@@ -232,10 +248,18 @@ queue_judge() {
 say_main_forms() {
     python3 -I -B scripts/lib/postsubmit_forms.py --show
 }
+if [[ -n "$cancel_commit" ]]; then
+    if [[ $status -eq 1 || -n "$wait_item$commit_arg" || ${#after_args[@]} -gt 0 || $ledger_only -eq 1 ]]; then
+        echo "land: --cancel takes the whole commit id LAND_MAKING named, and nothing beside it (see the header of scripts/land.sh)" >&2
+        exit 2
+    fi
+    exec python3 -I -B scripts/lib/land_making.py --cancel "$cancel_commit"
+fi
 if [[ $status -eq 1 ]]; then
     # bx says each red unit of main in a line of its own and names every unit and item of a turn; the table after it
     # holds the reds by cause.
     "$bx_bin" --land-queue | sed -E -e '/^  red after a landing: /d' -e 's/^(.{300}).+$/\1 .../'
+    python3 -I -B scripts/lib/land_making.py --show || echo "land: what is made for an item before it is submitted could not be read (above)" >&2
     status_rc=0
     say_main_forms || status_rc=$?
     exit "$status_rc"
@@ -327,6 +351,27 @@ forget() {
     fi
 }
 
+if [[ "$wait_item" =~ ^[0-9a-f]{40,64}$ ]]; then
+    # The commit of an item that was not one yet (LAND_MAKING).
+    made_rc=0
+    step_begin
+    said="$(python3 -I -B scripts/lib/land_making.py --wait "$wait_item")" || made_rc=$?
+    step_end making "$made_rc"
+    case "$made_rc" in
+    0)
+        if [[ -z "$said" ]]; then
+            echo "land: main held the commit already when it was to be submitted; nothing to wait for"
+            exit 0
+        fi
+        read -r _ _ wait_item _ <<<"$said"
+        ;;
+    1) exit 1 ;;
+    *)
+        [[ $made_rc -ne 5 ]] || echo "land: no item of commit $wait_item is being made; an item is waited for by its id" >&2
+        exit 3
+        ;;
+    esac
+fi
 if [[ -n "$wait_item" ]]; then
     # An item is called by its id: bx ends a submission before the queue gives its number, so neither this
     # worktree's line nor a verdict of the queue's tip need know it.
@@ -452,6 +497,7 @@ descriptor_undone() {
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
+    [[ -z "$making_file" ]] || rm -f -- "$making_file"
     # Staged and not committed: a folder left so is refused by every landing after this one.
     if [[ $staged -eq 1 ]]; then
         git reset -q -- "$descriptor" ${readings[@]+"${readings[@]}"} || true
@@ -475,6 +521,11 @@ trap descriptor_undone EXIT
 # removed under the same lock: never from under a reader. The name is taken again where it went between the two.
 DOOR_KEPT_MIN=60
 door_held=""
+# The file the preflight writes the key of what the item's generators read into, where they have to run (step 4), and
+# the seconds this call then waits for it: a kept result takes seconds, and longer would hold the submissions behind this one.
+making_file=""
+making_key=""
+SEAT_SECS="${WZ_LAND_SEAT_SECS:-30}"
 hold_door() {
     [[ -d "$door" ]] || return 1
     exec {door_held}<"$door" || return 1
@@ -606,12 +657,18 @@ for round in ${left[@]+"${left[@]}"}; do
     preflight_args+=(--left "$round")
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
+# A main whose preflight does not know the word derives the item in its own call.
+if grep -q -- '"--apart"' "$door/scripts/lib/land_preflight.py"; then
+    making_file="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-making.XXXXXX")"
+    preflight_args+=(--apart "$making_file")
+fi
 python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 exec {door_held}<&-
 step_end preflight "$preflight_rc"
-[[ $preflight_rc -eq 0 ]] || steps_took
+[[ $preflight_rc -eq 0 || $preflight_rc -eq 3 ]] || steps_took
 case "$preflight_rc" in
 0) ;;
+3) making_key="$(<"$making_file")" ;;
 1)
     echo "land: not submitted: the preflight refused the item (the lines above say why and how to land it)" >&2
     exit 1
@@ -660,9 +717,24 @@ fi
 rc=0
 said=""
 step_begin
-said="$("$bx_bin" --land "$submitted" --submit ${after_args[@]+"${after_args[@]}"})" || rc=$?
+if [[ -n "$making_key" ]]; then
+    said="$(python3 -I -B scripts/lib/land_making.py --start "$submitted" --submit --key "$making_key" --bx "$bx_bin" \
+        --kept "$submitted_file" --secs "$SEAT_SECS" ${after_args[@]+"${after_args[@]}"})" || rc=$?
+else
+    said="$("$bx_bin" --land "$submitted" --submit ${after_args[@]+"${after_args[@]}"})" || rc=$?
+fi
 step_end submit "$rc"
 steps_took
+if [[ -n "$making_key" && $rc -eq 4 ]]; then
+    echo "LAND_MAKING=$submitted"
+    echo "land: nothing refuses the item; what the landing derives of it is being made, and it is submitted by itself once that took it"
+    echo "      \`bash scripts/land.sh --wait $submitted\` waits for that and then for the item; \`--status\` says how it stands, \`--cancel $submitted\` keeps it from being submitted"
+    exit 0
+fi
+if [[ -n "$making_key" && $rc -ne 0 ]]; then
+    echo "land: not submitted (the lines above say why)${descriptor:+; the branch keeps the commit of the round, so once that is repaired the item lands with --commit and no round}" >&2
+    exit 1
+fi
 if [[ $rc -ne 0 ]]; then
     echo "land: the queue did not take the item: bx --land ended $rc (the lines above say why)" >&2
     exit 3
@@ -687,13 +759,14 @@ if [[ -f "$submitted_file" ]]; then
         : >"$submitted_file"
     fi
 fi
-printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
+# An item submitted by its maker has its line.
+grep -qs -- "^$id " "$submitted_file" || printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
     || echo "land: item $id could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
 numbered="item $seq"
 [[ "$seq" != - ]] || numbered="item $id, which the queue numbers when it takes it in"
 echo "land: submitted as $numbered; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
-python3 -I -B scripts/lib/queue_forms.py --start \
+[[ -n "$making_key" ]] || python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
 say_main_forms \
     || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2

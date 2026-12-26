@@ -9,10 +9,11 @@ cases = ["*"]
 owner = "one-drive-1220"
 # About 80 instructions of a second session's prepare: the calls under the reading of a stated id, and
 # four texts judged where none is stated.
+# The images measured are in OC-3b, with the two steps it landed with. All of their growth is
+# stated_zid: 582 for the 387 of the two bodies laid in it, its four groups of digits unrolled.
 estimate = [-250, 60]
 deletes = [
-    "session::hex_bytes",
-    "session::pico_uuid_wire",
+    "the calls of session::hex_bytes and session::pico_uuid_wire, which are laid in stated_zid",
     "session::open_flag and session::open_timeout in a build that reads no key of an open's persistence",
 ]
 adds = []

@@ -942,7 +942,6 @@ mod tests {
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
         zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(StaleSnChain, End, Keep);
-        zenoh_rule!(ReplyExtChain, ReadPast, Refuse);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
@@ -1296,18 +1295,6 @@ mod tests {
             original_default("stale-sn-chain", Original::ZenohC),
             Some("keep")
         );
-        // A Reply's extension that is not mandatory is read past, zenoh's rule, in every original's
-        // sessions: what zenoh-pico does is judged by the cell
-        // `z_get 0 scene-reply-with-an-extension`.
-        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
-            assert_eq!(original_default("reply-ext-chain", original), None);
-            assert_eq!(
-                SessionPolicy::of_original(original).reply_ext_chain(),
-                ReplyExtChain::DEFAULT,
-                "{}",
-                original.id()
-            );
-        }
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
         assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);

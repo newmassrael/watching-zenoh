@@ -1091,18 +1091,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "reply-ext-chain": {
-              "description": "What a node does with a Reply whose own extension chain carries an extension.",
-              "enum": [
-                "read-past",
-                "refuse"
-              ],
-              "default": "read-past",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
             "tls-material-at-link": {
               "description": "When the certificate files of the tls/ and quic/ links are read.",
               "enum": [
@@ -1263,7 +1251,8 @@
               "description": "When a key the program declares goes on the wire.",
               "enum": [
                 "at-declare",
-                "at-first-entity"
+                "at-first-entity",
+                "at-first-match"
               ],
               "default": "at-declare",
               "x-zext-scope": "session",

@@ -37,6 +37,7 @@ owner = "st-rx"
 # ST-RX3-7 on main, read by the measuring lane at d7609b62e75 against d1ca3bd473b, other commits among them: each receive 48
 # instructions less in the build of one thread and 50 to 55 less with threads, at any count of keys.
 # ST-RX3-10 is made by one-read-5b, ST-RX3-11 is on main by the declarations' own step, and ST-RX3-4 is dropped.
+# Not closed before the two that repay the RAM of ST-RX3-17b are on main (its row): +40 B a link of one thread until then.
 # Open: a message that is no repeat of the one before it, whose whole way costs more than the target's (note, section 9.6).
 estimate = [-400, 200]
 deletes = [

@@ -31,7 +31,6 @@ use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::timestamp::TimestampView;
 use wz_codecs::wire_const::{FLAG_Z_PUT_E, FLAG_Z_PUT_T, FLAG_Z_PUT_Z};
 
-use crate::bounded::{BoundedVec, Static};
 use crate::ext_header::{body_eid, network_eid, EXT_FLAG_Z};
 use crate::link::UnitFrame;
 use crate::qos::Priority;
@@ -70,9 +69,9 @@ const CHAIN: u8 = FLAG_Z_PUT_Z;
 pub struct RepeatedPush {
     /// The key and the front, one room for both: the front behind the key, or, of a Push that names
     /// its key whole, the front alone, the key among it.
-    room: BoundedVec<u8, KEPT_BYTES, Static>,
+    room: [u8; KEPT_BYTES],
     /// Where the front lies, the bytes up to the body's header, and how many they are: none of them
-    /// where nothing is kept.
+    /// where nothing is kept. The room holds nothing past the front's end.
     front_at: u8,
     front_len: u8,
     /// How many bytes at the front's end lie behind the key's naming: the extensions.
@@ -93,11 +92,11 @@ impl Default for RepeatedPush {
 }
 
 impl RepeatedPush {
-    /// Nothing kept: no byte of the room of what would be is written.
+    /// Nothing kept.
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            room: BoundedVec::new_static(),
+            room: [0; KEPT_BYTES],
             front_at: 0,
             front_len: 0,
             behind_len: 0,
@@ -168,12 +167,6 @@ impl RepeatedPush {
         true
     }
 
-    /// Nothing is kept.
-    fn clear(&mut self) {
-        self.key_len = 0;
-        self.front_len = 0;
-    }
-
     /// The key the record at the front of `rest` names, on a frame of `reliable` and `priority`, and its
     /// bytes up to its body's header, where it says what the Push kept says but the key: its header, but
     /// for how the key is named, its extensions, and its frame. The Push kept is that Push once it is
@@ -221,16 +214,14 @@ impl RepeatedPush {
             .get(usize::from(KEY_AT)..)
             .is_some_and(|behind| behind.starts_with(key.as_bytes()));
         let beside = if holds_key { "" } else { key };
-        if beside.len().saturating_add(front.len()) > KEPT_BYTES {
+        let Some((named, behind)) = self.room.split_at_mut_checked(beside.len()) else {
             return false;
-        }
-        self.clear();
-        self.room.clear();
-        if self.room.extend_from_slice(beside.as_bytes()).is_err()
-            || self.room.extend_from_slice(front).is_err()
-        {
+        };
+        let Some(fronts) = behind.get_mut(..front.len()) else {
             return false;
-        }
+        };
+        named.copy_from_slice(beside.as_bytes());
+        fronts.copy_from_slice(front);
         // None is cut: each is of no more bytes than the room.
         self.front_at = beside.len() as u8;
         self.front_len = front.len() as u8;
@@ -1614,7 +1605,7 @@ mod tests {
         let said = |key: &str, wire: &[u8], room: usize| {
             let mut kept = RepeatedPush::new();
             assert!(keep(&mut kept, wire, key), "{key}");
-            assert_eq!(kept.room.len(), room, "{key}");
+            assert_eq!(usize::from(kept.front_at + kept.front_len), room, "{key}");
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
                 .expect("the frame it was kept on");
@@ -1641,15 +1632,12 @@ mod tests {
     }
 
     /// What a Push kept takes of its link's records: its room and what is said of it, for each
-    /// publisher a link's read keeps one of. Red on a second room or on words where bytes do.
+    /// publisher a link's read keeps one of. Red on a second room, on words where bytes do, and on a
+    /// length of the room kept beside what tells it.
     #[test]
     fn a_push_kept_takes_one_room_and_little_beside_it() {
-        let beside = core::mem::size_of::<usize>() + 16;
         let kept = core::mem::size_of::<RepeatedPush>();
-        assert!(
-            kept <= (KEPT_BYTES + beside).next_multiple_of(core::mem::align_of::<RepeatedPush>()),
-            "{kept} bytes"
-        );
+        assert!(kept <= KEPT_BYTES + 8, "{kept} bytes");
     }
 
     /// A Put with a part not written shortest is known by its front, and hands the part as it is
@@ -1829,7 +1817,8 @@ mod tests {
                     let same = first == other;
                     assert_eq!(kept.repeated_by(&first, true, Priority::DataHigh), same);
                     let holds = if next_id == 0 { 0 } else { next.len() };
-                    assert_eq!(kept.room.len(), holds + front.len(), "its key once");
+                    let held = usize::from(kept.front_at + kept.front_len);
+                    assert_eq!(held, holds + front.len(), "its key once");
                 }
             }
         }

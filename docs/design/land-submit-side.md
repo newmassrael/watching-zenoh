@@ -316,17 +316,41 @@ kept is made, and its gates wait for it: bx is asked from the submitting clone (
 the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
 fleet answer; past it bx goes on, and the next submission finds the binary.
 
-**An item's generated code is made before it is submitted** (`generated`). The integrator derives out/** and the
-transport chart's modules of its candidate, and a document the generator refuses returned the item minutes after its
-wait. Until 2026-12-26 the preflight asked bx whether it kept a result for the item's inputs and refused the item where
-it kept none, with a command for a person to run once and land again; since the generators became products of actions
-of their own, that question had no key to look by and let every item pass unasked. The preflight now runs the action
-itself, `bx --actions`, once nothing else refuses the item: a kept result is an answer of seconds, a run is one bx keeps, and
-the integrator takes it. It runs on the merge, so the inputs are the candidate's and not a folder's that left main
-before; in a worktree of the clone kept for it (`door-generates`), since bx reads a clone the fleet knows and lays a
-submodule out at the commit the merge records; one submission at a time, behind a lock. What it writes stays there. An
-item stacked on one ahead that changes the same inputs is derived again by the integrator. A run that ends otherwise
-than in 0 or 1 is no refusal of the item's and is said as `NOT JUDGED`. `--tip` runs none and says so.
+**An item's generated code is made before it is submitted** (`previewed`, `scripts/lib/land_making.py`). The integrator
+derives out/** and the transport chart's modules of its candidate. Three places can wait for a result nobody has made:
+
+| who waits | what it holds |
+|---|---|
+| the integrator, in the item's turn | every item behind it |
+| the call that submits | every submission behind it |
+| a process of the item's own | nothing |
+
+It was the second until 2026-12-26: one submission of that day took 902 s, 845.7 of them in this step. It is the
+third now. A result somebody made already is still an answer within the call.
+
+- **The lane begins it.** `--tip` starts the making of a commit it has nothing against, and does not wait. So by the time the
+  commit is submitted, its result is kept or on its way. A round added beside the sources moves nothing the generator
+  reads, so it is the same result; two makings of one key run one after the other, and the second takes what the first kept.
+- **The submission hands the item on.** Once nothing else refuses the item, `land.sh` commits its round, starts the making and
+  waits for `SEAT_SECS`. Past them it prints `LAND_MAKING=<commit>` and ends.
+- **The making submits the item.** The landing's actions that read the item run on its merge with main, as bx runs them for
+  the integrator, which takes the results bx keeps. On 0 the same process submits the
+  item, so nobody has to notice that it is done and submit it again. On 1, what the queue would return it for, and on
+  2, no answer, it does not; `--status` shows both with their words for a day, and `--wait <commit>` ends with them.
+- **It can be taken back.** What is being made is no item yet, so `bx --land-cancel` has nothing to name.
+  `land.sh --cancel <commit>` keeps it from being submitted. The cancel and the submission are decided under one lock, so
+  a cancel that says so is never followed by the item, and a later one names the item to cancel in the queue. The derive
+  runs on: a round written again changes nothing it reads, and the next submission takes its result.
+
+The item's gates are not asked again when the making ends: main may have moved, as it may under an item that waits in
+the queue, and the integrator judges the candidate. An item stacked on one ahead that changes the same inputs is derived
+again by the integrator.
+
+Those actions run in a worktree the preflight keeps for them (`door-generates`), one making at a time. The call that lays
+the candidate out itself is `bx --land-preview <commit> --onto main` (bx RFC 0024, 4.5h), and it was asked for some hours of
+2026-12-26. Up to bx 45 it writes the queue's merge drivers into the clone's `info/attributes`, which every worktree of
+the clone reads over its `.gitattributes`, and gate 0d then refuses each of their merges. bx 46 gives them to the preview's
+own worktree. Once it is installed the preview is asked again and the worktree goes.
 
 **The preflight asked is main's** (`land.sh`, step `door`). Until 2026-12-25 `land.sh` ran the folder's copy, so a
 repair of the preflight reached an item only once its branch had merged it: an item whose branch left main before

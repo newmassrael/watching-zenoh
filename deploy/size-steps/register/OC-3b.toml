@@ -10,8 +10,10 @@ owner = "one-drive-1220"
 # The payment for what OC-3a, OC-4, OC-5a and OC-7 added to the image of a build with the program's
 # transport. About 60 instructions, where a locator is no `tcp/` one.
 estimate = [-700, 0]
+# The images are those of OC-3b, OC-5b and OC-6 together, a4aae40753f over e04440d8fa3.
+measured = ["nostd=+176", "pdef=+176", "api=+16", "ship=+20"]
 deletes = [
     "app_transport::refused_open",
-    "app_link_table::kind_for_locator",
+    "the open's call of app_link_table::kind_for_locator, which other crates still make",
 ]
 adds = []

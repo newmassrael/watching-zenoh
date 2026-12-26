@@ -204,9 +204,9 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
     /// Whether every node a peer's open connected to told the session what the open waits for of
-    /// it, and no node its gossip named is still to be reached: of a peer, where the open waits for
-    /// its `declares`, the end of its initial declarations, and of any other node the list its
-    /// gossip sends, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
+    /// it, and no node its gossip named is still to be reached: of a peer the end of its initial
+    /// declarations, and of any node, but a peer whose `declares` the open waits for, the list its
+    /// gossip sends too, whichever comes, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
     /// `if (!self.wait_declares) || src_whatami != WhatAmI::Peer {` and
     /// `zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). A session that does not gossip hears no
@@ -443,14 +443,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         self.connectors_up().all(|(at, id, ends)| {
-            if declares && ends {
-                return self.faces.face(at).is_some_and(|place| {
+            let ended = ends
+                && self.faces.face(at).is_some_and(|place| {
                     place
                         .row
                         .peer
                         .remote_subscribers()
                         .initial_declarations_final()
                 });
+            if ended || (declares && ends) {
+                return ended;
             }
             #[cfg(feature = "gossip")]
             {
@@ -948,6 +950,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// an endpoint past the places waits for one, which the face of an endpoint that refused its
     /// dial leaves it. The face's first look opens that life (`Self::look_input`), which dials the
     /// endpoint as the dial role's dials its own.
+    // Out of line, for the stack: a new face's life and the statement its row's pace is read of lie in
+    // this frame, and not under the dial and the replay of the look that asks.
+    #[inline(never)]
     pub(super) fn seat_besides(&self, core: &mut EngineState<L, C, Abi>) {
         while let Some((row, retry)) = core.next_beside() {
             let Some((held, _)) = self.free_place(core) else {

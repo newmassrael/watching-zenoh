@@ -2124,6 +2124,15 @@
 "wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
+# The same calls where each face's send place is its own (`face-send-places`), beside a put whose
+# link is lost as it waits for room and one lost in the pause of its retry (`admission-retry`).
+# Scope `lane`: its tests ran 41 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 face-send-places" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 model" = ""
+
 # The program's calls beside the read that drops a lost link, under the model checker (`model`) in
 # the pico C library's form: a send takes that form's send lock and the link's place, which the
 # default build's calls do not. Scope `lane`: its tests ran 32 s (2026-12-26).
@@ -2148,6 +2157,26 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 scout" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 std" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 threads" = ""
+
+# The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), whose puts wait for room with
+# that lock let go of. Scope `lane`: its tests ran 16 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 model" = ""
+
+# The same calls where the faces share the send lock and a put waits for room by passes under it.
+# Scope `lane`: its tests ran 40 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 model" = ""
+
+# The same calls where the dial role's face is the only one, whose put waits for room by passes of
+# that face's place. Scope `lane`: its tests ran 16 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -3094,6 +3123,20 @@
 "wz-capi-coop:tests::key_table:::038b7548 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
 "wz-capi-coop:tests::key_table:::038b7548 static-key-ids" = ""
 
+# The same table where a build of one thread hands Pushes as runs (`push-runs`): the table's ids a
+# link's read keeps, each with the row it reached. Its build is the one-thread leg's of
+# `tests::push_runs::` with the table and the plans of declared keys (`rx-key-plans`).
+"wz-capi-coop:tests::key_table:::4bc9aec2" = "wz-capi-coop|hook|tests::key_table::|"
+"wz-capi-coop:tests::key_table:::4bc9aec2 -default" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 app-transport-lend" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 listen" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 push" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 push-runs" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 rx-key-plans" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 static-key-ids" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 std" = ""
+
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
@@ -3757,6 +3800,18 @@
 "wz-capi-coop:tests::push_runs:::b063026c push-runs" = ""
 "wz-capi-coop:tests::push_runs:::b063026c std" = ""
 "wz-capi-coop:tests::push_runs:::b063026c threads" = ""
+
+# A build of one thread given the plans of declared keys (`rx-key-plans`) and a list of key ids at the
+# open (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
+"wz-capi-coop:tests::push_runs:::f13f8ccf" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::f13f8ccf -default" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf listen" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf push" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf push-runs" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf rx-key-plans" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf shared-key-ids" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf std" = ""
 
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
@@ -9907,6 +9962,11 @@
 # policy where the build's domain holds it, as a build that selects policies does.
 "wz-session-core:policy::tests::a_session_of_an_original_opens_at_that_originals_own_values:ea183ddc" = "wz-session-core|hook|policy::tests::a_session_of_an_original_opens_at_that_originals_own_values|"
 "wz-session-core:policy::tests::a_session_of_an_original_opens_at_that_originals_own_values:ea183ddc policy-selection" = ""
+
+# A build that declares profiles of its own (`WZ_SESSION_PROFILES_FILE`), one with limits, which
+# only such a build compiles the readers of; a path read from the crate's directory.
+"wz-session-core:policy_document:::85880824" = "wz-session-core|hook|policy_document::|"
+"wz-session-core:policy_document:::85880824 @env:WZ_SESSION_PROFILES_FILE=tests/profiles/build_profiles.toml" = ""
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3" = "wz-session-core|hook|policy_document::tests::a_build_without_the_expiry_run_refuses_its_count|"
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 -default" = ""
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 alloc" = ""
@@ -9961,6 +10021,10 @@
 # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
 "wz-session-core:process_limits::snapshot:::bbbe4bea process-runtime" = ""
+
+# The table of profiles in the build that declares its own, as above.
+"wz-session-core:profile_table:::85880824" = "wz-session-core|hook|profile_table::|"
+"wz-session-core:profile_table:::85880824 @env:WZ_SESSION_PROFILES_FILE=tests/profiles/build_profiles.toml" = ""
 
 # The word a row counts its links' promises of room in (`room-promises`, on the storage profile
 # the link's trait is built on): counted until each permit drops, nothing held where no word is
@@ -10116,6 +10180,14 @@
 "wz-session-core:serde_format:::1940528c" = "wz-session-core|hook|serde_format::|"
 "wz-session-core:serde_format:::1940528c ext-pubsub-serde-codec" = ""
 "wz-session-core:serde_format:::1940528c serialize-quota" = ""
+
+# What each cause a link drops a write for leaves of its send gate, in the build of the count of
+# the frames a link did not write below.
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone|"
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 session-unicast" = ""
 
 # Two Finals on one conduit, one of them blocking, in every schedule of the two senders under the
 # model checker (`model`); the form of the crate's other searches.

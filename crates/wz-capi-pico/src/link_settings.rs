@@ -2150,7 +2150,7 @@ mod tests {
         handed(&mut none);
         assert_eq!(
             read(&none),
-            Err(OpenRefused::NotCarried(ZEXT_ERR_UNSUPPORTED))
+            Err(OpenRefused::NotCarried(crate::result::ZEXT_ERR_UNSUPPORTED))
         );
         let named = alloc::ffi::CString::new(unknown).unwrap();
         assert_eq!(state(&mut cfg, &named, &system), Z_OK);

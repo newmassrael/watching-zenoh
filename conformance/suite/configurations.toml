@@ -66,3 +66,14 @@ lower = [
     { name = "lt1", role = "client", link = "stream", end = "dials" },
     { name = "lt2", role = "client", link = "stream", end = "dials" },
 ]
+
+[[configuration]]
+id = "CF-ROUTER-THREE"
+summary = "Three lower tester components dial the implementation, which routes, as three clients."
+iut = "router"
+selection = "T-ROLE-ROUTER and T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
+lower = [
+    { name = "lt1", role = "client", link = "stream", end = "dials" },
+    { name = "lt2", role = "client", link = "stream", end = "dials" },
+    { name = "lt3", role = "client", link = "stream", end = "dials" },
+]

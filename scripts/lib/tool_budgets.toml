@@ -948,6 +948,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# --make holds the bx it runs and the words of it.
+[tool."land_making.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_making.py --selftest"]
+mem_mb = 192
+where = "local"
+
 [tool."land_preflight.py"]
 mem_mb = 512
 where = "local"

@@ -1863,14 +1863,13 @@ MACHINE_CANNOT_CARRY = {
 }
 
 
-def machine_gives() -> str:
-    """What this machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
+def machine_gives(room: int | None, cpus: int, load: float | None) -> str:
+    """What a machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
     the runs that carried it and those that did not can be compared: the receive buffer a socket has when its
-    program asks for none, the CPUs of this run, and how many threads wanted one over the last minute."""
-    room = socket_memory()["rmem_default"]
-    load = f", {os.getloadavg()[0]:.1f} runnable on average over the last minute" if hasattr(os, "getloadavg") else ""
-    return (f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, "
-            f"{wz_jobs.cpus()} CPU(s){load}")
+    program asks for none (`room`, which a network namespace of its own may not show), the CPUs of the run, and
+    how many threads wanted one over the last minute, where the host counts them."""
+    waiting = "" if load is None else f", {load:.1f} runnable on average over the last minute"
+    return f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, {cpus} CPU(s){waiting}"
 
 
 HOST_CANNOT_CARRY = {
@@ -5544,7 +5543,9 @@ class Runner:
             return self.opening(Paired(sc, uncarried), opened)
         elif self.control:
             if cause:
-                say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {machine_gives()}")
+                gives = machine_gives(socket_memory()["rmem_default"], wz_jobs.cpus(),
+                                      os.getloadavg()[0] if hasattr(os, "getloadavg") else None)
+                say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {gives}")
             why, control_measured, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             if not why and cause:
                 return self.carried_once(sc, cause, opened)
@@ -8700,10 +8701,11 @@ def selftest() -> int:
            MACHINE_CANNOT_CARRY == {"tests/z_perf_tx": _perf_end(), "tests/z_perf_rx": _perf_end()}
            and all(_perf_end_site(name) in _perf_end() for name in PERF_END_SITES)
            and not any(sc_id in MACHINE_CANNOT_CARRY for _, sc_id in HOST_CANNOT_CARRY), sorted(MACHINE_CANNOT_CARRY))
+    # Red if what a host does not keep is told as a number, or one it keeps is not told.
+    told = (machine_gives(212992, 8, 3.14), machine_gives(None, 2, None))
     expect("what a machine gives the perf pair is said with numbers where the host keeps them",
-           re.fullmatch(r"a socket's default receive buffer is (\d+|unread) bytes?, [1-9]\d* CPU\(s\)"
-                        r"(, \d+\.\d runnable on average over the last minute)?", machine_gives()) is not None
-           and (not sys.platform.startswith("linux") or "unread" not in machine_gives()), machine_gives())
+           told == ("a socket's default receive buffer is 212992 bytes, 8 CPU(s), 3.1 runnable on average over the last minute",
+                    "a socket's default receive buffer is unread, 2 CPU(s)"), told)
     if (PICO / "CMakeLists.txt").is_file():
         shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
                    if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}

@@ -450,7 +450,21 @@ Built, OC-3a, OC-4, OC-5a and OC-7 in one: nostd +176, pdef +224, api +304, ship
 the endpoints 61 to 119, the write of a key 95. OC-3b and OC-5b are the first of what is deleted for
 it, and OC-2 is to follow. Their instructions are not measured.
 
-Built, OC-3b, OC-5b and OC-6: neither their images nor their instructions are measured.
+Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, ship +20, static RAM 0 **M**
+(a4aae40753f on e04440d8fa3); the instructions are not measured. The growth is `stated_zid`, 582 for the
+387 of the two bodies laid in it.
+
+**To be paid back by the end of OC**: what the two landings above added, nostd +352, pdef +400, api
++320, ship +284. OC is finished only with each image at or
+below where it was before OC-1.
+
+Paid, OC-P1: `Session::write_lane` reads its one face or walks its faces over one write of a face,
+where it held three copies of that write. What is sent, to which face and in which order does not
+move. nostd +0, pdef -528, api -560, ship -356, static RAM 0 **M** (c2fc190dd87 on 191c265b6c1). The
+instructions, the first-level misses and the mispredictions of a put to one face and to several, of an
+express and a gathered put, of a publisher's and of a query are what they were **M** (one link order).
+Left to pay: nostd +352; pdef, api and ship are below where OC began by 128, 240 and 72. The bodies that
+pay nostd are not named yet.
 
 ## 8. The steps
 
@@ -576,6 +590,31 @@ order), about 860 for each id passed.
 
 About 200 are left for 24 keys **E**. No second table and no kept count: the dictionary is asked again
 at each declaration, which finds the count past its ids and ends at its first search.
+
+### 8.6 OE-5a: a frame holds no value of a body that has returned
+
+The frames an open and its turns run over held large values of bodies laid in them, each live only
+before or after the calls that go deep **M** (single-threaded, 2505b20893b, pushed registers and the
+return address counted):
+
+| frame | was | what lay in it | where it lies now | to be **E** |
+|---|---:|---|---|---:|
+| `TransportState::listen_row` | 1,456 | the listener, 360, and two copies of it, 328 each, under the program's own open of the port | `AppLinks::keep_port`, once that open returned (`SessionLinks::listen_in`) | 440 |
+| `InPlace::open` | 912 | the rooms each stack makes an accepted link in, both stacks' in one frame | a frame of each stack's own, one of the two on the stack | 100, and 400 under it |
+| `Session::look` | 752 | a link's statement 176 and a new face's life, and why a session ended | `seat_besides`, `end_at_look` | 380 |
+| `Session::session_turn` | 704 | the same statement 176 and life 112 | `seat_besides` | 480 |
+| `Session::open_links` | 368 | 176 with no name, read as why the session ended | `why_the_open_ended` | 200 |
+| `Session::begin_links` | 336 | a link's statement 176 | `settle_first_open` | 250 |
+
+A stack that wraps another, and one of the host's sockets, hands its listener on as before: the
+provided `listen_in` makes it in a frame of its own. What is opened, refused and kept, and in which
+order, does not move. `refuse_unplaced`, 576, stays: it is the place of a link the session has no face
+for, and lies on the stack only while one is taken and closed.
+
+Built. The frames after it **M** (780385d6d56 to 191c265b6c1, single-threaded): `listen_row` 704,
+`look` 384, `open_links` 224, `begin_links` 160, and `session_turn` 704 still. The peak of the start
+fell from 4,224 to 3,712 for s2 and from 3,840 to 3,328 for s1; the prepare's was not touched. Images:
+nostd +64, pdef -80, api -48, ship +164 (its text +0), static RAM 0 **M**.
 
 ## 9. Completion
 

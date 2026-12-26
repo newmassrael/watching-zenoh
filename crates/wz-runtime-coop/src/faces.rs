@@ -4586,12 +4586,22 @@ impl<
         if !self.room_for_port(row) {
             return Err(LinkOpenError::Exhausted);
         }
-        let listener = self.links.open_listener_for(at, text)?;
-        self.keep_listener(listener, row, endpoint)
+        let ports = &mut self.ports;
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        let waker = self.port_waker.as_ref();
+        self.links.listen_in(at, text, |listener| {
+            #[cfg(any(feature = "quic", feature = "serial"))]
+            if let Some(waker) = waker {
+                listener.wake_on_progress(waker);
+            }
+            Self::keep_listener(ports, listener, row, endpoint)
+        })?;
+        self.moved();
+        Ok(())
     }
 
     /// [`Self::listen`] over the stack a link stated to ride `carrier` rides
-    /// (`SessionLinks::open_listener_on`, `link-settings`).
+    /// (`SessionLinks::listen_on_in`, `link-settings`).
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     pub fn listen_on(
         &mut self,
@@ -4604,8 +4614,18 @@ impl<
         if !self.room_for_port(row) {
             return Err(LinkOpenError::Exhausted);
         }
-        let listener = self.links.open_listener_on(at, text, carrier)?;
-        self.keep_listener(listener, row, endpoint)
+        let ports = &mut self.ports;
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        let waker = self.port_waker.as_ref();
+        self.links.listen_on_in(at, text, carrier, |listener| {
+            #[cfg(any(feature = "quic", feature = "serial"))]
+            if let Some(waker) = waker {
+                listener.wake_on_progress(waker);
+            }
+            Self::keep_listener(ports, listener, row, endpoint)
+        })?;
+        self.moved();
+        Ok(())
     }
 
     /// Whether the port in `row` has its row of the rows the ports were given ([`ListenRows`]).
@@ -4652,26 +4672,23 @@ impl<
             .any(|listener| listener.links_wait() == Some(on))
     }
 
-    /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
+    /// Keep `listener`, the port in `row` of `ports`, its links stated for the endpoint in row
+    /// `endpoint`. A port listened on again takes the place of the one refused in its row, which
+    /// keeps its pace until it listens, so the ports the open made room for are all the session
+    /// holds. The supervisor's own fields but the ports are its caller's: the links that opened the
+    /// listener hand it here themselves (`SessionLinks::listen_in`).
     #[cfg(feature = "listen")]
-    /// A port listened on again takes the place of the one refused in its row, which keeps its
-    /// pace until it listens, so the ports the open made room for are all the session holds.
     fn keep_listener(
-        &mut self,
+        ports: &mut Ports<L::Listener, S>,
         listener: L::Listener,
         row: usize,
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
-        self.moved();
-        #[cfg(any(feature = "quic", feature = "serial"))]
-        if let Some(waker) = &self.port_waker {
-            listener.wake_on_progress(waker);
-        }
         let state = match listener.opening() {
             PortOpen::Listening => PortState::Listening,
             PortOpen::UnderWay | PortOpen::Refused(_) => PortState::UnderWay,
         };
-        let mut ports = self.ports.edit();
+        let mut ports = ports.edit();
         let Some(slot) = Self::port_row(ports.rows(), row) else {
             return Err(LinkOpenError::Exhausted);
         };

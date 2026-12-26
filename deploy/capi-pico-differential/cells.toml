@@ -635,6 +635,7 @@
 "z_declare_link_events_listener 4 member-out-of-range" = "exempt no member of a z_link_events_listener_options_t has a range"
 "z_declare_link_events_listener 4 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_link_events_listener 4 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_declare_publisher 0 scene-unnamed-congestion-on-lost-link" = "stronger crates/wz-integration-tests/tests/system/files/pico_lost_link_options_twice_and_diff.rs::an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone"
 "z_declare_publisher 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_publisher 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_publisher 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -653,6 +654,7 @@
 "z_declare_publisher 4 member-out-of-range" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_publisher 4 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_publisher 4 zeroed" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_declare_querier 0 scene-unnamed-congestion-on-lost-link" = "stronger crates/wz-integration-tests/tests/system/files/pico_lost_link_options_twice_and_diff.rs::an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone"
 "z_declare_querier 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_querier 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_querier 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -778,7 +780,7 @@
 
 # A get's reply whose own chain carries an extension the reader does not know and need not: zenoh-pico
 # refuses the message, so the query is not handed a reply every other reader takes.
-"z_get 0 scene-reply-with-an-extension" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {` against `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {` by crates/wz-integration-tests/tests/it/files/reply_ext_chain_twice_and_diff.rs::a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original switched by `reply-ext-chain` = `read-past`"
+"z_get 0 scene-reply-with-an-extension" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {` against `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {` by crates/wz-integration-tests/tests/system/files/reply_ext_chain_twice_and_diff.rs::a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original"
 "z_get 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_get 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_get 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -1318,6 +1320,10 @@
 "z_publisher_delete_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_delete_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_drop 0 scene-peer-of-a-router" = "pico-defect `vendor/zenoh-pico/src/net/primitives.c` @ `// Build the declare message to send on the wire (only needed in client mode or multicast transport)` against `zenoh/src/api/session.rs` @ `// Before calling forget_publishers(key_expr), check if this was the last one.` by crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs::wz_router_hears_a_pico_peer_the_same_on_wz_and_on_the_real_pico"
+
+# A peer that declares an id again on another key took its subscriber off the first one. zenoh-pico's
+# row of the id keeps the first key and its publisher there still matches; zenoh's session replaces it.
+"z_publisher_get_matching_status 0 scene-redeclared-id" = "pico-defect `vendor/zenoh-pico/src/session/interest.c` @ `prev_decl->_complete = msg.is_complete;` against `zenoh/src/api/session.rs` @ `state.remote_subscribers.insert(m.id, expr.clone());` by crates/wz-integration-tests/tests/system/files/pico_redeclared_id_twice_and_diff.rs::an_id_declared_again_leaves_its_first_key_on_wz"
 "z_publisher_get_matching_status 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_get_matching_status 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_get_matching_status 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -1357,6 +1363,7 @@
 "z_publisher_put_options_default 1 member-out-of-range" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_put_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_put_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_put 0 scene-peer-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Messages are not dropped in case of` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone"
 "z_put 0 scene-unnamed-congestion" = "stronger crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::a_closed_sessions_doors_answer_as_zenoh_pico_does"
 "z_put 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_put 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `return _z_session_close(_Z_RC_IN_VAL(zs));` against `zenoh-c/src/session.rs` @ `for entites declared on this session will return a error.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

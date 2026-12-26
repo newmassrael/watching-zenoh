@@ -1,0 +1,11 @@
+title = "the values an open reads are rows of one table"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 90 of the code lines a prepare touches, estimated.
+estimate = [-800, 0]
+deletes = ["read_open_in's and assemble_read's straight code of one value after another"]
+after = ["OD-9"]
