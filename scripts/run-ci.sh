@@ -6121,11 +6121,12 @@ layer_c0_test_discipline() {
     _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --check
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
-    # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
-    # dissect_schema::RENAMED). Where origin/main is not in the clone the check says so. An item is
+    # the last landing before this commit holds that this tree lost or changed is refused (a moved field is
+    # renamed in dissect_schema::RENAMED). A clone that holds no landing is told so. origin/main is no such
+    # base: after a landing it is the commit judged, which lost nothing of its own. An item is
     # held to the main it lands on before it is submitted (land_preflight.py, gate `facts`).
     _runci_leg publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --selftest
-    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check origin/main
+    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check "$(python3 scripts/lib/abi_register.py --landed-before)"
     # The stats golden's provenance line against the oracle's lock (round 3976 moved the pin and the
     # golden kept its old versions; Layer E17 is where that showed, hosted and a build later).
     _runci_leg zenoh_stats_golden.header-selftest -- bash scripts/wz-verify.sh zenoh_stats_golden --header-selftest
