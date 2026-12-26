@@ -89,6 +89,7 @@ fn listening(
     u64,
 ) {
     sim.spend_idle_waits();
+    sim.waits_block();
     sim.name_host_after(refusals, "node.lab", &[SESSION_HOST]);
     let config = client_config()
         .with(|config| CoopConfig {
