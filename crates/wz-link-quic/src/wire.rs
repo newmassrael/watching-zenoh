@@ -27,12 +27,14 @@ use wz_runtime_coop::stream_link::{
     ms_until_unix, StreamEnds, StreamListen, StreamSocket, Taken, WallClock,
 };
 use wz_runtime_coop::udp_link::DatagramSocket;
-use wz_session_core::credential_identity::{end_common_name, link_common_name};
+use wz_session_core::credential_identity::{
+    end_common_name, link_common_name, CREDENTIAL_ZID_BYTES,
+};
 use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
 use wz_session_core::locator::QuicAlpn;
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
-use wz_tls_rustls::{chain_expiry, RustlsError};
+use wz_tls_rustls::{chain_expiry, zid_of, RustlsError};
 
 use crate::{MIXED_RELIABILITY_MTU, UNI_STREAMS};
 
@@ -172,6 +174,12 @@ impl Conn {
                 read(name);
             }
         });
+    }
+
+    /// The zid the key of the end certificate the peer presented names, which the handshake had
+    /// it prove (decision D9 of `docs/session-lifecycle-intent.md`).
+    fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        self.with_peer_end(|end| end.and_then(|end| zid_of(&CertificateDer::from(end))))
     }
 
     /// What `read` makes of the DER of the end certificate the peer presented, the first of the
@@ -915,6 +923,10 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
 
     fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
         self.peek(|conn| conn.peer_common_name(read));
+    }
+
+    fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        self.peek(Conn::peer_credential_zid).flatten()
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, QuicError> {

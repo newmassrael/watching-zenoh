@@ -75,7 +75,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, FacesNamed, QuietKept, RowRead, Stirred};
+pub use wait::{gather_faces, FacesNamed, QuietKept, RowRead};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -191,6 +191,11 @@ pub trait FaceSession {
     /// stack, which may have been what stood in their way ([`FaceWire::write_owed_now`]). The
     /// provided form keeps nothing: a session whose sends never wait on a frame of its link.
     fn offer_kept(&self) {}
+
+    /// The link begins to owe its stack the rest of a write, told by a holder of the face's place as
+    /// the write is counted owed ([`FaceSite::tell_written`]): what has the link's next step made at
+    /// once in a session read by the dues of its links alone. The provided form has none.
+    fn begins_to_owe(&self) {}
 }
 
 /// A handle on what one link's session counts (`resource-snapshot`: what its receive path
@@ -1477,6 +1482,11 @@ fn close_held<P: WireParts>(parts: &P, facts: &SiteFacts) {
 #[cfg(wz_link_owes)]
 fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
     if told_owes(parts).is_some_and(|owes| facts.wrote(mark, owes)) {
+        core::hint::cold_path();
+        // Told of the link's due as well, for a step that reads the dues alone.
+        if let Some(link) = parts.link() {
+            link.session.begins_to_owe();
+        }
         wake_reader(parts);
     }
 }
@@ -16783,47 +16793,125 @@ mod tests {
             the_wait_after_a_ring_names_the_links_that_stand(|_| 0);
         }
 
-        /// A due is brought forward beside a look that clears the word and reads the due, then says so by
-        /// `stir`: the look read it, or the word stands for the next one.
+        /// The due an engine keeps the last look by.
         #[cfg(any(feature = "listen", feature = "group"))]
-        fn a_due_beside_a_look_is_not_lost(stir: fn(&Stirred)) {
+        type Quiet = QuietKept<crate::atomic::AtomicU64>;
+
+        /// The due of the look `quiet` keeps, if one is.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn kept(quiet: &Quiet) -> Option<u64> {
+            Some(quiet.due_us()).filter(|due_us| *due_us > 1)
+        }
+
+        /// A look of the reader in the seat, which keeps the due it reads.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn looks(quiet: &Quiet, due: &crate::atomic::AtomicU32) {
+            quiet.begin_look();
+            quiet.keep(u64::from(due.load(Ordering::Relaxed)));
+        }
+
+        /// A due is brought forward beside a look, `look`, then said so by `stir`: the look keeps the
+        /// new one, or none, and the next step asks.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_due_beside_a_look_is_not_lost(
+            stir: fn(&Quiet),
+            look: fn(&Quiet, &crate::atomic::AtomicU32),
+        ) {
             use crate::atomic::AtomicU32;
             check(move || {
-                let stirred = Stirred::new();
+                let quiet = Quiet::none();
                 let due = AtomicU32::new(900);
-                let read = scope(|threads| {
+                scope(|threads| {
                     threads.spawn(|| {
                         due.store(100, Ordering::Relaxed);
-                        stir(&stirred);
+                        stir(&quiet);
                     });
-                    stirred.begin_look();
-                    due.load(Ordering::Relaxed)
+                    look(&quiet, &due);
                 });
-                assert!(
-                    read == 100 || stirred.is_stirred(),
-                    "a due neither read nor told"
-                );
+                assert_ne!(kept(&quiet), Some(900), "a due neither read nor told");
             });
         }
 
         /// No due brought forward beside a look is lost, in every order of the two threads. Turned red
-        /// by a writer that says so before its write, or by a look that clears the word after it read.
+        /// by a writer that says so before its write.
         #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         fn a_due_brought_forward_beside_a_look_is_read_by_it_or_the_next() {
-            a_due_beside_a_look_is_not_lost(Stirred::stir);
+            a_due_beside_a_look_is_not_lost(Quiet::stir, looks);
         }
 
-        /// CONTROL of the test above: a writer that leaves a word it finds set alone may have read it
-        /// as it was before the look cleared it, and the search finds the due lost.
+        /// CONTROL of the test above: a writer that leaves alone a word it finds with no look kept may
+        /// have read it as the look had begun, and the search finds the due lost.
         #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         #[should_panic(expected = "a due neither read nor told")]
-        fn a_writer_that_leaves_a_set_word_alone_loses_its_due() {
-            a_due_beside_a_look_is_not_lost(|stirred| {
-                if !stirred.is_stirred() {
-                    stirred.stir();
-                }
+        fn a_writer_that_leaves_a_word_with_no_look_alone_loses_its_due() {
+            a_due_beside_a_look_is_not_lost(
+                |quiet| {
+                    if kept(quiet).is_some() {
+                        quiet.stir();
+                    }
+                },
+                looks,
+            );
+        }
+
+        /// CONTROL of the test above: a look that begins once it read the due keeps the old one over
+        /// what was said meanwhile.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a due neither read nor told")]
+        fn a_look_that_begins_after_it_read_loses_the_due() {
+            a_due_beside_a_look_is_not_lost(Quiet::stir, |quiet, due| {
+                let read = due.load(Ordering::Relaxed);
+                quiet.begin_look();
+                quiet.keep(u64::from(read));
+            });
+        }
+
+        /// A read that goes on by a kept look beside a writer keeps no due that is over: `goes_on` is
+        /// how it takes the look.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        fn a_read_that_goes_on_keeps_no_due_that_is_over(goes_on: fn(&Quiet, u64) -> bool) {
+            use crate::atomic::AtomicU32;
+            check(move || {
+                let quiet = Quiet::none();
+                let due = AtomicU32::new(900);
+                looks(&quiet, &due);
+                assert_eq!(kept(&quiet), Some(900), "CONTROL: it stands");
+                scope(|threads| {
+                    threads.spawn(|| {
+                        due.store(100, Ordering::Relaxed);
+                        quiet.stir();
+                    });
+                    // Its turn reads no due again.
+                    if let Some(due_us) = kept(&quiet) {
+                        if goes_on(&quiet, due_us) {
+                            quiet.keep(due_us);
+                        }
+                    }
+                });
+                assert_ne!(kept(&quiet), Some(900), "a due neither read nor told");
+            });
+        }
+
+        /// What is moved beside a read that goes on by the last look leaves nothing kept, in every
+        /// order of the two threads.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        fn a_read_that_goes_on_by_a_look_moved_since_keeps_none() {
+            a_read_that_goes_on_keeps_no_due_that_is_over(Quiet::goes_on);
+        }
+
+        /// CONTROL of the test above: a read that begins a look of its own there takes what was said
+        /// since it read the kept one.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        #[test]
+        #[should_panic(expected = "a due neither read nor told")]
+        fn a_read_that_takes_any_look_as_its_own_loses_the_due() {
+            a_read_that_goes_on_keeps_no_due_that_is_over(|quiet, _| {
+                quiet.begin_look();
+                true
             });
         }
 
@@ -16831,26 +16919,30 @@ mod tests {
         /// makes the row due and says so. The look turned the row, or the next one does.
         #[cfg(any(feature = "listen", feature = "group"))]
         fn a_row_woken_beside_a_look_is_turned(
-            wake: fn(&crate::atomic::AtomicBool, &crate::atomic::AtomicU32, &Stirred),
+            wake: fn(&crate::atomic::AtomicBool, &crate::atomic::AtomicU32, &Quiet),
         ) {
             use crate::atomic::{AtomicBool, AtomicU32};
             check(move || {
-                let (rests, due, stirred) = (
+                let (rests, due, quiet) = (
                     AtomicBool::new(true),
                     AtomicU32::new(u32::MAX),
-                    Stirred::new(),
+                    Quiet::none(),
                 );
                 let look = || {
-                    stirred.begin_look();
-                    !rests.load(Ordering::Acquire) && due.load(Ordering::Relaxed) == 0
+                    quiet.begin_look();
+                    let turns = !rests.load(Ordering::Acquire) && due.load(Ordering::Relaxed) == 0;
+                    if !turns {
+                        quiet.keep(900);
+                    }
+                    turns
                 };
                 let mut turned = scope(|threads| {
-                    threads.spawn(|| wake(&rests, &due, &stirred));
+                    threads.spawn(|| wake(&rests, &due, &quiet));
                     let turned = look();
-                    turned || stirred.is_stirred() && look()
+                    turned || kept(&quiet).is_none() && look()
                 });
                 // The step after the wake ended: nothing says so to it but the word.
-                turned = turned || stirred.is_stirred() && look();
+                turned = turned || kept(&quiet).is_none() && look();
                 assert!(turned, "a row due with no look to come");
             });
         }
@@ -16860,46 +16952,48 @@ mod tests {
         #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         fn a_row_woken_beside_a_look_is_turned_by_it_or_the_next() {
-            a_row_woken_beside_a_look_is_turned(|rests, due, stirred| {
+            a_row_woken_beside_a_look_is_turned(|rests, due, quiet| {
                 rests.store(false, Ordering::Release);
                 due.store(0, Ordering::Relaxed);
-                stirred.stir();
+                quiet.stir();
             });
         }
 
-        /// CONTROL of the test above: a rest let go of after the word was set is read by no look
+        /// CONTROL of the test above: a rest let go of after the word was taken is read by no look
         /// that comes for the word.
         #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         #[should_panic(expected = "a row due with no look to come")]
         fn a_rest_let_go_of_after_the_word_loses_the_row() {
-            a_row_woken_beside_a_look_is_turned(|rests, due, stirred| {
+            a_row_woken_beside_a_look_is_turned(|rests, due, quiet| {
                 due.store(0, Ordering::Relaxed);
-                stirred.stir();
+                quiet.stir();
                 rests.store(false, Ordering::Release);
             });
         }
 
-        /// A due that nothing but the word tells of is brought forward, and the step after it asks, with no
-        /// seat, whether the kept look stands, as `asks` does, while a reader in the seat looks
-        /// again, as `looks` does: the step does not answer the due that is over.
+        /// A link is marked before a step with no seat asks, as `asks` does, whether the kept look
+        /// stands, while a reader in the seat takes the mark and keeps the due its turn left, which
+        /// comes first: the step does not answer the due that is over.
         #[cfg(any(feature = "listen", feature = "group"))]
-        fn a_step_beside_a_look_answers_no_due_that_is_over(
-            asks: fn(&QuietKept<crate::atomic::AtomicU64>, &Stirred) -> Option<u64>,
-            looks: fn(&QuietKept<crate::atomic::AtomicU64>, &Stirred, &crate::atomic::AtomicU32),
+        fn a_step_beside_a_turn_answers_no_due_that_is_over(
+            asks: fn(&Quiet, &crate::atomic::AtomicU32) -> Option<u64>,
         ) {
             use crate::atomic::AtomicU32;
             check(move || {
-                let (quiet, stirred) = (QuietKept::none(), Stirred::new());
-                let due = AtomicU32::new(900);
-                stirred.begin_look();
-                quiet.keep(900, 1);
-                assert_eq!(asks(&quiet, &stirred), Some(900), "CONTROL: it stands");
+                let quiet = Quiet::none();
+                looks(&quiet, &AtomicU32::new(900));
+                let marked = AtomicU32::new(0);
+                assert_eq!(asks(&quiet, &marked), Some(900), "CONTROL: it stands");
+                marked.store(1, Ordering::Relaxed);
                 let answered = scope(|threads| {
-                    threads.spawn(|| looks(&quiet, &stirred, &due));
-                    due.store(100, Ordering::Relaxed);
-                    stirred.stir();
-                    asks(&quiet, &stirred)
+                    threads.spawn(|| {
+                        quiet.begin_look();
+                        if marked.swap(0, Ordering::AcqRel) != 0 {
+                            quiet.keep(100);
+                        }
+                    });
+                    asks(&quiet, &marked)
                 });
                 assert!(
                     answered.is_none_or(|due_us| due_us == 100),
@@ -16908,65 +17002,27 @@ mod tests {
             });
         }
 
-        /// A step's own reads of a kept look, the word between the two reads of the due
-        /// (`QuietKept::kept`, `QuietKept::stands`).
-        #[cfg(any(feature = "listen", feature = "group"))]
-        fn asks_whether_it_stands(
-            quiet: &QuietKept<crate::atomic::AtomicU64>,
-            stirred: &Stirred,
-        ) -> Option<u64> {
-            let (due_us, _) = quiet.kept()?;
-            (!stirred.is_stirred() && quiet.stands(due_us)).then_some(due_us)
-        }
-
-        /// A look of the reader in the seat, the kept one let go of first.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        fn looks_again(
-            quiet: &QuietKept<crate::atomic::AtomicU64>,
-            stirred: &Stirred,
-            due: &crate::atomic::AtomicU32,
-        ) {
-            quiet.clear();
-            stirred.begin_look();
-            quiet.keep(u64::from(due.load(Ordering::Relaxed)), 1);
-        }
-
-        /// A step with no seat answers no due that was brought forward before it began, in every order
-        /// of it and of a look in the seat.
+        /// A step with no seat answers no due a turn in the seat made earlier, in every order of the
+        /// two: the marks are read between the two reads of the due (`QuietKept::stands`).
         #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
-        fn a_step_with_no_seat_answers_no_due_moved_before_it() {
-            a_step_beside_a_look_answers_no_due_that_is_over(asks_whether_it_stands, looks_again);
+        fn a_step_with_no_seat_answers_no_due_a_turn_moved() {
+            a_step_beside_a_turn_answers_no_due_that_is_over(|quiet, marked| {
+                let due_us = kept(quiet)?;
+                (marked.load(Ordering::Acquire) == 0 && quiet.stands(due_us)).then_some(due_us)
+            });
         }
 
-        /// CONTROL of the test above: a step that reads the kept due once answers it after the look
-        /// took the word.
+        /// CONTROL of the test above: a step that reads the kept due once answers it after the turn
+        /// took the mark.
         #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         #[should_panic(expected = "a due that is over")]
         fn a_step_that_reads_the_kept_due_once_answers_one_that_is_over() {
-            a_step_beside_a_look_answers_no_due_that_is_over(
-                |quiet, stirred| {
-                    let (due_us, _) = quiet.kept()?;
-                    (!stirred.is_stirred()).then_some(due_us)
-                },
-                looks_again,
-            );
-        }
-
-        /// CONTROL of the test above: a look that lets the kept one stand until it wrote its own
-        /// leaves the due that is over beside a word it took.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        #[test]
-        #[should_panic(expected = "a due that is over")]
-        fn a_look_that_clears_no_kept_one_has_a_step_answer_a_due_that_is_over() {
-            a_step_beside_a_look_answers_no_due_that_is_over(
-                asks_whether_it_stands,
-                |quiet, stirred, due| {
-                    stirred.begin_look();
-                    quiet.keep(u64::from(due.load(Ordering::Relaxed)), 1);
-                },
-            );
+            a_step_beside_a_turn_answers_no_due_that_is_over(|quiet, marked| {
+                let due_us = kept(quiet)?;
+                (marked.load(Ordering::Acquire) == 0).then_some(due_us)
+            });
         }
 
         /// Two threads: a send holds a face's place on one while the other, as a holder of the

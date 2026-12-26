@@ -2,8 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use wz_host_test_support::seeds::each_seed;
+use wz_session_core::sample::TimestampHint;
 use wz_storage::replica_exchange::discovery_keyexpr;
 use wz_storage::storage_backend::MemoryStorage;
+use zenoh::bytes::Encoding;
 use zenoh::test_support::World;
 
 use super::*;
@@ -94,6 +96,47 @@ fn a_discovery_pull_brings_everything_its_peer_holds() {
         assert_eq!(held(&state_b, "demo/a").as_deref(), Some(&b"first"[..]));
         assert_eq!(held(&state_b, "demo/b/c").as_deref(), Some(&b"second"[..]));
     });
+}
+
+/// Turned red by a pull that drops the encoding of a reply's value.
+#[test]
+fn a_pulled_value_keeps_its_encoding() {
+    let world = world();
+    let [a, b] = world.two_peers(["", ""]);
+    let config = config();
+    let encoding = encoding_hint_of(&Encoding::TEXT_PLAIN);
+    assert!(encoding.is_some(), "a named encoding crosses as itself");
+    let state_a = storage_holding(&[], &session_zid(&a));
+    state_a
+        .with(|st| {
+            st.process_put(
+                Some("demo/a"),
+                b"text".to_vec(),
+                encoding.clone(),
+                TimestampHint::new(10u64 << 32, session_zid(&a).as_slice())
+                    .expect("a zid is an id"),
+            )
+        })
+        .expect("the memory backend stores");
+    let _answers =
+        AlignerService::declare(&a, Arc::clone(&state_a), config.clone()).expect("a answers");
+    let state_b = storage_holding(&[], &session_zid(&b));
+    world.turns_to_rest();
+    pull(
+        &b,
+        &Arc::downgrade(&state_b),
+        &config,
+        discovery_keyexpr(&config),
+        AlignmentQuery::Discovery,
+        |replies| next_reply(&world, replies),
+        || true,
+    );
+    let pulled = state_b
+        .with(|st| st.get_newest(Some("demo/a")))
+        .expect("the memory backend reads")
+        .expect("the pull landed the entry");
+    assert_eq!(pulled.payload, b"text");
+    assert_eq!(pulled.encoding, encoding);
 }
 
 /// A pull that is told to stop asks nothing. Turned red by one that asks before it looks. The

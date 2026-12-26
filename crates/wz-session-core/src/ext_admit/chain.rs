@@ -9,17 +9,20 @@
 //! here, by the set of rules this hook names, and the cursor holds the one it refused: a network
 //! and a transport message by the admission the build's rules are, as a type
 //! ([`ChainAdmission::judged`]), and a scouting message by a set on the cursor
-//! ([`ChainAdmission::judged_by_set`]). What the hook holds of the rule is the values a codec
+//! (`ChainAdmission::judged_by_set`). What the hook holds of the rule is the values a codec
 //! cannot state ([`ChainAdmission::refuses`]).
 
-use super::{ChainRules, ExtAdmission, ExtCarrier, ScoutingExtRule};
+#[cfg(any(test, wz_set_judged))]
+use super::ScoutingExtRule;
+use super::{ChainRules, ExtAdmission, ExtCarrier};
 use crate::parse_error::InboundParseError;
-use sce_forge_runtime::codec::{
-    AdmissionSet, ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry, SceCursor,
-    SceReader,
-};
+#[cfg(any(test, wz_set_judged))]
+use sce_forge_runtime::codec::AdmissionSet;
 #[cfg(not(feature = "ext-body-rules"))]
 use sce_forge_runtime::codec::{ByDocument, JudgedBy};
+use sce_forge_runtime::codec::{
+    ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry, SceCursor, SceReader,
+};
 use wz_codecs::ext_entry::ExtEntryView;
 
 /// The hook a read by [`ChainAdmission::judged`] is handed. A build whose rules are the documents'
@@ -42,7 +45,8 @@ pub(crate) type ReadHook<'h, 'a> = ChainAdmission<'a>;
 /// refusal of keeping an entry until the read is done ([`Self::finish`]). Every entry a reader
 /// reads is one its message's view keeps.
 pub(crate) struct ChainAdmission<'a> {
-    /// The rules the chains are judged by.
+    /// The rules the chains are judged by, in a build that judges one by a set of them.
+    #[cfg(any(test, wz_set_judged))]
     rules: ChainRules,
     /// What an unknown mandatory entry of a scouting message does.
     #[cfg(all(
@@ -112,9 +116,11 @@ impl<'a> ChainAdmission<'a> {
     /// The chains of the message `carrier` names, judged by `rules`, before the read shows an
     /// entry.
     pub(crate) fn new(rules: ChainRules, carrier: ExtCarrier) -> Self {
-        // The slot profile alone asks which message it is.
-        let _ = carrier;
+        // The slot profile alone asks which message it is, and a build that judges by a set of
+        // rules which they are.
+        let _ = (rules, carrier);
         Self {
+            #[cfg(any(test, wz_set_judged))]
             rules,
             #[cfg(all(
                 feature = "scouting-active",
@@ -193,7 +199,7 @@ impl<'a> ChainAdmission<'a> {
     /// reaches judged by the build's admission named as a type ([`ReadHook`]), and the entry that
     /// admission refused kept here for [`Self::named`]. The cursor's admission is the read's alone:
     /// it holds its own after it. Not for a scouting message, whose rule is another set
-    /// ([`Self::judged_by_set`]).
+    /// (`Self::judged_by_set`).
     #[inline(always)]
     pub(crate) fn judged<T, E>(
         &mut self,
@@ -215,21 +221,8 @@ impl<'a> ChainAdmission<'a> {
     /// [`Self::judged`] by the set this hook's rules choose, a value the cursor carries: a scouting
     /// message's read, whose unknown mandatory entries its window's rule refuses or reads past, and
     /// every read of a build that holds C33's rules besides the documents'.
+    #[cfg(any(wz_set_judged, all(test, feature = "alloc", feature = "codec-frame")))]
     #[inline(always)]
-    #[cfg_attr(
-        not(any(
-            test,
-            feature = "ext-body-rules",
-            all(
-                feature = "scouting-active",
-                feature = "alloc",
-                feature = "codec-scout",
-                feature = "codec-hello",
-                target_has_atomic = "ptr"
-            )
-        )),
-        allow(dead_code)
-    )]
     pub(crate) fn judged_by_set<T, E>(
         &mut self,
         cursor: &mut SceCursor<'a>,
@@ -488,6 +481,7 @@ impl<'a> ChainAdmission<'a> {
     }
 
     /// The set of rules every chain of the message is judged by.
+    #[cfg(any(test, wz_set_judged))]
     #[inline(always)]
     fn set(&self) -> &'static AdmissionSet {
         #[cfg(all(
@@ -532,6 +526,7 @@ impl ExtAdmission {
 /// The set of rules a chain is judged by under `rules`, its unknown mandatory entries as
 /// `scouting` says: the sets of the documents by these names (`pico`, `strict` and the two a
 /// scouting message reads past by), which a test holds these to.
+#[cfg(any(test, wz_set_judged))]
 #[inline(always)]
 const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static AdmissionSet {
     match (rules.adds_body_rules(), scouting) {

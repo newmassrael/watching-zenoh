@@ -27,18 +27,18 @@ use super::{CatchAll, Command};
 use crate::EngineHold;
 
 /// The key the gated publisher writes on.
-const KEY: &str = "demo/gate/live";
+pub(super) const KEY: &str = "demo/gate/live";
 
 /// The key the history queryable answers on.
-const HISTORY: &str = "demo/gate/history/**";
+pub(super) const HISTORY: &str = "demo/gate/history/**";
 
 /// A key of the history, which a router's query asks.
-const ASKED: &str = "demo/gate/history/a";
+pub(super) const ASKED: &str = "demo/gate/history/a";
 
 /// The publisher's wait: longer than the world's turns between two readings of a test. A gate is
 /// closed for the whole of it, so it is closed at the instant the wait ends and open a
 /// millisecond later, and a test of a gate the wait opens reads both.
-const WAIT_MS: u32 = 2_000;
+pub(super) const WAIT_MS: u32 = 2_000;
 
 /// The second and the third router: other nodes, as a session holds one face for each zid.
 const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
@@ -50,12 +50,16 @@ const THIRD_ZID: u8 = 0xc5;
 const FOURTH_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 7447);
 const FIFTH_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6)), 7447);
 
-fn wait() -> NonZeroU32 {
+pub(super) fn wait() -> NonZeroU32 {
     NonZeroU32::new(WAIT_MS).expect("a wait")
 }
 
 /// A queryable of the session on `key` whose callback runs `answer` and replies nothing.
-fn history(engine: &IpEngine, key: &str, answer: impl Fn() + Send + Sync + 'static) -> EntityRow {
+pub(super) fn history(
+    engine: &IpEngine,
+    key: &str,
+    answer: impl Fn() + Send + Sync + 'static,
+) -> EntityRow {
     engine
         .declare_entity_on_wire(
             key,
@@ -73,7 +77,7 @@ fn history(engine: &IpEngine, key: &str, answer: impl Fn() + Send + Sync + 'stat
 }
 
 /// A publisher's write filter on [`KEY`] that asks its peers.
-fn publisher(engine: &IpEngine) -> FilterId {
+pub(super) fn publisher(engine: &IpEngine) -> FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -101,7 +105,7 @@ fn put(engine: &IpEngine, filter: FilterId) -> FilteredPut {
 }
 
 /// [`put`], answered as sent.
-fn put_sent(engine: &IpEngine, filter: FilterId) {
+pub(super) fn put_sent(engine: &IpEngine, filter: FilterId) {
     let put = put(engine, filter);
     assert!(
         matches!(put, FilteredPut::Sent(Ok(_))),

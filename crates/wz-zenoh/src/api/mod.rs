@@ -42,6 +42,9 @@ pub(crate) mod cancellation;
 // What the peers of a session's links declare and retract, wz's own door.
 #[cfg(feature = "declaration-watch")]
 pub(crate) mod declaration_watch;
+// The lifecycle queries a session's node hosts, wz's own door.
+#[cfg(feature = "session-lifecycle")]
+pub(crate) mod session_lifecycle;
 // R3688: the notifier's user, `Session::config`, is slice Z1 of docs/zenoh-api-on-the-engine.md;
 // until it lands a build without `unstable`, which exports the notifier, holds it unused.
 #[allow(dead_code)]

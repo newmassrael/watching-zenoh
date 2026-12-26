@@ -936,7 +936,6 @@ mod tests {
         zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
         zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
-        zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
@@ -1252,20 +1251,6 @@ mod tests {
                 original.id()
             );
         }
-        // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
-        // and zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("stale-sn-chain", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("stale-sn-chain", Original::Zenoh),
-            Some("keep")
-        );
-        assert_eq!(
-            original_default("stale-sn-chain", Original::ZenohC),
-            Some("keep")
-        );
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
         assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);
@@ -1598,13 +1583,6 @@ mod tests {
                     LossClose::ClientSessions
                 );
             }
-            if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
-                assert!(StaleSnChain::DOMAIN.contains(StaleSnChain::End));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).stale_sn_chain(),
-                    StaleSnChain::End
-                );
-            }
             if !InitialPushRemote::STATED && !InitialPushRemote::own_allowance_stated(pico) {
                 assert!(InitialPushRemote::DOMAIN.contains(InitialPushRemote::AnyRole));
                 assert_eq!(
@@ -1902,7 +1880,6 @@ mod tests {
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
-        pico!(StaleSnChain, StaleSnChain::End);
         pico!(TcpKeepalive, TcpKeepalive::On);
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);

@@ -67,8 +67,6 @@ const CLI: Cli = Cli::new(&[
     Arg::value(&["--shard"], "shard").int(),
     Arg::value(&["--weights"], "weights"),
     Arg::flag(&["--units"], "units").help("stdin holds the census's units, not its members"),
-    Arg::flag(&["--narrowed"], "narrowed")
-        .help("the units are some members' only: no row is stale for lack of one"),
 ])
 .description(
     "R4576 (no register item) -- which census members a hosted Layer C1cn shard examines,",
@@ -275,14 +273,8 @@ fn kind(key: &str) -> &'static str {
 /// The cost of each census unit, the sum of its keys' rows, in the units' order. A key with no row
 /// takes the largest row of its kind in its crate, else in any crate, and only when no key of its
 /// kind has a row its crate's row over the crate's number of keys (the script's `unit_costs`, whose
-/// docstring says why a guess takes the largest). `narrowed` is a census of some members only,
-/// whose units leave the other crates' rows unread without making them stale.
-fn unit_costs(
-    units: &[Unit],
-    weights: &Weights,
-    notes: &mut Vec<String>,
-    narrowed: bool,
-) -> Vec<(String, f64)> {
+/// docstring says why a guess takes the largest).
+fn unit_costs(units: &[Unit], weights: &Weights, notes: &mut Vec<String>) -> Vec<(String, f64)> {
     // Each crate's keys, the crates in the order they first come.
     let mut keys_of: Vec<(&str, Vec<&str>)> = Vec::new();
     for (_, krate, keys) in units {
@@ -351,21 +343,19 @@ fn unit_costs(
             ));
         }
     }
-    if !narrowed {
-        let stale: BTreeSet<&str> = weights
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .filter(|name| {
-                !keys_of
-                    .iter()
-                    .any(|(krate, keys)| krate == name || keys.contains(name))
-            })
-            .collect();
-        for name in stale {
-            notes.push(format!(
-                "{name} has a weight but is no unit's crate or key; the row is ignored"
-            ));
-        }
+    let stale: BTreeSet<&str> = weights
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| {
+            !keys_of
+                .iter()
+                .any(|(krate, keys)| krate == name || keys.contains(name))
+        })
+        .collect();
+    for name in stale {
+        notes.push(format!(
+            "{name} has a weight but is no unit's crate or key; the row is ignored"
+        ));
     }
     let cost_of = |krate: &str, key: &str| -> f64 {
         if let Some(row) = weight(weights, key) {
@@ -395,9 +385,8 @@ fn plan_units(
     weights: &Weights,
     shards: usize,
     notes: &mut Vec<String>,
-    narrowed: bool,
 ) -> Vec<Vec<String>> {
-    deal(unit_costs(units, weights, notes, narrowed), shards)
+    deal(unit_costs(units, weights, notes), shards)
 }
 
 /// A committed table's text from the corpus, or the `OSError` line.
@@ -485,7 +474,7 @@ fn unit_assertions() -> Result<(), String> {
     // row, so each takes its crate's row over its keys: a's 100 / 4, and b, with no row, the
     // median of the crate rows (a's 100) / 2. b's leg has no leg of b with a row, so it takes the
     // largest leg of any crate, a:z's 60.
-    let costs = unit_costs(&units, &rows, &mut notes, false);
+    let costs = unit_costs(&units, &rows, &mut notes);
     let named = |pairs: &[(&str, f64)]| -> Vec<(String, f64)> {
         pairs
             .iter()
@@ -503,7 +492,7 @@ fn unit_assertions() -> Result<(), String> {
             ]),
         "{costs:?}"
     );
-    let parts = plan_units(&units, &rows, 2, &mut Vec::new(), false);
+    let parts = plan_units(&units, &rows, 2, &mut Vec::new());
     let mut names: Vec<String> = units.iter().map(|(name, _, _)| name.clone()).collect();
     names.sort();
     ensure!(sorted_flat(&parts) == names, "{parts:?}");
@@ -531,7 +520,6 @@ fn unit_assertions() -> Result<(), String> {
         &units,
         &read_weights("a:population 40\na:x 70\nb:w 10\n")?,
         &mut Vec::new(),
-        false,
     );
     ensure!(
         measured
@@ -544,21 +532,11 @@ fn unit_assertions() -> Result<(), String> {
             ]),
         "{measured:?}"
     );
-    // A census narrowed to some members reads no other crate's row, and calls none of them stale.
-    let mut narrowed_notes = Vec::new();
-    ensure!(
-        plan_units(&units, &rows, 2, &mut narrowed_notes, true) == parts,
-        "the narrowed plan"
-    );
-    ensure!(
-        !narrowed_notes.iter().any(|n| n.contains("stale")),
-        "{narrowed_notes:?}"
-    );
     // The order the units arrive in does not move the plan, so every shard computes the same one.
     let reversed: Vec<Unit> = units.iter().rev().cloned().collect();
     let fewer = read_weights("a 100\na:z 60\n")?;
     ensure!(
-        plan_units(&reversed, &fewer, 2, &mut Vec::new(), false) == parts,
+        plan_units(&reversed, &fewer, 2, &mut Vec::new()) == parts,
         "the plan follows the unit order"
     );
     for bad in [
@@ -655,7 +633,7 @@ fn run(cx: &Context, args: &Args) -> Report {
             }
         };
         let mut notes = Vec::new();
-        let parts = plan_units(&units, &weights, shards, &mut notes, args.flag("narrowed"));
+        let parts = plan_units(&units, &weights, shards, &mut notes);
         for note in notes {
             report.err(format!("census-shard-plan: {note}"));
         }
@@ -731,33 +709,26 @@ impl Gate for CensusShardPlan {
         CLI
     }
 
-    /// The census's deal, as `nondefault-tests-census.sh` pipes it the units it listed, whole and
-    /// narrowed to some members, over the weights it wrote (the measured times before the
-    /// committed table's rows).
+    /// The census's deal, as `nondefault-tests-census.sh` pipes it the units it lists, over the
+    /// weights it wrote (the measured times before the committed table's rows).
     #[cfg(test)]
     fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
         let units = b"wz-session-core:population wz-session-core wz-session-core:population\n";
         let weights = lane_file(scratch, "census.weights", "wz-session-core 30\n");
-        [&["--units"][..], &["--units", "--narrowed"]]
-            .into_iter()
-            .map(|flags| LaneRun {
-                argv: flags
-                    .iter()
-                    .copied()
-                    .chain([
-                        "--weights",
-                        weights.as_str(),
-                        "--shards",
-                        "2",
-                        "--shard",
-                        "1",
-                    ])
-                    .map(|arg| arg.to_string())
-                    .collect(),
-                stdin: units.to_vec(),
-                unmeasured: None,
-            })
-            .collect()
+        let argv = [
+            "--units",
+            "--weights",
+            weights.as_str(),
+            "--shards",
+            "2",
+            "--shard",
+            "1",
+        ];
+        vec![LaneRun {
+            argv: argv.iter().map(|arg| arg.to_string()).collect(),
+            stdin: units.to_vec(),
+            unmeasured: None,
+        }]
     }
 }
 

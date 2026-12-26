@@ -81,6 +81,18 @@ when = "The UT puts on a/b with the encoding text/plain;utf-8, and the LT sends 
 then = "The first Put the LT reads carries an encoding with a schema and the second one an encoding, each before the payload whole, and the UT indicates each sample on fence with the encoding it put with."
 
 [[purpose]]
+id = "TP-PUT-1"
+asks = [
+    { of = "B-PUT-2", words = ["The Put extensions:", "attachment id 0x3 byte sequence with M = 0."] },
+    { of = "B-PUT-1", words = ["and Z.", "the extensions when Z is set;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with an attachment, and the LT then sends on fence a Put with an attachment."
+then = "The Put the LT reads has an attachment extension (id 0x3, not mandatory) of the bytes the UT gave and then the payload whole, and the UT indicates the sample on fence with the attachment of the LT."
+
+[[purpose]]
 id = "TP-DECL-1"
 asks = [
     { of = "B-DECL-1", words = ["Declare: header flags", "and one declaration."] },
@@ -305,6 +317,18 @@ when = "The LT sends a Request on a/b with the target extension of the value 3, 
 then = "The UT indicates no query on a/b: the first it indicates is on a/c, or the implementation ends the link."
 
 [[purpose]]
+id = "TP-REQ-10"
+asks = [
+    { of = "B-REQ-1", words = ["timeout id 0x6 a 64-bit integer in milliseconds,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET"]
+with = "A session is established."
+when = "The UT gets a/b with a timeout of 7000 milliseconds."
+then = "The LT reads a Request with a timeout extension (id 0x6, not mandatory) of 7000."
+
+[[purpose]]
 id = "TP-QUERY-1"
 asks = [
     { of = "B-QUERY-1", words = ["P (bit 6, parameters follow)", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
@@ -341,6 +365,19 @@ when = "The UT gets a/b?x=1 with the consolidation monotonic."
 then = "The Query of the Request the LT reads has the consolidation 2 and the parameters x=1."
 
 [[purpose]]
+id = "TP-QUERY-4"
+asks = [
+    { of = "B-QUERY-1", words = ["body id 0x3 byte sequence", "each with M = 0."] },
+    { of = "B-QUERY-2", words = ["The body extension of a Query holds an encoding (B-ZENC-1) and then the payload, which ends with the extension."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE and N-QUERY"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "GET"]
+with = "A session is established, and the UT has declared a queryable on c/d."
+when = "The LT sends a Request on c/d whose Query has a body of the encoding id 0 and a payload. The UT then gets a/b with a body, and the LT sends the bytes of the body it reads in a Request on c/d."
+then = "The UT indicates the first query with the payload of the LT and the second one with the body it gave its get."
+
+[[purpose]]
 id = "TP-REPLY-1"
 asks = [
     { of = "B-REPLY-2", words = ["A Reply ... carries that attachment", "or its Del."] },
@@ -354,6 +391,43 @@ primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
 with = "A session is established, and the UT has declared a queryable on a/b."
 when = "The LT sends a Request on a/b, and the UT replies to the query it is indicated that a/b is deleted, with an attachment."
 then = "The LT reads a Response whose Reply holds a Del with an attachment extension (id 0x2) of the bytes the UT gave."
+
+[[purpose]]
+id = "TP-REPLY-2"
+asks = [
+    { of = "B-REPLY-2", words = ["A Reply ... carries that attachment in its Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b, and the UT replies to the query it is indicated with a value and an attachment."
+then = "The LT reads a Response whose Reply holds a Put with an attachment extension (id 0x3) of the bytes the UT gave, and then the value."
+
+[[purpose]]
+id = "TP-REPLY-3"
+asks = [
+    { of = "B-REPLY-1", words = ["Reply: header flags C (bit 5, a consolidation follows, as in B-QUERY-1)", "Then the consolidation when C is set,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Reply that has the consolidation 1 and a Put, and one ResponseFinal of its id."
+then = "The UT indicates one reply with the payload of the Put, then the end of the query."
+
+[[purpose]]
+id = "TP-ERR-1"
+asks = [
+    { of = "B-ERR-1", words = ["E (bit 6, an encoding follows) and Z,", "Then the encoding when E is set (B-ZENC-1), the extensions when Z is set (source info id 0x1 byte sequence with M = 0,"] },
+    { of = "B-SINFO-1", words = ["A source info is one byte ... and a sequence number as another."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response whose body is an Err with an encoding, a source info extension and a payload, and one ResponseFinal of its id."
+then = "The UT indicates one reply, an error with the bytes of the payload alone, then the end of the query."
 
 [[purpose]]
 id = "TP-INT-1"

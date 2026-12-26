@@ -387,10 +387,10 @@ pub mod profile_table;
 #[cfg(test)]
 mod profile_rows;
 
-// The names of policies a build's environment states and no policy has, which the build script
+// The names a build's environment states policies and limits by and none has, which the build script
 // refuses; compiled into the crate for its tests alone.
 #[cfg(test)]
-mod policy_env;
+mod stated_names;
 
 // The `zext/limits` members every door that reads a document is held to, and what each kind of
 // creator resolves each one to: support for the tests of the doors, which live in other crates.

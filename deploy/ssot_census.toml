@@ -599,20 +599,6 @@ register = []
 why = "one compound name in 2 crates, 1 member(s) in common"
 
 [[type_twin]]
-key = "name:AlignerService"
-count = 2
-bytes = 482
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/storage_aligner_service.rs:147",
-  "crates/wz-storage-host/src/aligner.rs:55",
-]
-source = "crates/wz-runtime-tokio/src/storage_aligner_service.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:AskedKey"
 count = 2
 bytes = 357
@@ -862,7 +848,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capture/src/payload.rs:5310",
-  "crates/wz-runtime-tokio/src/node_declaration.rs:23",
+  "crates/wz-open-plan/src/node_declaration.rs:23",
 ]
 source = "crates/wz-capture/src/payload.rs"
 register = []
@@ -923,34 +909,6 @@ sites = [
   "crates/wz-session-lwip/src/session_host.rs:43",
 ]
 source = "crates/wz-runtime-coop/src/locator_text.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:DigestPublisher"
-count = 2
-bytes = 206
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/storage_replication_service.rs:82",
-  "crates/wz-storage-host/src/replication.rs:40",
-]
-source = "crates/wz-runtime-tokio/src/storage_replication_service.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:DigestSubscriber"
-count = 2
-bytes = 575
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/storage_replication_service.rs:285",
-  "crates/wz-storage-host/src/replication.rs:120",
-]
-source = "crates/wz-runtime-tokio/src/storage_replication_service.rs"
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
