@@ -19,6 +19,7 @@ path = "src/main.rs"
 wz-corpus = { workspace = true }
 wz-home-path = { workspace = true }
 wz-plan = { workspace = true }
+wz-round-prose = { workspace = true }
 regex = { workspace = true }
 # What a gate reads of one file, as a record of the machine holds it.
 serde = { workspace = true }

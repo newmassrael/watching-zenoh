@@ -1,0 +1,17 @@
+title = "a transport judges a locator by the one reading of an endpoint"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-statements-beside-1226"
+change = "I4bf308d2ee44f146965b4afab4680958e63c6f95"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# The payment for what OC-3a, OC-4, OC-5a and OC-7 added to the image of a build with the program's
+# transport. About 60 instructions, where a locator is no `tcp/` one.
+estimate = [-700, 0]
+deletes = [
+    "app_transport::refused_open",
+    "app_link_table::kind_for_locator",
+]
+adds = []
