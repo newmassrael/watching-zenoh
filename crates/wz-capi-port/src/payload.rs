@@ -14,6 +14,7 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 
+use wz_own::ONE_THREAD_LETS_GO;
 use wz_session_core::byte_cells::{CellHead, PayloadCell};
 
 mod reservation;
@@ -519,9 +520,18 @@ impl<M: PayloadMemory> Block<M> {
     /// Another holder of the block; `None` when its holders are past half the address space, a
     /// share leaked in a loop, which `Arc` aborts the process for and a payload is refused for.
     pub fn share(&self) -> Option<Self> {
-        let before = self.head().refs.fetch_add(1, Ordering::Relaxed);
+        let refs = &self.head().refs;
+        if ONE_THREAD_LETS_GO {
+            let held = refs.load(Ordering::Relaxed);
+            if held > isize::MAX as usize {
+                return None;
+            }
+            refs.store(held.saturating_add(1), Ordering::Relaxed);
+            return Some(Self::headed(self.head));
+        }
+        let before = refs.fetch_add(1, Ordering::Relaxed);
         if before > isize::MAX as usize {
-            self.head().refs.fetch_sub(1, Ordering::Relaxed);
+            refs.fetch_sub(1, Ordering::Relaxed);
             return None;
         }
         Some(Self::headed(self.head))
@@ -541,10 +551,22 @@ impl<M: PayloadMemory> Drop for Block<M> {
         // Read while this holder stands: a receive buffer is its pool's again once its count is 0,
         // and the claim that takes it there writes its head.
         let receive = self.is_receive();
-        if self.head().refs.fetch_sub(1, Ordering::Release) != 1 || receive {
+        let refs = &self.head().refs;
+        // Read and written apart where the library's calls alone, one at a time, let go of counts,
+        // as the counts of a session's memory are (`wz_own::DynCount`).
+        let before = if ONE_THREAD_LETS_GO {
+            let held = refs.load(Ordering::Relaxed);
+            refs.store(held.wrapping_sub(1), Ordering::Relaxed);
+            held
+        } else {
+            refs.fetch_sub(1, Ordering::Release)
+        };
+        if before != 1 || receive {
             return;
         }
-        fence(Ordering::Acquire);
+        if !ONE_THREAD_LETS_GO {
+            fence(Ordering::Acquire);
+        }
         if M::SLOTS && self.is_reserved() {
             // SAFETY: a slot of a reservation, whose last holder this was.
             unsafe { reservation::give_back(self) };
@@ -609,6 +631,10 @@ const CHAIN: usize = 1 << (usize::BITS - 1);
 /// Set in `ByteBuf::extent` of a payload that holds no block when its bytes stand for as long as
 /// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
 pub const STANDING: usize = 1 << (usize::BITS - 2);
+
+/// The most bytes a payload counts beside its marks, more than any object has. A longer length is
+/// refused where one is given: kept, its high bits would read as the marks.
+pub const LEN_MAX: usize = !(CHAIN | STANDING);
 
 /// The bytes of a table's count word, after which its pieces lie.
 const WORD: usize = core::mem::size_of::<usize>();

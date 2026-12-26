@@ -35,7 +35,7 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 #[cfg(any(test, feature = "placed-channels"))]
 pub(crate) use wz_capi_port::payload::HEAD;
-use wz_capi_port::payload::{InArena, PayloadMemory, Place};
+use wz_capi_port::payload::{InArena, PayloadMemory, Place, LEN_MAX};
 pub(crate) use wz_capi_port::payload::{NoRoom, Release};
 
 /// The memory this library's payload blocks come from: the process pools' payload arena.
