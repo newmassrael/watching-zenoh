@@ -92,6 +92,8 @@ faults! {
     DropsFragments,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
     DropsUnderWay,
+    /// It takes no Request that leaves its target unsaid.
+    DropsUntargeted,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
@@ -100,6 +102,8 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends the session over a Request of a target it does not know.
+    EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
     EndsOverUnread,
     /// It ends a Request twice.
@@ -273,6 +277,8 @@ faults! {
     StampsOnlyPuts,
     /// It stamps with a time of its own what its user gave one.
     StampsOwnTime,
+    /// Its InitAck states 64 bits for each resolution an InitSyn leaves unsaid.
+    StatesMostUnsized,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -287,6 +293,8 @@ faults! {
     StatesPriorities,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Request of any target.
+    TakesAnyTarget,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
     /// It takes an Interest of mode current alone, or of mode future alone, for none.
@@ -1417,8 +1425,11 @@ impl Implementation {
 
     /// Takes a message of the establishment its peer began, or of the session after it.
     fn accepts(&mut self, message: &[u8], now: Instant) {
-        const INIT_SYN: u8 = 0x41;
+        const INIT_SYN: u8 = 0x01;
+        const SIZED: u8 = 0x40;
         const EXTENDED: u8 = 0x80;
+        // What an Init states that leaves S clear.
+        const DEFAULTS: [u8; 3] = [0x0a, 0xff, 0xff];
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
         const INTEREST: u8 = 0x19;
@@ -1427,8 +1438,8 @@ impl Implementation {
             _ => &[7; COOKIE],
         };
         match message[0] {
-            of if of & !EXTENDED == INIT_SYN && self.fault == Fault::Silent => {}
-            of if of & !EXTENDED == INIT_SYN => {
+            of if of & !(EXTENDED | SIZED) == INIT_SYN && self.fault == Fault::Silent => {}
+            of if of & !(EXTENDED | SIZED) == INIT_SYN => {
                 let (version, of) = (message[1], message[2]);
                 if version != 9 && self.fault != Fault::TakesOtherVersion {
                     return self.puts(now, &[0x23, 0x02]);
@@ -1440,14 +1451,20 @@ impl Implementation {
                     0b11 => return,
                     other => panic!("{other} is no client's role"),
                 }
-                let (sizes, extensions) = message[11..].split_at(SIZES.len());
-                assert_eq!(sizes[1..], SIZES[1..], "the batch size of the PICS");
+                let unsaid = message[0] & SIZED == 0;
+                let (sizes, extensions) = match &message[11..] {
+                    extensions if unsaid => (&DEFAULTS[..], extensions),
+                    rest => rest.split_at(SIZES.len()),
+                };
+                let of_pics = unsaid || sizes[1..] == SIZES[1..];
+                assert!(of_pics, "the batch size of the PICS");
                 assert!(matches!(extensions, [] | [0x27, 1]), "no patch or 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
                 let least = |of: u8| (sizes[0] & of).min(SIZES[0] & of);
                 let stated = match self.fault {
                     Fault::StatesOwnIds => SIZES[0] & 0x0c | least(0x03),
                     Fault::StatesOwnSizes => SIZES[0],
+                    Fault::StatesMostUnsized if unsaid => 0x0f,
                     _ => least(0x0c) | least(0x03),
                 };
                 let sizes = [stated, sizes[1], sizes[2]];
@@ -1490,6 +1507,7 @@ impl Implementation {
             Fault::DropsExtended => return,
             _ => {}
         }
+        let target = target_of(message);
         let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
@@ -1509,6 +1527,12 @@ impl Implementation {
                 _ => {}
             },
             REQUEST if self.fault == Fault::GivesNothing => {}
+            REQUEST if self.fault == Fault::DropsUntargeted && target.is_none() => {}
+            REQUEST if self.fault != Fault::TakesAnyTarget && target.is_some_and(|of| of > 2) => {
+                if self.fault == Fault::EndsOverTarget {
+                    self.ends_link(now);
+                }
+            }
             REQUEST => {
                 let Some(key) = self.key_of_request(message) else {
                     return self.ends_request(now, message[1]);
@@ -1791,6 +1815,22 @@ impl Plain<'_> {
     fn past_number(&self) -> usize {
         self.rest.len() - read_number(&self.rest[1..]).1.len()
     }
+}
+
+/// The target a Request says, when `message` is one and has no extension before that of the target.
+fn target_of(message: &[u8]) -> Option<u8> {
+    const REQUEST: u8 = 0x1c;
+    const EXTENDED: u8 = 0x80;
+    const TARGET: u8 = 0x34;
+    if message[0] & (EXTENDED | 0x1f) != EXTENDED | REQUEST {
+        return None;
+    }
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let extensions = &message[of.past_key(of.past_number())..];
+    (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
 }
 
 /// The network message `message` with no extension on it or on what it holds, as what reads one here

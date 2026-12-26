@@ -146,15 +146,6 @@ because = "unwritten"
 why = "No case judges the bits in an Init it reads, or sets them in one it sends."
 
 [[unasked]]
-requirement = "B-INIT-2"
-text = "An Init without S states the defaults"
-beside = ["TP-INIT-2"]
-because = "unwritten"
-why = '''
-It is read in what the implementation sends: no case sends it an Init that leaves S clear.
-'''
-
-[[unasked]]
 requirement = "B-INIT-4"
 text = '''
 QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence, authentication id 0x3 byte
@@ -406,20 +397,6 @@ budget id 0x5 a 64-bit integer, timeout id 0x6 a 64-bit integer in milliseconds,
 '''
 because = "unwritten"
 why = "No case sends or reads one of them."
-
-[[unasked]]
-requirement = "B-REQ-2"
-text = "0 best matching"
-because = "unwritten"
-why = "The targets the cases send are all and all complete."
-
-[[unasked]]
-requirement = "B-REQ-2"
-text = '''
-a Request without the target extension is best matching, and a receiver refuses another value
-'''
-because = "unwritten"
-why = "No case rests on what a Request without the extension asks for, or sends another value."
 
 [[unasked]]
 requirement = "B-RESP-1"
