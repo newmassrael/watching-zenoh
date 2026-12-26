@@ -179,7 +179,7 @@ const WHOLE: [(&str, u64); 3] = [("push", 0), ("push", 0), ("push", 0)];
 
 /// A client that asked for no key expressions is told none and sent every key whole; one that
 /// asked for key expressions that match none of the listener's is sent them whole as well. Turned
-/// red by a link told a declaration when the session makes it (`tell_keyexpr`), or one told at
+/// red by a link told a declaration when the session makes it (`tells_nothing`), or one told at
 /// its first use where its peer asked for no key that matches it (`named_on_use`).
 #[test]
 fn a_peer_names_its_keys_whole_to_a_client_that_asked_for_none_of_them() {
