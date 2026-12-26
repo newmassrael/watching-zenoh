@@ -13814,6 +13814,95 @@
       "carry_forward_bullets": [
         "The queries of a session's lifetime have no host node on the cooperative engine; they move next. The peers' link-state mode, the bound of load, the report of a stalled loop, the change of rules while running and a write given a time alone are filed as not on the engine yet. Five of the router's cells against upstream are unread and stay named debts. wz-runtime-tokio, wz-capi-core and the demo's tokio runs are left for the steps after. Correction to the round of the unread link: its record says no byte moved in the four images; measured, the shipped one grew 32 bytes of text and the other three none."
       ]
+    },
+    "Round 7932": {
+      "decision_summary": "The scouting rows against the real library are judged by what a node says\n\nThe tests that hold wz's scouting, gossip, listen retry and Hello against the real zenoh-c slept,\nasked in rounds and gave each program a deadline, so a loaded host could turn a row red and a quiet\none could pass a node that was only late. Each program now says each event it reaches on its\nstandard output, a refused bind and a listening socket among them, and the test acts on what was\nsaid. No wait has a deadline and no program ends by a clock: a wait that is the subject of a row is\nheld from below, and a setting that must not end an open is a day. What nobody answers is read off\na witness, a real node of the same group that answered at least two Scouts of the asker while the\nnode under test said nothing.\n\nThe tests that name an interface run in a declared network that holds a second multicast device with\nno IPv4 address. The rows of a peer that states no listener name the link-local address too, which\nthe earlier form did not see. The door that runs a test in a network of its own relays the line a\nwait writes while it lasts, which it kept to itself until the child ended, and the door that runs a\ntest again in a namespace uses the same body and lost its ten minutes.\n\nOne row is not in the file: a bind let go of at its first refusal, a budget of 0.6 s and a retry a\nday later. The real library waits out the budget and fails, wz tries once more at the budget's end\nand opens. That is a defect of the engine, and its own fix brings the row.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs: the node program says its events and ends when its input does; the tests wait for what is said; the Hello rows are read beside a witness, name both families of a wildcard listener, and a searching client looks for a router only; the late hub is dialled past once its Hello names its listener.",
+        "crates/wz-codegen-build/src/network.rs, crates/wz-codegen-build/src/lib.rs: output_relaying_waits runs a child to its end and writes its WAITING lines as they come; enter_network runs its child by it.",
+        "crates/wz-integration-tests/src/lib.rs: NetnsPair::rerun_tests_inside runs each leg by the same body and takes no bound; deleted: devices_holding_group, host_addresses, parse_igmp_devices and the test of the last.",
+        "crates/wz-integration-tests/tests/it/files/pico_c_examples_on_wz_capi_dropin.rs: the Hello counts of the two scouts are equal in one stack and compared so; deleted: scouting_devices, steady and the bounded branch of assert_hello_counts_agree.",
+        "scripts/lib/netns-topology.sh, scripts/lib/fixtures.toml, docs/design/test-fixtures.md: the network scouting-interfaces."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-integration-tests --test wz_integration_tests_it zenoh_c_scouting_twice_and_diff -- --ignored: 25 passed in 407 s, at c8ceab48be9.",
+        "The same target, pico_zscout_ -- --ignored: 3 passed in 92 s, at 95dedb80fee.",
+        "cargo test -p wz-codegen-build network::tests: 11 passed.",
+        "Mutation: a node that answers from its bind on (armed: true in crates/wz-capi-coop/src/scout_answer.rs) turned a_node_answers_a_scout red at the row of a client still searching, once.",
+        "cargo clippy --all-targets -- -D warnings of wz-integration-tests and of wz-codegen-build: exit 0. The 18 static gates: exit 0. land_preflight --tip: exit 0 on main 5d748e2ed628.",
+        "Not run: the other nine forms the form list names, which hold no condition of this change, and Layers C1cc and Z themselves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The retry budget of a zenoh schedule: a wait past the budget is to last to its end and lose with no attempt, at the listen door and at the dial door; the row that shows it against the real library returns with that fix.",
+        "The four other tests of upstream's regions file that failed on 2026-12-26 wait for a red whose whole logs came back."
+      ]
+    },
+    "Round 7933": {
+      "decision_summary": "A turn of the test legs asks for sixty of them by day beside those that are red. Two turns had asked for 401 and 394 and ended with 111 and 95 answers, a newer landing waiting, and 63 legs had been asked for and never answered. What a landing reaches no longer comes on top of a turn's places. First are the legs a turn asked for that never had an answer; then, one of each at a time, those the landings reach and those that owe an answer all the same, either by how long it has waited. By night a turn takes 140 for each hour left, as before.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: AHEAD 30 to 60 and it is the whole of a turn's legs beside the reds; by_turns; a leg asked for before waits in its turn",
+        "the plan says how many go first, how many the landings reach and how many owe an answer"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest (283 cases): rc 0",
+        "the fourteen static gates and the four of tools/wz-verify a lane runs, and land_preflight.py --tip: rc 0",
+        "not run: a turn of the set, whose first is after this lands"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7934": {
+      "decision_summary": "A paced replay spends no part of its turn on what its link is not told\n\nA replay of a link's declarations is paced: so many messages a turn, and a wait between two turns.\nA key expression under on-use, and what is a group's alone, are answered as told and nothing goes\nover the link, yet each took a place of the turn. A session with many keys so waited turns for\nnothing. The turn now counts what the link was sent. The walk of a face's debts hands each change back, and one loop writes it. What a face is owed was written by a walk that was handed a sink and called it over its own frame, so the link's send ran below the walk. The walk now answers the next change and is told what came of it, and the loop that calls it sends. The deepest call of a declaration loses the walk's frame.",
+      "changes_bullets": [
+        "A send of what a face is owed answers whether the link took it, was told nothing of it, or refused it, and the turn of a paced replay counts the first alone, in both forms of the replay",
+        "What a link is told nothing of is one question, asked before the send, in place of an answer inside each send",
+        "Two tests hold the turn: a replay of keys under on-use beside entities, and a groups' ask",
+        "The test of a matched key whose link makes no room is split by what the reader does: one that waits holds the key back again, one that waits for no room ends the link and the next is told the key; the leg of the second form was red on main",
+        "OwedWalk in place of write_owed and its sink: next gives the change, wrote takes what came of it, ends says what is left",
+        "A row told ahead and a face's debts go through that one loop; both forms of write_face are deleted",
+        "The walk's own tests hold what it did: order, a refused key, a change that goes apart from its key"
+      ],
+      "verification_bullets": [
+        "Tests in the on-use form 6 passed; the told-at-once suite passed in the two one-thread forms, the second with the reader that waits for no room",
+        "Clippy with all targets in the forms the change touches, exit 0",
+        "Sizes against its merge base: nostd -16, pdef +64, api +64, ship +64 bytes of flash; RAM 0 in all four",
+        "11 tests of the walk, 47, 91 and 22 of the engine in three feature forms, exit 0; clippy with all targets in five forms, exit 0",
+        "Sizes against its merge base, with the step before it: the four images as after that step, byte for byte; none of them compiles the walk",
+        "The stack is not measured yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 64 bytes are lend_on's, which takes two sends of a change inline; the step SO, one send in their place, is to repay them",
+        "The peak of both sessions after this step is to be measured, single-threaded and by phase"
+      ]
+    },
+    "Round 7935": {
+      "decision_summary": "The recorded C interface holds every name the package headers declare. The gate kept the names that start with z_, zp_ and zext_, so no ze_ function or type of zenoh-pico stood in any baseline and a change of one was no finding. What is a package's is now told by the directory its header lies in, and a name C reserves is left out. A baseline that lacks names is judged by those it holds and takes no revision for the rest; the next filing rewrites it whole and says so. The variables the headers declare are held beside the functions, types and macros.",
+      "changes_bullets": [
+        "scripts/lib/capi_abi_baseline_gate.py: the whole translation unit is read once, a declaration at a time; names, a key of a baseline, says which population it holds",
+        "two enums of zenoh-pico with reserved names are open, as every other enum of the headers",
+        "docs/design/capi-abi-baseline.md: how a name is kept, and what a baseline that lags is"
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate.py --selftest: rc 0; --check over every arm and target on a build machine: rc 0, 201 s",
+        "the fourteen static gates and the four of tools/wz-verify a lane runs, and land_preflight.py --tip: rc 0",
+        "not run: the filing that rewrites the baselines, which the next change of the interface runs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The exact comparison of the names the library exports with the names recorded waits for the filing that rewrites the baselines."
+      ]
     }
   },
   "inventory_entries": {
