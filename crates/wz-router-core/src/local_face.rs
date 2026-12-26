@@ -310,10 +310,21 @@ impl<H> LocalFace<H> {
     }
 }
 
+/// Where a query the router handed goes, and where it came from.
+#[derive(Clone, Copy)]
+pub struct RoutedTo {
+    /// The row of the queryable the router handed it to.
+    pub row: DeclaredRow,
+    /// The link it came over, by the engine's number of it; `None` for a query of none of the
+    /// session's links.
+    #[cfg(feature = "link-history-gate")]
+    pub link: Option<u64>,
+}
+
 /// A query the router handed a queryable it hosts for the session, copied out of the router's
 /// call for the engine's own entry to hand to the queryable's row.
 pub struct RoutedQuery {
-    row: DeclaredRow,
+    to: RoutedTo,
     rid: RequestId,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
@@ -329,15 +340,12 @@ pub struct RoutedQuery {
     qos: wz_session_core::sample::QosLevel,
     requester: Option<[u8; 16]>,
     reply: RoutedReply,
-    /// The link it came over, by the engine's number of it ([`Self::over`]).
-    #[cfg(feature = "link-history-gate")]
-    link: Option<u64>,
 }
 
 impl RoutedQuery {
-    /// `query`, as the router handed it to the queryable of `row`, answered under `rid` through
+    /// `query`, as the router handed it to the queryable `to` names, answered under `rid` through
     /// `reply`.
-    pub fn of(row: DeclaredRow, rid: RequestId, query: &QueryRef<'_>, reply: RoutedReply) -> Self {
+    pub fn of(to: RoutedTo, rid: RequestId, query: &QueryRef<'_>, reply: RoutedReply) -> Self {
         // Kept as the router lent it, a reference of its own, so the queryable reads the buffer
         // and not a copy, as a link's query in shared memory is handed.
         let (payload, payload_lent) = match query.payload_shared {
@@ -350,7 +358,7 @@ impl RoutedQuery {
             ),
         };
         Self {
-            row,
+            to,
             rid,
             keyexpr: query.keyexpr.to_owned(),
             parameters: query.parameters.map(<[u8]>::to_vec),
@@ -366,27 +374,12 @@ impl RoutedQuery {
             qos: query.qos,
             requester: query.requester,
             reply,
-            #[cfg(feature = "link-history-gate")]
-            link: None,
         }
     }
 
-    /// The query, which came over the link the engine numbers `link`; over none of its links
-    /// where that is `None`.
-    #[cfg(feature = "link-history-gate")]
-    pub fn over(self, link: Option<u64>) -> Self {
-        Self { link, ..self }
-    }
-
-    /// The link the query came over ([`Self::over`]).
-    #[cfg(feature = "link-history-gate")]
-    pub fn link(&self) -> Option<u64> {
-        self.link
-    }
-
-    /// The row of the queryable the router handed it to.
-    pub fn row(&self) -> DeclaredRow {
-        self.row
+    /// The queryable the router handed it to, and the link it came over.
+    pub fn to(&self) -> RoutedTo {
+        self.to
     }
 
     /// The request id it is answered under.

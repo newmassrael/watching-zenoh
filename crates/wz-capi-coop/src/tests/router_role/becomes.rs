@@ -137,7 +137,7 @@ fn a_peer_routes_from_its_first_client_on() {
 /// are A, whose link stood, and a put that names no publisher, which each of the three hears. Turned
 /// red by a router asked for each face with no gate (`Session::gate_admits`), by one that is asked
 /// nothing for a put to one node (`route_local_push_to`), and by a routed query that names no link
-/// (`RoutedQuery::over`: C's gate opens by the wait).
+/// (`RoutedTo::link`: C's gate opens by the wait).
 #[cfg(all(feature = "link-history-gate", feature = "queryable"))]
 #[test]
 fn a_publisher_gated_as_a_peer_is_gated_as_the_node_it_becomes() {

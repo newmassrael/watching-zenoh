@@ -326,3 +326,7 @@ wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+link-history-gate = "use: What a program that is also a router publishes reaches a peer on a new link only once that peer has read the history, so nothing is heard ahead of what came before it."

@@ -74,7 +74,7 @@ use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
-use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply};
+use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply, RoutedTo};
 use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
@@ -1334,18 +1334,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 return;
                             };
                             let rid = local.next_rid();
-                            // Read while the face's own read routes its query, so the link is
-                            // the one that carried it.
-                            #[cfg(feature = "link-history-gate")]
-                            let link = held.read_asker(|face| direct::link_generation(face.face()));
+                            let to = RoutedTo {
+                                row,
+                                // Read while the face's own read routes its query, so the link
+                                // is the one that carried it.
+                                #[cfg(feature = "link-history-gate")]
+                                link: held.read_asker(|face| direct::link_generation(face.face())),
+                            };
                             let reply: RoutedReply =
                                 Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
                                     held.reply(answer);
                                 });
-                            let query = RoutedQuery::of(row, rid, query, reply);
-                            #[cfg(feature = "link-history-gate")]
-                            let query = query.over(link);
-                            local.hand_query(query);
+                            local.hand_query(RoutedQuery::of(to, rid, query, reply));
                             owed.rouse();
                         },
                     );
@@ -1990,7 +1990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .begin_answer(query.rid(), Arc::clone(query.reply()));
         let call = self.live().and_then(|held| {
             let handle =
-                wz_session_core::session_tables::SubscriberHandle::from_bits(query.row().row)?;
+                wz_session_core::session_tables::SubscriberHandle::from_bits(query.to().row.row)?;
             tables(&held.0.app)
                 .subscriber(handle)?
                 .callback()
@@ -2005,7 +2005,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ROUTED_QUERY,
                     // No gate names a query that came over no link of the session's.
                     #[cfg(feature = "link-history-gate")]
-                    query.link().unwrap_or(ROUTED_QUERY),
+                    query.to().link.unwrap_or(ROUTED_QUERY),
                 );
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
