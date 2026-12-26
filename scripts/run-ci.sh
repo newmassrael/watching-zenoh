@@ -4438,9 +4438,7 @@ layer_c0_test_discipline() {
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
     # The program that hands a lane the forms of those tables, over tables of its own.
     _runci_leg lane_forms.selftest -- python3 scripts/lib/lane_forms.py --selftest
-    # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
-    # without it (scripts/lib/nondefault_legs.py, `check_tables`).
-    _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
+    # The planner of Layer C1bnl's builds and legs, over tables of its own.
     _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
     # What the gate's script hands that planner for each leg, held to the same table, so a row it
     # refuses is found here and not by the run of the legs.

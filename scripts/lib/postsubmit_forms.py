@@ -273,7 +273,7 @@ FRONT = 40
 #: and 95 answers; some 30 units are red. By then 63 legs had been asked for and never answered. The legs of one build being one unit
 #: (`row_table.legs_by_part`: 990 of 1,225 legs on 2026-12-27), the day's count is the largest whose units, with the night's, take no more
 #: than the 3,520 minutes of one core a day that a unit a leg took. A unit takes 99 s of a core (98 a leg, of six measured, by the 0.81 that
-#: `c1bnl_build_weights.tsv` and `c1bnl_leg_weights.tsv` give the builds not made again), so 2,137 a day are 840 of the night
+#: the recorded times of the builds and legs give the builds not made again), so 2,137 a day are 840 of the night
 #: (`NIGHT_AN_HOUR`) and 72 an hour of the 18 of the day; 60 a turn were 73. The oldest answer is then 14 hours old, where it was 17.
 AHEAD, LOOK_BACK = 59, 2
 #: When a leg nothing ever answered for began to wait: before any that was answered once.
@@ -405,6 +405,7 @@ class Crates:
     def __init__(self, root: Path, tip: str, tree: GitTree) -> None:
         self.root, self.tip = root, tip
         self.spaces = lane_graph.workspaces(tree)
+        self._owners = lane_graph.owners_in(self.spaces)
         self._since: dict[str, frozenset[tuple[str, str]] | None] = {}
         self._first: dict[tuple[str, frozenset[tuple[str, str]]], float] = {}
 
@@ -416,7 +417,7 @@ class Crates:
         if commit not in self._since:
             try:
                 paths = _changed(self.root, commit, self.tip)
-                self._since[commit] = frozenset(o for p in paths if not p.endswith(".md") for o in lane_graph.owners(self.spaces, p))
+                self._since[commit] = frozenset(o for p in paths if not p.endswith(".md") for o in self._owners(p))
             except GitError:
                 self._since[commit] = None
         return self._since[commit]

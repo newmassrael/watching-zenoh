@@ -262,23 +262,6 @@ impl ColumnHold {
     pub fn life(&self) -> NonNull<ColumnLife> {
         self.0
     }
-
-    /// Take the first hold back as though it were never taken: an attachment refused after the
-    /// hold was made, which made no reach of the place, leaves the place its maker's.
-    ///
-    /// # Safety
-    /// This is the place's one hold, taken by [`ColumnLife::first_hold`], and no other was made from
-    /// it.
-    pub unsafe fn take_back_first(self) {
-        // SAFETY: the caller's: nothing else reaches the count or the finisher.
-        unsafe {
-            (*self.0.as_ptr())
-                .holds
-                .store(0, core::sync::atomic::Ordering::Relaxed);
-            *(*self.0.as_ptr()).finisher.get() = None;
-        }
-        core::mem::forget(self);
-    }
 }
 
 impl Drop for ColumnHold {

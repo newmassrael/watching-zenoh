@@ -36,7 +36,7 @@ pub fn answer(link: &mut TcpStream, reply: &[u8]) {
 }
 
 /// The dial that has reached `listener`, blocking as the test reads and writes it, or none yet.
-fn dialled(listener: &TcpListener) -> Option<TcpStream> {
+pub fn dialled(listener: &TcpListener) -> Option<TcpStream> {
     listener
         .set_nonblocking(true)
         .expect("a listener that is asked");

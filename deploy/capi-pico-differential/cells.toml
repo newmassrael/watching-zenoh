@@ -1247,10 +1247,23 @@
 # and answers -100, and wz has no link to write one on and answers 0.
 "z_open 0 scene-listener-keep-alive" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `to execute the send for.` by crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::the_program_driven_reads_answer_as_zenoh_pico_does"
 
+# A peer lets the node of a lost link go and dials none of its endpoints again, on either library: the
+# reopen of zenoh-pico is spawned by a client's tasks alone
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (mode == Z_WHATAMI_CLIENT) {`). A wz peer that is
+# to dial again is told so by the `reconnect` policy.
+"z_open 0 scene-lost-link-of-a-peer" = "compared crates/wz-integration-tests/tests/system/files/pico_lost_link_redial_twice_and_diff.rs::a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone"
+
 # The one-thread build's `zp_read` of all there is, with four packets on the link. zenoh-pico handles
 # the first and empties the buffer at the next read, so the three that came in with it are lost; wz
 # hands the four.
 "z_open 0 scene-packets-together" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_zbuf_reset(&ztu->_common._zbuf);` against `vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `Read a single packet instead of the whole buffer` by crates/wz-integration-tests/tests/system/files/pico_single_read_twice_and_diff.rs::a_read_hands_the_packets_asked_for_on_wz_alone"
+
+# A client's dial after a lost link is answered with a Close. zenoh-pico dials again only after the few
+# codes it lists and gives the session's link up for good after any other: an answer that is no InitAck, a
+# name that does not resolve for a moment, no memory. wz dials every reconnect interval whatever the last
+# dial ended with. No failure is worse for being dialled again: the endpoint had opened a session as it is
+# configured, and the cost is one dial an interval.
+"z_open 0 scene-redial-refused" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR(\"Reopen failed, will not retry\");` against `zenoh/src/net/runtime/orchestrator.rs` @ `Unable to connect to configured peer {}! {}. Retry in {:?}.` by crates/wz-integration-tests/tests/system/files/pico_lost_link_redial_twice_and_diff.rs::a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone"
 
 # An InitAck of a wider resolution than offered, and a message that is no InitAck: both libraries
 # answer z_open the same code, and wz tells the listener INVALID in a Close, where zenoh-pico writes

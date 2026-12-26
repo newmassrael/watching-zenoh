@@ -333,7 +333,10 @@ pub fn resolve_static_config<S: AsRef<str>>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::bounded::BoundedString;
+    use crate::scout_static::{resolve_static_config, synth_static_locators};
+    #[cfg(feature = "alloc")]
+    use crate::scout_static::{ScoutingMode, ScoutingModeError};
 
     #[cfg(feature = "alloc")]
     #[test]

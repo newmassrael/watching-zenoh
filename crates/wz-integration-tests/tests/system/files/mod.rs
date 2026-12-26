@@ -25,6 +25,7 @@ mod pico_link_timeout_twice_and_diff;
 mod pico_listener_reads_no_joined_chains;
 mod pico_listening_peer_twice_and_diff;
 mod pico_lost_link_options_twice_and_diff;
+mod pico_lost_link_redial_twice_and_diff;
 mod pico_missing_fragment_twice_and_diff;
 mod pico_node_lists_twice_and_diff;
 mod pico_open_answers_twice_and_diff;

@@ -100,7 +100,7 @@ fn liveliness_kind_of(kind: LivelinessSampleKind) -> z_sample_kind_t {
 }
 
 /// Build the wz-side liveliness callback from a shared C closure: called through a shared
-/// borrow, as the port's sink is ([`LivelinessSink::per_key`]).
+/// borrow, as the port's sink is ([`LivelinessSink::shared`]).
 ///
 /// A liveliness sample carries no payload, so the marshal is built with an empty
 /// one and no attachment; the KIND is the entire signal.
@@ -420,9 +420,8 @@ pub(crate) unsafe fn declare_subscriber_on(
         // key, not of each token on it, as upstream's router tells the session's own face: a key
         // already told is not told again (`zenoh/src/net/routing/hat/peer/token.rs` @
         // `fn maybe_propagate_token(`) and goes when no face holds a token on it
-        // (`zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`). An
-        // engine that tells each token keeps them apart by the face that holds them.
-        let sink = LivelinessSink::per_key(make_liveliness_callback(Arc::new(cclosure)));
+        // (`zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`).
+        let sink = LivelinessSink::shared(make_liveliness_callback(Arc::new(cclosure)));
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             ke,

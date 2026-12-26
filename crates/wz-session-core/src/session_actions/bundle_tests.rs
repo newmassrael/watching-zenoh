@@ -707,6 +707,73 @@ fn the_place_of_the_parameters_is_taken_with_the_rest_of_the_kernel_zeroed() {
     }
 }
 
+/// A kernel made in a kept place that another was made in and let go of before starts as one made
+/// in new memory: its counters at their start and nothing said of its end, which `init_core` leaves
+/// as they lie. New memory is told from a place a kernel was made in. Turned red by a kept place
+/// not zeroed for its second kernel, or by a kernel whose making leaves no mark of it.
+#[test]
+fn a_kernel_made_where_another_was_starts_anew() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+    let mut place = core::mem::MaybeUninit::<Kernel>::zeroed();
+    let at = place.as_mut_ptr();
+    for made_before in [false, true] {
+        // SAFETY: the place is this test's, reached by nothing else, and its bytes are zero or as
+        // the kernel read out of it below left them.
+        let written = unsafe {
+            assert_eq!(Kernel::was_made_at(at), made_before);
+            Kernel::kept_params_place(at)
+        }
+        .write(params().held_by::<<PlainRuntime as SessionRuntime>::Settings>());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let mut half = core::mem::MaybeUninit::<super::LinkState<PlainRuntime>>::uninit();
+        let made = Actions::build_placed(
+            <PlainRuntime as SessionRuntime>::place_link(sink),
+            written,
+            StillClock,
+            |halves| {
+                // SAFETY: both places are this test's and apart; the kernel holds its parameters
+                // alone, laid there, and each half is read out once, whole.
+                let (half, kernel, started) = unsafe {
+                    halves.write(half.as_mut_ptr(), at);
+                    let started = (
+                        (*at)
+                            .next_outbound_request_id
+                            .fetch_add(1, Ordering::Relaxed),
+                        (*at).next_outbound_token_id.fetch_add(1, Ordering::Relaxed),
+                        (*at)
+                            .next_outbound_entity_id
+                            .fetch_add(1, Ordering::Relaxed),
+                        (*at).end_cause.fetch_add(1, Ordering::Relaxed),
+                    );
+                    (half.assume_init_read(), at.read(), started)
+                };
+                assert_eq!(started, (0, 1, 0, 0), "a kernel before: {made_before}");
+                Ok::<_, HeapRefused>((Actions::hold_link(half)?, Actions::hold_core(kernel)?))
+            },
+        );
+        assert!(made.is_ok(), "the heap has room");
+    }
+}
+
+/// A place said to be new memory that holds a byte of something else is caught where the build
+/// checks it. Turned red by a check that stops short of the kernel's last byte.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a place nothing was made in")]
+fn a_kept_place_that_holds_another_values_bytes_is_no_new_memory() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    let mut place = core::mem::MaybeUninit::<Kernel>::zeroed();
+    let at = place.as_mut_ptr();
+    // SAFETY: the place is this test's, and the byte lies in it.
+    unsafe {
+        at.cast::<u8>()
+            .add(core::mem::size_of::<Kernel>() - 1)
+            .write(1);
+        let _ = Kernel::kept_params_place(at);
+    }
+}
+
 /// A kernel made of its parameters as a value keeps what the value owned: the cookie's bytes, on
 /// the heap in a build without `session-fixed-storage`, and the key its cookies are signed with,
 /// which wipes itself as it goes. Turned red by `KernelParams::lay` of a value letting go of the
