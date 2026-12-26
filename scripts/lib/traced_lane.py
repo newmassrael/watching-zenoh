@@ -10,7 +10,8 @@ the judge ("lane_input_closure.py --strace") names each tracked file the lane re
 not hold.
 
     python3 -I scripts/lib/traced_lane.py --lane <lane> -- <command>...
-    python3 -I scripts/lib/traced_lane.py --selftest
+    python3 -I scripts/lib/traced_lane.py --probe       what the tracer itself does, on this machine
+    python3 -I scripts/lib/traced_lane.py --selftest    every verdict, over runs of its own words
 
 The exit status is the command's, and the judge's 1 where the command passed and read outside its
 key. The plan names the judge ("judge" of WZ_TRACED_UNITS) and this names it nowhere: the dispatch
@@ -40,6 +41,8 @@ read from the lane, and what is left after GRACE seconds ends with the tracer, a
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -49,7 +52,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 #: The lanes no tracer can run, each with why. A lane is added only for a cause of its own: one that
 #: merely fails under the tracer is named by the run that found it.
@@ -112,6 +115,20 @@ def not_measured(unit: str, why: str, summary: str | None) -> None:
             fh.write(f"- {line}\n")
 
 
+class Host(NamedTuple):
+    """What a drawn unit's run asks of its machine."""
+    #: whether strace is here
+    tracer: Callable[[], bool]
+    #: a command's run under the tracer (`trace`)
+    under: Callable[[list[str], Path, dict[str, str]], tuple[int | None, bool]]
+    #: a command's run, and its exit status
+    alone: Callable[[list[str], dict[str, str]], int]
+
+
+def call(command: list[str], env: dict[str, str]) -> int:
+    return subprocess.call(command, env=env)
+
+
 def install() -> bool:
     """Whether strace is here, after installing it on a hosted runner that lacks it."""
     if shutil.which("strace") is None and os.environ.get("GITHUB_ACTIONS") == "true":
@@ -119,26 +136,25 @@ def install() -> bool:
     return shutil.which("strace") is not None
 
 
-def run(unit: str, lane: str, judge: list[str], command: list[str], env: dict[str, str],
-        have_strace: Callable[[], bool] = install, untraced: dict[str, str] | None = None) -> int:
+def run(unit: str, lane: str, judge: list[str], command: list[str], env: dict[str, str], host: Host) -> int:
     """The verdict of one drawn unit (see the module docstring)."""
     summary = env.get("GITHUB_STEP_SUMMARY")
     env = {k: v for k, v in env.items() if k != ENV}
-    why = (UNTRACED if untraced is None else untraced).get(lane)
-    if why is None and not have_strace():
+    why = UNTRACED.get(lane)
+    if why is None and not host.tracer():
         why = "this machine has no strace, and none could be installed"
     if why is not None:
         not_measured(unit, why, summary)
-        return subprocess.call(command, env=env)
+        return host.alone(command, env)
     with tempfile.TemporaryDirectory(prefix="wz-traced-lane-") as tmp:
-        status, left = trace(command, Path(tmp), env)
+        status, left = host.under(command, Path(tmp), env)
         if left:
             print(f"traced_lane: {unit} left a process behind, which ended with the tracer", flush=True)
         if status != 0:
             said = "the tracer ended before it did" if status is None else f"it exited {status} under the tracer"
             not_measured(unit, f"{said}; it runs again without one, and that verdict stands", summary)
-            return subprocess.call(command, env=env)
-        judged = subprocess.call([*judge, "--lane", lane, "--strace", tmp], env=env)
+            return host.alone(command, env)
+        judged = host.alone([*judge, "--lane", lane, "--strace", tmp], env)
     print(f"traced_lane: {unit}: {CACHE_LIMIT}", flush=True)
     if judged not in (0, 1):
         not_measured(unit, f"it passed, and the judge gave no verdict (exit {judged})", summary)
@@ -172,72 +188,105 @@ def selftest() -> int:
     expect("a text the plan does not write draws nothing",
            [drawn(t, "a", "L", None) for t in ("", "{}", "[]", "x", '{"units": ["a/L"]}')] == [None] * 5)
 
-    if shutil.which("strace") is None:
-        print(f"traced_lane selftest: {cases} cases pass; NO STRACE HERE, so no run was traced", file=sys.stderr)
-        return 2
     with tempfile.TemporaryDirectory(prefix="wz-traced-selftest-") as tmp:
-        root = Path(tmp)
-        (root / "read-me").write_text("kept\n")
-        summary = root / "summary"
-        env = {**os.environ, "GITHUB_STEP_SUMMARY": str(summary), ENV: told}
-        judge_seen = root / "judged"
-        judge = root / "judge.sh"
+        summary = Path(tmp) / "summary"
+        env = {"GITHUB_STEP_SUMMARY": str(summary), ENV: told}
 
-        def verdict(script: str, judged: int = 0, lane: str = "L", have: bool = True) -> tuple[int, str]:
-            """The verdict of "script" as a lane whose judge exits "judged", and what the summary says."""
-            judge.write_text(f'cat "$4"/* > "{judge_seen}"\nexit {judged}\n')
-            judge_seen.unlink(missing_ok=True)
+        def verdict(status: int | None = 0, judged: int = 0, alone: int = 0, lane: str = "L", have: bool = True,
+                    left: bool = False) -> tuple[int, str, list[str]]:
+            """The verdict of a lane that ends "status" under the tracer and "alone" without one, whose judge
+            exits "judged"; what the summary says; and each thing the machine was asked, in order."""
+            asked: list[str] = []
+
+            def traced(command: list[str], out: Path, given: dict[str, str]) -> tuple[int | None, bool]:
+                (out / "t.1").write_text("what it opened")
+                asked.append(f"traced {' '.join(command)}{' told' if ENV in given else ''}")
+                return status, left
+
+            def called(command: list[str], given: dict[str, str]) -> int:
+                if command[0] != "judge":
+                    asked.append(f"ran {' '.join(command)}{' told' if ENV in given else ''}")
+                    return alone
+                asked.append(f"judged {command[2]} on {(Path(command[4]) / 't.1').read_text()}")
+                return judged
             summary.write_text("")
-            got = run("a/L", lane, ["sh", str(judge)], ["sh", "-c", script], env, lambda: have, {"U": "why it cannot"})
-            return got, summary.read_text()
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                got = run("a/L", lane, ["judge"], ["it"], env, Host(lambda: have, traced, called))
+            return got, summary.read_text() + (said.getvalue() if left else ""), asked
 
-        reads = f'cat "{root}/read-me" > /dev/null'
-        got, said = verdict(reads)
-        # Red if the judge is handed no trace, or a trace without what the lane read.
-        expect("a lane that passes is judged on what it read",
-               (got, said) == (0, "") and str(root / "read-me") in judge_seen.read_text(), (got, said))
-        got, said = verdict(reads, judged=1)
-        expect("a read outside the key fails the unit", (got, said) == (1, ""), (got, said))
-        got, said = verdict(reads, judged=2)
+        # Red if the judge is handed no trace, or if a lane sees the plan's draw and traces one it runs.
+        expect("a lane that passes is judged on what it opened, and runs once",
+               verdict() == (0, "", ["traced it", "judged L on what it opened"]), verdict())
+        expect("a read outside the key fails the unit", verdict(judged=1)[:2] == (1, ""), verdict(judged=1))
+        got, said, _ = verdict(judged=2)
         # Red if a judge that could not judge fails the lane, or passes for a measurement.
         expect("a judge with no verdict leaves the lane's, and the unit is named",
                got == 0 and "a/L" in said and "NOT MEASURED" in said and "exit 2" in said, (got, said))
-        got, said = verdict("exit 7")
-        expect("a lane that fails with and without the tracer fails with its status, and is named",
-               got == 7 and "exited 7 under the tracer" in said and not judge_seen.exists(), (got, said))
-        got, said = verdict("grep -q 'NoNewPrivs:.1' /proc/self/status && exit 9; exit 0")
+        got, said, asked = verdict(status=7, alone=7)
+        expect("a lane that fails with and without the tracer fails with its status, unjudged, and is named",
+               got == 7 and "exited 7 under the tracer" in said and asked == ["traced it", "ran it"], (got, said, asked))
+        got, said, asked = verdict(status=9)
         # Red if what only the tracer breaks fails the lane, or is not said.
         expect("a lane only the tracer fails passes unmeasured",
-               got == 0 and "exited 9 under the tracer" in said, (got, said))
-        got, said = verdict(f'test -z "${ENV}"')
-        expect("a lane does not see the plan's draw, so a lane it runs is not traced again", (got, said) == (0, ""), said)
-        for lane, have, words in (("U", True, "why it cannot"), ("L", False, "no strace")):
-            got, said = verdict("exit 3", lane=lane, have=have)
+               got == 0 and "exited 9 under the tracer" in said and asked == ["traced it", "ran it"], (got, said, asked))
+        got, said, _ = verdict(status=None, alone=3)
+        expect("a tracer that ends before the lane says its status leaves the lane's own run",
+               got == 3 and "the tracer ended before it did" in said, (got, said))
+        expect("a process the lane left behind is said", "left a process behind" in verdict(left=True)[1])
+        for lane, have, words in (("C1st", True, "takes no second tracer"), ("L", False, "no strace")):
+            got, said, asked = verdict(alone=3, lane=lane, have=have)
             expect(f"an unmeasured unit has its own verdict and its reason ({words})",
-                   got == 3 and words in said and not judge_seen.exists(), (got, said))
-
-        pid = root / "pid"
-        out = root / "trace"
-        out.mkdir()
-        started = time.monotonic()
-        status, left = trace(["sh", "-c", f'sleep 120 & echo $! > "{pid}"'], out, env)
-        took = time.monotonic() - started
-        # Red when the tracer is waited for as long as what the lane left behind runs, or leaves it.
-        expect("a lane that leaves a process behind ends when it does, it is said, and nothing is left",
-               (status, left) == (0, True) and took < 60 and not running(pid.read_text().strip()),
-               (status, left, took))
+                   got == 3 and words in said and asked == ["ran it"], (got, said, asked))
     print(f"traced_lane selftest: {cases} cases pass")
     return 0
+
+
+def probe() -> int:
+    """Whether the tracer does here what `trace` says of it; 1 names what it does not, and 2 a machine
+    with none."""
+    if shutil.which("strace") is None:
+        print("traced_lane probe: this machine has no strace, so nothing was traced", file=sys.stderr)
+        return 2
+    bad: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="wz-traced-probe-") as tmp:
+        root, env = Path(tmp), dict(os.environ)
+        read = root / "read-me"
+        read.write_text("kept\n")
+
+        def under(script: str, name: str) -> tuple[int | None, bool, str]:
+            out = root / name
+            out.mkdir()
+            return (*trace(["sh", "-c", script], out, env), "".join(p.read_text(errors="replace") for p in out.iterdir()))
+        status, left, text = under(f'cat "{read}" > /dev/null; exit 7', "reads")
+        if (status, left) != (7, False) or str(read) not in text:
+            bad.append(f"a command's status and what its child opened: {(status, left)}, {'read' if str(read) in text else 'no read'}")
+        status, _, _ = under("grep -q 'NoNewPrivs:.1' /proc/self/status", "rights")
+        if status != 0:
+            bad.append("no_new_privs, which --seccomp-bpf sets: a set-user-ID program keeps its rights here, so the docstring is wrong")
+        pid = root / "pid"
+        started = time.monotonic()
+        status, left, _ = under(f'sleep 120 & echo $! > "{pid}"', "leaves")
+        took = time.monotonic() - started
+        if (status, left) != (0, True) or took >= 60 or running(pid.read_text().strip()):
+            bad.append(f"a command that leaves a process behind ends when it does, and nothing is left: {(status, left, took)}")
+    for line in bad:
+        print(f"traced_lane probe: FAIL -- {line}", file=sys.stderr)
+    if not bad:
+        print("traced_lane probe: strace says what a command opened, how it ended and what it left behind")
+    return 1 if bad else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="one lane run under strace for the night's audit")
     ap.add_argument("--lane")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--probe", action="store_true")
     ap.add_argument("command", nargs="*")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
+    if args.probe:
+        return probe()
     if not args.lane or not args.command:
         ap.error("give --lane and the command after --")
     found = drawn(os.environ.get(ENV, ""), os.environ.get("GITHUB_JOB", ""), args.lane, os.environ.get(ROW))
@@ -245,7 +294,8 @@ def main() -> int:
         env = {k: v for k, v in os.environ.items() if k != ENV}
         return subprocess.call(args.command, env=env)
     unit, judge = found
-    return run(unit, args.lane, [sys.executable, "-I", judge], args.command, dict(os.environ))
+    return run(unit, args.lane, [sys.executable, "-I", judge], args.command, dict(os.environ),
+               Host(install, trace, call))
 
 
 if __name__ == "__main__":

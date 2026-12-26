@@ -484,6 +484,18 @@ The audited lane's pass is not reused until its declaration is repaired. A flaky
 way with its declaration whole, so its key is marked flaky too, and a unit with a red on record is
 run again every night and not by the draw (`docs/design/flake-zero.md`, 5.3).
 
+A run finds a missing input only when that input moved between the two runs. So a night also traces
+some of the lane steps it runs anyway (the plan's output `traced`; `lane_verdicts.py`, "The lanes a
+night traces"): each runs under strace in its own step (`traced_lane.py`), and every tracked file it
+opened that its key does not hold is a red of the step, naming the file (`lane_input_closure.py`). It
+adds no run of a lane. At most `AUDIT_SHARE` of the steps that run are traced, those whose key moved
+first; one with a red on record never is, nor one whose job has no room for its last recorded time
+three times over, so the first nights, which hold no times yet, trace nothing. A unit that could not be
+measured keeps its own verdict and is named with the reason in the job's summary. Two such reasons
+stand: a lane that calls sudo, which the tracer refuses it, and Layer C1st, which runs strace itself.
+A lane on a warm cache opens no source of a crate it finds built, so a clean trace does not prove a
+key whole.
+
 **Running.** The owner asked on 2026-12-09 that the nights run only what they need, so the plan
 moved from observing after the run to the head of each run. Measured on a workstation that day: a
 plan with an empty plan store 63 to 166 s, and 8 s with a warm one. The warm store is 513 MB, which

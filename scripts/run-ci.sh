@@ -18159,6 +18159,9 @@ layer_c1st_abi_stamp() {
     # what the runs asked of the operating system to the manifest's own `requires` (every run asks
     # for it) and `may_require` (no run asks outside it), with nothing unclassified.
     _runci_leg facility-trace.selftest -- python3 scripts/lib/facility_trace.py --selftest
+    # The tracer the night's audit runs a drawn lane under (scripts/lib/traced_lane.py), on the one job
+    # that has strace for a reason of its own: its verdicts are Layer C0's, over runs it makes up.
+    _runci_leg traced-lane.probe -- python3 -I scripts/lib/traced_lane.py --probe
     # The package above is the defconfigs', whose libraries leave off the doors the drivers state a
     # configuration's requirement through, so its runs are held to the build's bound alone. The
     # same libraries built with those doors (`device-requires`, `config-verdict`) are packaged

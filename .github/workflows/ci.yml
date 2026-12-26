@@ -316,6 +316,7 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+      traced: ${{ steps.plan.outputs.traced || '{}' }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -357,7 +358,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
-            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            printf 'jobs=\nreuse=\nmatrices=\ntraced=\n' >> "$GITHUB_OUTPUT"
             mkdir -p lane-verdicts-plan
             jq -n --arg workflow ci.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
               --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
@@ -392,6 +393,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -919,6 +922,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -977,6 +982,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'differential-coop')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1049,6 +1056,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'validate-codegen')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1408,6 +1417,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'codegen-verify')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1602,6 +1613,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'session-planes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1787,6 +1800,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'session-observer')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1971,6 +1986,8 @@ jobs:
       matrix:
         shard: [0, 1, 2]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1CF_SHARDS: "3"
       WZ_C1CF_SHARD: ${{ matrix.shard }}
     steps:
@@ -2084,6 +2101,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-provenance')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2341,6 +2360,8 @@ jobs:
       matrix:
         shard: [0, 1]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1CS_SHARDS: "2"
       WZ_C1CS_SHARD: ${{ matrix.shard }}
     steps:
@@ -2464,6 +2485,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'landing-size')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2663,6 +2686,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-client-only')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2750,6 +2775,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2850,6 +2877,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'fuzz-regress')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2971,6 +3000,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_FOOTPRINT_SHARDS: "4"
       WZ_FOOTPRINT_SHARD: ${{ matrix.shard }}
     timeout-minutes: 30
@@ -3156,6 +3187,7 @@ jobs:
     # builds above, which is why it follows the reading).
     timeout-minutes: 240
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       # A hosted lane that SKIPs green on a binary THIS JOB PROVISIONS is a provisioning
       # regression wearing a green badge — and it lies twice, because Layer A4 reads
       # "this lane is in ci.yml" as evidence its proofs executed.
@@ -4286,6 +4318,8 @@ jobs:
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [plan, interop]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4488,6 +4522,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4818,6 +4854,8 @@ jobs:
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [plan, interop]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5116,6 +5154,8 @@ jobs:
     # lands this job near 1650s (61%). Not `timeout-minutes`, for the reason
     # that script states and R2165 quoted.
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5629,6 +5669,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5757,6 +5799,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5914,6 +5958,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-2')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6078,6 +6124,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-4')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6265,6 +6313,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'routing-adminspace')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6439,6 +6489,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'adminspace-lanes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6614,6 +6666,8 @@ jobs:
     # 45-minute budget rather than feature-gates' 30. Tail lanes, in order:
     # C1ba (med 39s / p90 178s), C1bb, C1bc, C1l.
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6871,6 +6925,8 @@ jobs:
     # from the other side. 30 minutes is therefore generous, and deliberately
     # so: the budget is sized for the genre's growth, not for these three.
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7059,6 +7115,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'tokio-matrices')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7193,6 +7251,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_ALLFEAT_SHARDS: "6"
       WZ_ALLFEAT_SHARD: ${{ matrix.shard }}
     steps:
@@ -7317,6 +7377,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7474,6 +7536,8 @@ jobs:
       matrix:
         shard: [0, 1, 2]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1BZ_SHARDS: "3"
       WZ_C1BZ_SHARD: ${{ matrix.shard }}
     steps:

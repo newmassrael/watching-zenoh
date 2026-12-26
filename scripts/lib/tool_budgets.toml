@@ -2015,6 +2015,10 @@ where = "local"
 mem_mb = 64
 where = "local"
 
+[tool."traced_lane.py --probe"]
+mem_mb = 64
+where = "local"
+
 [tool."traced_lane.py --selftest"]
 mem_mb = 64
 where = "local"
