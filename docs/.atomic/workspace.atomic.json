@@ -11796,6 +11796,139 @@
       "carry_forward_bullets": [
         "Nothing"
       ]
+    },
+    "Round 7836": {
+      "decision_summary": "A peer may declare an id again on another key. zenoh-pico keeps the key the id named first, so its publisher on that key still matches; zenoh replaces it, and so does wz. The difference is a row of the pico differential, judged by a program compiled against each library with the test as its peer.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/system/files/pico_redeclared_id_twice_and_diff.rs: the program and the peer",
+        "deploy/capi-pico-differential/cells.toml: the cell, its defect named by both upstreams' lines"
+      ],
+      "verification_bullets": [
+        "On 5aa3c48cf58: cargo test -p wz-integration-tests, the one test an_id_declared_again_leaves_its_first_key_on_wz, ran 1; none failed",
+        "On 5aa3c48cf58: clippy of wz-integration-tests with warnings denied, exit 0",
+        "On 5aa3c48cf58: the static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7837": {
+      "decision_summary": "An item whose generated code is still being made is no item of the queue yet, so nothing could take it back: the queue's cancel has no id to name, and the item was submitted by itself once made. land.sh --cancel <commit> keeps it from being submitted.",
+      "changes_bullets": [
+        "scripts/land.sh --cancel takes the commit LAND_MAKING named, and scripts/lib/land_making.py keeps it from being submitted",
+        "the cancel and the submission are decided under one lock, so a cancel that says so is never followed by the item",
+        "a cancel that comes after the submission ends in 1 and names the item for bx --land-cancel",
+        "a maker killed while it submitted is told apart from one that never did, and --status shows one at its submission"
+      ],
+      "verification_bullets": [
+        "the selftests of land_making.py and land_preflight.py pass; the second runs scripts/land.sh --cancel and --wait against a stand-in for bx",
+        "the arms hold that a cancelled item is not submitted when its making ends, and that submitting it again takes the cancel back",
+        "the arms hold that a cancel beside a submission waits for the queue's answer and names the item",
+        "not run: a cancel of a making by the installed bx"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the derive of a cancelled item runs to its end and its result is kept; it is not stopped"
+      ]
+    },
+    "Round 7838": {
+      "decision_summary": "The first whole turn of the forms after a landing asked 600 builds and found sixteen red, of eight causes. Four of the causes had been repaired on main since; the other four, nine forms, are repaired here: a group's place on a face is named wherever a get is asked on it, a build that reads no Query body leaves out the shared-memory transaction of one, a test's config of the cooperative engine names the node a first client makes, and two reads of a log lend the event they compare.",
+      "changes_bullets": [
+        "crates/wz-capi-coop, crates/wz-session-core, crates/wz-tls-mbedtls: nine forms that did not pass clippy"
+      ],
+      "verification_bullets": [
+        "clippy with -D warnings of eight of the nine forms: exit 0; the ninth holds a line two of them compile",
+        "the watch room's test of the two reads and the TLS engine tests: passed",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7839": {
+      "decision_summary": "Two scenes no class of a parameter reaches are judged against zenoh-pico. A publisher or a querier declared with a congestion control the enum does not name, on a link that was lost: wz refuses the option, zenoh-pico answers of the link and never reads the option. And a put that is not to be dropped, on the link of a session of mode peer that has no room: wz waits for the link and every put is heard, zenoh-pico answers each as sent and loses what found no room, which its public header promises it does not.",
+      "changes_bullets": [
+        "cells.toml: z_declare_publisher and z_declare_querier scene-unnamed-congestion-on-lost-link are stronger, z_put scene-peer-full-link is a defect of zenoh-pico",
+        "two system tests run one C program per library against a peer the test plays; neither reads a clock, and the program itself says when a put waits for its link",
+        "the lost link's two codes are held apart: a declaration whose write fails answers one, and once the session has seen its link go the other stands, on both libraries"
+      ],
+      "verification_bullets": [
+        "the two tests passed on the tip, 2 of 2",
+        "clippy of wz-integration-tests in its default form exit 0; no other form was run, and no crate outside the tests is touched",
+        "land_preflight.py --tip rc 0; the 14 static gates and the 4 wz-verify gates exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7840": {
+      "decision_summary": "A unicast datagram link over a program's transport lost, without a word, the datagram the program answered with a would-block: the put was answered as sent. The link now keeps that datagram in its send ring, where a group's link already keeps one (stream_link/paced.rs), and offers the same bytes again once the program says the link is writable, as transport.h promises. A first handshake message is kept the same way, since a link that keeps frames is told the time from its placing and not from its establishing. A datagram offered off the drive thread is kept too, so sends_not_made counts a group's datagram that no link keeps and nothing else. An all-or-none put that meets a group whose link was lost ends before any other group is sent it, which a test now holds.",
+      "changes_bullets": [
+        "wz-runtime-coop: Opening::holding keeps a refused datagram on every unicast link over a program's transport; app-link names multicast-send-hold",
+        "wz-runtime-coop: AppDatagramSocket loses its own hold of one send (the holds field and hold_next_send), the link's ring being the one place",
+        "wz-session-core: LinkTx asks a placed link whether it keeps frames, so a handshake's first message is offered again",
+        "session.h, the two step reports and app-driven-session.md say what sends_not_made counts now",
+        "the import only a lending build reads leaves the plain app-link test"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests::app_step, tests::atomic_tx and tests::group_congested: 45 pass by default, 42 in the send-lock form, 39 in one thread, and 45 in the one-lock form once its group place import is named",
+        "wz-runtime-coop app_link: 88 pass under the model checker's form",
+        "the hold taken away reddens three app_step datagram tests, the link's test and the waiting sender's; the early telling taken away reddens the dial's; the lost group's answer taken away reddens the group's; the count put back reddens two",
+        "clippy of wz-capi-coop, wz-runtime-coop, wz-session-core, wz-capi-pico and wz-capi-c: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "While the program's stack is full a session it drives is due each millisecond, the tick a kept datagram is offered again at, though nothing is offered before WRITABLE"
+      ]
+    },
+    "Round 7841": {
+      "decision_summary": "The function that hands a listener over by value is asked by the links over a program's transport and by those over either of two stacks. A build whose sessions keep their storage in slots of their own holds neither, and two such forms were refused for a function never used. It is now built where one of the two modules is.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/session_drive.rs: the condition of listener_of is that of the modules that ask it"
+      ],
+      "verification_bullets": [
+        "clippy with -D warnings of the two forms that were red: exit 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7842": {
+      "decision_summary": "A build may declare session profiles of its own. The unit test of its table no longer compiled in such a build, since a profile holds the snapshot of its policies and not its statements, and no lane built that form. The test reads the built profile as it now is, and two test legs build and run the form. The register names the six steps the configuration side of the open still owes, with the one that repays what the last two added to the images.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/profile_table.rs: the test of each declared profile compares the built profile's statements",
+        "scripts/lib/nondefault_test_legs.toml: the policy document and profile table tests with a build's own profiles",
+        "docs/size/steps/reloc-free.md section 7.3.11, deploy/size-steps/register: OD-7 to OD-12, not started; OD-6 names OD-9 as its repayer"
+      ],
+      "verification_bullets": [
+        "wz-session-core built with the profiles of its own tests' file, the policy document, profile table and stated policy tests: 95 passed; the profile table test did not compile there before",
+        "clippy of wz-session-core in its default form, all targets, warnings denied: passes",
+        "the landing preflight: passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the six steps are estimates and none is built",
+        "the images still hold the 240 to 356 bytes OD-9 is to repay"
+      ]
     }
   },
   "inventory_entries": {
