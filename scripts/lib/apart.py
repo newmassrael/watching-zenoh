@@ -12,32 +12,25 @@ from __future__ import annotations
 
 import contextlib
 import os
-import select
 import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from merge_keeps_parents_gate import end_group  # noqa: E402
-
-#: The descriptor a program started apart says it is loaded on, and how long who started it waits for the word.
-LOADED_ENV, LOADED_SECS = "WZ_FORMS_LOADED_FD", 20.0
+#: The descriptor a program started apart says it is loaded on.
+LOADED_ENV = "WZ_FORMS_LOADED_FD"
 
 
-def started(argv: list[str], root: Path, log: Path, secs: float = LOADED_SECS, ends: bool = False) -> str:
+def started(argv: list[str], root: Path, log: Path) -> str:
     """Start a python program apart from the caller, its words in `log`, and wait until it is `loaded`: the tree it was
-    started from may be moved then. "" when it is, else what came of it; one that only waits for memory runs on, or is ended
-    where its caller says that nothing came of it (`ends`)."""
+    started from may be moved then. "" when it is, else what it ended with. No clock ends the wait: the program holds the only
+    other end of the pipe, so its word or its end closes it, and a loaded machine that makes it slow is no reason to say
+    that nothing came of it."""
     told, tells = os.pipe()
     with open(log, "a", encoding="utf-8") as said:
         child = subprocess.Popen([sys.executable, "-I", "-B", *argv], cwd=root, stdin=subprocess.DEVNULL, stdout=said,
                                  stderr=said, start_new_session=True, pass_fds=(tells,), env={**os.environ, LOADED_ENV: str(tells)})
     os.close(tells)
     try:
-        if not select.select([told], [], [], secs)[0]:
-            if ends:
-                end_group(child)
-            return f"it is not loaded after {secs:.0f} s"
         if os.read(told, 1):
             return ""
     finally:

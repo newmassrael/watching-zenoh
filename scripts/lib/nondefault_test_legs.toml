@@ -11667,6 +11667,12 @@
 "wz-shm-host:shm_auth_segment:::64318d31" = "wz-shm-host|hook|shm_auth_segment::|"
 "wz-shm-host:shm_auth_segment:::64318d31 session-extshm" = ""
 
+# The poll of a sent band beside the send that counts and keeps its slices, under each schedule
+# the model checker searches (`model`).
+"wz-shm-host:shm_auth_segment::poll_searches:::156faa34" = "wz-shm-host|hook|shm_auth_segment::poll_searches::|"
+"wz-shm-host:shm_auth_segment::poll_searches:::156faa34 model" = ""
+"wz-shm-host:shm_auth_segment::poll_searches:::156faa34 session-extshm" = ""
+
 # The thread of its reactor beside the holds that keep it, under each schedule the model checker
 # searches (`model`).
 "wz-shm-host:shm_buffer::reactor_searches:::e3927ecf" = "wz-shm-host|hook|shm_buffer::reactor_searches::|"

@@ -9,7 +9,8 @@
   Interest 9 in the subscribers that match a/**, which asks that the replies be aggregated. Before
   the final declaration under the id 9 the implementation must have declared under that id one
   subscriber for both, whose wire expression stands for a/**, the Interest's own, written whole or
-  after one the implementation declared.
+  after one the implementation declared. To aggregate is a recommendation, so a fail says that alone:
+  an implementation that does not answer the Interest is not judged here.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -54,7 +55,6 @@
     <data id="pattern" sce:type="string[256]" expr="'a/**'"/>
     <data id="subscribers" sce:type="uint32" expr="0"/>
     <data id="ended" sce:type="bool" expr="false"/>
-    <data id="expressions" sce:type="uint32" expr="0"/>
     <data id="expr_id" sce:type="uint16" expr="0"/>
     <data id="expr_text" sce:type="string[256]" expr="''"/>
     <data id="stands" sce:type="string[512]" expr="''"/>
@@ -184,7 +184,7 @@
     </onentry>
     <transition cond="ended &amp;&amp; subscribers === 0" target="resetting">
       <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="fail"
+      <sce:setverdict value="inconclusive"
                       reason="'no subscriber was declared under the id 9 before its end'"/>
     </transition>
     <transition cond="ended &amp;&amp; subscribers !== 1" target="resetting">
@@ -196,10 +196,10 @@
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
     </transition>
-    <transition cond="ended &amp;&amp; stands === '' &amp;&amp; expressions > 1" target="resetting">
+    <transition cond="ended &amp;&amp; stands === ''" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive"
-                      reason="'its key names one of several declared expressions, which the case does not hold'"/>
+                      reason="'its key names an expression the case does not hold'"/>
     </transition>
     <transition cond="ended" target="resetting">
       <sce:stop-timer timer="t_answer"/>
@@ -211,7 +211,6 @@
           <foreach array="transport.arm.messages" item="network">
             <if cond="network.arm.arm === network_message_arm_tag.declare">
               <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_keyexpr">
-                <assign location="expressions" expr="expressions + 1"/>
                 <if cond="network.arm.declaration.arm.key.scope === 0 &amp;&amp; network.arm.declaration.arm.key.suffix !== null">
                   <assign location="expr_id" expr="network.arm.declaration.arm.expr_id"/>
                   <assign location="expr_text" expr="network.arm.declaration.arm.key.suffix.value"/>
@@ -244,7 +243,7 @@
       </foreach>
     </transition>
     <transition sce:timeout="t_answer" target="resetting">
-      <sce:setverdict value="fail" reason="'no final declaration under the id 9'"/>
+      <sce:setverdict value="inconclusive" reason="'no final declaration under the id 9'"/>
     </transition>
   </state>
   <state id="settling">

@@ -5762,6 +5762,148 @@
         "With threads the first of these runs 10,842 to 10,359 instructions and 748 to 761 lines: the bodies that went were written into their callers, which grew by about 200 bytes; DRX-39 is to repay them",
         "The four images of this step were not sized when this was written; the numbers go into the next round of this lane"
       ]
+    },
+    "Round 8055": {
+      "decision_summary": "A test case that judges a recommendation gave the same fail as one that judges what binds, so a report could not tell them apart.\nThe list of the test cases now says of each what its fail says, and a fail of a recommendation says that alone.",
+      "changes_bullets": [
+        "CaseEntry::fail_says is RequirementBroken or RecommendationNotFollowed, read from the strength of the requirements the purpose asks. No test case has code of its own for it.",
+        "The suite's check refuses a purpose that asks a recommendation beside a procedure that binds: its fail would not say which.",
+        "TP-KA-1 and TP-INT-7 are the two cases of a recommendation. A client that ends the link in TP-KA-1, and an implementation that does not answer the Interest in TP-INT-7 or names a key the case does not hold, are now inconclusive there.",
+        "docs/conformance-suite.md says how a report counts the two apart."
+      ],
+      "verification_bullets": [
+        "The suite's own tests 168 passed, two of them new: the purposes whose fail is of a recommendation are TP-KA-1 and TP-INT-7, and a purpose that asks one beside the closing of a link after its lease is refused.",
+        "The interpreter with the made faults 79 passed, where the list of the cases is held to the same two, and the records 4. Clippy of both crates, the eighteen static gates and the preflight of the tip: no finding.",
+        "The live run was not made: no library's verdict in the tables moves. Windows and the image sizes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The made fault TakesSecondsForLess, a lease in seconds read as one in milliseconds, failed TP-KA-1 only, and is inconclusive there now. That requirement binds, and wants a case of its own.",
+        "No program of this repository writes a report that counts verdicts yet; the test systems that call the library read the field."
+      ]
+    },
+    "Round 8056": {
+      "decision_summary": "A build of the leg table is judged as a unit named by a digest, and the notice of its red says that name and the last line the run printed. A session that had to reproduce such a red could not find from either which features it was built with: twice in one night it asked another. The command itself is too long for the line, which is cut at 240 characters, and one build turns 68 features on. So the line says the digits the rows of that build are found by in the leg table, and one search there gives every feature. What the run prints says them, since the run has read the table: the runner of every lane does not read it for this, or a changed leg would move every lane.\n\n`nondefault_legs.py command` prints the whole command of such a unit, and of a compiled form, whose name is a digest too and has no row to find.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_legs.py: a run of one build says its rows (`rows_said`); the mode `command`",
+        "scripts/lib/leg_words.py: the reader of a red keeps those rows apart from the reason, which it cuts to the room it is given",
+        "scripts/lib/runci_plan.py: the last line of a red says the rows, and the whole line fits what is kept of one",
+        "scripts/lib/leg_forms.py: `command_of` finds a unit of legs or a form by its name",
+        "scripts/lib/postsubmit_forms.py: reds of one cause stay one line of the table, whatever rows they say"
+      ],
+      "verification_bullets": [
+        "The landing preflight's --tip: exit 0 on the tip.",
+        "Selftests, exit 0: nondefault_legs.py, runci_plan.py (131 cases), postsubmit_forms.py (338), leg_forms.py. New cases: what a run says of its rows is what the reader of a red takes, and is no reason of its own; a long reason after it ends at 240 characters with the whole line; two builds red for one cause are one line of the table; every form and build of a tree is found by its name with its command, and a name the tree has not by none.",
+        "The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0; of these ten on the tree before a last change of two names in a selftest, python_floor_lint, reason_citation_gate, gate_provenance_lint, prose_feature_gate and fact_owner_gate on the tip itself.",
+        "Not run: a build of legs in the tier, whose next red says the first such line; the mode `command` over this tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8057": {
+      "decision_summary": "A session that shares memory keeps each chunk it sent confirmed until its receiver has lowered a count in shared memory, and one thread of the process polled those counts. The poll read a band's count before it took the band's queue, so a chunk sent between the two read as acknowledged and went back to its provider with its receiver still to read it. The count is read with the queue held. The same thread woke every 100 ms for as long as a session stood, and made a list of the sessions' handoffs each time, which was memory taken after the open. It walks them where they are, and it sleeps with no clock until a chunk is kept or a provider waits for a receiver.",
+      "changes_bullets": [
+        "The slices of a band sent and not acknowledged are a type of their own, which the send and the poll both reach.",
+        "The reactor of the shared memory ticks from a wake until a tick leaves nothing, and a sweep takes out one finished provider at a time.",
+        "Two doors only tests reach stand under the condition of those tests."
+      ],
+      "verification_bullets": [
+        "The model search of a send beside a poll fails in the old order; its six tests pass in the new one.",
+        "25 tests of the shared auth segment pass, and 11 of the shared buffer.",
+        "The red of Layer C1cc, a_put_over_a_link_allocates_nothing_after_open with zenoh-c-shared-memory, is reproduced before the change: one allocation over tcp, two over ws and one over a unix socket, each in live_tx_handoffs.",
+        "The same command counts no allocation over tcp, udp, ws, a unix socket and a group after it.",
+        "Clippy of wz-shm-host in its default form is clean; two more of its forms and one of wz-capi-coop wait in the build queue.",
+        "No size verdict was run on this tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A put of a shared chunk still takes a transaction and a list of its slices from the heap for each message."
+      ]
+    },
+    "Round 8058": {
+      "decision_summary": "TP-FRAG-18 judges a message that its sender gives up between two of its Fragments, and an implementation that never gives one up has nothing there to judge.\nThe PICS now asks whether it does, so such an implementation is not selected in place of ending inconclusive.",
+      "changes_bullets": [
+        "The PICS item T-GIVES-UP, answered yes for zenoh, zenoh-c and wz's three libraries, and no for zenoh-pico. It selects TP-FRAG-18.",
+        "zenoh-pico is excluded from TP-FRAG-18; its reason and its record there go.",
+        "A hello-reply of the test management protocol has one field more. The protocol's version stays 5: the lower tester reads that field, not the upper tester, and no case needs it to be there. The rule of tmp.toml on the version says so.",
+        "out/wz-conformance-ut is generated again from this source at the landing."
+      ],
+      "verification_bullets": [
+        "zenoh-pico's answer: its congestion control says whether a put waits for another writer (\"ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);\", vendor/zenoh-pico/src/transport/common/tx.c), and its write of the socket waits until the peer reads (\"return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);\", vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c).",
+        "The suite's own tests 166 passed, the interpreter with the made faults 79, the records 4; the eighteen static gates and the preflight of the tip: no finding. No Rust source changed, so clippy was not run. The live run, Windows and the image sizes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two cells of the table are still inconclusive: TP-PUSH-4 on zenoh-pico and TP-REQ-7 on wz-zenoh-c."
+      ]
+    },
+    "Round 8059": {
+      "decision_summary": "A program the landing door starts apart from its caller says over a pipe when it has read all it reads of the tree, and the caller goes on then. The caller gave it 20 seconds, and after them said that nothing came of it: for the maker of a landing it also ended the maker. On a machine at a load average of 98 a program can take that long to import its modules, so a submission could be ended for no fault of its own.\nThe clock is gone. The program holds the only other end of the pipe, so either its word arrives or its end closes the pipe, however it ended, a kill included. The caller waits for one of the two and says the status the program ended with.",
+      "changes_bullets": [
+        "apart.py: started() waits for the word of the program or for its end, and no longer takes a time or ends a program",
+        "land_making.py, queue_forms.py: no caller gives up a program that is still loading",
+        "queue_forms.py --selftest: a program killed while it loads is said with its signal, in place of the arm of a program given up after a second"
+      ],
+      "verification_bullets": [
+        "queue_forms.py --selftest: exit 0, 42 cases",
+        "land_making.py --selftest: exit 0",
+        "python_floor_lint, gate_provenance_lint and soft_job_gate: exit 0",
+        "land_preflight.py --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A program that hangs while it loads, without ending, is waited for until someone ends it"
+      ]
+    },
+    "Round 8060": {
+      "decision_summary": "The size verdict judges flash as one number, so an image whose code shrank by more hid a constant that had begun to name addresses, and a library's loader writes each such constant page by page. The verdict gives one more line now when the data a loader writes grew: the constants and statics that grew it, by name and bytes, with the bytes no symbol names.",
+      "changes_bullets": [
+        "size_verdict.py: written_line, printed under an image whose data.rel.ro and data grew together"
+      ],
+      "verification_bullets": [
+        "size_verdict.py --selftest: exit 0, with cases of growth named, of more names than the line shows, and of data that held, shrank or moved",
+        "the exit of each static gate is 0; land_preflight --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the reading of the library's written and relocated data on the landed changes"
+      ]
+    },
+    "Round 8061": {
+      "decision_summary": "The library's file carried 312 bytes of written data that no session needs. The C of the TLS channel was compiled with its functions visible, so the offset table held an entry for each one the library's own Rust calls; it is hidden now on a Unix. Four statics of the TLS channel and the process's runtime limits did not start at zero, so their bytes lay in the file; they start at zero now, and the build's rows are read of the build until a statement replaces them.",
+      "changes_bullets": [
+        "wz-cdylib-build c_hides_its_symbols, and the flag it gives the C of wz-tls-mbedtls",
+        "the TLS arena's state has a tag of one byte, and its made roots and open identities are absent until the first",
+        "the process's limits hold the rows a statement left, none while the build's stand",
+        "the RL-26 and RL-27 rows of the size register, their pending records and section 3.11 of their design document"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tls: 11 passed; wz-session-core process_limits: 19 passed; wz-tls-mbedtls stream: 7 passed; wz-cdylib-build hidden: 1 passed",
+        "clippy exit 0 for wz-capi-coop with every feature and with the TLS channel, wz-session-core, wz-tls-mbedtls and wz-cdylib-build",
+        "the hidden C: nostd, pdef and api 0; the statics: nostd and pdef 0; RAM 0 in each; api and ship are being measured",
+        "the 312 bytes of the library are read in the code and not measured; land_preflight --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the images of api and ship of the two steps, which their register rows take with the next step",
+        "the reading of the library's written and relocated data on the landed change"
+      ]
     }
   },
   "inventory_entries": {
