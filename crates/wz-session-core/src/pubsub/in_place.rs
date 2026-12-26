@@ -199,6 +199,17 @@ fn sample_of<'s, E>(
     }))
 }
 
+impl<'v, Q: Storage> crate::table_view::TableView<'v, SubscriberPeer<Q>> {
+    /// The key the peer declared under the id `parts` name alone, where it lies in its row: for a reader
+    /// that kept which row that key reaches (`super::PlacedNames`), and asks for no plan of it.
+    #[cfg(any(feature = "shared-key-ids", feature = "static-key-ids"))]
+    pub fn declared_key(self, parts: &ViewedParts<'_>) -> Option<&'v str> {
+        let (table, keys) = self.parts();
+        let spaces = table.naming.spaces(keys).from_sender(0);
+        planned_row_of(parts, &spaces).map(|(key, _)| key)
+    }
+}
+
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {

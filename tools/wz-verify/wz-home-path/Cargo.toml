@@ -12,3 +12,11 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true
+
+# Named here and not found from the files: the build of wz-round-prose is given this manifest without them.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wz-home-path"
+path = "src/main.rs"

@@ -40,6 +40,7 @@ purposes = [
     "TP-CLOSE-1",
     "TP-CLOSE-2",
     "TP-CLOSE-3",
+    "TP-CLOSE-4",
     "TP-SN-1",
     "TP-SN-2",
     "TP-SN-3",
@@ -82,8 +83,13 @@ purposes = [
     "TP-INT-4",
     "TP-INT-5",
     "TP-KE-1",
+    "TP-KE-2",
     "TP-ROUTE-1",
     "TP-ROUTE-2",
     "TP-ROUTE-3",
+    "TP-ROUTE-4",
+    "TP-ROUTE-5",
+    "TP-ROUTE-6",
+    "TP-ROUTE-7",
 ]
 guard = "60s"

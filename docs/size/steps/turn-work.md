@@ -768,13 +768,13 @@ each other take a place each by their low bits. Past either the key is told unde
   put out the shorter names their texts are written over, which are told again once;
 - a longer key is never kept, and its messages are read whole, as before.
 
-### 9.9 One thread: a changed key asked once, and a table's id kept by its place (ST-RX3-17a, 17b)
+### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b, made)
 
 The two forms of one thread lose for two reasons, and neither is answered by a name kept for every id:
 
 - the default's six cells miss by 297 to 681 a turn of sixteen messages (section 9.8), 19 to 43 instructions a message;
-- the profile's sixteen miss because its ids are of the build's key table (`static-key-ids`), which no alias's row and so no plan
-  names: each message matches its key's text against each subscription (4,549 instructions a message **M**).
+- the profile's forty miss because its ids are of the list a session is handed at its open (`shared-key-ids`), which no alias's row and
+  so no plan names: each message matches its key's text against each subscription (4,549 instructions a message **M**).
 
 17a. A record on another key was compared with the one before it four times: by the stretch it ends (`FrameRepeat::next`), by the front
 alone (`FrameRepeat::turned`, which read a record of another body's header on), by the run (`RepeatedPush::repeated_by`) and by the
@@ -792,22 +792,49 @@ frame: about 80 to 150 instructions a message **E** in place of the 60 `turned` 
 made, so such a message stands below one on another key, which is the dearer of the two and what the cells of the table measure. The
 cell to read it by is a gathered turn of one key whose puts and deletions take turns; none is among the 71.
 
-17b. For the ids of the build's table a link of one thread keeps no text and no id: the table's entry holds both, so sixteen
-places of the table and of the rows, 3 B each, name the key and its row in one look and one compare. A name is learned where a key told by
-the table's id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has its plan in the peer's alias's row, so none is kept of
-it and a build of no table grows by nothing.
+17b. For the ids of a list every node holds, the one a session is handed at its open and the build's own (`static-key-ids`), a link of
+one thread keeps no text and no id: the list's entry holds both and keeps its place for as long as the list is held. Sixteen places of an
+entry and of a row, 3 B each, name the key and its row in one look and one compare (`PlacedNames`). A name is learned in the hold
+that found its row, where a key told by the id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has
+its plan in the peer's alias's row, so none is kept of it, and a build of neither list keeps none.
 
-| one message on another id of the table, one thread | now **M** | 17b **E** |
-|---|---:|---:|
-| the key told, matched against the rows | about 3,300 | - |
-| the place and the table's entry | - | 15 |
-| the Push renamed | in it | 60 to 90 |
-| the tables lent, the row by its place, its call begun | in it | 60 to 75 |
+The names of 9.8 (`KeptNames`), which read any id, win these cells with threads. One thread does not take them as they are: they hold the
+texts, 360 B a link, and learn a declared id too, which its plan names already. Built so for a measurement (80d6e323d08), they gave the
+figures below, which are not those of the places.
 
-| the profile's cells, one thread | now **M** | 17a, 17b **E** | target **M** |
+| the profile's cells, one thread | before **M** | names of any id **M** | target **M** |
 |---|---:|---:|---:|
-| gathered, two, four, eight, fourteen keys, and each beside a wildcard | 44,871 to 72,785 | 15,000 to 17,500 | 19,040, 19,168, 19,424, 19,808 |
-| a read each, the same eight | 6,019 to 6,474 | 3,000 to 3,400 | 4,315, 4,320, 4,336, 4,358 |
+| a read each, instructions | 6,795 | 3,077 | 4,232 |
+| the same beside a wildcard | 5,104 | 3,077 | 4,444 |
+| gathered, instructions | 73,890 | 14,412 | 17,774 |
+| the same beside a wildcard | 46,838 | 14,412 | 21,140 |
+| gathered, L1 misses | 291 | 180 to 185 | 175.5, 176.9, 185.8, 197.8 |
 
-Estimates of this kind have come out 11 to 17 in a hundred low (9.8). RAM: 49 B a link in a build that carries the table and hands
-runs, in one thread; none elsewhere.
+Whether a link keeps any name is read once a frame, off its sixteen places: a session with no list keeps none ever, and asked of each
+message it cost the default's gathered cells 557 instructions a turn of sixteen (**M**, 821b84416b7), two of which the default had won
+by 439. What is left to it is a test a message and one at each row told, about 70 a turn (**E**). A name learned in a frame is known
+from the next on.
+
+RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and is 160 (**M**): the names are 48, and the length of the
+kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
+less a session (**E**, another step's): 32 less in all with one link, 8 more with two, and 40 more with each link after. The count of the
+rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+
+### 9.10 One thread: a declared id kept as a listed one is (ST-RX3-17c)
+
+A declared id's plan names its row, but reading it is the whole of `name_repeat`: the parts resolved, the peer's class and link read, the
+plan judged against the rows' count, the row asked whether it hears. 259 instructions a message **M** (section 9.8), of which a name that
+stands leaves the hold, one look for the text and the row by its place.
+
+So the place of a name says one more thing, in the high bit of its row's byte: that it is the declared id itself and not a place of a
+list. The text is still not kept: it is read off the peer's row of the id in the hold that begins the call (`declared_key`). A name is
+learned where the plan named one row and its call began, and stands on what the others stand on: a declaration, an undeclaration, any
+record that is no Push and any move of the rows forget it. The row's byte tells 127 places in place of 256; a row past them has
+no name kept and is read by its plan, as before. RAM: none.
+
+| the default's cells, one thread, a gathered turn of sixteen | at 17b **M** | here **E** | target **M** |
+|---|---:|---:|---:|
+| instructions | 18,488 | 16,500 | 19,040 to 19,808 |
+| L1 misses | 220 to 230 | 210 to 220 | 179 to 197 |
+
+It does not win the lines alone. The rest is of the bodies every received message passes, named in the register's row of the step.

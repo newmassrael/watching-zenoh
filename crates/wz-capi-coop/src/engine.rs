@@ -239,6 +239,7 @@ use wz_session_core::session_init_params::{
     ZidError, ZID_MAX,
 };
 use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
+use wz_session_core::session_tables::told::ToldFace;
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::SharedKeyIds;
@@ -252,7 +253,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::sn::sn_resolution_admitted;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::step_lend::LendCell;
-use wz_session_core::timestamp_visibility::exposed_by;
+use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::unicast_rx::{ChosenStage, RouterLend};
 use wz_session_core::wire_id::{EntityId, ExprId};
@@ -334,9 +335,10 @@ mod direct;
 #[cfg(feature = "interest-answer")]
 mod link_writer;
 // The face's row's acts that a module beside `direct` takes: a group's where its place is taken
-// apart from the session's lock, the router's, and a send's wait that reads the one its link states.
+// apart from the session's lock and where a get is asked on it, the router's, and a send's wait that
+// reads the one its link states.
 #[cfg(any(
-    all(feature = "group", not(wz_one_lock)),
+    all(feature = "group", any(feature = "query", not(wz_one_lock))),
     feature = "router",
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
@@ -3406,6 +3408,11 @@ pub struct Session<
     /// answer is then no ([`Self::answers_current_once`]).
     #[cfg(any(feature = "interest-answer", feature = "group"))]
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
+    /// Whether a reply a program left bare is stamped by the session's clock, as the
+    /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
+    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    #[cfg(all(feature = "queryable", feature = "node-clock"))]
+    stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -3897,6 +3904,10 @@ pub(crate) struct Takes {
     /// How often the key of such a Push was read with the session held (`Session::name_repeat`).
     #[cfg(wz_push_runs)]
     pub(crate) keys_named: core::sync::atomic::AtomicUsize,
+    /// How often such a Push's key was looked for among the names its link keeps
+    /// (`Session::name_known`).
+    #[cfg(wz_names_kept)]
+    pub(crate) names_asked: core::sync::atomic::AtomicUsize,
     /// The deliveries those repeats were handed in, one for each stretch of them handed with the
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
@@ -8780,6 +8791,20 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     fn facts(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
         face.facts.standing().filter(|_| Self::up(face).is_some())
     }
+
+    /// The face as a declaration's row is asked whether it is told to it: its link, and how that
+    /// link names keys to its peer.
+    #[inline(always)]
+    fn told_face(face: &FaceLocked<C, L, Abi>) -> ToldFace {
+        let told = ToldFace::of(link_sets::face_link(&face.row));
+        #[cfg(feature = "shared-key-ids")]
+        let told = told.naming(
+            face.facts
+                .get()
+                .is_some_and(|facts| facts.names_by_shared_ids),
+        );
+        told
+    }
 }
 
 /// What a face's link said of its peer when it came up, copied into the face's row by the one
@@ -8792,6 +8817,10 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
+    /// Whether the link names keys to its peer by the ids every node holds
+    /// (`SessionLinkActions::names_by_shared_ids`): such a peer is told no key of those.
+    #[cfg(feature = "shared-key-ids")]
+    names_by_shared_ids: bool,
     /// Whether the link's peer is a client this session holds south of it
     /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
     #[cfg(feature = "interest-answer")]
@@ -8920,6 +8949,8 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: actions.names_by_shared_ids(),
             #[cfg(feature = "interest-answer")]
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
@@ -9542,7 +9573,7 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         let shown = self.shown.exposes();
         #[cfg(not(feature = "advanced"))]
         let shown = self.shown;
-        shown || !wz_session_core::timestamp_visibility::HIDES
+        shown || !HIDES
     }
 
     /// Hand `sample` to the callback: the one place a sample is handed to a subscriber's
@@ -11821,15 +11852,10 @@ impl RuntimeTables {
 /// are told of a link, the gates it puts the link behind, and what the link's task hands its reads
 /// to.
 struct LinkMaking<'a, Abi: EngineCallbacks> {
-    /// The plane the session's queryables answer through, which a link's dispatch reads.
-    #[cfg(feature = "queryable")]
-    plane: &'a Placed<QueryPlane<Abi>>,
     /// The key ids every node of the deployment shares, which the session was opened with.
     #[cfg(feature = "shared-key-ids")]
     key_ids: &'a Option<SharedKeyIds>,
-    /// The borrow of the session's state held by its lifetime alone, in a build where no field
-    /// reads the plane.
-    #[cfg(not(feature = "queryable"))]
+    /// The borrow of the session's state and its callbacks, which a build may read no field of.
     lent: core::marker::PhantomData<&'a Abi>,
     /// The face whose link is made, by its place and id: what the link's records are dispatched
     /// to, its set found in its record by the face table.
@@ -11976,12 +12002,6 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
             // The face's record holds its set before its link is made.
             self.face,
             actions.clone(),
-            // SAFETY: the records are held beside the link's session in the engine's face, which
-            // lets them go before the session's state, which owns the plane.
-            #[cfg(feature = "queryable")]
-            unsafe {
-                self.plane.share()
-            },
         ));
         (written, LinkSession { actions })
     }
@@ -13701,7 +13721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             None
         };
         if retraction.is_some() {
-            self.retract(gone.row, retraction, gone.links, legs);
+            self.retract(gone.row, retraction, gone.links.into(), legs);
         }
         if let Some(key) = gone.key.as_ref() {
             self.tell_key_gone(key, legs);
@@ -13728,7 +13748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     {
         if key.told {
             let gone = Delta::KeyexprGone(key.id);
-            self.retract(DeclaredRow::of(key.handle), Some(gone), key.links, legs);
+            self.retract(DeclaredRow::of(key.handle), Some(gone), key.on, legs);
         }
     }
 
@@ -17016,6 +17036,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answers_current_once = [core.engine.policy.repeated_current_interest()
             == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
             replay::ANSWER_ONCE_ALLOWED as usize];
+        #[cfg(all(feature = "queryable", feature = "node-clock"))]
+        let stamps_replies =
+            [wz_session_core::timestamp_visibility::stamps_replies(&core.engine.policy);
+                wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize];
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -17138,6 +17162,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
             #[cfg(any(feature = "interest-answer", feature = "group"))]
             addr_of_mut!((*at).answers_current_once).write(answers_current_once);
+            #[cfg(all(feature = "queryable", feature = "node-clock"))]
+            addr_of_mut!((*at).stamps_replies).write(stamps_replies);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(feature = "sample-verdict")]
@@ -17359,6 +17385,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_link_interests: _,
                 #[cfg(any(feature = "interest-answer", feature = "group"))]
                     answers_current_once: _,
+                #[cfg(all(feature = "queryable", feature = "node-clock"))]
+                    stamps_replies: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
                 #[cfg(feature = "sample-verdict")]
@@ -22020,7 +22048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // it states none, applied to the get's callback, after its replies are
                 // consolidated; a snapshot's tokens are shown as they came.
                 let expose = match query {
-                    Some(query) if wz_session_core::timestamp_visibility::HIDES => {
+                    Some(query) if HIDES => {
                         query.expose_timestamp.resolve(&core.engine.policy)
                     }
                     _ => true,
@@ -22053,6 +22081,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .and_then(|by| by.callback.owned_context())
                     .and_then(|at| column_hold_of(&core.app, at));
                 let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
+                // A querier's gets are bounded apart from the session's, so one busy querier takes
+                // no other's rows. Judged under the hold that reserves the row, so two threads that
+                // ask of one querier are never both let in to its last place.
+                let owner = query.and_then(|query| query.owner);
+                if let (Some(most), Some(querier)) = (
+                    core.engine.limits.querier_max_pending_queries().most(),
+                    owner.filter(|owner| owner.is_querier()),
+                ) {
+                    if tables(&core.app).standing_gets_of(querier) >= most {
+                        return Err(Err(Declined::TableFull));
+                    }
+                }
                 // The row reserved and judged before the callback is handed: a refused get's
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {
@@ -22108,7 +22148,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (_, kept) = slot.fill(
                     sink,
                     expose,
-                    query.and_then(|query| query.owner),
+                    owner,
                     #[cfg(feature = "pubsub-ts-stack")]
                     by.arrival,
                 );
@@ -23392,11 +23432,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let sink = ListenerRow::listening(sink);
             let watching =
                 tables_mut(&mut core.app).declare_matching(on, sink, &mut refused_call)?;
-            // The listener's row holds a place in the replay's order that tells nothing, counted
-            // by each face as it is declared, so the places after it stay where the faces count
-            // them; then a listener on a key asks its own Interest of each link from its row, and
-            // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), false, legs);
+            // The listener's row tells no peer anything: one on a key asks its own Interest of
+            // each link from that Interest's row, and one on a filter asks nothing.
             if let Some(opened) = watching.interest {
                 core.announce(DeclaredRow::of(opened), false, legs);
             }
@@ -24716,6 +24753,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|core| core.0.engine.policy.querier_matching_includes())
     }
 
+    /// The answer to a write of a publisher that states a time of its own, where the publisher was
+    /// not declared to stamp: refused while the session's `entity-timestamp-opt-in` is on, as the
+    /// policy says. `unasked` says whether the write is such a one, and is asked only in a build
+    /// whose domain holds that value ([`HIDES`]); any other build refuses none and reads nothing.
+    /// A closed session answers here that it refuses none: its writes are refused as a closed
+    /// session's are.
+    // Inline whatever its size, so that a build that refuses none keeps nothing of the call.
+    #[inline(always)]
+    pub fn admit_stamped_put(
+        &self,
+        unasked: impl FnOnce() -> bool,
+    ) -> Result<(), wz_capi_port::StatementNotHonoured> {
+        if HIDES
+            && unasked()
+            && self
+                .live()
+                .is_some_and(|core| !exposed_by(&core.0.engine.policy))
+        {
+            return Err(wz_capi_port::StatementNotHonoured::StampedPut);
+        }
+        Ok(())
+    }
+
     /// The session's [`SessionApi::declare_filter_matching_listener`].
     #[inline(never)]
     pub fn declare_filter_matching_listener(
@@ -25101,6 +25161,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 == (state.policy.repeated_current_interest()
                     == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce),
         )]);
+        #[cfg(all(feature = "queryable", feature = "node-clock"))]
+        let copies = copies.chain([(
+            "stamps_replies",
+            self.stamps_replies.contains(&true)
+                == wz_session_core::timestamp_visibility::stamps_replies(&state.policy),
+        )]);
         #[cfg(wz_leaders)]
         let copies = copies.chain([(
             "sole_reader",
@@ -25383,7 +25449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ToldChange::Again => core.announce_again(declared, legs),
                     ToldChange::Withdrawn(facts) => {
                         let gone = retraction_of(declared.table, changed.id, Some(&facts));
-                        core.retract(declared, gone, changed.links, legs);
+                        core.retract(declared, gone, changed.links.into(), legs);
                         // The faces' writer finds the retraction each face it was told to is owed;
                         // the router speaks for the session on the faces where it is made.
                         #[cfg(feature = "router")]
@@ -29117,6 +29183,8 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: false,
             #[cfg(feature = "interest-answer")]
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]

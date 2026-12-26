@@ -258,7 +258,7 @@ impl FilterHandle {
 
 impl WriteFilter {
     /// The write filter the session of `engine` declared as `row`, whose key is lent in `loan`
-    /// ([`crate::door::declare_by`]).
+    /// (`crate::door::declare_by`).
     pub(crate) fn declared((row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>)) -> Self {
         Self {
             row: BlockWord::new(row.bits()),
