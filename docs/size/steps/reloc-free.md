@@ -430,11 +430,11 @@ the caller once per implementor:
 | `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
 | `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
 | `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
-| `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
+| `ReadySet` | `EpollSet` | 72 | its calls in a value (3.6.6) | RL-8d1 |
 | `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
-| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
+| `Transport` (TLS) | `Below` | 40 | the stream by its type (3.6.6) | RL-8d1 |
 | `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
-| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
+| `DrawsEntropy` | `DrawnShared` | 32 | its call in a value (3.6.6) | RL-8d1 |
 | `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
 | `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
 
@@ -478,11 +478,33 @@ Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at 
   does nothing in place of its own. The watch is stopped (`TimeBaseWatch::stop`), which its drop is.
 - **Not taken.** The four wakers left (128 B): a `RawWakerVTable` is a static by its type. Two of
   them, of one record (`READER_VTABLE`, `INPUT_VTABLE`), can be one with a mark in the pointer; that
-  is a branch at each wake, counted in instructions before it is taken. `NO_CELLS` (24 B) and
-  `DrawsEntropy` (32 B) cost RAM to remove.
+  is a branch at each wake, counted in instructions before it is taken.
 - **zenoh-pico.** A Close it receives is logged by its error code alone
   (`src/transport/unicast/rx.c:312`).
 - **Deleted.** The `{:02x?}` of both lines, `Waker::noop` in the engine.
+
+#### 3.6.6 A call lent as its place and its functions (RL-8d1)
+
+A borrow of a trait's object points at a table of the type's calls, a constant that names their
+addresses: `.data.rel.ro`, whatever it is made from. The same borrow as a value of a place and the
+functions its reader calls is made by code, which takes a function's address relative to itself, so
+the library holds no table. The value lies in the reader's frame, or in the row that kept the
+borrow's two words; no static holds one, for a static that names a function is relocated in turn.
+
+| table | B | read by | now |
+|---|---:|---|---|
+| the TLS stream's `Transport` | 40 | a record sent or read | the channel's calls take the stream by its type; Mbed TLS, which calls back, is lent its place and two calls (`Lent`) |
+| an executor with no task cell | 24 | a turn | the walks are compiled where the build has cells |
+| `ReadySet` of a platform's set | 72 | an owner's turn | `AnySet`: the set's place and its six calls |
+| the shared TLS identity | 32 | a session's TLS policy | the policy names the type its values are kept in (`Keeps`) |
+| `DrawsEntropy` | 32 | an open's draws | `Drawer`: the source's place and one call |
+| `PaceClock` | 32 | a paced fragment | a call by its code address (3.2.1) |
+
+zenoh-pico's own link value holds its functions so (`_z_link_t`, filled as the link is made).
+
+**Deleted.** `&dyn ReadySet` and its box, `&mut dyn DrawsEntropy` with `EntropyCount` and
+`BareHandle`, `&mut dyn Transport` of the channel, `Shared` of the TLS policy, the executor's
+`NO_CELLS` with the three walks over none.
 
 ### 3.7 Generated tables (RL-7)
 
@@ -604,7 +626,7 @@ branch's base.
 | `owners.rs` `seat` :1927, `owe_held` :1118 | `register.push`, `state.owed.push` | a give of a run not registered; a seat's owe | two run places and an owed word in each session's engine, made at its open and linked into the pool's list under its lock | 2 |
 | `owners.rs` `sync` :1475, `reclaim` :1784, :1812 | the `unheld` lists and the two lists of the owed's partition | every change of an owner's share; every stop | none: a run taken off is let go of after the lock, one at a time; the owed word cleared in place | 2 |
 | `owners.rs` `sync` :1506, :1520 | `entries.push`, `entry.mine.faces.push` | a row taken in | each row's own record (`Owned`) in its run place, the owner's by its mark; the owner walks the pool's list | 3 |
-| `owners.rs` `spawn` :1303, :1306; `engine.rs` `ready_set` | the stack's set (`Box<dyn ReadySet>`) and the box of it | an owner's first thread, after the open | made with the owner, by the open | 4 |
+| `owners.rs` `spawn` :1303, :1306; `engine.rs` `ready_set` | the stack's set (`AnySet`) and the box of it | an owner's first thread, after the open | made with the owner, by the open | 4 |
 | `owners.rs` `spawn` :1318 | the owner's thread | a give or an owe that found every owner holding a face, a blocked owner, a turn while every other is in one; again after each linger | the width's owners made by the open that first needs them, kept while a session is in the pool | 4 |
 | `owners.rs` `start_made` :831, `drive_owners` :801 | a box of each owner handed to the driver; a box of the driver | each owner made; the program's call | handed by the open that makes them; the driver kept by value in the pool's place | 4 |
 
@@ -824,9 +846,8 @@ statements (624 B) and writes them back; that is the config's door, before the o
 ## 4. What does not change
 
 The C ABI's surface and every door's answers; the static images' tables except as each step
-removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`, the executor's
-`NO_CELLS`), which `core::task::Waker` requires as a static table; the compiler's panic
-`Location`s.
+removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`), which `core::task::Waker` requires as a static
+table; the compiler's panic `Location`s.
 
 ## 5. Order and verdict
 
@@ -1510,10 +1531,10 @@ first is RL-12's to design, the second another lane's.
 | `ChainSiteRule`s of the generated codecs (29, a site's address each) | 464 | 0 | SCE (7.7): integers alone once the site is a number; accepted, its landing awaited | -464 | 0 |
 | pointer structures of wz (`resolve_layers_into`'s layers 128, `Role::named` 120, `read_link_config` 72, `PathTasks::of` 48) | 368 | 0 | RL-10 step 2, RL-4 | -368 est. | 0 |
 | capi-pico's entity statics (18 x 24) | 432 | 0 | RL-5 (3.5) | -432 | 0 |
-| `NO_CELLS`, a `&str` array and format pieces of the engine and the C ABI | 56 | 0 | RL-4 | -32 est. | 24 |
+| a `&str` array and format pieces of the engine and the C ABI | 32 | 0 | RL-4 | -32 est. | 0 |
 | C tables (Mbed TLS) | 824 | 1,168 | none: under the reference's same files | 0 | 824 |
 | alignment | 144 | 48 | none of its own: measured again once the tables are gone | not read | 144 |
-| sum | 7,200 | 1,216 | | -6,016 est. | 1,184 est. |
+| sum | 7,176 | 1,216 | | -6,016 est. | 1,160 est. |
 
 So .data.rel.ro wins, narrowly, when every step lands and SCE's change for the request lands:
 about 1,184 B against 1,216 B, estimated. SCE accepted the request (its probe asserts no
