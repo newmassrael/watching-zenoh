@@ -3767,11 +3767,13 @@
 
 # The Pushes of one publisher handed as runs where the reads are a team's (`read-team`), which
 # begin a run in a list of the rows, and where a session may name a namespace its records are asked
-# of (`routing-namespace`) and names none.
+# of (`routing-namespace`) and names none. A let-go is owed past the session's lock where a periodic
+# job is (`ticker`), so the run begun while one is lies here too.
 "wz-capi-coop:tests::push_runs:::496f3f71" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::496f3f71 listen" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 read-team" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 routing-namespace" = ""
+"wz-capi-coop:tests::push_runs:::496f3f71 ticker" = ""
 
 # The Pushes of one publisher handed as runs in a build of one thread, whose link's read keeps one
 # Push. Its build is the one-thread leg's of `tests::app_step::`.

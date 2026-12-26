@@ -1,8 +1,16 @@
-// SCE-MAP: transport_init:32 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 06040b94ff43d9efdda61a8a6ffa22eef5e0d593905d0f726e2b63b6bacb6334
+// source: transport_init.scxml
+// SCE-MAP: transport_init.scxml:32 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x06040b94ff43d9ef;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -669,8 +677,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportInitWalk {
 
 impl<'f, H: TransportInitHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportInitWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportInitView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportInitView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -819,9 +827,9 @@ impl<'a> TransportInitView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_INIT_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }

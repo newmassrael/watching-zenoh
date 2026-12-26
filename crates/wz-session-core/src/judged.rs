@@ -704,20 +704,17 @@ fn viewed_key<'f>(body: &wz_codecs::wireexpr::WireexprViewVariant<'f>) -> Judged
 /// The key an owned retraction names in its `ext_keyexpr`.
 #[cfg(feature = "codec-declare")]
 fn retracted<E: crate::ext_view::ExtEntryView>(exts: Option<&[E]>) -> Option<JudgedKey<'_>> {
-    let (id, suffix) = crate::declare_ext_keyexpr::ext_keyexpr_parts(
-        crate::declare_ext_keyexpr::ext_keyexpr_body(exts)?,
-    )?;
+    let (id, suffix) = crate::declare_ext_keyexpr::ExtKeyexpr::of_chain(exts)?.parts()?;
     Some(JudgedKey::Retracted { id, suffix })
 }
 
-/// The key a retraction read where its frame lies names in its `ext_keyexpr`: `entry`, the
+/// The key a retraction read where its frame lies names in its `ext_keyexpr`: `ext`, the
 /// one its view kept (the last of the identity, as upstream's undeclaration decoders read it).
 #[cfg(feature = "codec-declare")]
 fn retracted_view<'f>(
-    entry: Option<&wz_codecs::ext_entry::ExtEntryView<'f>>,
+    ext: Option<&wz_codecs::wire_expr_ext::WireExprExtView<'f>>,
 ) -> Option<JudgedKey<'f>> {
-    let body = <wz_codecs::ext_entry::ExtEntryView<'f> as crate::ext_view::ExtEntryBytes<'f>>::plain_zbuf_in(entry?)?;
-    let (id, suffix) = crate::declare_ext_keyexpr::ext_keyexpr_parts(body)?;
+    let (id, suffix) = crate::declare_ext_keyexpr::ExtKeyexpr::kept(ext?).parts()?;
     Some(JudgedKey::Retracted { id, suffix })
 }
 

@@ -943,6 +943,100 @@ mod start_later {
         }
     }
 
+    /// Two threads that come first to a prepared session, at once, find one session: both read the
+    /// one identity, and of two starts at once one alone comes to the session's port, which the
+    /// test holds, and is refused it; the other finds the session started, or closed by that
+    /// refusal. Turned red by a door that makes the session's tables again where another made them
+    /// meanwhile (`held_prepared` reading the place no more under its lock), where each start
+    /// comes to the port of a session of its own.
+    #[test]
+    fn two_threads_first_at_a_prepared_session_find_one_session() {
+        use wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED;
+        use wz_capi_pico::zid::z_info_zid;
+        let _program = crate::programs::admit();
+        const ROUNDS: usize = 16;
+
+        let (_held, locator) = a_held_port();
+        for round in 0..ROUNDS {
+            // SAFETY: each call is handed what the C API asks of it, as a C program hands it; the
+            // session outlives the threads, which the scope joins.
+            unsafe {
+                let mut listener = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+                let loaned = Loaned(z_session_loan(&listener));
+                let gate = std::sync::Barrier::new(2);
+                let come = |loaned: Loaned| {
+                    gate.wait();
+                    let id = z_info_zid(loaned.get());
+                    gate.wait();
+                    (id.id, zext_session_start(loaned.get()))
+                };
+                let (one, other) = std::thread::scope(|scope| {
+                    let other = scope.spawn(move || come(loaned));
+                    let one = come(loaned);
+                    (one, other.join().expect("the second door returned"))
+                });
+                assert_ne!(one.0, [0; 16], "round {round}: a session with an identity");
+                assert_eq!(one.0, other.0, "round {round}: one session");
+                let (came, found) = if one.1 == Z_ERR_TRANSPORT_OPEN_FAILED {
+                    (one.1, other.1)
+                } else {
+                    (other.1, one.1)
+                };
+                assert_eq!(
+                    came, Z_ERR_TRANSPORT_OPEN_FAILED,
+                    "round {round}: a start came to the port"
+                );
+                assert!(
+                    [Z_EINVAL, Z_ERR_SESSION_CLOSED].contains(&found),
+                    "round {round}: one start alone came to it, the other answered {found}"
+                );
+                close_and_drop(&mut listener);
+            }
+        }
+    }
+
+    /// A listener on a port of the host's choosing, held by the test, and the locator that names
+    /// it: what a session that comes to its port is refused.
+    fn a_held_port() -> (std::net::TcpListener, std::ffi::CString) {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("the test holds a port");
+        let at = held.local_addr().expect("the held port");
+        let locator = std::ffi::CString::new(format!("tcp/{at}")).unwrap();
+        (held, locator)
+    }
+
+    /// A prepared session no door came to is closed as any other, a start of it after that is
+    /// refused as a closed session's, and one dropped with no close goes too, neither having come
+    /// to its port, which the test holds. The CONTROL is a start on that port, refused it. Turned
+    /// red by a close that leaves a prepared session to be started, or an open that binds.
+    #[test]
+    fn a_prepared_session_no_door_came_to_is_closed_and_dropped() {
+        let _program = crate::programs::admit();
+        let (_held, locator) = a_held_port();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut closed = prepared(Z_CONFIG_LISTEN_KEY, &locator, true);
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut closed), std::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                zext_session_start(z_session_loan(&closed)),
+                Z_ERR_SESSION_CLOSED,
+                "a closed session is not started"
+            );
+            z_session_drop(z_session_move(&mut closed));
+            let mut dropped = prepared(Z_CONFIG_LISTEN_KEY, &locator, true);
+            z_session_drop(z_session_move(&mut dropped));
+            let mut refused = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+            assert_eq!(
+                zext_session_start(z_session_loan(&refused)),
+                wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+                "CONTROL: a start comes to the port, which is held"
+            );
+            close_and_drop(&mut refused);
+        }
+    }
+
     /// A prepared session that listens binds no port before its start, and its start binds it.
     /// The CONTROL is the bind made after the start, refused while the session holds the port.
     /// Turned red by an open that binds the ports of a prepared session (`core.open_ports` run

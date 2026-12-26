@@ -491,8 +491,8 @@ building it again; both doors still grade its stamp against the tree. A
 entry to have it built again. `bx.toml`'s `[view] shared` names the
 `sce-codegen` part so the slots of a build machine share it. The landing's
 regeneration takes no program from a store and compiles none: bx makes each once
-for the fleet (`[actions.sce-codegen]`, `[actions.codec-gen]`, `[actions.xtask]`)
-and lays it in the copy.
+for the fleet (`[actions.sce-codegen]`, `[actions.xtask]`) and lays it in the
+copy.
 
 ### Attributing a kit image's size change
 

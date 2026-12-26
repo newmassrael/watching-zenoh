@@ -13517,6 +13517,139 @@
         "the 272 and 128 bytes api and ship still owe, 148 of api's in the declaration of a matching listener",
         "the reading of the declaration cells on the landed change"
       ]
+    },
+    "Round 7919": {
+      "decision_summary": "One thread reads a stretch of repeats by one body and hands it once",
+      "changes_bullets": [
+        "A stretch writes its first sample as it writes those behind it",
+        "A sink given a stretch asks for each sample before its call",
+        "The hand-out of one thread has one call, told if it is the outer one",
+        "A stretch begun with a let-go owed is handed by a cold body, one Push",
+        "A leg builds the test of that body, which no leg had built",
+        "The names' RAM row says what a shared list repays, and what is owed"
+      ],
+      "verification_bullets": [
+        "One thread with a list of ids: 32 tests of repeats and hand-outs pass",
+        "Threads with query and a read team: 50 tests of the same names pass",
+        "Each new cut taken out turns one test red, the owed one and the outer",
+        "Sizes: nostd 160 bytes less, the api and pdef images the same",
+        "Clippy passes on the engine in two forms, the pico library in one"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "32 bytes a link of one thread kept for names have no repaying step",
+        "The lines missed are measured by the measuring lane after landing"
+      ]
+    },
+    "Round 7920": {
+      "decision_summary": "A token a peer declares or undeclares was offered to every plane of a declaration, read by a body apart from the one that writes its news, and pinned by a third before a fourth called its listeners. The dispatch now ends at the token's own planes, the reading is written where its news is, and the hand-out makes the first pin itself, under the hold its producer hands it. A hand-out whose rows its caller pinned says so and is made as before.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/driver_loop.rs, slot_observer.rs: a token's record leaves the dispatch after its own planes",
+        "crates/wz-session-core/src/declare/liveliness_subscriber.rs: a token is read in the body that writes its news",
+        "crates/wz-capi-coop/src/engine/pinned.rs, queries.rs, router_role.rs, push/repeats.rs: `FirstPin` says who makes the first pin of a hand-out, and the body between a producer and the hand-out is gone",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: sections 24 to 26 and the rows of the three steps",
+        "crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: the stand-in router holds no catch-all, which a build that answers Interests is told and which opened the filter the test's control holds a put back by"
+      ],
+      "verification_bullets": [
+        "On bf7ad59ef3d: cargo test -p wz-session-core --lib, all features, 1164 ran, none failed; the lent-send form (tx-lend-only, link-loss-detail), 1122 ran, none failed; the form of a link that keeps no keys, 53 ran, none failed",
+        "On bf7ad59ef3d: cargo test -p wz-capi-coop --lib, default features, 248 ran, none failed; all features, 1132 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 303 ran, none failed. An earlier all-features run was ended by its machine for memory and is no verdict",
+        "On bf7ad59ef3d: clippy --all-targets with warnings denied, exit 0: wz-session-core default and all features, wz-capi-coop default, all features and the one-link form",
+        "On bf7ad59ef3d: the static gates and the landing preflight, exit 0",
+        "Size against 63f5c2993d: nostd +48, pdef +32, api +64, ship +80 bytes of flash, RAM +0",
+        "Not run: the instructions and the cache misses of the three steps; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the three steps are not measured"
+      ]
+    },
+    "Round 7921": {
+      "decision_summary": "The reading of what each test module reaches was made by gates 1g and 1n, each for itself, for two trees on every submission: about 11 processor seconds twice. What a module's own text reaches, and what the imports of a target's modules reach, are now kept by the texts they are read from and by the sources of the layer gate, and the two gates are told what either read. The items of a module are read for a target that moved and for no other. Gate 1n also told its second tree from the records it had in memory already; it now reads the few files that differ. With both kept, gate 1g takes 3.7 processor seconds where it took 11.5, and gate 1n 6.3 where it took 18.8. No rule reads less and none is looser.",
+      "changes_bullets": [
+        "Parts::of_each keeps what is made of a named thing by what it is made of in whole; what a file gives is one use of it",
+        "The layer reader asks it for each module's own reach and for each target's, by the digests of the module texts",
+        "A module's items and inline modules are read when a target that is read asks for them",
+        "host_test_rule_gate tells its second tree from memory and reads what a change moved"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify test_layer: passed, the new one red when a told module or target is other than a fresh reading gives, or one whose texts stand is read again",
+        "cargo test -p wz-verify host_test_rule: 4 passed; what_a_file_gives: 3 passed",
+        "cargo clippy -p wz-verify --all-targets with -D warnings: clean",
+        "land_preflight.py --tip: rc 0 onto 9360977d5, nothing NOT JUDGED"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Gate 1o counts main's tree again each time main moves: 10 of its 20 counts were made anew in 7.5 s, most of it by three ssot gates, whose readings can be kept by file the same way",
+        "A change of either gate's sources makes gate 1n read all once more: 37.3 processor seconds in the run where that was seen"
+      ]
+    },
+    "Round 7922": {
+      "decision_summary": "The codec engine moves from d92d927eb41 to 0c8f36b6b00, and the session core reads what the new views give it instead of reading it again. The new engine reads a frame by the rules its document states, so a transport message, a Hello and a record are judged in the read that decodes them, and a chain's entry is refused where it is read, which ends the walk there. A source is held as the parts that read judged, its identity and its two numbers, where it was held as bytes that each reader took apart; it is written by one body in one store, a reply borrows the one its caller holds, and a kept one takes the bytes its numbers need. What a Put and a Del say alike is read once for both. The codecs are generated with sce-codegen, and the codec-gen program of the xtask is gone. The chain of a token's retraction is read in place by its own codec, the one chain of the build that is.",
+      "changes_bullets": [
+        "vendor/sce, out/: SCE 0c8f36b6b00 and what it generates, its cold codecs named",
+        "crates/wz-session-core/src/ext_admit/chain.rs: ChainAdmission::read reads a frame by its document's own rules and keeps the entry it refused",
+        "crates/wz-session-core/src/source_info.rs: SourceRef holds the identity and the two numbers the read judged, and one body writes a source; SourceInfo::laid, SourceRef::kept, bytes, eid_and_sn, id_and_sn and source_info::said are deleted",
+        "crates/wz-session-core/src/query_sink.rs, reply.rs, crates/wz-capi-pico/src/query.rs, crates/wz-capi-c/src/query.rs: a reply's parts borrow the source its door holds",
+        "crates/wz-ext-pubsub/src/advanced_cache/records.rs, advanced_subscriber/held.rs: a kept source's numbers are laid in the bytes they need",
+        "crates/wz-session-core/src/scouting_host.rs, inbound.rs: a Hello and a transport message are read by their documents",
+        "crates/wz-session-core/src/network_message.rs: PublicationBody::lent writes the body into its caller's place and reads the common parts of a Put and a Del once",
+        "xtask: the codecs are generated with sce-codegen; codec_gen.rs, codec_set.rs and forge.rs are deleted",
+        "xtask/src/main.rs, out/wz-codecs/undecl_token.rs: undecl_token.extensions is named the one chain its codec walks itself",
+        "deploy/size-steps/register/rxs-S5.toml, DRX-A4.toml: the two steps that land with the pin"
+      ],
+      "verification_bullets": [
+        "Images of 65630d3df52 against main a06c99a4c05: nostd 182,257 -2,449; pdef 359,074 -3,025; api 449,884 -2,569; ship 549,710 -2,880; RAM 0 in all four. The two commits after it change a doc comment and two register rows",
+        "Tests on 65630d3df52: wz-session-core with all features 602 of session_tables, ext_admit, undecl, declare_ext_keyexpr, reply and source_info; wz-capi-pico 97 of query and pubsub; wz-capi-c 2 of payload; wz-ext-pubsub with all features 243 of the advanced cache and subscriber; wz-codegen-build 4 of codec_set",
+        "Clippy on 65630d3df52, warnings denied, 16 runs: wz-session-core in its default form, with all features and in the router form; wz-capi-coop, wz-capi-c, wz-ext-pubsub, zenoh, wz-codecs and wz-codegen-build in the default form and with all features; wz-capi-pico in the default form",
+        "The 18 static gates pass on 65630d3df52, and the land preflight on 3ea1206dd7f over main 58db612dcbc",
+        "At 3482b3db7e7, the pin's fixes under SCE 162d2b3a2c: the stack top of two sessions on threads 5,880 to 5,832 B; a put with a source 3,853 to 3,814 instructions on threads and 3,516 to 3,477 on one thread",
+        "At 8be52aeeda8, DRX-A4: a token's retraction received 5,019 to 4,888 instructions on one thread and 5,541 to 5,409 on threads",
+        "Not run: the whole suites, and the performance cells at this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pin moves only after the owner approves it; until then this item is not submitted",
+        "A token's retraction stays behind the reference after DRX-A4, by 71 instructions on one thread and 1,192 on threads; the generator is asked for a read of its one entry with no loop",
+        "The instruction counts and stack tops were read at 3482b3db7e7 under SCE 162d2b3a2c and at 8be52aeeda8, not at this tip; a deletion with a source and a reply with an attachment were not counted",
+        "A declaration's text reader, SCE 257b1e2f32 against 9efc604360, is counted after the pin moves",
+        "AnswerParts still copies five fields of ReplyMeta (ssot_second_form); holding them as one value moves the answer path of every image and is a step of its own"
+      ]
+    },
+    "Round 7923": {
+      "decision_summary": "An open of the pico interface made every table of its session before it returned, though a program that prepares a session and starts it later pays for them long before it needs them. What may refuse still happens in the open, all of the memory with it. The tables are made by the start, or by the first door that comes to the session before it, once, whichever thread comes first. The session counts no holder until then, and one that no door came to is closed and dropped as any other. No path of a declaration or of a send takes memory it did not take before.",
+      "changes_bullets": [
+        "A prepared session is parked in its own memory, where its runtime will lie, and takes no byte for it.",
+        "The place of the session's handle says that the session is prepared, and the first door that reads it makes the tables.",
+        "The makers are kept out of one another by a lock only in a build that more than one thread enters.",
+        "What holds links back and the closed key set are said to the prepared session, and their doors on the engine are gone.",
+        "The node's clock is built by the prepare where the engine keeps it."
+      ],
+      "verification_bullets": [
+        "wz-own, the test of a count held back: 1 passed.",
+        "wz-runtime-coop in the form that builds the kept value, the test of a promised holder: 1 passed.",
+        "wz-session-core with every feature, the tests of the listener rows, two declares at one unmade row among them: 9 passed.",
+        "wz-capi-coop with every feature, the tests of regions, holders, ended and parked sessions and the closed key set: 141 passed.",
+        "wz-capi-pico in the form that starts a session later, two threads first at a prepared session among the tests: 25 and 8 passed, and its 7 tests of the start again at the tip.",
+        "wz-capi-pico in its region form and its memory form: 3 passed and 1 passed.",
+        "Clippy of the five crates in fifteen forms, every target: exit 0; the start form at the tip, the others two test commits before it.",
+        "The static gates and the landing's preflight of the tip: exit 0.",
+        "Not run: the whole suites, the size of the images, and what the open costs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An open handed an array of declarations still makes the tables inside itself, until its step of the declarations lands.",
+        "What the prepare, the start and the links cost together is not measured at this tip."
+      ]
     }
   },
   "inventory_entries": {
