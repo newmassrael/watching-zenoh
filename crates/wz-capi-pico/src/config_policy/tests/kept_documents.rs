@@ -62,7 +62,7 @@ fn ids_of(config: &Config) -> KeyIds {
 }
 
 /// A config that read `text` and whose dictionary is kept with it, and what `before`, stated of a
-/// config by its doors, and the kept rows state together. Another test's document may be the
+/// config by its doors, and what is kept state together. Another test's document may be the
 /// process's for a moment, so it is read until it is found.
 fn known_again(text: &str, before: impl Fn(&mut Config)) -> (Config, Config) {
     for _ in 0..1 << 16 {
@@ -70,7 +70,7 @@ fn known_again(text: &str, before: impl Fn(&mut Config)) -> (Config, Config) {
         assert_eq!(read.document(text), Z_OK);
         let mut again = Config::new();
         before(&mut again);
-        if kept::again(&mut again.state_mut().policies, text.as_bytes()) {
+        if kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok() {
             return (read, again);
         }
     }
@@ -83,12 +83,12 @@ fn known_after(text: &str, config: impl Fn(&mut Config)) -> bool {
     let mut read = Config::new();
     config(&mut read);
     assert_eq!(read.document(text), Z_OK, "{text}");
-    kept::again(&mut PolicyStatements::none(), text.as_bytes())
+    kept::again(&mut PolicyStatements::none(), text.as_bytes()).is_ok()
 }
 
 /// The config a kept document is stated of again opens under what one that read it does, holds the
-/// same dictionary, and hands on the rest it states. Turned red by a row `rows_of` leaves out or
-/// `state` writes elsewhere.
+/// same dictionary, and hands on the rest it states. Turned red by a statement `KeptDocument`
+/// leaves out or `state` writes elsewhere.
 #[test]
 fn a_document_known_again_states_what_its_reading_did() {
     let text = whole("kept/whole");
@@ -146,7 +146,7 @@ fn a_document_one_letter_apart_is_read() {
     let (held, _again) = known_again(&text, |_| {});
     let mut none = PolicyStatements::none();
     for other in [apart.as_str(), &text[..text.len() - 1], &format!("{text} ")] {
-        assert!(!kept::again(&mut none, other.as_bytes()), "{other}");
+        assert!(kept::again(&mut none, other.as_bytes()).is_err(), "{other}");
     }
     assert!(none.holds_no_document());
     let mut read = Config::new();
@@ -165,14 +165,63 @@ fn a_kept_document_goes_with_its_last_holder() {
     let (read, again) = known_again(&text, |_| {});
     drop(read);
     drop(again);
-    assert!(!kept::again(&mut PolicyStatements::none(), text.as_bytes()));
+    assert!(kept::again(&mut PolicyStatements::none(), text.as_bytes()).is_err());
 }
 
-/// A document that states what no row is for is read each time, as is one a door of its config
-/// states a policy over: the kept rows would leave the one out and state the other's value. Turned
+/// A document kept by a config whose doors state another policy, or name a profile, states none of
+/// that of the next config. Turned red by a snapshot kept as the doors left it.
+#[test]
+fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
+    let movable = movable();
+    let [(stated, value, _), (door, other, own), ..] = movable.as_slice() else {
+        panic!("CONTROL: the build lets a config state two policies");
+    };
+    let text = stating(
+        "kept/alone",
+        &format!(", policies: {{ \"{stated}\": \"{value}\" }}"),
+    );
+    let mut read = Config::new();
+    // One letter more, so it is read and not known.
+    assert_eq!(read.document(&format!("{text} ")), Z_OK);
+    for told in [own, other] {
+        let known = (0..1 << 16).any(|_| {
+            let mut first = Config::new();
+            assert_eq!(first.policy(door, told), Z_OK);
+            if let Some(profile) = PROFILES.iter().find(|profile| profile.composes()) {
+                assert_eq!(first.profile(profile.id()), Z_OK);
+            }
+            assert_eq!(first.document(&text), Z_OK);
+            let mut again = Config::new();
+            let known = kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok();
+            if known {
+                assert_eq!(again.resolved().policy, read.resolved().policy);
+                assert_eq!(again.state().policies.stated.of_doors().len(), 0);
+            }
+            known
+        });
+        assert!(known, "kept beside {told}");
+    }
+}
+
+/// A document written after a byte order mark is known with the mark and without it, and one of two
+/// marks, which no reader takes, is neither. Turned red by a mark compared as text, or by more than
+/// one passed over.
+#[test]
+fn a_document_is_known_past_its_byte_order_mark() {
+    let text = stating("kept/mark", "");
+    let marked = format!("\u{feff}{text}");
+    let (_held, _again) = known_again(&marked, |_| {});
+    let mut again = Config::new();
+    assert!(kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok());
+    let twice = format!("\u{feff}{marked}");
+    assert!(kept::again(&mut PolicyStatements::none(), twice.as_bytes()).is_err());
+}
+
+/// A document that states what is not kept is read each time, as is one a door of its config
+/// states a policy over: what is kept would leave the one out and state the other's value. Turned
 /// red by either kept.
 #[test]
-fn a_document_the_rows_do_not_hold_is_not_kept() {
+fn a_document_that_states_what_is_not_kept_is_read_each_time() {
     let links = r#"{ zext: { "key-ids": { dictionary: [ { id: 3, key: "kept/links" } ],
         links: [ { locator: "tcp/192.0.2.7:7447", form: "declared" } ] } } }"#;
     assert!(!known_after(links, |_| {}));
@@ -216,5 +265,5 @@ fn a_document_known_again_is_refused_as_its_reading_is() {
     );
     assert!(refused.state().policies.holds_no_document());
     let mut held = PolicyStatements::none();
-    assert!(!kept::again(&mut held, narrow.as_bytes()));
+    assert!(kept::again(&mut held, narrow.as_bytes()).is_err());
 }
