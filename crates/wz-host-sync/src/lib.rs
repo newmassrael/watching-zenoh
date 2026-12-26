@@ -369,16 +369,24 @@ impl RawLock {
     /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
-        preempt();
-        if self.take_free() {
-            return true;
-        }
-        let notes = self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)));
+        let notes = self.try_lock_noted_for(wait_ns);
         debug_assert!(
             notes.is_none_or(|notes| notes == 0),
             "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
         );
         notes.is_some()
+    }
+
+    /// [`Self::try_lock_for`], answering the notes left to the hold the take was handed
+    /// ([`NotedRawMutex::try_lock_noted_for`]): a take whose time ran out leaves each note to the
+    /// holder.
+    #[inline(always)]
+    pub fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        preempt();
+        if self.take_free() {
+            return Some(0);
+        }
+        self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)))
     }
 
     /// [`Self::lock`], answering the notes left to the hold the take was handed
@@ -820,6 +828,11 @@ unsafe impl NotedRawMutex for RawLock {
     #[inline]
     fn lock_noted(&self) -> u8 {
         RawLock::lock_noted(self)
+    }
+
+    #[inline]
+    fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        RawLock::try_lock_noted_for(self, wait_ns)
     }
 
     #[inline]

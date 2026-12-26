@@ -1207,6 +1207,27 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// [`Self::hold_for_placing`] within `wait_ns` of waiting, for the end of the face's link: the
+    /// close left to the place is written by its holder as it lets go or by this take, before the
+    /// caller lets anything of the link go. `None` once the time ran out: the change left is that
+    /// holder's still, and the link is to stand for it. A call with no time to wait tries the place
+    /// alone, so the calling thread may be inside a hold of it.
+    #[inline(never)]
+    pub fn hold_for_placing_within(&self, wait_ns: u64) -> Option<SitePlacing<'_, K, P>> {
+        if wait_ns == 0 {
+            return self.try_hold_for_placing();
+        }
+        Self::check_order();
+        let (mut held, left) = self.place.hold_place_noted_for(wait_ns)?;
+        if left != 0 {
+            self.carry_out(&mut held, left);
+        }
+        Some(SitePlacing {
+            site: self,
+            hold: ManuallyDrop::new(held),
+        })
+    }
+
     /// Carry out the change `next` on the parts `place` holds, if any: the close first, through
     /// the parts' wire, then the let go of the parts, dropped where they lie under the hold, so a
     /// part whose drop tried the place would find it held. Out of line: one body for the change a
@@ -1259,6 +1280,15 @@ pub struct SitePlacing<'a, K: LockKind, P: WireParts> {
 }
 
 impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
+    /// Carry out what was left to the place since the hold took it, the close of its link among it:
+    /// asked before the holder lets the link go ([`Self::empty`]), which takes with it what is left.
+    pub fn carry_left(&mut self) {
+        let left = PlaceHold::take_notes(&self.hold);
+        if left != 0 {
+            self.site.carry_out(&mut self.hold, left);
+        }
+    }
+
     /// Let go of the parts the place holds, as the last link goes: dropped where they lie, under
     /// the hold, so a part whose drop tried the place would find it held. The facts of the link go
     /// with it, and what was left to it.

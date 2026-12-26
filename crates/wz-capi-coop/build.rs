@@ -211,6 +211,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -411,6 +412,12 @@ fn main() {
         && !set("CARGO_FEATURE_FACE_SEND_PLACES");
     if send_lock {
         println!("cargo:rustc-cfg=wz_send_lock");
+    }
+    // A close tells the links their end under the session's send lock where the faces share one, so
+    // it finds no place held. Where each place is taken with no lock of the session's before it, a
+    // send may hold one past the tell, and the close waits for that send before the link goes.
+    if threads && !one_lock && !send_lock {
+        println!("cargo:rustc-cfg=wz_close_waits_place");
     }
     // A face's sends write on the links that joined it under the face's own place, which another
     // thread's send holds as it waits for nothing of the joined row's: such a link goes under that
