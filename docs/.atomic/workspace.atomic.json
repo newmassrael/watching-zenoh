@@ -15005,6 +15005,63 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7988": {
+      "decision_summary": "Three tests of the pico C ABI that main's lanes found red are repaired; no answer of the library changes. A declaration of no key is held to the code the null pointer has had since each null handle got its own. A build that refuses no statement of its own is asked with a value no policy has, so the test of refused statements ends in no build without asking. The helper that says an encoding was let go of has a test beside it, so a form without the doors that use it compiles.",
+      "changes_bullets": [
+        "a_statement_the_build_refuses_reaches_no_open always has a statement; the helper answers one in each build",
+        "an_encoding_is_spent_once_its_schema_is_let_go_of is new, in encoding.rs"
+      ],
+      "verification_bullets": [
+        "3 named tests of wz-capi-pico in 2 targets; clippy: 2 forms (default, and no default feature with os-host and link-tcp, which lacks every door that uses the helper); forms not run: the others of this crate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7989": {
+      "decision_summary": "A publisher gated on each link by its history is held back on a session that is a node as on a peer: the router asks the session's one question of each face as it picks the face for the session's own put, and a query the router hands the history names the link it came over",
+      "changes_bullets": [
+        "A listening peer becomes a node as its first client connects, and from then on its puts go by its router, which never asked the publisher's gate: the gate's door answered Ok and held nothing back. The answer half was broken too: a query the router handed the history named no link, so its answer opened no gate.",
+        "One question, history_gates::passes_gate, is asked of each face as it is picked, by the walk of a peer's faces and by the router's three ways of its own put: the clients of a region, the tier of the others, and the node a put is addressed to (wz_router_core::router_forward::held_back). A message the node relays is held back from none.",
+        "The router tells the engine which face a held query came by, read while that face's own read routes the query; the queryable's row and the link are one record (RoutedTo).",
+        "A publisher that is gone sends nothing by the router either, as by a peer.",
+        "A build without the gate carries none of it: the held-back rule is then a value of no size that admits every face.",
+        "The leg of a session that becomes a node (tests::router_role::becomes) builds the gate in."
+      ],
+      "verification_bullets": [
+        "The red leg's test, wz-capi-c shared_memory::link_gate::a_gated_advanced_publishers_put_waits_for_the_history_as_bytes_or_a_chunk (C1bnl:wz-capi-c.a04de9e98032), passes unchanged by name in the leg's seven features: advanced, app-transport, config-drive, link-history-gate, session-step, time-base, zenoh-c-shared-memory; four tests ran.",
+        "The cooperative engine: a publisher gated as a peer stays gated on the node it becomes, and the gate's own tests, with every feature, 14 passed; the eleven of tests::router_role::becomes in their leg's form with the gate in.",
+        "Two mutants, each red where it was foretold: a put addressed to one node that asks no gate reaches it (\"and to one addressed to C\"), and a query that names no link opens no gate (\"C's gate alone opened\").",
+        "clippy -D warnings: the engine with every feature and with gossip, push, query, queryable and liveliness alone; the router core with every feature. The engine's default form before the last merge of main.",
+        "Eighteen static gates and the landing preflight pass on the tip. No lane was run.",
+        "Size against the merge base: the images leave the gate off; nostd 0 bytes of code and RAM, the others were still being measured as this was written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A session that joins a multicast group is refused a routing namespace by name (OpenError::GroupNamespace). The original decorates the session's face whatever its transport is. Owner: the multi-listen lane, its next item; nothing of it in a build without the namespace, and no instruction on the receive path."
+      ]
+    },
+    "Round 7990": {
+      "decision_summary": "Two tests of a session told its own liveliness tokens open with their program's permit, so the test that counts the permits of zenoh-pico's C ABI reads them as it reads every other. Each held its permit, but only after the items of its body, where the count reads a test's first statement and found none.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/tests/it/files/liveliness_own_tokens.rs: the permit is the first statement of a_callback_told_an_own_token_by_a_get_may_call_its_session and of an_advanced_subscriber_detects_a_publisher_of_its_own_session"
+      ],
+      "verification_bullets": [
+        "wz_capi_pico_it with the peer, app-transport, advanced, liveliness-get, config-policy and object-pool features: the count of permits and the two tests, 3 passed",
+        "land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Clippy was not run on this change: two lines moved within their tests, in the order other tests of the directory already have."
+      ]
     }
   },
   "inventory_entries": {
