@@ -795,7 +795,9 @@ impl SampleParts {
         let shared = sample
             .payload_cell
             .filter(|_| !sample.payload.is_empty())
-            .and_then(|cell| Block::share_of_cell(cell, sample.payload.as_ptr()));
+            // SAFETY: the engine names a sample's cell from a table a link reads into, whose counts
+            // are atomic, and holds the buffer while the callback reads the sample.
+            .and_then(|cell| unsafe { Block::share_of_cell(cell, sample.payload.as_ptr()) });
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
         let [key, attachment, schema, zid, source] = [

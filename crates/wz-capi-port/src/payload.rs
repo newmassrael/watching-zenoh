@@ -494,10 +494,14 @@ impl<M: PayloadMemory> Block<M> {
     /// A holder of the receive buffer the payload at `at` lies in, which `cell` names, read there by
     /// a holder that keeps it rather than copy it; `None` where the buffer is not to be shared
     /// ([`PayloadCell::head`]) and as [`Self::share`] answers it: the holder copies.
+    ///
+    /// # Safety
+    /// The table `cell` was named by counts by an atomic, as every table a link reads payloads into
+    /// does, and the read that lent the payload holds the buffer until this returns.
     // Out of line: one body for a clone and for a sample kept, neither of which a Push handed runs.
     #[inline(never)]
-    pub fn share_of_cell(cell: PayloadCell<'_>, at: *const u8) -> Option<Self> {
-        // SAFETY: a table that names itself counts by the core's atomic, as `AtomicBool` does.
+    pub unsafe fn share_of_cell(cell: PayloadCell<'_>, at: *const u8) -> Option<Self> {
+        // SAFETY: the caller's: the table counts by the core's atomic, as `AtomicBool` does.
         let head = unsafe { cell.head::<AtomicBool>(at) }?;
         // The cell is named while the read that lent it holds a count of the buffer, so the
         // borrowed head counts one more holder and is not let go of here.
@@ -913,7 +917,8 @@ impl<M: PayloadMemory> ByteBuf<M> {
     ///
     /// # Safety
     /// As [`Self::lent`]; and the bytes lie in the buffer `cell` names, which the read that lent
-    /// them holds until the payload is let go, with the table the cell names in its place.
+    /// them holds until the payload is let go, with the table the cell names in its place, which
+    /// counts by an atomic ([`Block::share_of_cell`]).
     pub unsafe fn lent_in(
         bytes: &[u8],
         cell: Option<PayloadCell<'_>>,
@@ -1154,7 +1159,9 @@ impl<M: PayloadMemory> ByteBuf<M> {
                 None if self.extent == 0 && block.is_receive() => return self.copied(),
                 None => Some(block.share().ok_or(NoRoom)?),
                 Some(_) if self.extent == 0 => return self.copied(),
-                Some(cell) => match Block::share_of_cell(cell, self.start.as_ptr()) {
+                // SAFETY: the caller of `lent_in`, who lent the payload with this cell, holds its
+                // buffer until the payload is let go.
+                Some(cell) => match unsafe { Block::share_of_cell(cell, self.start.as_ptr()) } {
                     Some(share) => Some(share),
                     None => return self.copied(),
                 },
