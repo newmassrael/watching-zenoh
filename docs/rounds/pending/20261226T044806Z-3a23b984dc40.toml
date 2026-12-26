@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The byte ceiling of a dissection now holds every byte a message is read from. Before, it held the bodies alone: a row whose body went kept its headers, its keys and its declarations under no ceiling and in no figure, so a capture of declarations grew without end. What stays of a message is now counted with the rest, may come to half the ceiling, and past that the oldest messages that hold any go whole, each counted in dropped_by_limits.frames; the key ids they declared go on naming what follows. This changes the plan the round before named as its next item: declarations are counted where they are and the row is not emptied again. The promise to a reader is now that what arrives between two calls is readable while it comes to less than half the ceiling, where it was the whole; doubling the ceiling keeps what a caller had. The retention document goes to revision 10: no key moves, body_bytes counts more. A serial row and its envelope are discarded in one body, which the ceiling and a release of containers both call.
+'''
+changes = '''
+- crates/wz-session-core/src/passive.rs and passive_messages.rs: a list counts what its rows hold beside bodies. crates/wz-capture/src/lib.rs: discard_oldest_of is the one discard of the row ceilings and the byte ceiling, discard_oldest_serial the one of the serial line. crates/wz-capture/src/retention_json.rs and doc_revision.rs: retention revision 10. crates/wz-capi-dissect/include/wz_dissect.h: what the ceiling holds and promises. tools/wz-verify discard_site_lint: its rows name the function that counts now; no row was added.
+'''
+verification = '''
+- Red first: under a ceiling of 6,192 bytes the lists of a capture of declarations went from 174,335 to 357,069 bytes. On the change: 2,241 tests of wz-capture, 171 passive tests of wz-session-core, 322 of the wz-capi-dissect library and 13 of its handle memory gate passed. Among them: a capture of declarations stays inside the ceiling and what follows is read under the key its id was given last; what a row holds is recounted at every step and equals the count; a step one byte under half the ceiling loses no body after a hundred messages; a serial message left names the wire and the packet it came in. Clippy is clean in the forms run.
+'''
+carry = '''
+- Debt: the history of key ids kept for rows that went is not counted under the ceiling, and a census holds four copies of it. The next item keeps one, counts it, and bounds the ids of a side by the width the wire gives them, past which an id reads as unknown and never as another key. An alias whose base another link declared is still unresolved for a reader that begins after both rows went.
+'''
