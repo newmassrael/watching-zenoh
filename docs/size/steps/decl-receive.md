@@ -1706,9 +1706,9 @@ It was measured on both threadings before it was landed, and no case fell:
 | several threads, the named profile | 0 | declarations and undeclarations of one session, opens, recovery, liveliness queries | +5 to +40 an operation, +483 in all |
 
 Before the step only its image was estimated, -16 to +32 bytes. That the callback is entered with no filter ever made was
-read off the source and the size of the callback, 526 bytes, and not off a table of what a case runs. The one-session
-declarations of a subscriber stand beside a filter: `write_verdicts_at` runs 322 instructions there and 83 where no
-filter stands. So the count is not at its start, the callback runs as before and the comparison is added. Why the opens
-rose is not known: no table of theirs by function was made.
+read off the source and the size of the callback, 526 bytes, and not asked of a case. The callback is 77 instructions of
+the declaration of a subscriber a session receives (2505b20893b, several threads, default). That case rose by 2 and did
+not fall by 77, so the callback still ran: the count is past its start there, and the comparison is added to the call.
+Why the opens rose is not known: no table of theirs by function was made after the step.
 
 No body would have been deleted. Nothing of it is in the tree.
