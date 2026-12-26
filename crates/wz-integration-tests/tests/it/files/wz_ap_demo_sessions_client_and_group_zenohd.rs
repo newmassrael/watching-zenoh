@@ -27,6 +27,9 @@
 //! 4. A per-session close on SIGTERM: the group session closes, the ended
 //!    client does not close a second time, and the process exits 0.
 //!
+//! It stands twice: on the demo's tokio run and on its run over the cooperative engine
+//! (`..._on_the_coop_engine`), whose lines are the same.
+//!
 //! Opt-in (`#[ignore]`, run-ci Layer M): it needs zenohd, a host that delivers
 //! multicast on loopback, and the demo built with `transport-multicast` (Layer
 //! M's `router-multicast-faces` build pulls it). The test NAME carries
@@ -43,11 +46,12 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary_with,
+    DemoRun, COOP_RUN, TOKIO_RUN,
 };
 use zenoh::{Config, Session, Wait};
 
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
-const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface", "engine-coop"];
 
 /// The group, on the port no other multicast leg in this tree binds.
 const GROUP: &str = "udp/224.0.0.224:7468";
@@ -135,9 +139,28 @@ fn client_to(port: u16) -> Session {
 #[test]
 #[ignore = "binary-dep e2e (zenohd + wz-ap-demo with transport-multicast) + multicast on loopback; set WZ_ZENOHD_BIN, run via Layer M / --ignored"]
 fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
+    a_client_and_a_group_peer_run(
+        &TOKIO_RUN,
+        &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo),
+    );
+}
+
+// As above, on the cooperative engine.
+// wz-proves: none -- one demo process from a sessions file; zenohd only answers its client session
+#[test]
+#[ignore = "binary-dep e2e (zenohd + wz-ap-demo with transport-multicast + engine-coop) + multicast on loopback; set WZ_ZENOHD_BIN, run via Layer M / --ignored"]
+fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_on_the_coop_engine() {
+    a_client_and_a_group_peer_run(
+        &COOP_RUN,
+        &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_on_the_coop_engine),
+    );
+}
+
+/// The two sessions of one demo on the engine of `run`, for the test named `test`.
+fn a_client_and_a_group_peer_run(run: &DemoRun, test: &str) {
     if enter_network(
         "multicast-loopback",
-        &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo),
+        test,
         &[wz_codegen_build::ZENOHD_FIXTURE],
     ) == NetworkRun::RanInChild
     {
@@ -167,7 +190,8 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     )
     .expect("the document is written");
 
-    let mut child = Command::new(&demo)
+    let mut child = run
+        .command(&demo)
         .arg("--sessions")
         .arg(&doc)
         .env("RUST_LOG", "info")

@@ -20,7 +20,7 @@ use crate::program::{Demo, Running, Taken};
 /// run says of an open that reached no node.
 const ENGINES: &[(&[&str], &str)] = &[
     (&[], "session open failed"),
-    #[cfg(coop_sessions)]
+    #[cfg(feature = "engine-coop")]
     (&["--coop-engine"], "Unable to connect to any of [tcp/"),
 ];
 
