@@ -386,6 +386,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.takes_another()
     }
 
+    fn passes_interests(&self) -> bool {
+        self.0.passes_interests()
+    }
+
     fn leaves_request(&mut self) -> bool {
         self.0.leaves_request()
     }
