@@ -819,6 +819,9 @@ runtime-tokio = [
     "wz-runtime-tokio/interest-answer",
     "wz-runtime-tokio/zenoh-session-rules",
 ]
+# A name that turns nothing on: it does not forward to `wz-runtime-tokio/runtime-tokio-uring`, so a
+# build that asks for it, the presets included, reads its links as one that does not. Recorded as
+# `debt-facade-io-uring-feature-turns-nothing-on`.
 runtime-tokio-uring = ["runtime-tokio"]
 # R311y589 — no longer `[]`. Weak-forwards to the tokio host's pooled
 # reassembly arena, which is the first consumer any `sce:kind="buffer-pool"`
