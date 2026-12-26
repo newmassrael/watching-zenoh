@@ -3038,3 +3038,15 @@ change = "I8f04d967c73f0240d2b98688d10025da425dfde5"
 [[landed]]
 step = "ST-RX3-17d"
 change = "Ia142d53042ff284170b3e5ab51857e9328b246f4"
+
+[[landed]]
+step = "ALLOC-start-builds"
+change = "Idd5675c9a815d8a20753ade7c6ef17c7d582f74b"
+
+[[landed]]
+step = "DRX-A4"
+change = "I5f6ac033fa70a2aad1cac9e2bd673a9842417bb4"
+
+[[landed]]
+step = "rxs-S5"
+change = "I832adad754b2831b4484bba1862b3a8999b9a674"
