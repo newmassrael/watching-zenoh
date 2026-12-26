@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link says what it still holds as it lets go of what its session read
+
+A session done with a batch asked its link again whether more was to be read, once as it read on and once at its walk's end, each through the program's table and its lock. The table knows it as it takes the bytes back, so the let go answers it, and the walk reads that answer. What a program hands in behind the let go is the next walk's, found by the mark that call raises.
+'''
+changes = '''
+- crates/wz-session-core/src/app_link_table.rs: HeldTable::let_go_stream answers whether the link holds more beside what is due.
+- crates/wz-runtime-coop: StreamSocket::let_go_input and SessionDatagramLink::unit_after carry the answer; a take leaves it in TakeRest, one type for the two receives.
+- crates/wz-capi-coop/src/engine/direct.rs: a row's receive asks its link nothing after a take; a walk that takes nothing asks, as before.
+- docs/size/steps/receive-hand.md section 8.5 and the size register's row rxs-R2-3 describe the step.
+'''
+verification = '''
+- wz-session-core, the program's link table with a lent receive: 123 tests passed.
+- wz-runtime-coop, the app-link module with a lent receive: 64 passed; the session drive in the heap form: 50 passed, four of them new.
+- wz-capi-coop with every feature: the steps over a program's transport, 25 passed; the direct receive, 64 passed.
+- wz-capi-pico, the doors of a lent place: 6 passed.
+- Clippy passed in the default, full, heap and slot forms of wz-runtime-coop and the full form of wz-capi-coop; the smallest single-thread library form compiles.
+- The landing preflight of the tip passed. The effect on instructions and cache misses is not measured.
+'''
+carry = '''
+- The instructions and cache lines the step gives back are an estimate, 50 instructions and 5 lines a batch, until the cells are read at a commit that has it.
+'''

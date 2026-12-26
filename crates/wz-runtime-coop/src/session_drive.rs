@@ -207,6 +207,26 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     }
 }
 
+/// What a take leaves its walk ([`LinkSession::take_input_now`]): the unit it left a record in, and
+/// whether the link held more as it let go of the last one, so the walk asks its link nothing after a
+/// take. A walk that takes nothing (`face_read::ThroughInput::Serve`) finds neither, and asks.
+#[derive(Debug, Default)]
+pub struct TakeRest {
+    /// The unit a record was left in, held still ([`FaceRx::leaves_record`]).
+    pub unit: Option<HeldUnit>,
+    more: Option<bool>,
+}
+
+impl TakeRest {
+    /// Whether the walk's next take finds input with no wait ([`FaceRx::holds_input`]): a unit left,
+    /// or more in the link, as the last take was told or, before one, as `asks` answers, where the
+    /// receive does not wait for a chain buffer (`waits`).
+    #[inline(always)]
+    pub fn holds_input(&self, asks: impl FnOnce() -> bool, waits: impl FnOnce() -> bool) -> bool {
+        self.unit.is_some() || (self.more.unwrap_or_else(asks) && !waits())
+    }
+}
+
 /// A unit of a link's input its session holds ([`SessionDatagramLink::next_unit`]): where the link
 /// keeps its bytes until the session is done with it ([`SessionDatagramLink::unit_over`]).
 #[derive(Debug, Clone, Copy)]
@@ -329,12 +349,13 @@ pub trait SessionDatagramLink: LinkReadiness {
 
     /// The session is done with `unit` and reads on: it is passed over, and the next unit is handed
     /// as [`Self::next_unit`] hands it, where the link holds input. A link that reads the front behind a
-    /// unit to pass over it hands what it read there, so each front is read once.
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    /// unit to pass over it hands what it read there, so each front is read once. With no unit to
+    /// hand, whether the link holds input all the same, as [`Self::unit_over`] answers it.
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         if !self.unit_over(unit, AfterUnit::Passed) {
-            return None;
+            return Err(false);
         }
-        self.next_unit()
+        self.next_unit().ok_or_else(|| self.holds_input())
     }
 
     /// Hand the next unit to `f` where the link holds it, passed over once `f` returns; `false` when
@@ -1143,7 +1164,7 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).unit_over(unit, after)
     }
 
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
 
@@ -1249,7 +1270,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
 
@@ -1355,7 +1376,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
 
@@ -4896,11 +4917,11 @@ impl<
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
         most: usize,
-        left: &mut Option<HeldUnit>,
+        rest: &mut TakeRest,
         on_event: &mut F,
     ) -> usize {
         self.session
-            .take_input_now(&mut self.transport, peer, now_ms, most, left, on_event)
+            .take_input_now(&mut self.transport, peer, now_ms, most, rest, on_event)
     }
 
     /// Let go of the unit a take left a record in ([`LinkSession::let_go`]).
@@ -5063,7 +5084,7 @@ impl<
             session: self,
             transport,
             peer,
-            left: None,
+            rest: TakeRest::default(),
         })
         .walk(ReadInput::Due, now_ms, on_event);
         None
@@ -5118,8 +5139,10 @@ impl<
     /// reported as it happens, and, of an established session, on to the next for as long as the
     /// link holds more and the sink reads on ([`EventSink::reads_on`]), at the walk's one reading of
     /// the clock and up to `most` units: a link holds more small units than one face's turn may
-    /// take. How many were taken. A record the sink is left to hand ([`EventSink::ask_place`]) ends
-    /// the take, its unit put in `left` for the caller to hold: with the record handed and the sink
+    /// take. How many were taken; `rest` is left whether the link holds more
+    /// ([`SessionDatagramLink::holds_input`]), as it said when it let go of the last of them. A record
+    /// the sink is left to hand ([`EventSink::ask_place`]) ends the take, its unit put in `rest` for the
+    /// caller to hold: with the record handed and the sink
     /// asked whether it reads on, the caller takes again, which reads on from there, or has the unit
     /// let go of ([`LinkRecord::let_go`]). None is taken while the Router is not lent to the receive, when
     /// the link holds nothing, or when the link is gone, which the session is then told, after
@@ -5133,7 +5156,7 @@ impl<
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
         most: usize,
-        left: &mut Option<HeldUnit>,
+        rest: &mut TakeRest,
         on_event: &mut F,
     ) -> usize {
         let actions = &self.actions().clone();
@@ -5146,32 +5169,32 @@ impl<
         let mut units = 0_usize;
         // The unit the last take left a record in, that record handed and the sink asked whether it
         // reads on: from there in the same unit, or, of one read to its end, from the next.
-        let mut held = left.take();
+        let mut held = rest.unit.take();
         let mut resumes =
             held.is_some_and(|unit| runs && turn.ready() && Self::is_short(&mut turn, unit));
-        loop {
+        rest.more = Some(loop {
             let unit = match held.take() {
                 Some(unit) if core::mem::take(&mut resumes) => unit,
                 Some(unit) => {
-                    let Some(next) = self.end_unit(&mut turn, unit, runs && units < most) else {
-                        break;
+                    let next = match self.end_unit(&mut turn, unit, runs && units < most) {
+                        Ok(next) => next,
+                        Err(more) => break more,
                     };
                     // Asked of a unit the link found and not after the one before it: most takes
                     // find one unit, and those ask nothing.
                     if units != 0 && !on_event.reads_on() {
                         core::hint::cold_path();
-                        self.link.unit_over(next, AfterUnit::Keep);
-                        break;
+                        break self.link.unit_over(next, AfterUnit::Keep);
                     }
                     next
                 }
-                None if !turn.ready() => break,
+                None if !turn.ready() => break self.link.holds_input(),
                 None => {
                     let Some(unit) = self.link.next_unit() else {
                         if let Some(cause) = self.link.lost() {
                             turn.lose(&mut self.engine, cause, on_event);
                         }
-                        break;
+                        break self.link.holds_input();
                     };
                     unit
                 }
@@ -5194,10 +5217,10 @@ impl<
             // The record the dispatch stopped at for the sink to hand (`EventSink::ask_place`): the
             // take ends, so the program is called on none of its frames, the unit held still.
             if on_event.ask_place().is_some_and(|place| place.holds()) {
-                *left = held;
-                break;
+                rest.unit = held;
+                break true;
             }
-        }
+        });
         // The program is called under nothing the sink keeps from a unit to the next.
         if runs {
             on_event.takes_units(false);
@@ -5209,7 +5232,7 @@ impl<
     /// further read of the link in this walk.
     fn let_go<R: RxReassembly>(&self, transport: &mut UnicastTransport<R>, unit: HeldUnit) {
         // The turn's instant is a dispatch's alone, and none is made.
-        self.end_unit(&mut transport.input_at(0), unit, false);
+        let _ = self.end_unit(&mut transport.input_at(0), unit, false);
     }
 
     /// Whether the dispatch of `unit` stopped short of its end, to be read on from there.
@@ -5223,14 +5246,14 @@ impl<
 
     /// Tell the link that the session is done with `unit`: kept where its dispatch stopped short of
     /// its end, as a later walk is handed it again, passed over else. The next unit the link holds,
-    /// for a take that `goes_on`.
+    /// for a take that `goes_on`, and else whether it holds input.
     #[inline(always)]
     fn end_unit<R: RxReassembly>(
         &self,
         turn: &mut InputTurn<'_, R>,
         unit: HeldUnit,
         goes_on: bool,
-    ) -> Option<HeldUnit> {
+    ) -> Result<HeldUnit, bool> {
         let after = if Self::is_short(turn, unit) {
             AfterUnit::Keep
         } else if goes_on && turn.ready() {
@@ -5238,8 +5261,7 @@ impl<
         } else {
             AfterUnit::Passed
         };
-        self.link.unit_over(unit, after);
-        None
+        Err(self.link.unit_over(unit, after))
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
@@ -5428,8 +5450,7 @@ struct PumpRx<
     session: &'p mut LinkSession<C, L, D, K>,
     transport: &'p mut UnicastTransport<R>,
     peer: &'p PeerCommon<K::Word>,
-    /// The unit the last take left a record in ([`FaceRx::leaves_record`]).
-    left: Option<HeldUnit>,
+    rest: TakeRest,
 }
 
 impl<
@@ -5446,17 +5467,17 @@ impl<
             self.peer,
             now_ms,
             most,
-            &mut self.left,
+            &mut self.rest,
             sink,
         )
     }
 
     fn leaves_record(&self) -> bool {
-        self.left.is_some()
+        self.rest.unit.is_some()
     }
 
     fn end<F: EventSink>(&mut self, _sink: &mut F) {
-        if let Some(unit) = self.left.take() {
+        if let Some(unit) = self.rest.unit.take() {
             self.session.let_go(self.transport, unit);
         }
     }
@@ -5478,8 +5499,10 @@ impl<
     }
 
     fn holds_input(&self) -> bool {
-        self.left.is_some()
-            || (self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer())
+        self.rest.holds_input(
+            || self.session.link.holds_input(),
+            || self.transport.rx().waits_for_chain_buffer(),
+        )
     }
 
     fn established(&self) -> bool {
@@ -6039,7 +6062,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.unit_over(unit, after)
     }
 
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         self.0.unit_after(unit)
     }
 
@@ -6757,15 +6780,17 @@ mod wake_budget_tests {
         actions.set_app_wake_deadline_ms(Some(now_ms));
         let mut wakes = 0;
         let SessionPump { record, peer, .. } = &mut pump;
-        let taken =
-            record.take_input_now(peer, now_ms, 1, &mut None, &mut |event: IterationEvent<
-                '_,
-                '_,
-            >| {
+        let taken = record.take_input_now(
+            peer,
+            now_ms,
+            1,
+            &mut TakeRest::default(),
+            &mut |event: IterationEvent<'_, '_>| {
                 if matches!(event, IterationEvent::AppWake) {
                     wakes += 1;
                 }
-            });
+            },
+        );
         assert_eq!(taken, 0, "a link with nothing gave a unit");
         assert_eq!(wakes, 0, "the take of input raised the deadline");
         assert!(
@@ -6999,7 +7024,7 @@ mod wake_budget_tests {
                 &peer,
                 now_ms,
                 1,
-                &mut None,
+                &mut TakeRest::default(),
                 &mut |_event: IterationEvent<'_, '_>| {}
             ),
             0,
@@ -7965,6 +7990,7 @@ mod wake_budget_tests {
         use core::sync::atomic::{AtomicU64, Ordering};
 
         use wz_session_core::driver_loop::{EventSink, IterationEvent};
+        use wz_session_core::face_read::{FaceRead, FaceRx as _, Walked};
         use wz_session_core::handshake_encode::encode_keep_alive;
         use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
@@ -7975,7 +8001,8 @@ mod wake_budget_tests {
 
         use super::Counting;
         use crate::session_drive::{
-            AfterUnit, HeldUnit, SessionDatagramLink, SessionDriveConfig, SessionPump, SessionRole,
+            AfterUnit, HeldUnit, PumpRx, SessionDatagramLink, SessionDriveConfig, SessionPump,
+            SessionRole, TakeRest,
         };
         use crate::session_runtime::SessionEntropy;
 
@@ -8109,6 +8136,21 @@ mod wake_budget_tests {
         struct Whole {
             left: Cell<usize>,
             keep_alive: Vec<u8>,
+            /// The units held are handed to no receive now.
+            shut: Cell<bool>,
+            /// How often the link was asked whether it holds input.
+            asked: Cell<usize>,
+        }
+
+        impl Whole {
+            fn of(units: usize) -> Rc<Self> {
+                Rc::new(Self {
+                    left: Cell::new(units),
+                    keep_alive: encode_keep_alive().to_vec(),
+                    shut: Cell::new(false),
+                    asked: Cell::new(0),
+                })
+            }
         }
 
         impl SessionDatagramLink for Whole {
@@ -8116,7 +8158,13 @@ mod wake_budget_tests {
 
             fn next_unit(&self) -> Option<HeldUnit> {
                 // SAFETY: the bytes are the link's, never written.
-                (self.left.get() != 0).then(|| unsafe { HeldUnit::at(&self.keep_alive, 0) })
+                (self.left.get() != 0 && !self.shut.get())
+                    .then(|| unsafe { HeldUnit::at(&self.keep_alive, 0) })
+            }
+
+            fn holds_input(&self) -> bool {
+                self.asked.set(self.asked.get() + 1);
+                self.left.get() != 0
             }
 
             fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
@@ -8146,16 +8194,35 @@ mod wake_budget_tests {
 
         /// One take of an established session over a link holding `held_units` units, by a sink that
         /// answers `on`, up to `most`: how many units it took, how many the link holds still, and
-        /// how often the sink was asked.
+        /// how often the sink was asked. What the take answers of the link is what it holds.
         fn taken(held_units: usize, most: usize, on: bool) -> (usize, usize, usize) {
+            let link = Whole::of(held_units);
+            over(&link, |SessionPump { record, peer, .. }| {
+                let mut sink = Asked {
+                    on,
+                    asks: Cell::new(0),
+                };
+                let mut rest = TakeRest::default();
+                let units =
+                    record.take_input_now(peer, START_US / 1_000, most, &mut rest, &mut sink);
+                assert_eq!(
+                    rest.more,
+                    Some(link.left.get() != 0),
+                    "what the link holds behind the take"
+                );
+                (units, link.left.get(), sink.asks.get())
+            })
+        }
+
+        /// `run` over the established session of a pump of `link`.
+        fn over<T>(
+            link: &Rc<Whole>,
+            run: impl FnOnce(&mut SessionPump<Moved, Rc<Whole>>) -> T,
+        ) -> T {
             let now_us = Arc::new(AtomicU64::new(START_US));
             let runtime = CoopRuntime::try_new(Moved(now_us)).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
             let (actions, _hold, _key) = held(super::Null, clock);
-            let link = Rc::new(Whole {
-                left: Cell::new(held_units),
-                keep_alive: encode_keep_alive().to_vec(),
-            });
             let config = SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
                 role: SessionRole::Initiator,
@@ -8163,7 +8230,7 @@ mod wake_budget_tests {
             };
             let mut pump = SessionPump::try_new(
                 runtime,
-                Rc::clone(&link),
+                Rc::clone(link),
                 actions,
                 SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
                 config,
@@ -8172,13 +8239,93 @@ mod wake_budget_tests {
             pump.record.session.engine.process_event(E::InitAckReceived);
             pump.record.session.engine.process_event(E::OpenAckReceived);
             assert!(pump.is_established(), "CONTROL: a take of several units");
-            let mut sink = Asked {
-                on,
-                asks: Cell::new(0),
+            run(&mut pump)
+        }
+
+        /// What a walk is told of the link after a take is what the link said as it let go of the
+        /// take's last unit: the link is asked nothing more, and input behind the take is the next
+        /// one's. Turned red by a receive that asks its link after each take
+        /// (`FaceRx::holds_input` of `PumpRx`), and by one that says the first take's answer
+        /// after the second.
+        #[test]
+        fn a_walk_asks_its_link_nothing_after_a_take() {
+            let link = Whole::of(3);
+            over(&link, |SessionPump { record, peer, .. }| {
+                let mut rx = PumpRx {
+                    session: &mut record.session,
+                    transport: &mut record.transport,
+                    peer,
+                    rest: TakeRest::default(),
+                };
+                let mut sink = Asked {
+                    on: true,
+                    asks: Cell::new(0),
+                };
+                assert_eq!(rx.take_held(START_US / 1_000, 2, &mut sink), 2);
+                assert!(rx.holds_input(), "the third unit");
+                assert_eq!(rx.take_held(START_US / 1_000, 2, &mut sink), 1);
+                link.left.set(1);
+                assert!(!rx.holds_input(), "none was held as the take ended");
+                assert_eq!(link.asked.get(), 0);
+            });
+        }
+
+        /// A walk that serves the session's time and takes nothing tells what the link holds, which
+        /// the reader's next wait is passed over for. Turned red by a receive that answers for a
+        /// take where none was made (`TakeRest::holds_input`).
+        #[test]
+        fn a_walk_that_takes_nothing_tells_what_the_link_holds() {
+            for (units, walked) in [(0, Walked::Done), (1, Walked::Held)] {
+                let link = Whole::of(units);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let rx = PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    };
+                    let mut sink = Asked {
+                        on: true,
+                        asks: Cell::new(0),
+                    };
+                    let told = FaceRead::over(rx).serve(START_US / 1_000, &mut sink);
+                    assert_eq!(told, walked, "{units}");
+                });
+                assert_eq!(link.left.get(), units, "none was taken");
+            }
+        }
+
+        /// What a take left stands for its walk: a unit held is input whatever the receive waits
+        /// for, more in the link is none while it waits for a chain buffer, and the link is asked
+        /// only before a take. Turned red by each arm of `TakeRest::holds_input` left out.
+        #[test]
+        fn what_a_take_left_is_what_its_walk_reads() {
+            let link = Whole::of(1);
+            let told = |unit, more, waits| {
+                TakeRest { unit, more }.holds_input(|| link.holds_input(), || waits)
             };
-            let SessionPump { record, peer, .. } = &mut pump;
-            let units = record.take_input_now(peer, START_US / 1_000, most, &mut None, &mut sink);
-            (units, link.left.get(), sink.asks.get())
+            assert!(told(link.next_unit(), Some(false), true));
+            assert!(told(None, Some(true), false));
+            assert!(!told(None, Some(true), true));
+            assert!(!told(None, Some(false), false));
+            assert_eq!(link.asked.get(), 0, "each take had its answer");
+            assert!(told(None, None, false));
+            assert_eq!(link.asked.get(), 1);
+        }
+
+        /// A link that holds input and hands no unit of it says so, so its session reads it at a
+        /// later take. Turned red by a `SessionDatagramLink::unit_after` that takes no unit for no
+        /// input.
+        #[test]
+        fn a_link_that_hands_no_unit_says_what_it_holds() {
+            let link = Whole::of(2);
+            let unit = link.next_unit().expect("two are held");
+            link.shut.set(true);
+            assert_eq!(link.unit_after(unit).err(), Some(true));
+            assert_eq!(link.left.get(), 1, "CONTROL: the unit was passed over");
+            link.shut.set(false);
+            let unit = link.next_unit().expect("one is held");
+            assert_eq!(link.unit_after(unit).err(), Some(false));
         }
 
         /// A take asks its sink whether it reads on at the units behind its first alone: one that
