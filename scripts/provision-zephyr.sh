@@ -22,11 +22,11 @@
 # ZEPHYR_HOME (bx points that at the install's scratch directory, so the SDK's entry does not reach
 # into the workspace's) and checks only the SDK.
 #
-# THE PINS ARE CI'S. `ZEPHYR_REF` and `ZEPHYR_SDK_VERSION` are read from the `env:` of the jobs of
-# `.github/workflows/ci.yml` that carry them, and every copy must agree: two numbers for one
-# workspace is a host that builds against a tree hosted CI never saw. The steps are the ones of that
-# workflow's `Provision Zephyr` step; its `Verify` step is `--check`: it RUNS the venv's tools and
-# does not stat them, because a venv whose interpreter is gone still has an executable `west`.
+# THE PINS ARE deploy/zephyr.pin'S, which hosted CI reads too, so a host builds against the tree hosted
+# CI saw. The workflow itself is not read: bx keeps what this script makes by the files it reads, and a
+# workflow moves for reasons that are not Zephyr's. The steps are the ones of ci.yml's `Provision
+# Zephyr` step; its `Verify` step is `--check`: it RUNS the venv's tools and does not stat them,
+# because a venv whose interpreter is gone still has an executable `west`.
 #
 # Where: `ZEPHYR_HOME` (default ~/zephyrproject, holding .venv, zephyr and the modules) and
 # `ZEPHYR_SDK_DIR` (default ~/zephyr-sdk-<version>), which are the places the repository's lanes look.
@@ -38,7 +38,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORKFLOW="$ROOT/.github/workflows/ci.yml"
+PINS="$ROOT/deploy/zephyr.pin"
 HOME_DIR="${ZEPHYR_HOME:-$HOME/zephyrproject}"
 
 usage() {
@@ -58,16 +58,12 @@ for arg in "$@"; do
     esac
 done
 
-# One value for a pin, from every place the workflow states it. No copy, or two that differ, is a stop.
+# The value of a pin. No line of it, an empty one, or two of them is a stop.
 pin() {
     local name="$1" values
-    values="$(sed -n "s/^[[:space:]]*$name:[[:space:]]*\"\{0,1\}\([^\"[:space:]]*\)\"\{0,1\}[[:space:]]*$/\1/p" "$WORKFLOW" | sort -u)"
-    if [[ -z "$values" ]]; then
-        echo "provision-zephyr: FAIL - $WORKFLOW states no $name" >&2
-        exit 2
-    fi
-    if [[ "$(wc -l <<<"$values")" -ne 1 ]]; then
-        echo "provision-zephyr: FAIL - $name has more than one value in $WORKFLOW: $(tr '\n' ' ' <<<"$values")" >&2
+    values="$(sed -n "s/^$name=//p" "$PINS")"
+    if [[ -z "$values" || "$(wc -l <<<"$values")" -ne 1 ]]; then
+        echo "provision-zephyr: FAIL - $PINS does not state $name once" >&2
         exit 2
     fi
     printf '%s\n' "$values"
@@ -294,7 +290,7 @@ case "$part" in
     workspace) what="the workspace is" ;;
     sdk) what="the SDK is" ;;
 esac
-echo "provision-zephyr: pins from ci.yml: zephyr ${REF:0:12}, SDK $SDK_VERSION; workspace $HOME_DIR, SDK $SDK_DIR"
+echo "provision-zephyr: pins from deploy/zephyr.pin: zephyr ${REF:0:12}, SDK $SDK_VERSION; workspace $HOME_DIR, SDK $SDK_DIR"
 case "$mode" in
     check)
         check && echo "provision-zephyr: $what whole" && exit 0

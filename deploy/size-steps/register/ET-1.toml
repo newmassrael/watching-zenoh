@@ -1,0 +1,13 @@
+title = "an encoding named, kept and dropped with no call to copy or compare a few bytes"
+design = "docs/size/steps/encoding-in-place.md"
+section = "6"
+status = "branch"
+branch = "encoding-doors-1226"
+change = "I579e727905a02560668214658db5b02c960a1596"
+families = ["payload"]
+cases = ["*"]
+owner = "get-1222"
+deletes = [
+    "the call of memcmp for a name, and that of memmove for a schema of eight bytes or fewer",
+    "the view of an encoding read by its drop",
+]

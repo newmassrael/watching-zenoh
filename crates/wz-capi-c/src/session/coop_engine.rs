@@ -1501,7 +1501,7 @@ fn open_planned(
         // liveliness gets with them; a build without the
         // liveliness plane has no token to tell.
         #[cfg(feature = "liveliness")]
-        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
         #[cfg(not(feature = "liveliness"))]
         liveliness_to_self: None,
         // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).

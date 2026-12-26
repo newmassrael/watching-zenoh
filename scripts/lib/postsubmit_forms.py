@@ -36,8 +36,9 @@ and in a set of its own (`--plan-compiles`; `land_compiles.py` says which), so t
 interface with every feature a host holds at once, whoever changed what it is made of, no more often than `WIDE_SECS`. Its reds
 head what `--show` says, each with the item it came in with and the items that one met on main.
 
-The static gates (Layer C0) are judged whole at every turn of a set of their own (`--plan-gates`), in the few units of
-`gate_turn.py`, so that a gate a landing broke is named within minutes of it. That plan reads no digest and asks no unit what moved.
+The static gates (Layer C0) are judged at every turn of a set of their own (`--plan-gates`), in the few units of
+`gate_turn.py`, so that a gate a landing broke is named within minutes of it. The units of its dearest legs say by a
+stamp what those read, and are left out while that stands as it was answered.
 
 ## What two units share
 
@@ -844,7 +845,15 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
     def alone(_tip: str, unit: str) -> list[dict]:
         return [line for line in lines() if line["name"] == unit]
 
-    return print_units(GATES_SET, env, lambda _tip, _known, _tell: lines(), lambda _names: {line["name"] for line in lines()}, alone,
+    def units(_tip: str, known: dict[str, Last], tell: Callable[[str], None]) -> list[dict]:
+        every = lines()
+        whole.update(line["name"] for line in every)
+        asked = gate_turn.unanswered(every, lambda name: known.get(name, Last()).stamp)
+        tell(f"{len(asked)} of {len(every)} unit(s) of the static gates have no answer at their stamp")
+        return asked
+
+    whole: set[str] = set()
+    return print_units(GATES_SET, env, units, lambda _names: whole, alone,
                        lambda: by_hand(root, names, alone, lambda _tip: lines()))
 
 
@@ -1427,6 +1436,14 @@ def selftest() -> int:
                 ({}, ()), ({}, ("gates:1",)), ({TIP_ENV: two, KNOWN_ENV: os.devnull}, ()), ({TIP_ENV: two, KNOWN_ENV: os.devnull, UNIT_ENV: unit}, ()))]
         expect("a turn asks every unit of the gates, and a question by name that one", codes == [EXIT_OK] * 4 and [json.loads(x)["name"] for x in
                out.getvalue().splitlines()] == [unit, "gates:1", "gates:1", unit, "gates:1", unit], out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            kept = Path(root, "known-gates")
+            kept.write_text("\n".join(json.dumps({"unit": name, "last": {"verdict": "fail", "commit": "c", "at": 1, "stamp": stamp}})
+                                      for name, stamp in (("gates:a", "s"), ("gates:b", "s"))), encoding="utf-8")
+            code = print_gates(root, {TIP_ENV: two, KNOWN_ENV: str(kept)}, lambda: [
+                {"name": "gates:a", "stamp": "s"}, {"name": "gates:b", "stamp": "t"}, {"name": "gates:0"}])
+        expect("a turn leaves out the unit answered at its stamp, a red one too", code == EXIT_OK and [
+            json.loads(x)["name"] for x in out.getvalue().splitlines()] == ["gates:b", "gates:0"], out.getvalue())
         # Red if a build two landings broke between them is a line among the others, or names the landing it came in with alone.
         told = show(root, {"items": [], "after": {"turns": [{**t, "landing": two, "items": [8], "over": [{"landing": one, "items": [7], "at": 1}]} for t in both],
                                                   "red": [{"set": COMPILES_SET, "unit": "compile:app", "said": broken + "1", "since": {"commit": two},

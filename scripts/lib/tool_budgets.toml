@@ -1004,6 +1004,14 @@ where = "bx"
 mem_mb = 256
 where = "local"
 
+[tool."lane_forms.py"]
+mem_mb = 512
+where = "local"
+
+[tool."lane_forms.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."lane_graph.py"]
 mem_mb = 512
 where = "local"

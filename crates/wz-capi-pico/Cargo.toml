@@ -427,8 +427,13 @@ query = ["wz-capi-coop?/query"]
 # the engine and in the port's order of an entity (`wz-capi-port`'s `queryable`).
 queryable = ["wz-capi-port/queryable", "wz-capi-coop?/queryable"]
 # `liveliness`: the token and the subscriber, both kinds turned on in the port's order
-# (`wz-capi-port`'s `liveliness`).
-liveliness = ["wz-capi-port/liveliness", "wz-capi-coop?/liveliness"]
+# (`wz-capi-port`'s `liveliness`), and the session's own tokens told to its own subscribers and
+# gets beside its peers' (the engine's `liveliness-to-self`), each token told.
+liveliness = [
+    "wz-capi-port/liveliness",
+    "wz-capi-coop?/liveliness",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # `liveliness-get`: the snapshot get of the liveliness plane. It is a query, so it needs the
 # requesting end of one, whose deadline the engine's every step sweeps. It holds the
 # get's cancellation token, which needs no `std`, as `query`'s does not.
@@ -1807,8 +1812,9 @@ config-plan = []
 # engine.
 locality-check = ["unstable-api"]
 # `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
-# where they lie, with no heap. It reads no session, so it selects no engine.
-encoding-parts = ["unstable-api"]
+# where they lie, with no heap, and `zext_encoding_name`, the text alone, which the table keeps as a C
+# string. They read no session, so they select no engine.
+encoding-parts = ["unstable-api", "wz-codecs/encoding-names-ended"]
 # `publication-options`: the `qos`, `destination`, `attachment` and `report` members of the
 # options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, a write
 # with a QoS of its own, an attachment on a delete, one node it goes to and a report of what became

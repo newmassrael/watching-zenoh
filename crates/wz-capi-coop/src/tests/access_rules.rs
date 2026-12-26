@@ -138,6 +138,47 @@ fn a_put_the_ingress_rules_deny_is_handed_nowhere_and_one_they_allow_is_handed()
     });
 }
 
+/// A link that answers no Interest is handed one all the same where the session's ingress rules judge
+/// what it reads, so the rules see it. The CONTROL is the same Interest to a session that states no
+/// policy, whose read passes it. Turned red by a read that passes a judged record
+/// (`DirectSink::passes_interests`).
+#[cfg(wz_initial_final)]
+#[test]
+fn an_interest_the_ingress_rules_judge_is_handed_where_no_link_answers_it() {
+    use core::sync::atomic::Ordering;
+    use wz_session_core::driver_loop::RecordKind;
+
+    use super::sim::STAND_IN_AT;
+    use super::{CatchAll, Command, PASSED_AND_HANDED, ROUTER_ZID};
+
+    each_seed(|seed| {
+        for (judged, passed_and_handed) in [(false, PASSED_AND_HANDED), (true, (0, 1))] {
+            let sim = Sim::new(seed);
+            // Announced as a client, so the session asks it nothing and it answers nothing.
+            let peer = sim.stand_in_announcing(
+                STAND_IN_AT,
+                ROUTER_ZID,
+                wz_session_core::WhatAmI::Client,
+                CatchAll::None,
+            );
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
+                traffic_policy:
+                    judged.then(|| policy_of(denying_secret_puts_of(SubjectSelector::Any))),
+                ..config
+            }));
+            peer.send(Command::AskSubscribers(41, "demo/**"));
+            let counts = || {
+                (
+                    engine.takes.interests_passed.load(Ordering::SeqCst),
+                    engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst),
+                )
+            };
+            sim.reads_until(&engine, "the Interest to be read", || counts() != (0, 0));
+            assert_eq!(counts(), passed_and_handed, "judged: {judged}");
+        }
+    });
+}
+
 /// A rule that names a peer governs that peer's face and no other: a deny naming the client's zid
 /// refuses its put, and the same deny naming another node's leaves the face ungoverned. Turned red
 /// by a context that names no subject (`FacePeer::peer_zid_routing`), under which a rule
