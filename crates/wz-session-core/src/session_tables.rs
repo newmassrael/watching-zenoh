@@ -1353,6 +1353,17 @@ impl<Key> KeyDeclarationRow<Key> {
     pub fn by_match(&self) -> bool {
         HOLDS_FOR_MATCH && self.stage() == KeyexprStage::Matched
     }
+
+    /// Whether a link that stands may lack the declaration though it was told: it was told by match,
+    /// and is none the dictionary names where every peer that stands holds that
+    /// ([`KeyIdRule::held_by_peers`]).
+    fn told_in_part(&self, held_by_peers: bool) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        let held = self.in_dictionary && held_by_peers;
+        #[cfg(not(feature = "shared-key-ids"))]
+        let held = held_by_peers;
+        self.by_match() && !held
+    }
 }
 
 impl<Key: KeyBacking> KeyDeclarationRow<Key> {
@@ -4249,6 +4260,9 @@ pub struct KeyexprDeclared {
     /// named on it moves it to the wire no more: read where the hold was taken, with no second look
     /// at the row.
     pub told: bool,
+    /// Whether it was told to the links that matched it alone, so one that stands may lack it
+    /// ([`KeyDeclarationRow::told_in_part`]): read where the hold was taken, as `told` is.
+    pub in_part: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
     /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
     /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
@@ -5968,6 +5982,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // a refusal is counted where the caller is refused for it alone.
         let mut lookup = KeyMaker::lookup(&self.keys, key);
         let holds_local = self.holds_local();
+        let held_by_peers = usable.held_by_peers();
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction takes the row out of every lookup, and a count that holds none even so
@@ -5992,6 +6007,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     id: row.id(),
                     new: false,
                     told: true,
+                    in_part: row.told_in_part(held_by_peers),
                     at: row.held_at(),
                 });
             }
@@ -6002,6 +6018,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         id: row.id(),
                         new: false,
                         told: !holds_local || row.told(),
+                        in_part: row.told_in_part(held_by_peers),
                         at: row.held_at(),
                     })
                 }
@@ -6027,8 +6044,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
         let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
-        #[cfg(feature = "shared-key-ids")]
-        let held_by_peers = usable.held_by_peers();
         let MintedId {
             id,
             #[cfg(feature = "shared-key-ids")]
@@ -6074,6 +6089,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             new: true,
             told: !holds_local || row.told(),
+            in_part: row.told_in_part(held_by_peers),
             at: row.held_at(),
         })
     }
@@ -6185,22 +6201,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(handle)
     }
 
-    /// Whether the keys `made` names to tell were not moved, as a write filter's key waits for a peer
-    /// to declare what meets it ([`Self::holds_for_match`]): the caller asks the peers for the filter
-    /// and its key alike ([`Self::peers_meet`]) and moves them ([`Self::tell_waiting`]). Read off
-    /// the rows, so a build that holds no key for a match neither keeps nor asks it.
-    #[inline(always)]
-    pub fn made_waits(&self, made: &own_key::Made) -> bool {
-        self.holds_for_match()
-            && made
-                .told
-                .iter()
-                .flatten()
-                .any(|&key| self.keyexpr(key).is_some_and(|row| !row.told()))
-    }
-
     /// Move the keys of `made`, a write filter's declaration, that wait for a peer
-    /// ([`Self::made_waits`]) to the wire where one declared what `meets` the filter's key
+    /// ([`own_key::Made::waits`]) to the wire where one declared what `meets` the filter's key
     /// ([`Self::peers_meet`]): `made` then names those to tell, or none.
     pub fn tell_waiting(&mut self, made: &mut own_key::Made, meets: bool) {
         for key in &mut made.told {
@@ -6705,15 +6707,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the Interest of the write filter `row` names its key to the face at `at` as its row
     /// states it: not where that is by a declaration told by match which the face was not told, whose
-    /// peer is asked with the key whole.
-    pub fn names_filter_on(&self, row: DeclaredRow, at: usize) -> bool {
+    /// peer is asked with the key whole. One `face` is never told, as its link names it by an id
+    /// both hold, is named by that. The key's row is found once for all of it.
+    pub fn names_filter_on(&self, row: DeclaredRow, at: usize, face: told::ToldFace) -> bool {
         if !self.tells_by_match() {
             return true;
         }
         row.handle::<kind::WriteFilter>()
             .and_then(|handle| self.kept_write_filter(handle))
-            .and_then(|filter| filter.own)
-            .is_none_or(|own| !self.told_by_match(own) || self.is_told(DeclaredRow::of(own), at))
+            .and_then(|filter| self.keyexpr(filter.own?))
+            .is_none_or(|own| {
+                !matches!(own.stage(), KeyexprStage::Matched | KeyexprStage::Retired)
+                    || own.row().faces.has(at)
+                    || !face.hears(own.told_on())
+            })
     }
 
     /// [`Self::named_by`] for a holder that names the declaration with its row: read there while

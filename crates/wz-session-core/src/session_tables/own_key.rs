@@ -490,9 +490,17 @@ pub struct Made {
     /// `redeclared-key-announce` says `again`.
     pub again: Option<KeyexprHandle>,
     /// The declarations of the key that go to the wire with the entity, in the order they are
-    /// told: the entity's own, then the one the caller named it by. A write filter's that waits for
-    /// a peer is not moved yet ([`SessionTables::made_waits`]).
+    /// told: the entity's own, then the one the caller named it by.
     pub told: [Option<KeyexprHandle>; 2],
+    /// Whether those of `told` were not moved, as a write filter's key waits for a peer to declare
+    /// what meets it: the caller asks the peers for the filter and its key alike
+    /// ([`SessionTables::peers_meet`]) and moves them ([`SessionTables::tell_waiting`]). Read where
+    /// the session holds a key for that alone ([`SessionTables::holds_for_match`]), so a build that
+    /// holds none compiles the asking out.
+    pub waits: bool,
+    /// Whether no link that stands may lack the entity's own declaration once those of `told` are
+    /// told: not where it was told before, to the links that matched it alone. Read as `waits` is.
+    pub named: bool,
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -564,12 +572,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The entity's own declaration, with where its row lies where the hold is taken of it here,
         // whether its row is handed that hold, and whether it was made now.
         let (mut made, mut taken) = (false, None);
+        let held_by_peers = usable.held_by_peers();
+        let mut in_part = false;
         let own = match cut.named {
             None => {
                 let declared = self
                     .declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted))
                     .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
                 made = declared.new;
+                in_part = declared.in_part;
                 let told = self.told_for(declared.handle, declared.told, filters);
                 taken = Some((declared.handle, declared.at, told));
                 KeyexprRef {
@@ -582,6 +593,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let own_row = taken.or_else(|| {
             let (handle, row) = self.keyexpr_row_at(own)?;
             let told = self.told_for(handle, !self.holds_local() || row.told(), filters);
+            in_part = row.told_in_part(held_by_peers);
             Some((handle, row.held_at(), told))
         });
         // Found once where the caller's key names both by one.
@@ -744,6 +756,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             made,
             again,
             told: [own_told, given_told],
+            waits,
+            named: !in_part,
         })
     }
 }

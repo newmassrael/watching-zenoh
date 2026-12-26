@@ -16,29 +16,64 @@ use wz_session_core::bounded::ZeroOption;
 /// How many of the session's faces hold facts whose session stands: what a step's report counts
 /// as the faces up, kept by each move of a face's facts (`HeldFacts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FacesStanding(u16);
+pub(super) struct FacesStanding {
+    count: u16,
+    /// How many of them name keys to their peer otherwise than by the dictionary's ids
+    /// (`UpFacts::names_by_shared_ids`), so a declaration asks no face for it.
+    #[cfg(feature = "shared-key-ids")]
+    apart: u16,
+}
 
 // No face standing, `Self::NONE`.
-wz_session_core::zero_empty!(FacesStanding(count));
+wz_session_core::zero_empty!(FacesStanding {
+    count,
+    #[cfg(feature = "shared-key-ids")]
+    apart
+});
 
 impl FacesStanding {
     /// The count of a session none of whose faces holds facts, as an open leaves it zero
     /// (`ZeroEmpty`).
     #[cfg(test)]
-    pub(super) const NONE: Self = Self(0);
+    pub(super) const NONE: Self = Self {
+        count: 0,
+        #[cfg(feature = "shared-key-ids")]
+        apart: 0,
+    };
 
     /// How many faces' facts stand.
     pub(super) fn count(&self) -> usize {
-        usize::from(self.0)
+        usize::from(self.count)
     }
 
-    /// Count the move of a face's facts that stood where `was`, and stand where `is`.
-    fn moved(&mut self, was: bool, is: bool) {
+    /// Whether some face stands and each that does names keys to its peer by the dictionary's ids.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn all_share_ids(&self) -> bool {
+        self.count != 0 && self.apart == 0
+    }
+
+    /// Count a face whose `facts` stand from now on, none where there are none.
+    fn came(&mut self, facts: Option<&UpFacts>) {
         // A count out of step with the faces is found by the read that holds it to them.
-        self.0 = self
-            .0
-            .wrapping_add(u16::from(is))
-            .wrapping_sub(u16::from(was));
+        self.count = self.count.wrapping_add(u16::from(facts.is_some()));
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.apart = self.apart.wrapping_add(Self::apart_of(facts));
+        }
+    }
+
+    /// Count off a face whose `facts` stood until now, none where there were none.
+    fn went(&mut self, facts: Option<&UpFacts>) {
+        self.count = self.count.wrapping_sub(u16::from(facts.is_some()));
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.apart = self.apart.wrapping_sub(Self::apart_of(facts));
+        }
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn apart_of(facts: Option<&UpFacts>) -> u16 {
+        u16::from(facts.is_some_and(|facts| !facts.names_by_shared_ids))
     }
 }
 
@@ -101,26 +136,26 @@ impl HeldFacts {
         standing: &mut FacesStanding,
         facts: impl FnOnce() -> UpFacts,
     ) -> &UpFacts {
-        standing.moved(self.standing().is_some(), true);
+        standing.went(self.standing());
         self.facts.clear();
         self.ended = false;
-        self.facts.insert(facts())
+        let facts = self.facts.insert(facts());
+        standing.came(Some(facts));
+        facts
     }
 
     /// Mark the facts held as read off a session that ended: the face no longer stands, and its
     /// facts stay until its link's loss is told by them. Nothing for a face that holds none.
     pub(super) fn end(&mut self, standing: &mut FacesStanding) {
-        let was = self.standing().is_some();
+        standing.went(self.standing());
         self.ended = self.facts.is_some();
-        standing.moved(was, false);
     }
 
     /// Let go of the facts with the link they were said over.
     pub(super) fn lose(&mut self, standing: &mut FacesStanding) {
-        let was = self.standing().is_some();
+        standing.went(self.standing());
         self.facts.clear();
         self.ended = false;
-        standing.moved(was, false);
     }
 }
 

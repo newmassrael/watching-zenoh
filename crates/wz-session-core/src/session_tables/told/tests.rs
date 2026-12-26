@@ -2327,7 +2327,7 @@ fn a_key_told_by_match_names_keys_to_the_faces_that_hold_it() {
         .declare_write_filter(Plane::Subscribers, "demo/k", false)
         .expect("a filter");
     let filter = DeclaredRow::of(filter.handle);
-    assert!(tables.names_filter_on(filter, 0), "of no declaration");
+    assert!(tables.names_filter_on(filter, 0, FACE), "of no declaration");
     assert_eq!(tables.tell_matched_keyexpr(key), Some(key));
     assert_eq!(tables.tell_matched_keyexpr(key), None, "once");
     assert_eq!(stage(&tables, key), KeyexprStage::Matched);

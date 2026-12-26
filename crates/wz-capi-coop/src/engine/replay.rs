@@ -1501,10 +1501,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "interest-answer")]
             asks: told_as_asked(asks, face.facts.get()),
             at,
+            face: told_face,
             row: &mut face.row,
             sends_ended: false,
         };
         let mut from = 0_usize;
+        // Whether the face holds the entity's own key: not where it was passed over for one.
+        let mut named = made.named;
         let mut pairs = KEY_BESIDE;
         // The key the row at `from` declares, held as its message while the entity made on it is
         // read, which goes in the key's frame: one whole change is held at a time, and a key whose
@@ -1530,6 +1533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             if !paired && offer.passes_over(read, told, &change, answered) {
+                named = false;
                 from = next;
                 continue;
             }
@@ -1543,7 +1547,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ if paired && !change.goes_with_its_key() => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Took,
-                _ => offer.change(read, told, &change, key.as_ref()),
+                _ => offer.change(read, told, &change, key.as_ref(), named),
             };
             key = None;
             match wrote {
@@ -2005,6 +2009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "interest-answer")]
             asks: told_as_asked(asks, face.facts.get()),
             at,
+            face: told_face,
             row: &mut face.row,
             sends_ended,
         };
@@ -2033,7 +2038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if offer.passes_over(read, row, change, false) {
                     return Wrote::Held;
                 }
-                let wrote = offer.change(read, row, change, key);
+                let wrote = offer.change(read, row, change, key, false);
                 #[cfg(feature = "replay-cache")]
                 if ahead.get() {
                     return wrote;
@@ -3690,6 +3695,8 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
     asks: bool,
     /// The face's place, by which the tables say what it was told.
     at: usize,
+    /// The face as a row is asked whether it is told to it.
+    face: super::ToldFace,
     /// What the face's peer declared and asked.
     row: &'f mut super::registry::FaceRow,
     /// Whether a stream refused a change with its sends ended: they stay so, so the write stops.
@@ -3713,12 +3720,13 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let Delta::Keyexpr(_, key) = change else {
             return false;
         };
+        // A key whose telling a peer's answer decides was told to no face before it.
         read.tells_by_match()
+            && !answered
             && (read.is_told(row, self.at)
                 || row
                     .handle()
                     .is_some_and(|handle| read.told_by_match(handle))
-                    && !answered
                     && !super::registry::face_reaches(self.row, key))
     }
 
@@ -3731,12 +3739,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         row: DeclaredRow,
         change: &Delta<'_>,
         key: Option<&KeyMessage<'_>>,
+        named: bool,
     ) -> Wrote {
-        // An Interest names its key by the declaration told ahead of it, or in its frame.
+        // An Interest names its key by the declaration told ahead of it, or in its frame: the
+        // tables are asked whether the face holds it where the caller does not say it is `named`.
         let whole;
         let change = if key.is_none()
+            && !named
             && row.table == DeclaredTable::Interests
-            && !read.names_filter_on(row, self.at)
+            && !read.names_filter_on(row, self.at, self.face)
         {
             whole = change.asking_whole();
             &whole
@@ -4137,11 +4148,12 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
     }
 
-    /// Keep whether a peer declared what `meets` the key of the write filter the operation declares.
+    /// Keep what the declaration of the entity the operation declares found of its key: whether a
+    /// peer declared what `meets` it, and whether no face lacks it once it is told (`named`).
     #[cfg(not(wz_told_at_once))]
-    pub(super) fn met(&mut self, meets: bool) {
+    pub(super) fn judged(&mut self, meets: bool, named: bool) {
         if let Some(made) = self.made.as_deref_mut() {
-            made.met = meets;
+            (made.met, made.named) = (meets, named);
         }
     }
 

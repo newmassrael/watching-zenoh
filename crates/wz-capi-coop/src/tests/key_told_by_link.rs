@@ -127,6 +127,17 @@ fn named(peer: &StandIn) -> Vec<(u16, Option<String>)> {
     })
 }
 
+/// How each Interest that reached `peer` named its key, where the world keeps it.
+fn interests(peer: &StandIn) -> Vec<(u16, Option<String>)> {
+    #[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
+    return peer.seen(|s| s.interest_keys.clone());
+    #[cfg(not(all(feature = "shared-key-ids", feature = "query", feature = "queryable")))]
+    {
+        let _ = peer;
+        Vec::new()
+    }
+}
+
 /// How the last Interest that reached `peer` named its key.
 #[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
 fn asked(peer: &StandIn) -> (u16, Option<String>) {
@@ -154,7 +165,7 @@ fn puts(sim: &Sim, listener: &EngineHold<IpEngine>, wire: &WireKey) {
 
 /// Declare a publisher on `key`, its Interest asking for an aggregated answer as zenoh-pico's does:
 /// its write filter.
-fn publishes(listener: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::FilterId {
+pub(super) fn publishes(listener: &IpEngine, key: &str) -> wz_capi_port::FilterId {
     listener
         .declare_row(
             key,
@@ -420,7 +431,8 @@ fn key_ids(before: Before, policy: &mut SessionPolicy) -> crate::OpenKeyIds {
 /// told before; told nothing more by a session of `once` where another publisher holds it; and
 /// told nothing at all where the dictionary both nodes hold names it, under either value of the
 /// policy. Its puts name the key by its id in the session's own space, with no text, once the peer's
-/// answer opens the filter, for a subscriber of the key itself and one of a key around it alike. All
+/// answer opens the filter, for a subscriber of the key itself and one of a key around it alike, as
+/// its filter's Interest does (`SessionTables::names_filter_on`). All
 /// of it as `at-declare` does, with the same ids in the same order, each time the publisher is let
 /// go of and declared again, whatever the key's retraction and its telling again say. Turned red by
 /// a key that waits for the answer its filter's Interest asks (`SessionTables::peers_meet`), or one
@@ -460,7 +472,8 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
                 listener.undeclare_write_filter(filter);
                 peer.send(Command::PushThenUndeclareSubscriber(9, "quiet/x", b"v"));
                 sim.rest(&listener);
-                (inside, peer.seen(|s| s.push_keys.clone()), told(&peer))
+                let puts = peer.seen(|s| s.push_keys.clone());
+                (inside, puts, told(&peer), interests(&peer))
             })
             .collect::<Vec<_>>()
     };
@@ -475,7 +488,7 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
         let here = under(DeclaredKeyAnnounce::AtFirstMatch);
         let case = format!("{scope:?}, {retire:?}, {again:?}, {subscribes}, {before:?}");
         assert_eq!(here, under(DeclaredKeyAnnounce::AtDeclare), "{case}");
-        for (cycle, (inside, puts, _)) in here.iter().enumerate() {
+        for (cycle, (inside, puts, ..)) in here.iter().enumerate() {
             let id = match before {
                 #[cfg(feature = "shared-key-ids")]
                 Before::InDictionary => {

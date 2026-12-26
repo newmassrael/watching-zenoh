@@ -349,6 +349,73 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
     });
 }
 
+/// The key two peers of a session that tells its keys by link declare a subscriber around or on.
+#[cfg(not(wz_told_at_once))]
+const TOLD_KEY: &str = "lab/all/x";
+
+/// A session of `at-first-match` whose writes go to the links whose peer declared their key alone,
+/// with two peers, the ring of the second's link full: the session, the peers and where the second
+/// is bound, with what `before` made of the session while both links had room.
+#[cfg(not(wz_told_at_once))]
+fn with_a_full_second_link<T>(
+    sim: &Sim,
+    before: impl FnOnce(&HandedSession) -> T,
+) -> (HandedSession, [super::sim::StandIn; 2], SocketAddr, T) {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, WriteFilterScope};
+    let mut policy = atomic_policy();
+    policy
+        .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+        .expect("the test build's domain holds every value");
+    policy
+        .select_write_filter_scope(WriteFilterScope::Link)
+        .expect("the test build's domain holds every value");
+    let (listener, endpoints) =
+        writing_each_put_under(sim, vec![format!("tcp/{SESSION_HOST}:0")], policy);
+    let at: SocketAddr = endpoints[0]
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let peers = [(3u8, 1usize), (4, 2)].map(|(last, faces)| {
+        let zid = 0xc0 | last;
+        let peer =
+            sim.tcp_stand_in_dialling_with(host(last), at, zid, WhatAmI::Peer, CatchAll::None);
+        sim.turns_until("the listener to hold the peer's face", || {
+            listener.faces_up() == faces
+        });
+        peer
+    });
+    let made = before(&listener);
+    sim.turns_to_rest();
+    let full = sim
+        .dialled_from(host(4), at)
+        .expect("the second peer dialled the listener");
+    sim.withhold_room(full);
+    let clock = sim.clock();
+    let waited = (0..FILLS).any(|n| {
+        let began_us = clock.now_us();
+        let _ = listener.publish_on_wire_all(
+            &format!("lab/fill/{n}"),
+            &WireKey::literal(),
+            b"fill",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        clock.now_us() - began_us >= WAIT_US
+    });
+    assert!(waited, "CONTROL: the second peer's ring is full");
+    (listener, peers, full, made)
+}
+
+/// The key expressions each of `peers` was told, by their ids.
+#[cfg(not(wz_told_at_once))]
+fn keys_told(peers: &[super::sim::StandIn; 2]) -> [Vec<u64>; 2] {
+    peers
+        .each_ref()
+        .map(|peer| peer.seen(|s| s.keyexprs.clone()))
+}
+
 /// Under `at-first-match` with each write sent to the links whose peer declared its key alone, an
 /// all-or-none put on a key that one of its two links could not be told yet, its ring full, reaches
 /// neither peer, though the other was told the key; once the link has room its peer is told the key
@@ -362,81 +429,35 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
 fn an_all_or_none_put_on_a_key_a_full_link_was_not_told_reaches_no_face() {
     use super::Command;
     use wz_capi_port::SessionApi;
-    use wz_session_core::policy::{DeclaredKeyAnnounce, WriteFilterScope};
-    const KEY: &str = "lab/all/x";
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let mut policy = atomic_policy();
-        policy
-            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
-            .expect("the test build's domain holds every value");
-        policy
-            .select_write_filter_scope(WriteFilterScope::Link)
-            .expect("the test build's domain holds every value");
-        let (listener, endpoints) =
-            writing_each_put_under(&sim, vec![format!("tcp/{SESSION_HOST}:0")], policy);
-        let at: SocketAddr = endpoints[0]
-            .trim_start_matches("tcp/")
-            .parse()
-            .expect("a tcp endpoint names an address");
-        let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
-        let peers = [(3u8, 1usize), (4, 2)].map(|(last, faces)| {
-            let zid = 0xc0 | last;
-            let peer =
-                sim.tcp_stand_in_dialling_with(host(last), at, zid, WhatAmI::Peer, CatchAll::None);
-            sim.turns_until("the listener to hold the peer's face", || {
-                listener.faces_up() == faces
-            });
-            peer
+        let (listener, peers, full, hold) = with_a_full_second_link(&sim, |listener| {
+            listener
+                .acquire_keyexpr(TOLD_KEY)
+                .expect("a session with ids left declares")
         });
-        let hold = listener
-            .acquire_keyexpr(KEY)
-            .expect("a session with ids left declares");
         let id = crate::tests::held_mapping(&hold);
         let wire = WireKey::aliased(id, None).at_row(hold.row());
-        sim.turns_to_rest();
-        let told = || {
-            peers
-                .each_ref()
-                .map(|peer| peer.seen(|s| s.keyexprs.clone()))
-        };
+        let told = || keys_told(&peers);
         // The puts on the key each peer was sent, by the id each named it by.
         let put_on = || {
             peers.each_ref().map(|peer| {
                 peer.seen(|s| {
                     assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
                     let of_key = |(named, rest): &&(_, Option<String>)| {
-                        *named == id || rest.as_deref() == Some(KEY)
+                        *named == id || rest.as_deref() == Some(TOLD_KEY)
                     };
                     let ids = s.push_keys.iter().filter(of_key).map(|(named, _)| *named);
                     ids.collect::<Vec<_>>()
                 })
             })
         };
-        let full = sim
-            .dialled_from(host(4), at)
-            .expect("the second peer dialled the listener");
-        sim.withhold_room(full);
-        let clock = sim.clock();
-        let waited = (0..FILLS).any(|n| {
-            let began_us = clock.now_us();
-            let _ = listener.publish_on_wire_all(
-                &format!("lab/fill/{n}"),
-                &WireKey::literal(),
-                b"fill",
-                &PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_congestion_control(CongestionControl::Block),
-            );
-            clock.now_us() - began_us >= WAIT_US
-        });
-        assert!(waited, "CONTROL: the second peer's ring is full");
         for peer in &peers {
             peer.send(Command::DeclareSubscriber(1, "lab/all/**"));
         }
         let key = vec![u64::from(id)];
         sim.turns_until("the first peer to be told the key", || told()[0] == key);
-        let put = || listener.publish_on_wire_all(KEY, &wire, b"x", &all_or_none());
+        let put = || listener.publish_on_wire_all(TOLD_KEY, &wire, b"x", &all_or_none());
         assert_eq!(put(), Ok(0), "answered as dropped");
         for _ in 0..FILLS {
             sim.turn();
@@ -452,6 +473,60 @@ fn an_all_or_none_put_on_a_key_a_full_link_was_not_told_reaches_no_face() {
         });
         sim.turns_to_rest();
         assert_eq!(told(), [key.clone(), key], "each told once");
+    });
+}
+
+/// A publisher's puts sent while one of the links they go to was not told its key yet, its ring
+/// full, name the key whole and are kept for no put after them; once that link was told, the puts
+/// after are kept and name the key by its id on both. Turned red by a key sent whole read as one the
+/// links name apart (`Session::keep_plan`), after which no put of the publisher is kept again.
+#[cfg(all(not(wz_told_at_once), wz_prepared_puts, feature = "std"))]
+#[test]
+fn a_publishers_puts_are_kept_once_the_full_link_was_told_its_key() {
+    use super::key_told_by_link::publishes;
+    use super::{Command, DoorPut};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, peers, full, filter) =
+            with_a_full_second_link(&sim, |listener| publishes(listener, TOLD_KEY));
+        for peer in &peers {
+            peer.send(Command::DeclareSubscriber(1, TOLD_KEY));
+        }
+        sim.turns_until("the first peer to be told the key", || {
+            keys_told(&peers)[0].len() == 1
+        });
+        let first = |peer: &super::sim::StandIn| {
+            peer.seen(|s| {
+                s.push_keys
+                    .iter()
+                    .rfind(|(_, rest)| rest.is_some())
+                    .cloned()
+            })
+        };
+        let _ = listener.put_bare(filter, b"v");
+        sim.turns_until("the first peer to be sent the put whole", || {
+            first(&peers[0]).is_some_and(|(_, rest)| rest.as_deref() == Some(TOLD_KEY))
+        });
+        assert!(!listener.prepared_stands(filter), "a key sent whole");
+        assert_eq!(keys_told(&peers)[1], [], "CONTROL: the full link");
+        sim.give_room(full);
+        sim.turns_until("the second peer to be told the key", || {
+            keys_told(&peers)[1].len() == 1
+        });
+        for _ in 0..2 {
+            let _ = listener.put_bare(filter, b"v");
+        }
+        assert!(listener.prepared_stands(filter), "kept once each was told");
+        sim.turns_to_rest();
+        let id = keys_told(&peers)[0][0];
+        for peer in &peers {
+            let last = peer.seen(|s| s.push_keys.last().cloned());
+            assert!(
+                last.as_ref()
+                    .is_some_and(|(named, rest)| u64::from(*named) == id && rest.is_none()),
+                "{last:?}"
+            );
+        }
     });
 }
 

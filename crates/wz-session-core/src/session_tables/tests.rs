@@ -1549,8 +1549,10 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
 
 /// Under `at-first-match` a key the dictionary names is made as one told for a match is, by
 /// link or to all as the writes go, where every peer that stands holds the dictionary, and held back
-/// where one does not; a key outside it is held back either way. Turned red by a row whose stage is
-/// read off the policy alone.
+/// where one does not; a key outside it is held back either way. One told by match may be lacked by
+/// the peer that does not hold the dictionary alone. Turned red by a row whose stage is read off the
+/// policy alone, or a dictionary's key said to be lacked where each peer holds it
+/// (`KeyDeclarationRow::told_in_part`).
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_key_every_peer_holds_waits_for_no_match() {
@@ -1583,7 +1585,14 @@ fn a_key_every_peer_holds_waits_for_no_match() {
                 .expect("room");
             assert_eq!(stage_of(&tables, &made), stage, "{scope:?}, {key}");
             assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
+            assert!(!made.in_part, "{scope:?}, {key}");
         }
+        // Held once more while a peer that does not hold the dictionary stands.
+        let rule = OwnIds::beside(Some(&ids)).where_peers_hold(false);
+        let again = tables
+            .declare_keyexpr_where("lab/a", false, rule)
+            .expect("a hold");
+        assert_eq!(again.in_part, settled == KeyexprStage::Matched, "{scope:?}");
     }
 }
 
@@ -16326,12 +16335,8 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             };
             let mut made = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
                 .expect("a filter with room");
-            assert_eq!(
-                tables.made_waits(&made),
-                announce == first_match,
-                "{announce:?}: {key}"
-            );
-            if tables.made_waits(&made) {
+            assert_eq!(made.waits, announce == first_match, "{announce:?}: {key}");
+            if made.waits {
                 tables.tell_waiting(&mut made, declares);
             }
             let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
@@ -16355,8 +16360,8 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             };
             let mut again = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
                 .expect("a second filter with room");
-            assert_eq!(tables.made_waits(&again), told.is_none(), "{key} again");
-            if tables.made_waits(&again) {
+            assert_eq!(again.waits, told.is_none(), "{key} again");
+            if again.waits {
                 tables.tell_waiting(&mut again, declares);
             }
             assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
@@ -16369,7 +16374,7 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
         let made = declare_routed(&mut tables, ask, subscriber, &mut || false, &mut None)
             .expect("a row with room");
-        assert!(!tables.made_waits(&made), "{announce:?}: a listener's key");
+        assert!(!made.waits, "{announce:?}: a listener's key");
         assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
     }
 }

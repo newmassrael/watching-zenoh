@@ -7014,7 +7014,8 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     let ids = OwnIds::beside(core.key_ids.as_ref()).where_peers_hold(
         core.key_ids.is_some()
             && tables(&core.app).holds_for_match()
-            && dictionary_held_by_peers(&core.faces),
+            && core.engine.standing.all_share_ids()
+            && !replay::joins_a_group(&core.faces),
     );
     #[cfg(not(feature = "shared-key-ids"))]
     let ids = OwnIds::any();
@@ -7091,29 +7092,6 @@ fn router_among<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         .placed()
         .filter_map(|(_, place)| FaceRec::facts(place))
         .any(|facts| facts.whatami == Some(0))
-}
-
-/// Whether every peer of the session holds the dictionary: some face stands, each that does names
-/// keys to its peer by the dictionary's ids, and no group is joined.
-#[cfg(feature = "shared-key-ids")]
-fn dictionary_held_by_peers<
-    C: ClockSource + 'static,
-    L: CoopLinks + 'static,
-    Abi: EngineCallbacks,
->(
-    faces: &FaceTable<FaceRec<C, L, Abi>>,
-) -> bool {
-    let mut held = false;
-    for facts in faces
-        .placed()
-        .filter_map(|(_, place)| FaceRec::facts(place))
-    {
-        if !facts.names_by_shared_ids {
-            return false;
-        }
-        held = true;
-    }
-    held && !replay::joins_a_group(faces)
 }
 
 /// A key step's refusal as the port answers it, by the step that refused.
@@ -21326,11 +21304,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let heard = core.hears_declarations();
             // The answer that judges the filter tells its key: its row keeps it for the verdict this
             // hold writes as it lets go.
-            if tables(&core.app).made_waits(made) {
-                let meets = heard && tables(&core.app).peers_meet(row, &core.peers());
-                tables_mut(&mut core.app).tell_waiting(made, meets);
+            if tables(&core.app).holds_for_match() {
+                let mut meets = false;
+                if made.waits {
+                    meets = heard && tables(&core.app).peers_meet(row, &core.peers());
+                    tables_mut(&mut core.app).tell_waiting(made, meets);
+                }
                 #[cfg(not(wz_told_at_once))]
-                legs.met(meets);
+                legs.judged(meets, made.named);
             }
             if let Some(again) = made.again.filter(|_| heard) {
                 core.announce_again(DeclaredRow::of(again), legs);
@@ -29644,6 +29625,43 @@ mod up_facts_tests {
         );
         second.bring_up(&mut standing, || facts(2, 1));
         assert_eq!(standing.count(), 1, "a link up again stands again");
+    }
+
+    /// Every peer holds the dictionary while some face stands and none that does names keys
+    /// otherwise: not with no face, not while one stands apart, and again once that one's session
+    /// ended, its link was lost or came up naming keys by the dictionary. Turned red by a count of
+    /// the faces apart that a move leaves behind (`FacesStanding::went`), or one read with no face
+    /// standing (`FacesStanding::all_share_ids`).
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn every_standing_face_shares_the_ids_or_one_stands_apart() {
+        use super::{FacesStanding, HeldFacts};
+        let of = |by_ids: bool| {
+            move || UpFacts {
+                names_by_shared_ids: by_ids,
+                ..facts(1, 1)
+            }
+        };
+        let mut standing = FacesStanding::NONE;
+        let (mut first, mut second) = (HeldFacts::default(), HeldFacts::default());
+        assert!(!standing.all_share_ids(), "no face stands");
+        first.bring_up(&mut standing, of(true));
+        assert!(standing.all_share_ids());
+        second.bring_up(&mut standing, of(false));
+        assert!(!standing.all_share_ids(), "one stands apart");
+        second.end(&mut standing);
+        assert!(standing.all_share_ids(), "its session ended");
+        second.lose(&mut standing);
+        assert!(standing.all_share_ids(), "its loss counts nothing more");
+        second.bring_up(&mut standing, of(false));
+        second.lose(&mut standing);
+        assert!(standing.all_share_ids(), "its link was lost");
+        second.bring_up(&mut standing, of(false));
+        second.bring_up(&mut standing, of(true));
+        assert!(standing.all_share_ids(), "it came up by the ids");
+        first.lose(&mut standing);
+        second.lose(&mut standing);
+        assert!(!standing.all_share_ids(), "none is left");
     }
 
     /// A face whose link comes up a second time holds the second link's facts alone, standing, the
