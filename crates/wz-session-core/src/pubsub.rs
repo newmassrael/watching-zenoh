@@ -482,7 +482,7 @@ struct PeerNaming<P: Storage = Profile> {
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
-    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// How an id neither declared space holds is read in the build's key table: as the receive of
     /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
     /// unread until it does.
@@ -3955,7 +3955,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.parts().0.set_shared_key_ids(ids)
     }
 
@@ -4283,7 +4283,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.naming.shared_key_ids.set(Some(ids));
     }
 
@@ -6152,7 +6152,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_shared_key_ids`] for this registry's peer.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.peer.set_shared_key_ids(ids);
     }
 

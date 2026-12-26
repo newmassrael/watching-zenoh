@@ -689,6 +689,10 @@ pub fn covering(reads: &BTreeSet<Read>) -> String {
 pub struct LaneRun {
     pub argv: Vec<String>,
     pub stdin: Vec<u8>,
+    /// The exit code with which this run says it read and judged everything and a figure it holds
+    /// is not measured yet, where the gate has one: a verdict of this run alone, since the same
+    /// code of another gate says it could not measure at all.
+    pub unmeasured: Option<u8>,
 }
 
 #[cfg(test)]
@@ -698,6 +702,15 @@ impl LaneRun {
         LaneRun {
             argv: argv.iter().map(|arg| arg.to_string()).collect(),
             stdin: Vec::new(),
+            unmeasured: None,
+        }
+    }
+
+    /// The run, which says with `code` that a figure is not measured yet.
+    pub fn unmeasured_with(self, code: u8) -> LaneRun {
+        LaneRun {
+            unmeasured: Some(code),
+            ..self
         }
     }
 }
@@ -824,6 +837,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         .map(|argv| LaneRun {
             argv,
             stdin: Vec::new(),
+            unmeasured: None,
         })
         .chain(gate.lane_runs(&scratch.path));
     let mut every = BTreeSet::new();
@@ -838,6 +852,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
     for run in runs {
         let argv = run.argv.clone();
         let fed = !run.stdin.is_empty();
+        let unmeasured = run.unmeasured;
         let traced = wz_corpus::hold::within(limit, move || {
             let cx = Context::new(this_repository()).fed(run.stdin);
             let (report, reads) = traced_main(gate, &cx, &run.argv);
@@ -862,7 +877,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         exits.push(format!("`{}` {code}", argv.join(" ")));
         if code != 0 {
             let run = format!("`{}` exited {code}:\n{failed}", argv.join(" "));
-            if JUDGED.contains(&code) {
+            if JUDGED.contains(&code) || unmeasured == Some(code) {
                 failing.push(run);
             } else {
                 unjudged.push(run);
@@ -978,8 +993,9 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
     }
 }
 
-/// The exit codes a run says a verdict with, it passes or it fails ([`Report::code`]). A gate that
-/// could not read its input exits 1 as well ([`Report::refused`]), and its lane fails on that too.
+/// The exit codes a run says a verdict with, it passes or it fails ([`Report::code`]), beside the
+/// one a lane's run may have of its own ([`LaneRun::unmeasured`]). A gate that could not read its
+/// input exits 1 as well ([`Report::refused`]), and its lane fails on that too.
 #[cfg(test)]
 const JUDGED: [u8; 2] = [0, 1];
 
@@ -1108,10 +1124,10 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 mod tests {
     use super::{
         declared_reads, failed_lines, held_main, hold_within, list_findings, prog, this_repository,
-        Context, Gate, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
+        Context, Gate, LaneRun, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
     };
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use wz_corpus::Read;
 
     /// Red if a hold of a run that did not pass leaves out the lines that say why, or writes more
@@ -1456,6 +1472,70 @@ mod tests {
         let finding = hold_finding(stray, Duration::from_secs(60));
         assert!(
             finding.contains("--check read deploy/elsewhere.toml outside its READS"),
+            "{finding}"
+        );
+    }
+
+    /// A gate whose lane runs its check, which exits `exits`, and says with `unmeasured` that a
+    /// figure is not measured yet.
+    struct Unfilled {
+        exits: u8,
+        unmeasured: u8,
+    }
+
+    impl Gate for Unfilled {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/unfilled_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn hold_args(&self) -> &'static [&'static str] {
+            &[SELFTEST]
+        }
+
+        fn lane_runs(&self, _scratch: &Path) -> Vec<LaneRun> {
+            vec![LaneRun::of(self.check_args()).unmeasured_with(self.unmeasured)]
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report {
+                code: self.exits,
+                ..Report::default()
+            }
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_hold_takes_a_lanes_word_for_the_code_of_a_figure_not_measured_yet() {
+        use std::time::Duration;
+        static WAITS: Unfilled = Unfilled {
+            exits: 3,
+            unmeasured: 3,
+        };
+        static COULD_NOT: Unfilled = Unfilled {
+            exits: 2,
+            unmeasured: 3,
+        };
+        // Red when a check that judged a table with a row not filled yet fails its gate's hold.
+        hold_within(&WAITS, Duration::from_secs(60), None);
+        // Red when the word covers a code it does not name.
+        let finding = hold_finding(&COULD_NOT, Duration::from_secs(60));
+        assert!(
+            finding.starts_with(
+                "unfilled_gate: 1 of its 3 run(s) over this repository gave no verdict"
+            ) && finding.contains("`--check` exited 2"),
             "{finding}"
         );
     }

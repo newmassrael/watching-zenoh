@@ -44,6 +44,7 @@ mod listen_set_peers;
 mod listener_hears_its_dialler;
 mod listener_multipeer;
 mod liveliness_face_death;
+mod liveliness_own_tokens;
 mod liveliness_two_holders;
 mod local_delivery;
 mod lock_holds;

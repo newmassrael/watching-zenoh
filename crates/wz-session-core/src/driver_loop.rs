@@ -1430,6 +1430,23 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// Whether this record is a Request its host takes as what it asks, on a key that lies whole
+    /// where its frame or the peer's table keeps it: its query is pinned with no buffer to compose
+    /// the key in (`QueryPeer::pin_request_in_place`). False for every other record.
+    #[cfg(feature = "codec-request")]
+    #[inline]
+    pub fn asks_by_whole_key(&self) -> bool {
+        #[cfg(wz_asked_requests)]
+        {
+            self.asked()
+                .is_some_and(crate::query::RequestAsk::key_lies_whole)
+        }
+        #[cfg(not(wz_asked_requests))]
+        {
+            false
+        }
+    }
+
     /// The Request as the reader read it: its view, and the extensions its dispatch reads, picked
     /// out of its chains as the reader decoded them, so the dispatch walks no chain again. `None`
     /// when the record is of another kind.

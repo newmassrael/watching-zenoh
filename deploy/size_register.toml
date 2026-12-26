@@ -612,6 +612,10 @@ path = "docs/size/steps/key-hold-one-life.md"
 about = "A declared key's life: one count, taken and given back at its row"
 
 [[document]]
+path = "docs/size/steps/key-ids-one-block.md"
+about = "KI: a dictionary of key ids in one counted block, in a place of the library's own, read at the prepare"
+
+[[document]]
 path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 

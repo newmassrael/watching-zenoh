@@ -472,12 +472,13 @@ fn a_raised_chain_ceiling_reassembles_what_the_default_gives_up_on() {
 
 /// THE TOTAL BYTE CEILING IS THE CALLER'S AND TAKES THE OLDEST BODIES FIRST: one
 /// TCP flow writes three puts one way and then two the other, under a ceiling
-/// that has room for two. The first direction's bodies arrived first and go first, the second's are held,
-/// every message is a record, each body taken is counted, and `caps` names the ceiling. Unset,
-/// the preset's is in force: none under `WZ_DISSECT_LIMITS_NONE`.
+/// that has room for two and for what stays of the others. The first direction's
+/// bodies arrived first and go first, the second's are held, every message is a
+/// record, each body taken is counted, and `caps` names the ceiling. Unset, the
+/// preset's is in force: none under `WZ_DISSECT_LIMITS_NONE`.
 #[test]
 fn a_total_byte_ceiling_takes_the_oldest_bytes_over_both_directions() {
-    let units: Vec<Vec<u8>> = (0..3).map(|sn| framed_put(sn, &[7u8; 32])).collect();
+    let units: Vec<Vec<u8>> = (0..3).map(|sn| framed_put(sn, &[7u8; 400])).collect();
     let one = units[0].len();
     let feed = |total: usize| {
         let handle = open_with(&WzDissectLiveOptions {
@@ -496,11 +497,12 @@ fn a_total_byte_ceiling_takes_the_oldest_bytes_over_both_directions() {
         handle
     };
 
-    let held = feed(2 * one);
+    let ceiling = 2 * one + one / 2;
+    let held = feed(ceiling);
     let doc = live_retention(held).expect("a fed handle");
     assert_eq!(
         in_group(&doc, "frames_per_flow", "stream_bytes_total"),
-        (2 * one).to_string(),
+        ceiling.to_string(),
         "{doc}"
     );
     assert_eq!(
@@ -508,10 +510,16 @@ fn a_total_byte_ceiling_takes_the_oldest_bytes_over_both_directions() {
         "3",
         "the three bodies of the first direction were taken: {doc}"
     );
-    assert_eq!(
-        in_group(&doc, "stream_flows", "body_bytes"),
-        (2 * one).to_string(),
-        "what is held is what the ceiling allows: {doc}"
+    let (_, after) = doc.split_once("\"body_bytes\":").expect("the figure");
+    let bytes: String = after.chars().take_while(char::is_ascii_digit).collect();
+    let bytes: usize = bytes.parse().expect("a number");
+    assert!(
+        bytes > 2 * one && bytes <= ceiling,
+        "the two bodies and what stays of the others: {doc}"
+    );
+    assert!(
+        doc.contains("\"dropped_by_limits\":{\"frames\":0,"),
+        "{doc}"
     );
     let records = drain_all(held);
     assert_eq!(records.len(), 5, "every put is a record: {records:?}");
@@ -538,15 +546,15 @@ fn a_total_byte_ceiling_takes_the_oldest_bytes_over_both_directions() {
 }
 
 /// A STEP READS EVERY BODY THAT ARRIVED SINCE THE LAST, however much was held
-/// before, while what arrived comes to less than the ceiling; and where more than
-/// the ceiling arrives in one step, its oldest bodies are gone when it is asked
+/// before, while what arrived comes to less than half the ceiling; and where more
+/// than the ceiling arrives in one step, its oldest bodies are gone when it is asked
 /// for: their records come all the same, and each answers that its bytes are gone.
 #[test]
 fn what_arrived_since_the_last_step_is_readable_up_to_the_ceiling() {
-    let units: Vec<Vec<u8>> = (0..24).map(|sn| framed_put(sn, &[7u8; 32])).collect();
+    let units: Vec<Vec<u8>> = (0..32).map(|sn| framed_put(sn, &[7u8; 400])).collect();
     let one = units[0].len();
     let handle = open_with(&WzDissectLiveOptions {
-        stream_bytes_total: 4 * one as u64,
+        stream_bytes_total: 8 * one as u64 + 1,
         ..options(WZ_DISSECT_LIMITS_NONE)
     })
     .expect("the ceiling opens");
@@ -578,9 +586,48 @@ fn what_arrived_since_the_last_step_is_readable_up_to_the_ceiling() {
     for _ in 0..4 {
         assert_eq!(step(4), [true; 4]);
     }
-    assert_eq!(
-        step(8),
-        [false, false, false, false, true, true, true, true]
+    let past = step(16);
+    assert_eq!(past[..8], [false; 8]);
+    assert_eq!(past[12..], [true; 4]);
+    unsafe { wz_dissect_live_close(handle) };
+}
+
+/// WHAT COMES TO LESS THAN HALF THE CEILING IS ALL READABLE, one byte under it,
+/// when older messages have left as much as they may: the messages before are so
+/// many that what stays of them fills its half and the oldest have gone whole.
+#[test]
+fn a_step_under_half_the_ceiling_loses_no_body_whatever_older_messages_left() {
+    const STEP: usize = 4;
+    let units: Vec<Vec<u8>> = (0..100).map(|sn| framed_put(sn, &[7u8; 400])).collect();
+    let one = units[0].len();
+    assert!(units.iter().all(|unit| unit.len() == one));
+    let half = STEP * one + 1;
+    let handle = open_with(&WzDissectLiveOptions {
+        stream_bytes_total: 2 * half as u64,
+        ..options(WZ_DISSECT_LIMITS_NONE)
+    })
+    .expect("the ceiling opens");
+    let mut at = 0usize;
+    for (k, step) in units.chunks(STEP).enumerate() {
+        for unit in step {
+            let packet = tcp_packet(1000 + at as u32, unit);
+            push_live(handle, WZ_DISSECT_NO_TIMESTAMP, &packet);
+            at += unit.len();
+        }
+        let records = drain_all(handle);
+        assert_eq!(records.len(), STEP, "step {k}");
+        for (record, unit) in records.iter().zip(step) {
+            assert_eq!(
+                live_bytes(handle, record),
+                Ok(unit[2..].to_vec()),
+                "step {k}"
+            );
+        }
+    }
+    let doc = live_retention(handle).expect("a fed handle");
+    assert!(
+        !doc.contains("\"dropped_by_limits\":{\"frames\":0,"),
+        "what older messages left filled its half: {doc}"
     );
     unsafe { wz_dissect_live_close(handle) };
 }

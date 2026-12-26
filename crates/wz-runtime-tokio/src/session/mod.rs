@@ -4753,7 +4753,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// the engine that made the session, before its link carries anything.
     #[cfg(feature = "shared-key-ids")]
     pub fn install_link_keys(&self, keys: wz_session_core::shared_key_ids::LinkKeys) {
-        if let Some(ids) = keys.shared_ids().cloned() {
+        if let Some(ids) = keys.ids().cloned() {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.face().subscribers.set_shared_key_ids(ids);
             });
@@ -4924,16 +4924,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// [`SessionInitParams::zid`]: wz_session_core::session_init_params::SessionInitParams::zid
     pub fn zid(&self) -> wz_session_core::session_zid::SessionZid {
         self.transport.params.zid
-    }
-
-    /// The stamp a queryable declared with `options` replies with: this session's node identity and
-    /// whether it stamps, the declaration's choice ([`QueryableOptions::with_stamp_timestamp`]) or,
-    /// when it states none, this session's snapshot. Made here and nowhere else, so the identity a
-    /// reply carries is the session's, which a callback cannot name. Make it before declaring and
-    /// move it into the callback ([`NodeStamp`]).
-    #[cfg(feature = "pubsub-timestamp")]
-    pub fn queryable_stamp(&self, options: &QueryableOptions) -> NodeStamp {
-        NodeStamp::new(&self.zid(), options.stamp_timestamp_by(&self.policy))
     }
 
     /// R311y450 — borrow THIS node's §5.18 clock, wz's counterpart of zenoh's
@@ -7489,8 +7479,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         Publisher {
             session: self.clone(),
             keyexpr,
-            #[cfg(feature = "pubsub-timestamp")]
-            stamps: options.stamp_timestamp_by(&self.policy),
             options,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
             interest_key,

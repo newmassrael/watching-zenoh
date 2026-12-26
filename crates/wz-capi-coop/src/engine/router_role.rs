@@ -2511,9 +2511,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `AddedFaces::connectors_told` of a session whose router reads its faces: the router holds
-    /// what each peer declared and hears the gossip. `None` for a session with no router. The
-    /// lists are counted as they came in and not by face, so a peer that told two stands in for
-    /// one that told none. Read with nothing of the session held, as the router's tables are taken.
+    /// what each peer declared and hears the gossip. `None` for a session with no router. Read
+    /// with nothing of the session held, as the router's tables are taken.
     #[cfg(feature = "open-plan")]
     pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
         let role = self.router.get()?;
@@ -2521,12 +2520,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let up: Vec<_> = held.0.connectors_up().collect();
             (up, held.0.engine.config.gossip.is_some())
         })?;
-        let ended = up.iter().all(|&(at, _, ends)| {
+        let told = up.iter().all(|&(at, _, ends)| {
             let id = RouterFaceId(at as u64);
-            !(declares && ends) || role.router.initial_declarations_owed(id) == Some(false)
+            let ended = ends && role.router.initial_declarations_owed(id) == Some(false);
+            ended || (!(declares && ends) && (!gossips || role.router.list_told(id)))
         });
-        let lists = !gossips || role.router.ingested() >= up.len();
-        Some(ended && lists && role.router.autoconnects_pending() == 0)
+        Some(told && role.router.autoconnects_pending() == 0)
     }
 
     /// `facts` of the link of the face at place `place`, its declarations read synced as the

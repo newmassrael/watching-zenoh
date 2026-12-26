@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a program states beside a message that zenoh-pico takes and does not send, on wz's pico ABI
-//! and on the real `libzenohpico.so`: the cell `z_query_reply_del 0 scene-attachment`, the cell
-//! `ze_advanced_publisher_put 0 scene-timestamp` and the cell
-//! `ze_advanced_publisher_delete 0 scene-timestamp`. Each program sends the same fact where
-//! zenoh-pico does carry it too, so a line that differs is that fact dropped and not a session that
-//! heard nothing.
+//! What a program states that zenoh-pico takes and tells nobody, or not every one its header names, on
+//! wz's pico ABI and on the real `libzenohpico.so`: the cell `z_query_reply_del 0 scene-attachment`,
+//! the cell `ze_advanced_publisher_put 0 scene-timestamp`, the cell
+//! `ze_advanced_publisher_delete 0 scene-timestamp`, and a session's own liveliness tokens, the cell
+//! `z_liveliness_declare_subscriber 0 scene-own-token`, the cell
+//! `z_liveliness_get 0 scene-own-token` and the cell
+//! `ze_advanced_subscriber_detect_publishers 0 scene-own-publisher`. Each program states the same
+//! fact where zenoh-pico does tell it too, so a line that differs is that fact dropped and not a
+//! session that heard nothing.
 
 use std::path::Path;
 use std::process::Command;
@@ -193,6 +196,107 @@ int main(int argc, char **argv) {
 }
 "#;
 
+/// A liveliness token of each session, and an advanced publisher of each, read by the session that
+/// listens: by its subscriber, its get and its advanced subscriber. The other session's subscriber
+/// hears the listening one's token first, so that token was told on the wire before it is looked for.
+const OWN_TOKENS: &str = r#"
+/* Whose the next liveliness sample is: "own" where its key holds `mark`, "peer" where it does not. */
+static int whose(const char *of, const z_loaned_fifo_handler_sample_t *samples, const char *mark) {
+    z_owned_sample_t sample;
+    TRY(z_recv(samples, &sample));
+    z_view_string_t text;
+    TRY(z_keyexpr_as_view_string(z_sample_keyexpr(z_loan(sample)), &text));
+    char key[256];
+    snprintf(key, sizeof key, "%.*s", (int)z_string_len(z_loan(text)), z_string_data(z_loan(text)));
+    printf("%s=%s\n", of, strstr(key, mark) != NULL ? "own" : "peer");
+    z_drop(z_move(sample));
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    z_owned_session_t srv, cli;
+    TRY(open_session(&srv, Z_CONFIG_LISTEN_KEY, argv[1]));
+    TRY(open_session(&cli, Z_CONFIG_CONNECT_KEY, argv[1]));
+
+    z_view_keyexpr_t every, own, peer;
+    TRY(z_view_keyexpr_from_str(&every, "wz/pico/token/*"));
+    TRY(z_view_keyexpr_from_str(&own, "wz/pico/token/own"));
+    TRY(z_view_keyexpr_from_str(&peer, "wz/pico/token/peer"));
+    z_owned_closure_sample_t told;
+    z_owned_fifo_handler_sample_t own_told, peer_told;
+    z_owned_subscriber_t own_subscriber, peer_subscriber;
+    z_liveliness_subscriber_options_t history;
+    z_liveliness_subscriber_options_default(&history);
+    history.history = true;
+    TRY(z_fifo_channel_sample_new(&told, &own_told, 8));
+    TRY(z_liveliness_declare_subscriber(z_loan(srv), &own_subscriber, z_loan(every), z_move(told), &history));
+    TRY(z_fifo_channel_sample_new(&told, &peer_told, 8));
+    TRY(z_liveliness_declare_subscriber(z_loan(cli), &peer_subscriber, z_loan(every), z_move(told), &history));
+    z_owned_liveliness_token_t own_token, peer_token;
+    TRY(z_liveliness_declare_token(z_loan(srv), &own_token, z_loan(own), NULL));
+    if (whose("peer.subscriber", z_loan(peer_told), "/own")) return 1;
+    TRY(z_liveliness_declare_token(z_loan(cli), &peer_token, z_loan(peer), NULL));
+    if (whose("own.subscriber", z_loan(own_told), "/own")) return 1;
+
+    z_view_keyexpr_t key;
+    TRY(z_view_keyexpr_from_str(&key, "wz/pico/detected"));
+    z_owned_closure_sample_t heard;
+    z_owned_fifo_handler_sample_t samples, detected;
+    TRY(z_fifo_channel_sample_new(&heard, &samples, 8));
+    ze_owned_advanced_subscriber_t subscriber;
+    TRY(ze_declare_advanced_subscriber(z_loan(srv), &subscriber, z_loan(key), z_move(heard), NULL));
+    TRY(z_fifo_channel_sample_new(&told, &detected, 8));
+    z_owned_subscriber_t detector;
+    TRY(ze_advanced_subscriber_detect_publishers(z_loan(subscriber), &detector, z_move(told), &history));
+    ze_advanced_publisher_options_t options;
+    ze_advanced_publisher_options_default(&options);
+    options.publisher_detection = true;
+    ze_owned_advanced_publisher_t own_publisher, peer_publisher;
+    TRY(ze_declare_advanced_publisher(z_loan(srv), &own_publisher, z_loan(key), &options));
+    TRY(ze_declare_advanced_publisher(z_loan(cli), &peer_publisher, z_loan(key), &options));
+    z_id_t id = z_info_zid(z_loan(srv));
+    z_owned_string_t named;
+    TRY(z_id_to_string(&id, &named));
+    char mark[64];
+    snprintf(mark, sizeof mark, "%.*s", (int)z_string_len(z_loan(named)), z_string_data(z_loan(named)));
+    z_drop(z_move(named));
+    if (whose("own.detected", z_loan(detected), mark)) return 1;
+
+    z_owned_closure_reply_t answered;
+    z_owned_fifo_handler_reply_t replies;
+    TRY(z_fifo_channel_reply_new(&answered, &replies, 8));
+    TRY(z_liveliness_get(z_loan(srv), z_loan(own), z_move(answered), NULL));
+
+    z_drop(z_move(peer_publisher));
+    z_drop(z_move(own_publisher));
+    z_drop(z_move(detector));
+    z_drop(z_move(subscriber));
+    z_drop(z_move(detected));
+    z_drop(z_move(samples));
+    z_drop(z_move(peer_token));
+    z_drop(z_move(own_token));
+    z_drop(z_move(peer_subscriber));
+    z_drop(z_move(own_subscriber));
+    z_drop(z_move(peer_told));
+    z_drop(z_move(own_told));
+    z_drop(z_move(cli));
+    z_drop(z_move(srv));
+    /* Read once the session has closed, which ends the get: a peer on a link answers none of
+       zenoh-pico's, and its deadline ends none. */
+    int found = 0;
+    z_owned_reply_t reply;
+    while (z_recv(z_loan(replies), &reply) == Z_OK) {
+        found += z_reply_is_ok(z_loan(reply));
+        z_drop(z_move(reply));
+    }
+    printf("own.get=%d\n", found);
+    z_drop(z_move(replies));
+    printf("done\n");
+    return 0;
+}
+"#;
+
 /// What `program` prints on each of the two libraries.
 struct Said {
     wz: String,
@@ -321,6 +425,47 @@ fn a_timestamp_stated_on_an_advanced_publishers_write_arrives_from_wz_alone() {
                 judged: "advanced.delete.timestamp=",
                 on_pico: "own",
                 on_wz: "stated",
+            },
+        ],
+    );
+}
+
+/// A session's own liveliness token is told to its own subscriber and found by its own get, and its
+/// own advanced publisher by its own advanced subscriber, on wz; zenoh-pico tells and asks its peers
+/// alone (the cell `z_liveliness_declare_subscriber 0 scene-own-token`, the cell
+/// `z_liveliness_get 0 scene-own-token` and the cell
+/// `ze_advanced_subscriber_detect_publishers 0 scene-own-publisher`). The peer hears the same token
+/// from both.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_sessions_own_liveliness_tokens_are_told_to_it_by_wz_alone() {
+    zenoh_pico_shared_library();
+    let said = said_by_each(OWN_TOKENS);
+    assert_eq!(line(&said.pico, "peer.subscriber="), "own");
+    hold(
+        &said,
+        &[
+            Apart {
+                cell: JudgedCell::named("z_liveliness_declare_subscriber 0 scene-own-token"),
+                judged: "own.subscriber=",
+                on_pico: "peer",
+                on_wz: "own",
+            },
+            Apart {
+                cell: JudgedCell::named("z_liveliness_get 0 scene-own-token"),
+                judged: "own.get=",
+                on_pico: "0",
+                on_wz: "1",
+            },
+            Apart {
+                cell: JudgedCell::named(
+                    "ze_advanced_subscriber_detect_publishers 0 scene-own-publisher",
+                ),
+                judged: "own.detected=",
+                on_pico: "peer",
+                on_wz: "own",
             },
         ],
     );
