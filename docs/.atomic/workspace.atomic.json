@@ -5175,6 +5175,62 @@
       "carry_forward_bullets": [
         "The lines of the second session's first link after this step are to be counted; 13 lines of data are the estimate"
       ]
+    },
+    "Round 8028": {
+      "decision_summary": "A configuration's document is written once in the place its key dictionary lies in, and nothing copies it again. The reading that puts the dictionary there puts the whole text, the places of the entries are counted from the document's start, and one record beside the text states what was read of it. A second session of the process that hands the same text finds it by one comparison. Only the one place a process keeps a dictionary in holds a document: a dictionary laid in memory of its own keeps none, so a second, different document is read each time. An open judges its key forms where they are stated, with no list made of them, and asks for the rows of groups only of a configuration that states one.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/shared_key_ids.rs, shared_key_ids/block.rs: the block takes the document and one record told by its type; the second copy of the list and the bodies that made it are gone",
+        "crates/wz-session-core/src/policy_document.rs, stated_policies.rs: what a kept document stated is written again in one pass; the walks by place are gone",
+        "crates/wz-capi-pico/src/config_policy.rs, config_policy/kept.rs: the kept rows are one record, and the module holds no unsafe code",
+        "crates/wz-capi-pico/src/key_ids.rs, session.rs, session_groups.rs: key forms judged in place, and group rows asked for only where a document states one",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step OD-22 and its register row"
+      ],
+      "verification_bullets": [
+        "wz-session-core with every feature: the tests of the key dictionary, the stated policies and the limit sets pass",
+        "wz-capi-pico with the profile features: the tests of the configuration, the kept documents, the key ids and the session, 487 passed, 0 failed, 3 ignored",
+        "clippy of wz-capi-pico with the profile features, warnings denied: passes",
+        "images of the measured commit against its merge base: nostd, pdef and api +0 bytes, RAM +0",
+        "measured on a first session's prepare under the two profiles: 1,383 and 1,291 instructions fewer, and its stack from 3,512 to 3,400 bytes; the default forms move by 9 to 72 instructions",
+        "the static gates and the landing preflight: pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image sizes were read of the commit before the record was told by its type; the landed tip's are filed in the step's row after the landing",
+        "a second session's prepare still loses to the reference in all four forms; the next steps are named in the plan of the open's cells"
+      ]
+    },
+    "Round 8029": {
+      "decision_summary": "The no-heap fragment tests of the lwIP session ask the rule a stale fragment is read by now.\n3d97eb37a24 made a fragment behind its channel's last be dropped alone, the message under way standing; two tests of the lwIP leg still asserted that it ends the chain, and the leg rx-fragment-in-place was red after the landing. They assert now that the chain stands past the duplicate, takes the fragments after it, hands the message whole and gives its slot back. A gap still ends the chain.",
+      "changes_bullets": [
+        "crates/wz-session-lwip/tests/rx_frame_allocations.rs: a_duplicate_leaves_the_chain_and_a_gap_ends_it_and_gives_its_slot_back and a_refused_fragment_is_reported_and_leaves_its_chain, renamed and rewritten."
+      ],
+      "verification_bullets": [
+        "The module's fragment tests in the two legs' forms, the growable and the fixed: 5 passed in each. Clippy of the first form, the 18 static gates and land_preflight.py --tip: 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8030": {
+      "decision_summary": "The two test doors of a session held at its start are built where the tests that use them are\n\nA clippy of the engine's queryable form alone was red on main: the doors stood under `cfg(test)`, and the test module stands under `std` besides.",
+      "changes_bullets": [
+        "The two doors of the engine that hold a session's links to its first step or to its start take the condition of the test module that calls them."
+      ],
+      "verification_bullets": [
+        "Read against the test module's own condition; two lines of conditions and no product code.",
+        "Not run apart by this landing: the clippy of the queryable form, which the forms judged after a landing ask."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
