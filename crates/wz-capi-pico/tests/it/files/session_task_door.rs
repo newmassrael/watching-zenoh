@@ -951,9 +951,9 @@ mod start_later {
     #[test]
     fn two_threads_first_at_a_prepared_session_find_one_session() {
         use wz_capi_pico::zid::z_info_zid;
+        let _program = crate::programs::admit();
         const ROUNDS: usize = 16;
 
-        let _program = crate::programs::admit();
         for round in 0..ROUNDS {
             let port = free_port();
             let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
