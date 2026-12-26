@@ -21,7 +21,10 @@ use crate::program::{Demo, Running, Taken};
 const ENGINES: &[(&[&str], &str)] = &[
     (&[], "session open failed"),
     #[cfg(feature = "engine-coop")]
-    (&["--coop-engine"], "Unable to connect to any of [tcp/"),
+    (
+        &["--coop-engine"],
+        "Unable to connect to any of [Single(tcp/",
+    ),
 ];
 
 /// A client on `engine` whose south is `south`, and its open with a node of the kind `whatami`.
