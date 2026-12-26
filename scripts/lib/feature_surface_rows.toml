@@ -1014,6 +1014,7 @@
 
 # `test-groups` gates `pub mod test_groups`, the in-memory groups the cooperative engine's
 # tests of a session in several groups run over; only that crate's dev-dependency turns it on.
+"off_axis wz-capi-port test-doors" = "`test-doors` gates `payload::test_arena`, where a test's payload blocks come from, and the readings a test makes of a payload beside its bytes; the C ABIs' dev-dependencies alone turn it on"
 "off_axis wz-capi-port test-groups" = ""
 "off_axis wz-cdylib-runtime" = "the C library runtime a `cdylib` links through `c_library_runtime!` (its heap, its abort and its panic handler), so no Rust consumer names a path of it; `panic-report-formatted` chooses whether a panic's message is formatted into the report the handler writes, and the items it gates are the handler's own"
 "off_axis wz-cdylib-runtime panic-report-formatted" = ""

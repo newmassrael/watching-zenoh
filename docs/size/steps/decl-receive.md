@@ -1737,3 +1737,27 @@ Read off that table the step takes about nine to eleven lines from the case, as 
 changes.
 
 The step itself is not measured.
+
+## 31. The key a declaration keeps taken with no call: DRX-34
+
+An entity's row is written after the declaration of its key was found or made, and that declaration keeps the text the row
+needs. The row asked the key arena for it through `key_beside`, which compared the two texts and answered one holder more
+of the block. The row's own write, `write_row`, does so where it stands, and calls the arena only for a text the
+declaration does not keep: one whose declaration covers a prefix of it, or none. Where a policy's keys are each their own
+text nothing is compared, and the row makes its copy as before.
+
+A declaration named by no key of the caller's asked `keyexpr_row_at` for the declaration of the id 0, which names none.
+The answer is now given at the caller.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run | lines if they lay together |
+|---|---:|---:|---:|
+| `key_beside` | 46 | 5 | 2.1 |
+| `keyexpr_row_at` | 19 | 3 | 0.6 |
+
+The search of the arena's blocks (`kept`, 6 lines) and the making of a block (`block`, 7 lines) stay two bodies. A
+declaration searches, looks for its row, and makes a block only once the table has room for the row; making it with the
+search would take room for a declaration that is then refused.
+
+Body deleted: `key_beside`. No memory changes.
+
+The step itself is not measured.

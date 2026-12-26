@@ -524,7 +524,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
             // The piece is joined where a payload's bytes are kept, so the door takes no area of
             // its own for the largest piece a caller's chunk could make.
             let joined = beside_other_splits(|| ByteBuf::copy_of_parts(&[header, chunk]))
-                .map_err(|no_room| no_room.code())?;
+                .map_err(crate::bytes::no_room_code)?;
             let piece = joined.flat().unwrap_or_default();
             // With no lock of the splits held, as the callback may split on another sender.
             let answer = emit(piece.as_ptr(), piece.len(), context);

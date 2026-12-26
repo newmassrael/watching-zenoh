@@ -4115,6 +4115,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     fn placing(
         &mut self,
         chains: &ChainSource,
+        #[cfg(feature = "transport-qos")] body: &RowBody<L::Body>,
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = if self.router.is_some() {
             // SAFETY: the cell lies in the row, unmoved until the row is dropped, after its pump
@@ -4123,9 +4124,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
             self.place = Some(place);
             ChosenStage::Router(RouterLend::over(place))
         } else {
-            ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore<
-                crate::arena::LinkCellFlag,
-            >>::own_chains(chains)))
+            ChosenStage::Own(Self::own_stage(
+                chains,
+                #[cfg(feature = "transport-qos")]
+                body,
+            ))
         };
         (self.link_place(), stage)
     }
@@ -4137,11 +4140,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     fn placing(
         &mut self,
         chains: &ChainSource,
+        #[cfg(feature = "transport-qos")] body: &RowBody<L::Body>,
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
-        let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
-            crate::arena::LinkCellFlag,
-        >>::own_chains(chains));
+        let stage = Self::own_stage(
+            chains,
+            #[cfg(feature = "transport-qos")]
+            body,
+        );
         (self.link_place(), stage)
+    }
+
+    /// The link's own buffers, no message under way, claiming their chain buffers of `chains`: in
+    /// the room of `body`, the row's, where the build holds a buffer for each priority.
+    fn own_stage(
+        chains: &ChainSource,
+        #[cfg(feature = "transport-qos")] body: &RowBody<L::Body>,
+    ) -> OwnStage {
+        let chains =
+            <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::own_chains(chains);
+        #[cfg(feature = "transport-qos")]
+        {
+            // SAFETY: the room lies in the row, which stays where it was made and is dropped after
+            // its pump (`DirectFace::drop_pump`), the stage's one holder; a link is placed with no
+            // pump in the row, so no other stage reads the room, and nothing else ever does.
+            let peer =
+                unsafe { wz_session_core::face_rejoin::PlacedRejoin::empty_in(body.rejoin.room()) };
+            OwnStage::over(chains, peer)
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            OwnStage::new(chains)
+        }
     }
 
     /// Whether the Router is lent where the row's pump looks for it now.
@@ -5430,7 +5459,8 @@ pub(super) struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
 // (`LinkWord`): the target's atomic word wherever a thread but the program's reaches them
 // (`crate::form::UnderCoreLock`'s and `UnderFaceLocks`' holders), a cell only in the form of
 // one thread (no `threads`), whose every reader and writer of them is that thread. The room of the
-// Query a walk leaves is reached under the row's read slot alone (`RowBody::ask_room`).
+// Query a walk leaves is reached under the row's read slot alone (`RowBody::ask_room`), and so is
+// that of a link's rejoin buffers, through the row's pump (`LinkRx::own_stage`).
 unsafe impl<V> Send for RowRoom<V> {}
 // SAFETY: as `Send`.
 unsafe impl<V> Sync for RowRoom<V> {}
@@ -5448,12 +5478,16 @@ impl<V> RowRoom<V> {
     }
 }
 
-/// What ends a face's row: the room of the link placed in it, and past it the room the row's walks
-/// leave a record in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
+/// What ends a face's row: the room of the link placed in it, then that of the buffers it rejoins
+/// its messages in where the build holds one for each priority, both written as a link is placed,
+/// and past them the room the row's walks leave a record in (`AskPlace`), as declared (`repr(C)`): last, so an open writes no page for a
 /// room a link's first Query or reply writes first.
 #[repr(C)]
 pub(super) struct RowBody<B> {
     link: RowRoom<B>,
+    /// The buffers of the link's own stage (`LinkRx::own_stage`).
+    #[cfg(feature = "transport-qos")]
+    rejoin: RowRoom<OwnBuffers>,
     /// The record a walk of the row's link or group left last, reached under the row's read slot
     /// alone (`RowBody::ask_room`).
     #[cfg(feature = "queryable")]
@@ -7922,6 +7956,39 @@ fn group_send_place<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     super::group::GroupRowPlace::over(row, lend_group::<L, C, Abi>)
 }
 
+/// What a link of the session of `state` is made in, one a group sends by as one to a peer.
+#[inline(always)]
+fn made_in<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> wz_session_core::session_actions::MadeIn {
+    // The link is made in the session's namespace and keeps it for its life, as upstream's face
+    // takes it from its session's config at open, whatever transport the face is of
+    // (`zenoh/src/net/runtime/mod.rs` @
+    // `(face.state.id, Arc::new(Namespace::new(ns.clone(), face)))`).
+    #[cfg(feature = "routing-namespace")]
+    let made_in = wz_session_core::session_actions::MadeIn::new(
+        state
+            .engine
+            .config
+            .link_namespace(&state.engine.namespace)
+            .cloned(),
+    );
+    #[cfg(not(feature = "routing-namespace"))]
+    let made_in = wz_session_core::session_actions::MadeIn::default();
+    // The one reader of a link's registry partition is the registry the session keeps
+    // (`Session::stats_registry`): a session that keeps none makes none, so a link made after the
+    // open takes no memory for counts nothing reads.
+    #[cfg(feature = "transport-stats")]
+    let made_in = if state.engine.keeps_registry() {
+        made_in
+    } else {
+        made_in.unregistered()
+    };
+    #[cfg(not(any(feature = "routing-namespace", feature = "transport-stats")))]
+    let _ = state;
+    made_in
+}
+
 /// Place `sender`, the half of a join that sends, in the row `face` of its group as the link of a
 /// face is placed (`Session::place_link_session`): the stack's datagram link over it written in the
 /// row's room, the link's actions over `params` written beside it, and the two put in the row's send
@@ -7963,15 +8030,7 @@ where
             .map(|()| (true, ()))
     })?;
     let opened = opened.ok_or(LinkOpenError::Exhausted)?;
-    let made_in = wz_session_core::session_actions::MadeIn::default();
-    // As a link's (`Session::place_link_session`): a session that keeps no registry makes no
-    // partition of it.
-    #[cfg(feature = "transport-stats")]
-    let made_in = if state.engine.keeps_registry() {
-        made_in
-    } else {
-        made_in.unregistered()
-    };
+    let made_in = made_in(state);
     // The join's parameters, written in the kernel's place of the row, which the last join's
     // session left holding nothing.
     // SAFETY: the row's place holds no session (above), and is this join's alone while the look
@@ -9168,7 +9227,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn begin_handshake(&mut self, state: &mut EngineState<L, C, Abi>, _at: usize) -> LinkInput {
         #[cfg(feature = "group")]
         if self.is_group() {
-            return self.open_join();
+            return self.open_join(state);
         }
         self.engine.begin_handshake(
             self.face,
@@ -9476,12 +9535,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Open the session of the join the row holds, whose next step sends its first JOIN.
     // Out of line, as `Self::join`.
     #[inline(never)]
-    fn open_join(&mut self) -> LinkInput {
+    fn open_join(&mut self, state: &EngineState<L, C, Abi>) -> LinkInput {
+        #[cfg(not(feature = "routing-namespace"))]
+        let _ = state;
         let (rx, beside) = self.slot.parts_mut();
         let Some(pump) = rx.pump_mut() else {
             return LinkInput::HandshakeRefused(Refused::Endpoint);
         };
-        pump.open_join(ValuePlace::new(beside.group_place())).keep();
+        pump.open_join(
+            ValuePlace::new(beside.group_place()),
+            #[cfg(feature = "routing-namespace")]
+            state.engine.config.link_namespace(&state.engine.namespace),
+        )
+        .keep();
         // SAFETY: the records were written whole at their place, and nothing wrote the row since.
         unsafe { beside.hold_group() };
         LinkInput::HandshakeBegun
@@ -17858,31 +17924,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link's session is made under the session's lock, its pump in the row's receive
         // column, which the read that makes it holds.
         let (rx, beside) = slot.parts_mut();
-        let (place, stage) = rx.placing(&state.engine.face_chains);
+        let (place, stage) = rx.placing(
+            &state.engine.face_chains,
+            #[cfg(feature = "transport-qos")]
+            &face.body,
+        );
         // The records each step of the link's session is handed are made where the row keeps
         // them, not as a value of this frame; the row holds them once the link is whole.
         let records = ValuePlace::new(beside.link_place());
-        // The link's session is made in the session's namespace and keeps it for its life, as
-        // upstream's face takes it from its session's config at open.
-        #[cfg(feature = "routing-namespace")]
-        let made_in = wz_session_core::session_actions::MadeIn::new(
-            state
-                .engine
-                .config
-                .link_namespace(&state.engine.namespace)
-                .cloned(),
-        );
-        #[cfg(not(feature = "routing-namespace"))]
-        let made_in = wz_session_core::session_actions::MadeIn::default();
-        // The one reader of a link's registry partition is the registry the session keeps
-        // (`Session::stats_registry`): a session that keeps none makes none, as for its groups, so
-        // a link made after the open takes no memory for counts nothing reads.
-        #[cfg(feature = "transport-stats")]
-        let made_in = if state.engine.keeps_registry() {
-            made_in
-        } else {
-            made_in.unregistered()
-        };
+        let made_in = made_in(state);
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "shared-key-ids")]
             key_ids: &state.key_ids,

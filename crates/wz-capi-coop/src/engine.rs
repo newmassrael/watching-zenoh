@@ -994,11 +994,10 @@ pub struct CoopConfig {
     /// carries from its making, and on a node its router's face for the session in their stead
     /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
     /// peer sends outside it is dropped, the keys the program reads and writes left bare, as
-    /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
-    /// session with none. A session that joins a group is refused one
-    /// (`OpenError::GroupNamespace`): a group's sends are not decorated. So is a session
-    /// handed key ids every node shares (`OpenError::NamespaceKeyIds`): no declaration puts a
-    /// dictionary's id under the namespace. Always `None` in a build without
+    /// upstream's `Namespace` and `ENamespace` decorate the session's face. A group the session
+    /// joins is under it as a link is. `None` for a session with none. A session
+    /// handed key ids every node shares is refused one (`OpenError::NamespaceKeyIds`): no
+    /// declaration puts a dictionary's id under the namespace. Always `None` in a build without
     /// `routing-namespace`, whose [`SessionNamespace`] has no value.
     pub namespace: Option<SessionNamespace>,
     /// How the session gossips, as the ABI resolved its configuration's `scouting/gossip` keys
@@ -2567,10 +2566,6 @@ pub(crate) fn admit_config(
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
-    #[cfg(feature = "routing-namespace")]
-    if config.namespace.is_some() && config.groups > 0 {
-        return Err(OpenError::GroupNamespace);
-    }
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
@@ -2698,11 +2693,6 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     PathTasks(PathTaskRefused),
-    /// A routing namespace on a session that joins a group ([`CoopConfig::namespace`]): the
-    /// engine decorates what its links send and not what its groups send, so it opens no session
-    /// whose group would carry its keys outside the namespace.
-    #[cfg(feature = "routing-namespace")]
-    GroupNamespace,
     /// A table of peers ([`CoopConfig::peer_slots`]) giving a node a slot the session numbers a
     /// link of its own by, or names one node twice: the slot would name two kinds of link.
     #[cfg(feature = "link-sets")]
@@ -7436,9 +7426,33 @@ type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 /// The link's own buffers a face's link may stage its fragments in, one for each reliability of
 /// each conduit, claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in
 /// a buffer for each reliability.
+#[cfg(not(feature = "transport-qos"))]
 type OwnStage = wz_runtime_coop::reassembly_rx::SessionFaceRejoin<
     <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains,
 >;
+
+/// As above, the buffers, one for each reliability of each priority, in the room the face's row
+/// ends with (`direct::RowBody`): only a fragment reads one, and among the row's parts they would
+/// lie ahead of the locked part a row's making writes.
+#[cfg(feature = "transport-qos")]
+type OwnStage = wz_session_core::face_rejoin::FaceRejoin<
+    { wz_session_core::sn::PEER_CHANNELS },
+    { wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP },
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains,
+    wz_session_core::face_rejoin::PlacedRejoin<OwnChain>,
+>;
+
+/// A chain buffer one of the link's own holds while a message is under way in it.
+#[cfg(feature = "transport-qos")]
+type OwnChain = <<crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains as
+    wz_session_core::chain_staging::ChainStaging<
+        { wz_session_core::sn::PEER_CHANNELS },
+        { wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP },
+    >>::Chain;
+
+/// What the room of a face's row holds for its link's [`OwnStage`].
+#[cfg(feature = "transport-qos")]
+type OwnBuffers = wz_session_core::face_rejoin::PeerRejoin<OwnChain>;
 
 // Where several threads step the faces of one session, each face's buffers are claimed of the
 // session's table of the allocator's chains on whichever thread steps the face.
@@ -24647,6 +24661,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nothing changed.
     #[cfg(feature = "queryable")]
     pub fn share_history_queryables(&self, share: usize) -> Result<(), HistoryShareRefused> {
+        // The tables of a build that lays out no row have nothing to add under the lock.
+        if !wz_session_core::session_tables::HistoryQueryables::LAID_OUT {
+            return Err(match self.is_closed() {
+                true => HistoryShareRefused::Closed,
+                false => HistoryShareRefused::PastKept { reserved: 0 },
+            });
+        }
         let mut core = self.live().ok_or(HistoryShareRefused::Closed)?;
         tables_mut(&mut core.0.app)
             .share_history_queryables(share)

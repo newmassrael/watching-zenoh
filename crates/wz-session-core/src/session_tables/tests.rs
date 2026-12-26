@@ -18639,6 +18639,47 @@ fn a_declaration_finds_the_declaration_of_its_key_once() {
     assert_ne!(found, 0, "CONTROL: a row found by its handle is counted");
 }
 
+/// Where the policy's keys are shared ones, an entity whose own declaration covers its whole key
+/// takes the key that declaration keeps: its text is looked for once, by the declaration. One whose
+/// declaration covers a part of it has a text of its own, looked for besides, and its row keeps the
+/// whole of it. Turned red by an admission that searches for a text the declaration keeps, or by one
+/// that takes the declaration's key whatever its text (`admit_key`).
+#[test]
+fn an_entity_takes_the_key_its_own_declaration_keeps() {
+    use crate::bounded::{KeyFound, KeyMaker};
+    use crate::slot_map::finds;
+
+    type Key = <Built as Storage>::Key;
+    let mut tables = of_build::<Calls>();
+    let unheld = <<Built as Storage>::Keys as KeyMaker<Key>>::lookup(&tables.keys, "demo/none");
+    // A policy whose keys are each their own text searches for none.
+    let shared = usize::from(KeyFound::<Key>::held_by_none(&unheld));
+    let mut searches_of = |key: &'static str, cut| {
+        let ask = Asked {
+            key,
+            stated: own_stated(cut, None, false),
+            links: None,
+        };
+        let entity = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
+        let (searches, made) = finds::of_texts(|| declare_in(&mut tables, ask, entity));
+        let row = made.expect("declared").entity.row;
+        let row = tables.entity_row(row).expect("stands");
+        assert_eq!(text(&row.key.key), key);
+        searches
+    };
+    assert_eq!(searches_of("demo/whole", own_key::OwnPrefix::Whole), shared);
+    assert_eq!(
+        searches_of("demo/whole", own_key::OwnPrefix::Whole),
+        shared,
+        "of a key declared already"
+    );
+    assert_eq!(
+        searches_of("demo/part/**", own_key::OwnPrefix::NonWild),
+        2 * shared,
+        "a text apart from its declaration's"
+    );
+}
+
 /// A row's undeclaration looks for a row twice: the row going, its word's whole generation read
 /// off it, then its key's declaration, whose hold it gives back. A word of another generation is
 /// refused at the one look, and the row it does not name stands. Turned red by a second look at

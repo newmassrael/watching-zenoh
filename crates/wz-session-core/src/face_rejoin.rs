@@ -37,6 +37,9 @@ use crate::member_row::MemberColumn;
 use crate::qos::Priority;
 use crate::reassembly_dispatch::FirstAfterGap;
 use crate::sn::PEER_CHANNELS;
+use core::borrow::BorrowMut;
+#[cfg(feature = "transport-qos")]
+use core::{borrow::Borrow, marker::PhantomData, mem::MaybeUninit, ptr::NonNull};
 
 /// One fragment as its face's buffers read it, its head admitted by its channel's gates.
 #[derive(Clone, Copy, Debug)]
@@ -381,18 +384,83 @@ where
     Rejoined::of(Rejoin::Handed, superseded)
 }
 
+/// A peer's buffers in a place of its holder's, apart from the stage that reads them, which owns
+/// them there: a peer of a build with QoS conduits has a buffer for each reliability of each
+/// priority, and only a fragment reads or writes one, so a holder whose receive lies among what
+/// every message reads keeps them behind it.
+#[cfg(feature = "transport-qos")]
+pub struct PlacedRejoin<C>(NonNull<PeerRejoin<C>>, PhantomData<PeerRejoin<C>>);
+
+// SAFETY: the buffers are reached through this alone, as a value of them would be.
+#[cfg(feature = "transport-qos")]
+unsafe impl<C: Send> Send for PlacedRejoin<C> {}
+// SAFETY: as `Send`.
+#[cfg(feature = "transport-qos")]
+unsafe impl<C: Sync> Sync for PlacedRejoin<C> {}
+
+#[cfg(feature = "transport-qos")]
+impl<C> PlacedRejoin<C> {
+    /// The buffers of a peer written in `at`, no message under way in any of them.
+    ///
+    /// # Safety
+    /// `at` is valid for reads and writes, stays where it lies and is reached through nothing else
+    /// while this lives, and what it held is overwritten without being dropped.
+    pub unsafe fn empty_in(at: NonNull<MaybeUninit<PeerRejoin<C>>>) -> Self {
+        let at = at.cast::<PeerRejoin<C>>();
+        // SAFETY: the place is the caller's to write. A pair at a time: a value of them all would
+        // lie in this frame first.
+        unsafe {
+            let pairs = core::ptr::addr_of_mut!((*at.as_ptr()).conduits).cast::<RejoinPair<C>>();
+            for conduit in 0..Priority::NUM {
+                pairs.add(conduit).write(RejoinPair::empty());
+            }
+        }
+        Self(at, PhantomData)
+    }
+}
+
+#[cfg(feature = "transport-qos")]
+impl<C> Borrow<PeerRejoin<C>> for PlacedRejoin<C> {
+    fn borrow(&self) -> &PeerRejoin<C> {
+        // SAFETY: written whole and owned by this (`Self::empty_in`).
+        unsafe { self.0.as_ref() }
+    }
+}
+
+#[cfg(feature = "transport-qos")]
+impl<C> BorrowMut<PeerRejoin<C>> for PlacedRejoin<C> {
+    fn borrow_mut(&mut self) -> &mut PeerRejoin<C> {
+        // SAFETY: as `borrow`'s, and lent for as long as this is borrowed to change.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+#[cfg(feature = "transport-qos")]
+impl<C> Drop for PlacedRejoin<C> {
+    fn drop(&mut self) {
+        // SAFETY: as `borrow_mut`'s, and dropped once, by their one owner.
+        unsafe { self.0.drop_in_place() }
+    }
+}
+
 /// The buffers of a face's peer ([`PeerRejoin`]) and the session's chain buffers they claim from
-/// (`S`, at most [`PEER_CHANNELS`] chains open at once). The face's own: a column of the face's
-/// receive, so nothing is lent to the receive and nothing asks whether it is.
-pub struct FaceRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> {
+/// (`S`, at most [`PEER_CHANNELS`] chains open at once). The face's own, so nothing is lent to the
+/// receive and nothing asks whether it is: held here, or in a place of the holder's (`P`,
+/// `PlacedRejoin`).
+pub struct FaceRejoin<
+    const SLOTS: usize,
+    const CAP: usize,
+    S: ChainStaging<SLOTS, CAP>,
+    P = PeerRejoin<<S as ChainStaging<SLOTS, CAP>>::Chain>,
+> {
     staging: S,
-    peer: PeerRejoin<S::Chain>,
+    peer: P,
 }
 
 // A face's peer holds a buffer for each reliability of each conduit, and hands the message its last
 // fragment completes in that same buffer.
-impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> ChainClaims
-    for FaceRejoin<SLOTS, CAP, S>
+impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>, P> ChainClaims
+    for FaceRejoin<SLOTS, CAP, S, P>
 {
     const AT_ONCE: Option<usize> = Some(PEER_CHANNELS);
 }
@@ -405,6 +473,18 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
             peer: PeerRejoin::empty(),
         }
     }
+}
+
+impl<const SLOTS: usize, const CAP: usize, S, P> FaceRejoin<SLOTS, CAP, S, P>
+where
+    S: ChainStaging<SLOTS, CAP>,
+    P: BorrowMut<PeerRejoin<S::Chain>>,
+{
+    /// The buffers `peer` holds, none with a message under way, claiming their chain buffers of
+    /// `staging`.
+    pub const fn over(staging: S, peer: P) -> Self {
+        Self { staging, peer }
+    }
 
     /// The chain buffers the face claims from.
     pub fn staging(&self) -> &S {
@@ -414,14 +494,16 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
     /// Whether a message is under way where `priority`'s fragments of the channel are read
     /// ([`PeerRejoin::holds`]).
     pub fn holds(&self, reliable: bool, priority: Priority) -> bool {
-        self.peer.holds(reliable, priority)
+        let peer: &PeerRejoin<S::Chain> = self.peer.borrow();
+        peer.holds(reliable, priority)
     }
 
     /// The bytes of the message under way where `priority`'s fragments of the channel are read, none
     /// where none is. Gated as its reader, the unicast receive (`drive`), is.
     #[cfg(feature = "session-unicast")]
     pub(crate) fn staged(&self, reliable: bool, priority: Priority) -> &[u8] {
-        let chain = self.peer.channel(reliable, priority).chain.as_ref();
+        let peer: &PeerRejoin<S::Chain> = self.peer.borrow();
+        let chain = peer.channel(reliable, priority).chain.as_ref();
         chain.map_or(&[], |chain| self.staging.bytes(chain))
     }
 
@@ -435,7 +517,8 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         max_bytes: usize,
         deliver: impl FnOnce(ChainBytes<'_, S::Flag>),
     ) -> Rejoined {
-        let read = self.peer.fragment(&mut self.staging, frag, max_bytes);
+        let peer: &mut PeerRejoin<S::Chain> = self.peer.borrow_mut();
+        let read = peer.fragment(&mut self.staging, frag, max_bytes);
         hand_completed(&mut self.staging, read, deliver)
     }
 }
@@ -697,6 +780,40 @@ mod tests {
                 },
                 "CONTROL: every channel but the last finds its buffer"
             );
+        }
+    }
+
+    /// Buffers in a place of their holder's rejoin as the stage's own do, a message a channel, and
+    /// go with the stage: every chain buffer they held is the table's again, and the place takes the
+    /// next stage's. Turned red by a stage that leaves its peer's chains in the place, or by a place
+    /// written over with what the last stage left.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn buffers_in_their_holders_place_go_with_the_stage_that_read_them() {
+        let mut table = Table::<PEER_CHANNELS>::new();
+        let cells = table.cells();
+        let mut room = MaybeUninit::uninit();
+        let at = NonNull::from(&mut room);
+        for life in 0..2 {
+            // SAFETY: the room is this test's, outlives the stage and is reached through it alone.
+            let peer = unsafe { PlacedRejoin::empty_in(at) };
+            let staging = LentStaging::<PEER_CHANNELS, CAP>::over(&cells, PEER_CHANNELS);
+            let mut face = FaceRejoin::over(staging, peer);
+            let mut handed = None;
+            for channel in channels() {
+                assert!(
+                    !face.holds(channel.0, channel.1),
+                    "life {life} begins empty"
+                );
+                assert_eq!(face.fragment(on(channel, true, b"ab"), CAP, |_| {}), STAGED);
+            }
+            assert_eq!(cells.in_use(), PEER_CHANNELS, "CONTROL: a buffer a channel");
+            let rejoined = face.fragment(frag(true, false, b"c"), CAP, |bytes| {
+                handed = Some(bytes.as_slice().to_vec());
+            });
+            assert_eq!((rejoined, handed), (HANDED, Some(b"abc".to_vec())));
+            drop(face);
+            assert_eq!(cells.in_use(), 0, "life {life} gave every buffer back");
         }
     }
 

@@ -570,7 +570,7 @@ impl QueryMarshal {
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
-            crate::bytes::Block::laid(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
+            crate::bytes::lay_parts(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
         Ok(EscapedParts { block, starts })
     }
 
@@ -879,7 +879,7 @@ unsafe fn clone_query_marshal(
     // lets the copies go with the place, at the one refusal below.
     let escaped = match marshal.escaped_parts(into) {
         Ok(parts) => keep_escaped(call).map(|held| (held, parts)),
-        Err(no_room) => Err(no_room.code()),
+        Err(no_room) => Err(crate::bytes::no_room_code(no_room)),
     };
     let (held, parts) = escaped?;
     // SAFETY: the copy writes a whole `QueryMarshal` at the slot's place, bound there.
@@ -1690,11 +1690,11 @@ unsafe fn send_reply(
             Ok(Some(payload)) => payload.flat().unwrap_or_default(),
             // A reply of no payload is one of no bytes, as zenoh-pico's is.
             Ok(None) => &[][..],
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(*no_room),
         };
         let attachment = match parts.sent_attachment() {
             Ok(attachment) => attachment,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         let Some(marshal) = query_marshal(query) else {
             return crate::abi::vacant_code(query, Z_EINVAL);

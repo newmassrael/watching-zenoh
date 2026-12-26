@@ -488,7 +488,7 @@ unsafe fn keep_reply_of(
     // SAFETY: the copy writes a whole kept reply at the slot's place when it answers `Ok`, and
     // nothing when it is refused, which gives the place back.
     let owned = unsafe { slot.try_fill_in_place(|at| KeptReply::write_at(at, marshal, into)) }
-        .map_err(crate::bytes::NoRoom::code)?;
+        .map_err(crate::bytes::no_room_code)?;
     Ok(owned.cast::<c_void>())
 }
 
@@ -1353,7 +1353,7 @@ impl Moved {
                     attachment: Err(no_room),
                     ..
                 },
-            ) => Err(no_room.code()),
+            ) => Err(crate::bytes::no_room_code(*no_room)),
             _ => Ok(closure),
         }
     }
@@ -3872,7 +3872,9 @@ mod tests {
                     z_closure_reply_move(&mut owned),
                 )
             };
-            assert!(matches!(refused, Err(code) if code == crate::bytes::NoRoom.code()));
+            assert!(
+                matches!(refused, Err(code) if code == crate::bytes::no_room_code(crate::bytes::NoRoom))
+            );
             assert_eq!(
                 DROPS.load(Ordering::SeqCst),
                 before + 1,
