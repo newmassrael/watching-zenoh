@@ -5,7 +5,7 @@
 //! every schedule of the two threads (`wz_host_sync::model`).
 
 use wz_capi_port::{SessionDrive, WireKey};
-use wz_host_sync::model::scope;
+use wz_host_sync::{model::scope, Parker};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 
@@ -69,20 +69,20 @@ fn a_close_as_the_open_ends_is_told_to_the_peer() {
             !engine.opened_its_dial_role(),
             "CONTROL: the open is over with the reader's step alone"
         );
-        let opened = |engine: &IpEngine| {
-            while !engine.opened_its_dial_role() {
-                wz_host_sync::spin_loop();
-            }
-        };
+        let open_over = Parker::new();
         scope(|threads| {
             let reader = threads.spawn(|| {
                 let _ = SessionDrive::step_once(&*engine, 0);
             });
             let first = threads.spawn(|| {
-                opened(&engine);
+                open_over.park();
                 put(&engine);
             });
-            opened(&engine);
+            // The one thread that spins, so the search has one schedule of each spin.
+            while !engine.opened_its_dial_role() {
+                wz_host_sync::spin_loop();
+            }
+            open_over.unpark();
             SessionDrive::close(&*engine);
             reader.join();
             first.join();

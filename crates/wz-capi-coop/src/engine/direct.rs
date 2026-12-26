@@ -14589,7 +14589,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|plan| plan.locator().endpoint()),
             );
             drop(locked);
-            drop(held);
+            held.end();
         }
         Ok(())
     }
