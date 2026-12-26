@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The single-threaded tests of a close beside a session build again
+
+A session's memory is handed over as a value since the arena change; five calls of the close-beside tests, compiled only where threads are off, still passed the old borrowed form.
+'''
+changes = '''
+- five calls in the close-beside tests hand the memory over as a value
+'''
+verification = '''
+- the single-threaded form built and ran 8 of these tests: 8 passed
+- land_preflight --tip exited 0
+- clippy was not run on this tip
+'''
+carry = '''
+- nothing carried; no image moves, only tests changed
+'''
