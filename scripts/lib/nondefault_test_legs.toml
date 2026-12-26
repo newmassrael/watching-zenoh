@@ -471,16 +471,6 @@
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a os-host" = ""
 
-# The zenoh-c ABI on the cooperative engine rejoins a link's fragmented messages without the
-# Router unless the library names `reassembly-router`, and refuses a document stating it then.
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 reassembly-router" = ""
-
 # The runtime admin space on the cooperative engine, which a build with the queryable answers:
 # a peer's root document lists the client it stands on, a space not read or not enabled answers
 # nothing beside a queryable that does, and a build without the queryable refuses one. Its
@@ -561,8 +551,7 @@
 # A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
 # tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
 # library that names nothing (Layer C1cq) lets the link go with nothing on the wire, as zenoh
-# does; the library's build answers which (`lease_expiry_closes_exactly_where_the_library_names_it`).
-# The world's test of a peer's expiry runs with it, on the program's transport, clock, drive and step.
+# does; which of the two a library is, Layer C1ch asks of it in both builds. The world's test of a peer's expiry runs with it, on the program's transport, clock, drive and step.
 "wz-capi-c:session::coop_engine::tests::lease_expiry:9d7907c3" = "wz-capi-c|hook|session::coop_engine::tests::lease_expiry|"
 "wz-capi-c:session::coop_engine::tests::lease_expiry:9d7907c3 -default" = ""
 "wz-capi-c:session::coop_engine::tests::lease_expiry:9d7907c3 app-transport" = ""
