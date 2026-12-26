@@ -558,6 +558,10 @@ fn parts_view(
     if matches!(link, NamedLink::Dtls) && !view.config.is_empty() {
         return Ok((view, LinkConfigRow::default()));
     }
+    // Neither rule reads or refuses anything of a text that ends with its address, as most do.
+    if !view.tail {
+        return Ok((view, LinkConfigRow::default()));
+    }
     let read = read_link_config(view.config, link_keys(link, opens), PairRule::OF_THE_BUILD);
     if PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop {
         return read_by_stop(view, link, read, opens);
