@@ -11,7 +11,8 @@
 //! dials every `--connect` endpoint; the engine routes between its faces as upstream's peer does.
 //! Its application is the tokio mesh's: `--publish` puts a marker on its key each tick,
 //! `--subscribe` declares a subscriber whose samples it counts, and `--unsubscribe-after-data`
-//! retracts that subscriber once a sample came. The lines are the tokio mesh's where the zenoh API
+//! retracts that subscriber once a sample came. `--session-lifecycle` hosts the node's lifecycle
+//! queries through that API ([`wz::ext::session_lifecycle`]). The lines are the tokio mesh's where the zenoh API
 //! answers the same question; what only the tokio forwarder counts (link-states, graph edges, the
 //! peers a publisher learned) has no line here.
 //!
@@ -24,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wz::zenoh_family::zenoh;
+use zenoh::sample::SampleKind;
 use zenoh::{Config, Session, Wait};
 
 use crate::args::{NodeTimestamping, TransportTuning};
@@ -42,7 +44,7 @@ const MESH_DATA: &str = "wz-mesh-data";
 /// The flags of the tokio mesh this run does not carry yet, in the order its arm reads them. Each
 /// is a debt of T9: a key of the configuration this run writes, or a door of the tokio forwarder
 /// the zenoh API has no counterpart of.
-pub(crate) const UNCARRIED_FLAGS: [&str; 52] = [
+pub(crate) const UNCARRIED_FLAGS: [&str; 41] = [
     "--aggregation-subscribers",
     "--aggregation-publishers",
     "--autoconnect",
@@ -60,8 +62,6 @@ pub(crate) const UNCARRIED_FLAGS: [&str; 52] = [
     "--config-write-permit",
     "--no-admin-read",
     "--metadata",
-    "--session-lifecycle",
-    "--node-declaration",
     "--put-key",
     "--put-payload",
     "--del-key",
@@ -75,15 +75,6 @@ pub(crate) const UNCARRIED_FLAGS: [&str; 52] = [
     "--shm",
     "--express-high",
     "--low",
-    "--tls-cert",
-    "--tls-key",
-    "--tls-mtls",
-    "--tls-ca",
-    "--tls-connect-cert",
-    "--tls-connect-key",
-    "--quic-cert",
-    "--quic-key",
-    "--quic-ca",
     "--scout-listen",
     "--scout-autoconnect",
     "--scout-autoconnect-strategy",
@@ -112,6 +103,133 @@ pub(crate) fn uncarried_flags(args: &[String]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The lifecycle queries the arguments ask the node to host (`--session-lifecycle`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MeshLifecycle {
+    /// `--node-declaration`: the file whose `commander` rows grant the verbs; `None` grants none.
+    #[cfg(feature = "session-close-ingress")]
+    pub(crate) declaration: Option<String>,
+    /// `--tls-key`: the key of the node's TLS identity, which the node verifies a sealed command
+    /// with where its zid is that key's.
+    #[cfg(feature = "session-close-ingress")]
+    pub(crate) node_key: Option<String>,
+}
+
+impl MeshLifecycle {
+    /// What `args` ask: `None` without `--session-lifecycle`, and a `--node-declaration` with no
+    /// queries to grant is refused.
+    pub(crate) fn from_args(args: &[String]) -> Result<Option<Self>, &'static str> {
+        let declaration = crate::args::parse_pair(args, "--node-declaration");
+        if !args.iter().any(|arg| arg == "--session-lifecycle") {
+            return match declaration {
+                None => Ok(None),
+                Some(_) => Err("--node-declaration requires --session-lifecycle"),
+            };
+        }
+        Ok(Some(Self {
+            #[cfg(feature = "session-close-ingress")]
+            declaration,
+            #[cfg(feature = "session-close-ingress")]
+            node_key: crate::args::parse_pair(args, "--tls-key"),
+        }))
+    }
+
+    /// The policy the queries are hosted under, read before the node opens; the error names the
+    /// file. A key that cannot be read is told and leaves a node that refuses every sealed command.
+    #[cfg(feature = "session-close-ingress")]
+    fn policy(&self) -> io::Result<wz::ext::session_lifecycle::LifecyclePolicy> {
+        use wz::ext::session_lifecycle::LifecyclePolicy;
+        let refused = |path: &str, why: String| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("--node-declaration {path}: {why}"),
+            )
+        };
+        let mut policy = match &self.declaration {
+            None => LifecyclePolicy::default(),
+            Some(path) => std::fs::read_to_string(path)
+                .map_err(|e| refused(path, e.to_string()))
+                .and_then(|text| {
+                    LifecyclePolicy::from_declaration(&text)
+                        .map_err(|e| refused(path, e.to_string()))
+                })?,
+        };
+        if let Some(path) = &self.node_key {
+            let read = std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|pem| policy.set_node_key_pem(&pem).map_err(|e| e.to_string()));
+            if let Err(e) = read {
+                log::warn!("wz-ap-demo peer: the node's key {path}: {e}");
+            }
+        }
+        Ok(policy)
+    }
+}
+
+/// Host the lifecycle queries on `session` under `policy`, and say to whom their verbs are granted
+/// and where each is asked.
+#[cfg(feature = "session-close-ingress")]
+fn host_lifecycle(
+    session: &Session,
+    policy: wz::ext::session_lifecycle::LifecyclePolicy,
+) -> io::Result<Vec<String>> {
+    let mut lines = vec![match policy.grant_count() {
+        0 => String::from(
+            "wz-ap-demo peer: session lifecycle verbs refused to every commander until a \
+             --node-declaration names one",
+        ),
+        n => format!(
+            "wz-ap-demo peer: session lifecycle verbs granted by {n} commander row(s) of the \
+             --node-declaration, to the zid a secure link or a sealed command proves"
+        ),
+    }];
+    let hosted = session
+        .host_session_lifecycle(policy)
+        .map_err(io::Error::other)?;
+    if let Some(why) = hosted.unsealed() {
+        lines.push(format!(
+            "wz-ap-demo peer: {why}; every sealed command is refused"
+        ));
+    }
+    lines.extend(
+        hosted
+            .key_exprs()
+            .iter()
+            .map(|key| format!("wz-ap-demo peer: session lifecycle query at {key}")),
+    );
+    Ok(lines)
+}
+
+/// The faces of the node as its lines number them, in the order they came up from zero, by the zid
+/// of the peer: a zid has one transport at a time.
+#[derive(Debug, Default)]
+struct FaceNumbers {
+    next: u64,
+    up: Vec<(String, u64, String)>,
+}
+
+impl FaceNumbers {
+    /// The line of the face of `zid`, whose peer stated the role `whatami` and is reached at
+    /// `address`, coming up.
+    fn came_up(&mut self, zid: &str, whatami: &str, address: &str) -> String {
+        let face = self.next;
+        self.next += 1;
+        self.up.push((zid.to_owned(), face, address.to_owned()));
+        format!(
+            "wz-ap-demo peer: face {face} UP (peer {address}, zid {zid}) whatami Some({whatami})"
+        )
+    }
+
+    /// The line of the face of `zid` going down; none for a zid that has no face up.
+    fn went_down(&mut self, zid: &str) -> Option<String> {
+        let at = self.up.iter().position(|(up, _, _)| up == zid)?;
+        let (_, face, address) = self.up.remove(at);
+        Some(format!(
+            "wz-ap-demo peer: face {face} DOWN (peer {address})"
+        ))
+    }
+}
+
 /// What the mesh run was asked, as `main` read it from the arguments.
 pub(crate) struct CoopMesh {
     /// The endpoints the node listens on (`--peer` or `--client-node`).
@@ -137,6 +255,11 @@ pub(crate) struct CoopMesh {
     pub(crate) timestamping: NodeTimestamping,
     /// `--connect-retry` and `--connect-timeout`.
     pub(crate) connect_phase: ConnectPhase,
+    /// The certificate material of its links, as members of the configuration
+    /// ([`crate::coop_demo::mesh_material`]).
+    pub(crate) material: Vec<(&'static str, String)>,
+    /// `--session-lifecycle`: the lifecycle queries the node hosts.
+    pub(crate) lifecycle: Option<MeshLifecycle>,
     /// The flags of the tokio mesh the arguments gave ([`uncarried_flags`]).
     pub(crate) uncarried: Vec<&'static str>,
 }
@@ -160,6 +283,16 @@ impl CoopMesh {
                 "--peer-mode linkstate (the cooperative engine has no link-state mode of a peer \
                  yet: debt-coop-engine-has-no-linkstate-peer-mode)",
             ));
+        }
+        if self.lifecycle.is_some() {
+            if self.as_client {
+                refused.push(String::from("--session-lifecycle on a --client-node"));
+            }
+            if !cfg!(feature = "session-close-ingress") {
+                refused.push(String::from(
+                    "--session-lifecycle in a build without the `session-close-ingress` feature",
+                ));
+            }
         }
         if !tuning_is_carried(&self.tuning) {
             refused.push(String::from(TUNING_NOT_CARRIED));
@@ -205,6 +338,7 @@ impl CoopMesh {
         }
         members.extend(tuning_members(&self.tuning));
         members.extend(self.connect_phase.members());
+        members.extend(self.material.iter().cloned());
         if let Some(on) = self.timestamping.stated() {
             members.push(("timestamping/enabled", on.to_string()));
         }
@@ -413,6 +547,37 @@ impl MeshApp {
     }
 }
 
+/// The lines of `events`, in their order. A face that came up is told at the address of a link its
+/// peer has now; a face that already went down again has none.
+fn face_lines(
+    session: &Session,
+    faces: &mut FaceNumbers,
+    events: impl Iterator<Item = zenoh::session::TransportEvent>,
+) -> Vec<String> {
+    events
+        .filter_map(|event| {
+            let transport = event.transport();
+            let zid = transport.zid().to_string();
+            match event.kind() {
+                SampleKind::Put => {
+                    let address = session
+                        .info()
+                        .links()
+                        .wait()
+                        .find(|link| link.zid() == transport.zid())
+                        .map_or_else(
+                            || String::from("?"),
+                            |link| link.dst().address().as_str().to_owned(),
+                        );
+                    let whatami = format!("{:?}", transport.whatami());
+                    Some(faces.came_up(&zid, &whatami, &address))
+                }
+                SampleKind::Delete => faces.went_down(&zid),
+            }
+        })
+        .collect()
+}
+
 /// Run the mesh node `mesh` asks until the shutdown signal, as the tokio mesh does on its own
 /// engine.
 pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
@@ -423,10 +588,29 @@ pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
             format!("the cooperative mesh does not carry {}", refused.join(", ")),
         ));
     }
+    #[cfg(feature = "session-close-ingress")]
+    let lifecycle = mesh
+        .lifecycle
+        .as_ref()
+        .map(MeshLifecycle::policy)
+        .transpose()?;
     let session = zenoh::open(mesh.config()?)
         .wait()
         .map_err(io::Error::other)?;
     log::info!("wz-ap-demo peer: zid {}", session.zid());
+    // The events are told from the ticks: the listener's callback runs on the engine's turn.
+    let (told, face_events) = std::sync::mpsc::channel();
+    let _faces = session
+        .info()
+        .transport_events_listener()
+        .history(true)
+        .callback(move |event| {
+            // The receiver lives as long as the run, which ends with the listener.
+            let _ = told.send(event);
+        })
+        .wait()
+        .map_err(io::Error::other)?;
+    let mut faces = FaceNumbers::default();
     let locators: Vec<String> = session
         .info()
         .locators()
@@ -453,6 +637,12 @@ pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
     for line in declared {
         log::info!("{line}");
     }
+    #[cfg(feature = "session-close-ingress")]
+    if let Some(policy) = lifecycle {
+        for line in host_lifecycle(&session, policy)? {
+            log::info!("{line}");
+        }
+    }
     let shutdown = crate::shutdown::shutdown_signal();
     tokio::pin!(shutdown);
     let mut tick = tokio::time::interval(APP_TICK);
@@ -461,6 +651,9 @@ pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
             biased;
             () = &mut shutdown => break,
             _ = tick.tick() => {
+                for line in face_lines(&session, &mut faces, face_events.try_iter()) {
+                    log::info!("{line}");
+                }
                 for line in app.tick() {
                     log::info!("{line}");
                 }
@@ -502,6 +695,8 @@ mod tests {
             tuning: TransportTuning::default(),
             timestamping: NodeTimestamping::default(),
             connect_phase: ConnectPhase::default(),
+            material: Vec::new(),
+            lifecycle: None,
             uncarried: Vec::new(),
         }
     }
@@ -639,6 +834,117 @@ mod tests {
             node.uncarried = uncarried_flags(&words(&["--peer", "127.0.0.1:0", flag]));
             assert_eq!(node.refused(), vec![(*flag).to_owned()]);
         }
+    }
+
+    /// The material and the lifecycle queries the arguments ask reach the configuration and the run;
+    /// a declaration with no queries to grant and `--tls-mtls` with no root are refused by name.
+    /// Turned red by a member under another key, or by either refused pair read as asking nothing.
+    #[test]
+    fn the_material_and_the_lifecycle_queries_are_read_of_the_arguments() {
+        let args = words(&[
+            "--tls-cert",
+            "me.pem",
+            "--tls-key",
+            "me.key",
+            "--tls-mtls",
+            "--tls-ca",
+            "clients.pem",
+            "--tls-connect-cert",
+            "dial.pem",
+        ]);
+        let mut node = mesh(&["tls/127.0.0.1:7447"], &[], false);
+        node.material = crate::coop_demo::mesh_material(&args).expect("one of each");
+        let config = node.config().expect("configures");
+        for (key, value) in [
+            ("listen_certificate", r#""me.pem""#),
+            ("listen_private_key", r#""me.key""#),
+            ("root_ca_certificate", r#""clients.pem""#),
+            ("connect_certificate", r#""dial.pem""#),
+            ("enable_mtls", "true"),
+        ] {
+            assert_eq!(
+                read(&config, &format!("transport/link/tls/{key}")),
+                value,
+                "{key}"
+            );
+        }
+        let rootless = crate::coop_demo::mesh_material(&words(&["--tls-mtls"]))
+            .expect_err("no root to verify against")
+            .to_string();
+        assert!(rootless.contains("--tls-ca"), "{rootless}");
+
+        assert_eq!(MeshLifecycle::from_args(&args), Ok(None));
+        assert_eq!(
+            MeshLifecycle::from_args(&words(&["--node-declaration", "node.toml"])),
+            Err("--node-declaration requires --session-lifecycle")
+        );
+        let asked = MeshLifecycle::from_args(&words(&["--session-lifecycle"])).expect("asked");
+        assert_eq!(asked, Some(MeshLifecycle::default()));
+        node.lifecycle = asked;
+        assert_eq!(
+            node.refused().is_empty(),
+            cfg!(feature = "session-close-ingress")
+        );
+        let mut client = mesh(&["127.0.0.1:0"], &["127.0.0.1:7447"], true);
+        client.lifecycle = Some(MeshLifecycle::default());
+        assert_eq!(
+            client.refused()[0],
+            "--session-lifecycle on a --client-node"
+        );
+    }
+
+    /// A declaration that cannot be read is refused by its file before the node opens, and a node
+    /// key that cannot be read is not. Turned red by an unreadable declaration read as one that
+    /// grants nothing.
+    #[cfg(feature = "session-close-ingress")]
+    #[test]
+    fn an_unreadable_declaration_is_refused_by_its_file() {
+        let absent = MeshLifecycle {
+            declaration: Some("no-such-dir/node.toml".to_owned()),
+            node_key: None,
+        };
+        let refused = absent.policy().expect_err("no such file").to_string();
+        assert!(
+            refused.starts_with("--node-declaration no-such-dir/node.toml: "),
+            "{refused}"
+        );
+        let keyless = MeshLifecycle {
+            declaration: None,
+            node_key: Some("no-such-dir/node.key".to_owned()),
+        };
+        assert_eq!(keyless.policy().expect("hosted").grant_count(), 0);
+    }
+
+    /// The faces are numbered from zero in the order they came up, a face goes down under the
+    /// number and the address it came up with, and a zid with no face up goes down with no line.
+    /// Turned red by a number given twice, or by the wrong face taken down.
+    #[test]
+    fn a_face_goes_down_under_the_number_it_came_up_with() {
+        let mut faces = FaceNumbers::default();
+        assert_eq!(
+            faces.came_up("a1", "Client", "127.0.0.1:1"),
+            "wz-ap-demo peer: face 0 UP (peer 127.0.0.1:1, zid a1) whatami Some(Client)"
+        );
+        assert!(faces
+            .came_up("b2", "Peer", "127.0.0.1:2")
+            .starts_with("wz-ap-demo peer: face 1 UP "));
+        assert_eq!(
+            faces.went_down("a1").as_deref(),
+            Some("wz-ap-demo peer: face 0 DOWN (peer 127.0.0.1:1)")
+        );
+        assert_eq!(faces.went_down("a1"), None);
+        assert!(faces
+            .came_up("a1", "Client", "127.0.0.1:3")
+            .contains(" face 2 UP "));
+        assert_eq!(
+            faces.went_down("a1").as_deref(),
+            Some("wz-ap-demo peer: face 2 DOWN (peer 127.0.0.1:3)"),
+            "with the face of b2, up before it, still up"
+        );
+        assert_eq!(
+            faces.went_down("b2").as_deref(),
+            Some("wz-ap-demo peer: face 1 DOWN (peer 127.0.0.1:2)")
+        );
     }
 
     /// The link-state extension, a tuning the configuration does not carry, a mode with nothing to

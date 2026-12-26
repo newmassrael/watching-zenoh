@@ -75,7 +75,7 @@
 *	W	@caller	wz_session_core::get_legs::*
 *	W	@caller	wz_session_core::handed::*
 *	W	@caller	*engine::Session<*>::tell_owed_*
-*	W	@caller	*engine::Session<*>::tell_faces_owed
+*	W	@caller	*engine::Session<*>::write_faces_owed
 *	W	@caller	*engine::Session<*>::note_owing
 *	W	@caller	*>::settle_get
 # the probe: its paced loop, its wait for the final and its two callbacks

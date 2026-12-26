@@ -24,14 +24,18 @@
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
 
-#[path = "src/policy_env.rs"]
-mod policy_env;
-
 #[path = "src/profile_rows.rs"]
 mod profile_rows;
 
-/// The policies the build has, as the crate reads them.
-const POLICIES: &str = include_str!("src/policy_generated.rs");
+#[path = "src/stated_names.rs"]
+mod stated_names;
+
+/// The policies and the limits the build has, as the crate reads them.
+const DECLARATIONS: [&str; 3] = [
+    include_str!("src/policy_generated.rs"),
+    include_str!("src/caps_generated.rs"),
+    include_str!("src/limits_generated.rs"),
+];
 
 fn on(feature: &str) -> bool {
     std::env::var_os(feature).is_some()
@@ -40,16 +44,16 @@ fn on(feature: &str) -> bool {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/ext_chains_cfg.rs");
-    for name in policy_env::declared(POLICIES) {
+    for name in stated_names::declared(&DECLARATIONS) {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    let unread = policy_env::undeclared(
+    let unread = stated_names::undeclared(
         std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()),
-        POLICIES,
+        &DECLARATIONS,
     );
     assert!(
         unread.is_empty(),
-        "the environment states {}, which no policy of this build is stated by: \
+        "the environment states {}, which no policy or limit of this build is stated by: \
          deploy/wz-config.toml declares the names",
         unread.join(", ")
     );
@@ -270,6 +274,23 @@ fn main() {
         && on("CARGO_FEATURE_STORAGE_PROFILE");
     if group_frames {
         println!("cargo:rustc-cfg=wz_group_frames");
+    }
+
+    // Whether a read of this build names the rules it judges a chain by as a set of them
+    // (`ext_admit::chain`, `ChainAdmission::judged_by_set`): one that holds C33's rules besides the
+    // documents', or a scouting window's, whose unknown mandatory entries its rule refuses or reads
+    // past. Every other build judges by the documents' own rules, named as a type, and holds
+    // neither the set nor the rules it is chosen by.
+    println!("cargo:rustc-check-cfg=cfg(wz_set_judged)");
+    let atomic_ptr = std::env::var("CARGO_CFG_TARGET_HAS_ATOMIC")
+        .is_ok_and(|widths| widths.split(',').any(|width| width == "ptr"));
+    let scouting_window = on("CARGO_FEATURE_SCOUTING_ACTIVE")
+        && on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_CODEC_SCOUT")
+        && on("CARGO_FEATURE_CODEC_HELLO")
+        && atomic_ptr;
+    if on("CARGO_FEATURE_EXT_BODY_RULES") || scouting_window {
+        println!("cargo:rustc-cfg=wz_set_judged");
     }
 
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's

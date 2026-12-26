@@ -87,8 +87,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
 
   **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
   the library that ships, where what it is built by moved, and the packages that
-  changed, each `cargo check` in its default form, in the fleet
-  (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
+  changed, each `cargo check` in its default form, and the session core's
+  library with every feature off, in the fleet (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
   and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
   left and says for how many seconds. A build that fails returns the item. No
   test, lint or other form is asked before a landing.
@@ -671,7 +671,10 @@ untracked note.
   pin moves one SCE landing at a time (SCE ADR 0078 section 4):
   `python3 scripts/lib/sce_autoroll.py plan --sce <SCE clone at origin/main>`
   names the next landing, the branch, the regeneration commands and the
-  checks, and changes nothing.
+  checks, and changes nothing. Whether the candidate may move is read by
+  `python3 scripts/lib/pin_door.py`: `made --out FILE` in a clean checkout of
+  it, then `judge --made FILE`, with `--pairs` where it builds other code
+  than its base. It exits 0 (it may), 1 (this blocks it) or 2 (unknown).
 - **Zenoh (Rust) core crates** (`zenoh`, `zenoh-protocol`, `zenoh-codec`,
   `zenoh-buffers`, `zenoh-keyexpr`, `zenoh-config`, `zenoh-link-*`) at the
   pinned version, `UPSTREAM_VERSION` in `scripts/lib/upstream_feature_census.py`.

@@ -470,6 +470,46 @@ impl<'a> LinkMaterial<'a> {
     }
 }
 
+/// The certificate material the arguments of a mesh node name, as the members of the one block
+/// ([`LinkMaterial`]): a node listens and dials, so it holds both halves, and `--tls-mtls` asks the
+/// clients of its listeners for a certificate, verified against `--tls-ca` (upstream's
+/// `enable_mtls` with `root_ca_certificate`). Refused where a flag and its QUIC twin name two files,
+/// and for `--tls-mtls` with no root to verify against.
+pub(crate) fn mesh_material(args: &[String]) -> io::Result<Vec<(&'static str, String)>> {
+    let named = |flag: &str| crate::args::parse_pair(args, flag);
+    let (tls_ca, quic_ca) = (named("--tls-ca"), named("--quic-ca"));
+    let (tls_cert, quic_cert) = (named("--tls-cert"), named("--quic-cert"));
+    let (tls_key, quic_key) = (named("--tls-key"), named("--quic-key"));
+    let (cert, key) = (named("--tls-connect-cert"), named("--tls-connect-key"));
+    let material = LinkMaterial {
+        root_ca_certificate: one_of(
+            ("--tls-ca", tls_ca.as_deref()),
+            ("--quic-ca", quic_ca.as_deref()),
+        )?,
+        listen_certificate: one_of(
+            ("--tls-cert", tls_cert.as_deref()),
+            ("--quic-cert", quic_cert.as_deref()),
+        )?,
+        listen_private_key: one_of(
+            ("--tls-key", tls_key.as_deref()),
+            ("--quic-key", quic_key.as_deref()),
+        )?,
+        connect_certificate: cert.as_deref(),
+        connect_private_key: key.as_deref(),
+    };
+    let mut members = material.members();
+    if args.iter().any(|arg| arg == "--tls-mtls") {
+        if material.root_ca_certificate.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--tls-mtls requires --tls-ca, the root a client's certificate is verified against",
+            ));
+        }
+        members.push(("transport/link/tls/enable_mtls", "true".to_owned()));
+    }
+    Ok(members)
+}
+
 /// The file a TLS flag and its QUIC twin name together: either one, or both naming the same file.
 fn one_of<'a>(
     tls: (&'static str, Option<&'a str>),

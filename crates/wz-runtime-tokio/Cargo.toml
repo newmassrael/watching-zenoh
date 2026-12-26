@@ -602,48 +602,14 @@ storage-backend-filesystem = [
     "dep:wz-storage-volumes",
     "wz-storage-volumes/storage-backend-filesystem",
 ]
-# Round 311vm — storage-replication (§5.11 storage, replication driver). The
-# digest publisher/subscriber DRIVER (`storage_replication_service`). Forwards
-# the no_std kernel digest stack (wz-storage/storage-replication =
-# Fingerprint / Digest / diff / wire codec) and storage-backend (the digest
-# reflects the SAME live StorageState the StorageService captures into). Adds
-# `codec-push` because the digest is PUBLISHED to remote replicas on
-# `@-digest/<zid>/<config-fp>` (the publish remote leg is codec-push-gated) and
-# `declare-subscriber` for the peer-digest subscriber. Implies storage-backend.
-storage-replication = [
-    "wz-storage/storage-replication",
-    "storage-backend",
-    "codec-push",
-    "declare-subscriber",
-]
-# Round 311 A8c-2a — storage-aligner (§5.11 storage, aligner driver). The
-# aligner ANSWER queryable DRIVER (`storage_aligner_service`). Forwards the
-# no_std aligner kernel (wz-storage/storage-aligner = the AlignmentQuery /
-# AlignmentReply protocol + the answer / pull engines + the wire codec; implies
-# wz-storage/storage-replication) and the driver's `storage-replication`
-# (for `StorageService::shared_state` — the answer reflects the SAME live
-# StorageState the StorageService captures into — plus the digest service the
-# on_diff ask-loop seam wires to in a later atom). Adds `query-attachment`: the
-# inbound AlignmentQuery rides the query attachment, read via
-# the query record's `attachment` (without it the answer always sees `None` and replies
-# to nothing). Adds `pubsub-attachment`: the AlignmentReply rides the reply
-# attachment (the inner MsgPut body ext), emitted via
-# `AnswerParts::keyed_attached` (without it the reply carries no
-# AlignmentReply and the asker cannot align). Implies storage-replication.
-storage-aligner = [
-    "wz-storage/storage-aligner",
-    "storage-replication",
-    "query-attachment",
-    "pubsub-attachment",
-    # A8c-2b ASK side: the pull loop GETs the peer's aligner queryable.
-    # query-consolidation implies query-get (the Session::query seam) which
-    # implies query-reply (the reply RX path + the reply record's attachment
-    # and encoding, A8b). query-timeout bounds each query so the followup loop
-    # never hangs on an unreachable replica (the session emits Err+Final on
-    # timeout, firing on_final).
-    "query-consolidation",
-    "query-timeout",
-]
+# storage-replication — the storage this crate hosts keeps what a digest of it says
+# (wz-storage's feature of the name). The digest is published and read by the storage host
+# (`wz-storage-host`).
+storage-replication = ["storage-backend", "wz-storage/storage-replication"]
+# storage-aligner — the storage this crate hosts answers an alignment query from its data
+# (wz-storage's feature of the name). The queries are asked and answered on a session by the
+# storage host (`wz-storage-host`).
+storage-aligner = ["storage-replication", "wz-storage/storage-aligner"]
 # R311y57 — storage-mgr-multi-storage-host (§5.24): the kernel StorageManager and its
 # volume registry, now the wz-storage crate's (`wz_storage::storage_manager`). R311y62 — also
 # pulls the runtime `storage-backend` driver: the runtime-side RuntimeStorageManager
@@ -841,7 +807,7 @@ session-extcompression = ["wz-session-core/session-extcompression"]
 # no_std machinery (descriptor + 0x2 marker + is_shm + ShmResolver trait). AP-only (no MCU
 # forward -- pico has no SHM). The buffers and the reader of the process are `wz-shm-host`'s,
 # over `zenoh-shm`, the one implementation of them in the process (`docs/shm-transport.md`,
-# section 6); this crate keeps what only its router does with them (`shm_relay`).
+# section 6), and its router's hold on a message's chunks is the router core's (`shm_relay`).
 transport-shm = [
     "wz-session-core/transport-shm",
     "wz-router-core/transport-shm",
@@ -1770,15 +1736,12 @@ session-unicast-accept = ["wz-session-core/session-unicast-accept"]
 # without one); it does not turn either on, so a build that asks for the verbs
 # names the channel it takes them over.
 #
-# The heap node reads who may command it from its declaration file (`node_declaration`), the
-# same rows the fixed profile compiles, so the verbs bring the TOML reader with them. A verb may
-# arrive as a command sealed by its commander's key (decision D17), which the node verifies with
-# `ring` (`lifecycle_seal`), so the verbs bring the verifier with them too.
+# The heap node's policy and its verifier of sealed commands are `wz-open-plan`'s
+# (`node_declaration`, `lifecycle_seal`), which every engine's host reads.
 session-close-ingress = [
+    "wz-open-plan/session-close-ingress",
     "wz-session-core/session-close-ingress",
     "wz-session-core/sealed-commands",
-    "dep:toml",
-    "dep:wz-command-seal",
 ]
 # R1 extauth — forward the §5.4 Z_EXT_AUTH establishment ext codec into the
 # AP runtime (the codec lives in wz-session-core; only the AP profile carries
@@ -2319,16 +2282,6 @@ portable-atomic = "1"
 # socket2's `all`). Distinct from the dev-dependencies socket2 below,
 # which serves a bind-without-listen test shim; Cargo unifies the two.
 socket2 = { version = "0.6", features = ["all"], optional = true }
-
-# The reader of a node's declaration file (`node_declaration`), pulled by
-# `session-close-ingress`: the grants of the lifecycle verbs are its commander rows.
-# The version `wz-zenoh-config` reads its TOML with, so the lock holds one.
-toml = { version = "0.9.6", optional = true }
-
-# The verifier of the sealed lifecycle commands a node is sent (decision D17), pulled by
-# `session-close-ingress`: ES256 and its signer by `ring` (the crate's default), which the TLS
-# links the verbs are taken over already link, so the graph gains no crate.
-wz-command-seal = { path = "../wz-command-seal", optional = true }
 
 
 # R311xj — AF_VSOCK link backend dep. Linux-only (the same platform gate

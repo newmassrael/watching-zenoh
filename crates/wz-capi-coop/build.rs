@@ -55,6 +55,10 @@
 //! bare put a take sent to every group of a session
 //! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
 //! in the same two forms.
+//! A put whose links may all be lost between the take that decides it and its last leg is made
+//! again where they were and none took it, as the cfg `wz_puts_let_go` reads it: every form whose
+//! put may pass its faces more than once. Where it writes each face once, under the send lock, the
+//! write that finds no link says what the put comes to, as the cfg `wz_lane_finds_lost` reads it.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -262,6 +266,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
@@ -545,6 +551,20 @@ fn main() {
     let in_place = !never_waits && !one_lock;
     if in_place {
         println!("cargo:rustc-cfg=wz_in_place");
+    }
+    // A put lets go of what keeps its links between the take that decides it and the last of its
+    // legs, so every one of them may be lost to it there: it waits for its links' room with nothing
+    // held, pauses between the passes of its admission retry, or asks its faces for promises before
+    // it sends to any. The dial role's one face is decided again on each pass.
+    let retries = set("CARGO_FEATURE_ADMISSION_RETRY") && set("CARGO_FEATURE_LISTEN");
+    let many_legs = !in_place || retries || promises;
+    if pushes && !dial_alone && !one_link && many_legs {
+        println!("cargo:rustc-cfg=wz_puts_let_go");
+    }
+    // Where that take is followed by one write to each face, under the send lock, and by nothing
+    // else, the write that finds no link is what learns the link lost.
+    if pushes && send_lock && !many_legs {
+        println!("cargo:rustc-cfg=wz_lane_finds_lost");
     }
     // The links wait for their own room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     if one_link || in_place {

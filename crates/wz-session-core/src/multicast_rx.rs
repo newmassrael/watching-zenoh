@@ -14,8 +14,8 @@
 //!
 //! The JOIN admit, the Frame admit-and-fan, and the KeepAlive lease refresh are
 //! handled here in full (none touch reassembly state). The reassembly-divergent
-//! tails — Fragment reassembly, the out-of-order-Frame chain abort, and the
-//! pre-Close peer-chain abort — are returned as [`MulticastRxNext`].
+//! tails — Fragment reassembly and the pre-Close peer-chain abort — are returned
+//! as [`MulticastRxNext`].
 //!
 //! Two entry points layer that: [`dispatch_multicast_inbound`] is the classify
 //! that returns the tail (a non-reassembly loop calls it and acts only on
@@ -75,18 +75,6 @@ const WHOLE_WALK_LENDS: bool = true;
 pub enum MulticastRxNext {
     /// Fully handled by the SSOT; nothing more for the caller.
     Done,
-    /// The Frame was SN-gate-rejected as out-of-order. A caller with a
-    /// reassembly Router should clear that peer-channel's in-progress chain
-    /// (the dropped frame may have superseded its continuation). `reliable`
-    /// selects the channel.
-    FrameOutOfOrder {
-        reliable: bool,
-        /// R311y227 — the rejected frame's decoded QoS band, so the reassembly
-        /// tail aborts THAT priority conduit's in-progress chain (a qos peer's
-        /// per-priority chains gate independently). DEFAULT for a non-qos frame,
-        /// so the abort targets the single DEFAULT chain as before.
-        priority: crate::qos::Priority,
-    },
     /// A `T_MID_CLOSE`: the caller calls `close_by_src` (a reassembly caller
     /// aborts the peer's chains FIRST, before the slot index can recycle).
     Close,
@@ -795,14 +783,10 @@ where
             .get(on_event.hold())
             .admit_head_of(peer_idx, head, now_ms);
         match judged.verdict() {
-            Some(crate::sn::RxAdmit::Stale) => {
-                return FrameRead::ended(
-                    MulticastRxNext::FrameOutOfOrder { reliable, priority },
-                    bytes,
-                )
-            }
-            Some(_) => {}
-            None => return FrameRead::ended(MulticastRxNext::Done, bytes),
+            Some(verdict) if verdict != crate::sn::RxAdmit::Stale => {}
+            // A frame the SN gate refused, or of no member, ends the walk with its records unread;
+            // the message under way on its channel is as it was.
+            _ => return FrameRead::ended(MulticastRxNext::Done, bytes),
         }
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
@@ -917,14 +901,13 @@ where
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
 /// reassembly-divergent tail, applied with the caller's reassembly Router so
-/// the out-of-order-Frame chain abort, Fragment reassembly, and pre-Close
-/// peer-chain abort live HERE ONCE instead of being hand-mirrored in each
-/// drive loop's match (R311mh — the session-review Finding B: the classify was
+/// Fragment reassembly and the pre-Close peer-chain abort live HERE ONCE
+/// instead of being hand-mirrored in each drive loop's match (R311mh — the session-review Finding B: the classify was
 /// already SSOT via [`dispatch_multicast_inbound`], but the tail wiring was
 /// duplicated byte-for-byte between the AP `multicast_glue` and MCU
 /// `multicast_drive` loops). Both reassembly-built loops call THIS; a
 /// non-reassembly loop calls the plain [`dispatch_multicast_inbound`] and acts
-/// only on [`MulticastRxNext::Close`] (FrameOutOfOrder / Fragment are no-ops
+/// only on [`MulticastRxNext::Close`] (a Fragment is a no-op
 /// without a Router). zenoh-pico parity: the Close tail aborts the peer's
 /// chains BEFORE `close_by_src`, and a member dropped for a JOIN that changed
 /// the group's terms has its chains aborted before its slot is freed, so a
@@ -1191,10 +1174,6 @@ fn reassembling_tail<
     let mut on_event = Held::of(on_event);
     match next {
         MulticastRxNext::Done => {}
-        MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
-            let held = on_event.hold();
-            clear_member_channel(dispatcher, held, reasm, src, priority, reliable)
-        }
         MulticastRxNext::Fragment => {
             // A walk that lends stages the fragment from where its datagram lies and lends the
             // records of a completed chain; one whose own chain a participant must refuse reads as
@@ -1219,36 +1198,6 @@ fn reassembling_tail<
         }
         MulticastRxNext::Close => {
             member_closed::<F, MAX_PEERS, M, Grow, LENT, W>(dispatcher, reasm, src, &mut on_event)
-        }
-    }
-}
-
-/// An out-of-order `Frame` of the member at `src` clears its channel's chain in progress where the
-/// group's `stale-sn-chain` is `end` (pico clears the dbuf and its state, multicast/rx.c): the
-/// dropped frame may have superseded the chain's continuation. R311y227 — the SAME (member, priority, reliable) chain the rejected frame's
-/// band would have continued is aborted, so a qos member's chains of other priorities are
-/// untouched; a non-qos frame names DEFAULT.
-#[cfg(feature = "reassembly")]
-fn clear_member_channel<
-    const MAX_PEERS: usize,
-    M: MemberChains<W::Chains>,
-    Grow: TableGrowth,
-    W: MemberRow,
->(
-    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    held: crate::group_hold::Hold<'_>,
-    reasm: &mut M,
-    src: SocketAddr,
-    priority: crate::qos::Priority,
-    reliable: bool,
-) {
-    let table = dispatcher.exclusive(held);
-    if !table.stale_ends_chain() {
-        return;
-    }
-    if let Some(idx) = table.peer_index_by_src(src) {
-        if let Some(chains) = table.member_chains_mut(idx) {
-            reasm.clear_channel(idx, chains, priority, reliable);
         }
     }
 }
@@ -1533,19 +1482,6 @@ where
                 }
                 match read.next {
                     MulticastRxNext::Done => read.end,
-                    // A frame the SN gate refused clears its channel's chain and ends the walk.
-                    MulticastRxNext::FrameOutOfOrder { reliable, priority } => {
-                        let held = Held::of(&mut *on_event);
-                        clear_member_channel(
-                            dispatcher,
-                            held.hold(),
-                            reasm,
-                            src,
-                            priority,
-                            reliable,
-                        );
-                        msg.len()
-                    }
                     MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
                 }
             }
@@ -1788,7 +1724,7 @@ mod batch_walk_tests {
 
     /// The buffers of one member of the group ([`OwnTable`]), heap ones.
     #[cfg(feature = "reassembly")]
-    type OwnBufs = crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>;
+    type OwnBufs = crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<4096>>;
 
     /// A group's table whose rows hold their members' buffers.
     #[cfg(feature = "reassembly")]
@@ -1813,11 +1749,11 @@ mod batch_walk_tests {
         (d, OwnChains::new(staging))
     }
 
-    /// Whether row `row` of `d` holds a buffer of its reliable channel.
+    /// Whether row `row` of `d` holds a buffer of the reliable channel of the default priority.
     #[cfg(feature = "reassembly")]
     fn holds_reliable(d: &mut OwnTable, row: usize) -> bool {
         d.member_chains_mut(row)
-            .is_some_and(|bufs| bufs.holds(true))
+            .is_some_and(|bufs| bufs.holds(true, crate::qos::Priority::DEFAULT))
     }
 
     /// How many buffers the members of `chains`'s group may still claim.
@@ -3310,9 +3246,9 @@ mod batch_walk_tests {
     /// Where a session chose its members' fragments to rejoin, the Router of the group's face or
     /// each member's own buffers, every call the one walk makes of the chains goes to that kind
     /// and to no other: a fragment staged and its message handed once, whole; a partial message
-    /// dropped by a stale frame, with the member's Close, past a Router's deadline, with the
-    /// member's lease, past the bound of a message, and with every chain of the group. The CONTROL of each drop is the partial message
-    /// held before it. Turned red by an arm of `ChosenChains` that hands a call to the other kind
+    /// left by a stale frame, and dropped with the member's Close, past a Router's deadline, with
+    /// the member's lease, past the bound of a message, and with every chain of the group. The
+    /// CONTROL of each drop is the partial message held before it. Turned red by an arm of `ChosenChains` that hands a call to the other kind
     /// or to none.
     #[test]
     #[cfg(all(feature = "reassembly", feature = "codec-push"))]
@@ -3445,10 +3381,7 @@ mod batch_walk_tests {
             group.feed(&fragment(2, true, first), 3);
             assert_eq!(group.holds(), held, "CONTROL: a partial message");
             group.feed(&frame_at(0, true), 4);
-            assert_eq!(group.holds(), (false, false), "a stale frame: {to_router}");
-
-            group.feed(&fragment(3, true, first), 5);
-            assert_eq!(group.holds(), held, "CONTROL: a partial message");
+            assert_eq!(group.holds(), held, "a stale frame: {to_router}");
             assert_eq!(group.feed(close, 6), (0, 1));
             assert_eq!(group.holds(), (false, false), "its Close: {to_router}");
 
@@ -3758,16 +3691,13 @@ mod batch_walk_tests {
         }
     }
 
-    /// On the walk of a datagram the transport keeps, a member's stale reliable `Frame` gives
-    /// back the buffer of the member's partial message on that channel, and its `Close` lets the
-    /// member go, told once, with the buffer of the partial message it had begun since. The
-    /// CONTROL: a frame on the member's other channel leaves the partial message in its buffer.
-    /// Turned red by a kept walk that drops a stale frame and keeps its channel's chain
-    /// (`clear_member_channel`), or that reads a Close and keeps the member or its buffers
-    /// (`member_closed`).
+    /// On the walk of a datagram the transport keeps, a member's `Close` lets the member go, told
+    /// once, with the buffer of its partial message, and a stale `Frame` of the message's channel
+    /// leaves both. Turned red by a kept walk that reads a Close and keeps the member or its
+    /// buffers (`member_closed`), or that gives the buffer back on a frame its gate drops.
     #[test]
     #[cfg(feature = "reassembly")]
-    fn a_members_stale_frame_and_its_close_end_its_partial_message_on_the_kept_walk() {
+    fn a_members_close_and_no_stale_frame_ends_its_partial_message_on_the_kept_walk() {
         /// A fragment of the member's reliable channel at `sn` that more follow, with no markers.
         fn first_fragment(sn: u8) -> Vec<u8> {
             alloc::vec![
@@ -3831,20 +3761,13 @@ mod batch_walk_tests {
             holds_reliable(&mut d, row),
             "the first fragment claims the buffer"
         );
-        lost(&mut d, &mut rows, &local, &frame_at(0, false));
-        assert!(
-            holds_reliable(&mut d, row),
-            "CONTROL: a frame of the other channel leaves the partial message"
-        );
         lost(&mut d, &mut rows, &local, &frame_at(0, true));
         assert!(
-            !holds_reliable(&mut d, row),
-            "a stale frame gives back its channel's partial message"
+            holds_reliable(&mut d, row),
+            "a stale frame leaves its channel's partial message"
         );
-        assert!(d.peer_index_by_src(PEER).is_some(), "and keeps the member");
+        assert!(d.peer_index_by_src(PEER).is_some(), "and the member");
 
-        lost(&mut d, &mut rows, &local, &first_fragment(1));
-        assert!(holds_reliable(&mut d, row), "a new partial message");
         assert_eq!(
             lost(&mut d, &mut rows, &local, &[wire_const::T_MID_CLOSE, 0x00]),
             1,

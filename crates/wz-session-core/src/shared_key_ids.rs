@@ -892,16 +892,8 @@ impl KeyIds {
     /// key, and the literal costs the fewest bytes of wireexpr, the id first and the literal last
     /// when two cost the same.
     pub fn shared_wire<'k>(&self, key: &'k str) -> KeyWire<'k> {
-        self.shared_wire_under(key, 0)
-    }
-
-    /// [`Self::shared_wire`] of a key the sender has under the id `named`, 0 where it has it under
-    /// none: a key of the dictionary is declared under the dictionary's id, so that entry is looked
-    /// at first.
-    pub fn shared_wire_under<'k>(&self, key: &'k str, named: ExprId) -> KeyWire<'k> {
         let literal = literal_cost(key);
-        let own = (named != 0 && self.key_of(named) == Some(key)).then_some(named);
-        if let Some(id) = own.or_else(|| self.id_of(key)) {
+        if let Some(id) = self.id_of(key) {
             if id_cost(id, None) <= literal {
                 return KeyWire::Shared { id, suffix: None };
             }
@@ -936,8 +928,11 @@ pub enum KeyWire<'k> {
 }
 
 /// How `key` goes on the wire to a peer under `form`, the `key-wire-form` policy's value for the
-/// link to it. `peer_is_router` is what the peer announced at its handshake: a router is sent the
-/// declared form under `shared`.
+/// link to it. `named` is the id the sender names the whole key by, 0 where it names it by none:
+/// one of the dictionary's is the dictionary's id for the key, as a node declares no other key
+/// under it ([`crate::session_tables::OwnIds`]), and no name costs less, so under `shared` the
+/// key goes as the sender names it. `peer_is_router` is what the peer announced at its handshake: a
+/// router is sent the declared form under `shared`.
 #[cfg(feature = "shared-key-ids")]
 pub fn key_wire<'k>(
     form: KeyWireForm,
@@ -949,8 +944,10 @@ pub fn key_wire<'k>(
     match form.in_build() {
         KeyWireForm::Declared => KeyWire::Declared,
         KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
-        KeyWireForm::Shared if peer_is_router => KeyWire::Declared,
-        KeyWireForm::Shared => ids.shared_wire_under(key, named),
+        KeyWireForm::Shared if peer_is_router || (named != 0 && ids.reserves(named)) => {
+            KeyWire::Declared
+        }
+        KeyWireForm::Shared => ids.shared_wire(key),
     }
 }
 
@@ -1869,8 +1866,8 @@ impl LinkKeys {
         self.key_wire_under(key, 0, peer_is_router)
     }
 
-    /// [`Self::key_wire`] of a key the session has under the id `named`, 0 where it has it under
-    /// none.
+    /// [`Self::key_wire`] of a key the session names whole by the id `named`, 0 where it names it
+    /// by none.
     pub fn key_wire_under<'k>(
         &self,
         key: &'k str,
@@ -2110,29 +2107,43 @@ mod tests {
             .expect("a valid dictionary")
     }
 
-    /// The id a key is held under spares the search by its text only where it is that key's own: an
-    /// id of another entry, one the dictionary does not hold and none at all answer what the text
-    /// does. Turned red by `shared_wire_under` taking the id for the key's without reading the key it
-    /// names.
+    /// A key the sender names by the dictionary's id for it goes by that name, to a peer that is no
+    /// router as to one; an id of the sender's own, and none at all, answer what the text does; and
+    /// the literal form names it whole whatever the id. The CONTROL is the text, which the
+    /// dictionary names by that same id. Turned red by `key_wire` looking a key of the dictionary up
+    /// by its text again, or taking an id of the sender's own for the dictionary's.
     #[test]
-    fn a_key_is_named_alike_under_its_own_id_and_by_its_text() {
+    fn a_key_named_by_the_dictionarys_id_keeps_that_name() {
         let ids = dictionary();
-        let by_text = ids.shared_wire("lab/rig/alpha");
-        assert_eq!(
-            by_text,
-            KeyWire::Shared {
-                id: 3,
-                suffix: None
-            }
-        );
-        for named in [3, 9, 4] {
+        let key = "lab/rig/alpha";
+        let by_text = ids.shared_wire(key);
+        let named_3 = KeyWire::Shared {
+            id: 3,
+            suffix: None,
+        };
+        assert_eq!(by_text, named_3, "CONTROL");
+        for to_router in [false, true] {
             assert_eq!(
-                ids.shared_wire_under("lab/rig/alpha", named),
+                key_wire(KeyWireForm::Shared, &ids, key, 3, to_router),
+                KeyWire::Declared,
+                "{to_router}"
+            );
+        }
+        for named in [0, 4] {
+            assert_eq!(
+                key_wire(KeyWireForm::Shared, &ids, key, named, false),
                 by_text,
                 "{named}"
             );
         }
-        assert_eq!(ids.shared_wire_under("lab/other", 9), KeyWire::Literal);
+        assert_eq!(
+            key_wire(KeyWireForm::Shared, &ids, "lab/other", 4, false),
+            KeyWire::Literal
+        );
+        assert_eq!(
+            key_wire(KeyWireForm::Literal, &ids, key, 3, false),
+            KeyWire::Literal
+        );
     }
 
     #[test]

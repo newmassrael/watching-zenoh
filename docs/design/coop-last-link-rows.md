@@ -154,7 +154,7 @@ refused (`Z_EUNAVAILABLE`), for the reason `offload.rs` states. The feature beco
 
 **Tests.** The door's existing tests on `os-host`; and on the cooperative engine a callback that
 blocks does not hold the read task: a second subscription's sample and the session's keep-alives
-go on while it blocks (the shape of `coop_engine.rs`'s `blocked_callback` tests); `keep-latest`
+go on while it blocks (the shape of `wz-capi-coop`'s `tests::lease_turn`); `keep-latest`
 takes out the queued samples behind the head; undeclaring stops the lane and joins its thread.
 
 **Asked.** Whether the lane's move out of `wz-runtime-tokio` is this row's or waits for that

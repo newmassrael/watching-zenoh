@@ -253,6 +253,13 @@ impl<'a> SampleRef<'a> {
         }
     }
 
+    /// What tells the sample from every other of its key ([`crate::message_name::MessageName`]).
+    #[cfg(feature = "storage-profile")]
+    pub fn name(&self) -> Option<crate::message_name::MessageName<'a>> {
+        let source = self.source_info;
+        crate::message_name::MessageName::of(self.timestamp, source, Some(self.payload))
+    }
+
     /// The owned timestamp a keeper of the sample holds: the record's parts as a hint, or none for
     /// a sample that carried none or whose clock id does not fit one.
     #[cfg(feature = "alloc")]

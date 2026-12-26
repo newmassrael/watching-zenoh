@@ -484,6 +484,19 @@ Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at 
   (`src/transport/unicast/rx.c:312`).
 - **Deleted.** The `{:02x?}` of both lines, `Waker::noop` in the engine.
 
+#### 3.6.5 The key set of no key (RL-25)
+
+Read on the shared library at `e9f28af64ac7` (coordinator's reading), which is the first to hold a
+closed key set: a table of link sets asks for one (`entity-link-table`).
+
+- **The constant** (80 B). `KeyCatalogue::EMPTY` is the table a closed session with none held for it
+  is gated by: five slices, four of them empty, which name no address, and the row of offsets of
+  one zero, which does. One address has the whole of it laid out in `.data.rel.ro`.
+- **The form.** The fifth slice is empty too. A selection's offsets are read past a key of the
+  table (`KeyCatalogue::cell`), and this one has none, so nothing asked the row it held.
+- **zenoh-pico** has no key set.
+- **Deleted.** The row of offsets of the table of no key.
+
 ### 3.7 Generated tables (RL-7)
 
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
@@ -679,8 +692,8 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
    `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two, named one wide
    while their faces are given, and two wide again. A test of the C ABI that widened the
-   process's pool once its listener had started (`wz-capi-c`'s `blocked_callback`) names the
-   width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
+   process's pool once its listener had started (gone since, its fact held in the engine's own
+   tests) named the width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
    fixed at the first start is a process's, which a test beside it in one process could fix first.
    Unlike the form withdrawn in 3.8 (the pool on the heap at the capacity, its bytes moved and
    none taken off), the places past the width are taken off. Estimated from the layout, measured

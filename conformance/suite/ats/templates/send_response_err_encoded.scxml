@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one Frame of the reliable channel, of the sequence number `sn`, that holds one Response
+  to the Request `request_id`: an Err of `payload`, which names no key. It has the encoding id 1 with
+  the schema utf-8, and the source info of the entity 6 of a node of the id 01020304 at the sequence
+  number 7 (B-ERR-1, B-SINFO-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_response_err_encoded"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+    <data id="request_id" sce:type="uint32" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="frame">
+            <sce:record-match>
+              <sce:specific field="header_r" value="true"/>
+              <sce:specific field="header_x6" value="false"/>
+              <sce:specific field="sn" param="sn"/>
+              <sce:omit field="extensions"/>
+              <sce:list-match field="messages">
+                <sce:record-match>
+                  <sce:union-match field="arm" variant="response">
+                    <sce:record-match>
+                      <sce:specific field="header_m" value="false"/>
+                      <sce:specific field="request_id" param="request_id"/>
+                      <sce:record-match field="key">
+                        <sce:specific field="scope" value="0"/>
+                        <sce:omit field="suffix"/>
+                      </sce:record-match>
+                      <sce:omit field="extensions"/>
+                      <sce:record-match field="body">
+                        <sce:union-match field="arm" variant="err">
+                          <sce:record-match>
+                            <sce:specific field="header_x5" value="false"/>
+                            <sce:record-match field="encoding">
+                              <sce:specific field="packed_id_id" value="1"/>
+                              <sce:specific field="schema" value="7574662D38"/>
+                            </sce:record-match>
+                            <sce:list-match field="extensions">
+                              <sce:record-match>
+                                <sce:specific field="header_ext_id" value="1"/>
+                                <sce:specific field="header_m" value="false"/>
+                                <sce:specific field="header_enc" value="2"/>
+                                <sce:record-match field="body">
+                                  <sce:union-match field="arm" variant="body_zbuf">
+                                    <sce:record-match>
+                                      <sce:specific field="value" value="30010203040607"/>
+                                    </sce:record-match>
+                                  </sce:union-match>
+                                </sce:record-match>
+                              </sce:record-match>
+                            </sce:list-match>
+                            <sce:specific field="payload" param="payload"/>
+                          </sce:record-match>
+                        </sce:union-match>
+                      </sce:record-match>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

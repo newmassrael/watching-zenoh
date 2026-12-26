@@ -24,31 +24,37 @@
 
 use super::*;
 use core::fmt::Display;
+use wz_router_core::gateway_handover::Asked;
+#[cfg(feature = "router")]
+use wz_router_core::gateway_handover::Handover;
 use wz_router_core::gossip::rows::{
     FaceSeen, GossipCounts, GossipTable, OwedRoom as _, OwingTable,
 };
 #[cfg(feature = "router")]
 use wz_router_core::gossip::GossipDial;
 use wz_router_core::gossip::GossipPolicy;
-use wz_router_core::handled_lists::{Asked, HANDLED_WITHIN_MS};
+use wz_router_core::heard_again::HeardAgain;
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
 use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare};
 use wz_session_core::extbound::Bound;
 use wz_session_core::locator_directory::LocatorText;
 
+// Which faces a message passes by while the session hands over to a new gateway.
+pub(in crate::engine) mod gateways;
+
 // The gossip held in the rows the session's plan lent, where what the peers add is held to the
 // build's rows.
 #[cfg(wz_gossip_rows)]
 pub(crate) mod held;
 #[cfg(wz_gossip_rows)]
-use held::{OwedSpace, Store};
+use held::{HeardCells, OwedSpace, Store};
 
 // The gossip over a store that grows with the peers, where the build grows with them.
 #[cfg(not(wz_gossip_rows))]
 mod grown;
 #[cfg(not(wz_gossip_rows))]
-use grown::{OwedSpace, Store};
+use grown::{HeardCells, OwedSpace, Store};
 
 /// What the handshake of a face said of its far end, as the session's gossip reads a face: its
 /// zid, its role in the 2-bit wire form and the region bound it announced, a value of its own
@@ -86,6 +92,10 @@ pub(crate) struct SessionGossip {
     /// ([`Self::dial_ended`]). As many as can be under way at once: a dial is a face, and the
     /// session admits each one `MAX_FACES` admits beside the dial role's.
     dialling: BoundedVec<Dialling, { caps::MAX_FACES + 1 }, Static>,
+    /// The publications the session heard of late, by which it knows one that comes by two gateways.
+    heard: HeardAgain<HeardCells>,
+    /// Whether one can come by two links: the session is linked to a gateway and to another node.
+    listens: bool,
 }
 
 /// A dial the session's gossip began to a node ([`SessionGossip::dialling`]).
@@ -134,7 +144,8 @@ impl Dialling {
 
 impl SessionGossip {
     /// The gossip of a session with zid `zid` and role `whatami` under `policy`, as the ABI
-    /// resolved it from its configuration, over `store`, owing into `owed`: `None` for a session
+    /// resolved it from its configuration, over `store`, owing into `owed` and keeping what it hears in
+    /// `heard`: `None` for a session
     /// that does not gossip (no policy), for a client, which is a leaf no node is introduced to (the
     /// ABIs resolve a client's policy to none, as zenoh's client runs no gossip), for a zid the
     /// table cannot hold, and for a store with no row for the session's own node.
@@ -144,6 +155,7 @@ impl SessionGossip {
         policy: Option<GossipPolicy>,
         store: Store,
         owed: OwedSpace,
+        heard: impl FnOnce() -> HeardCells,
     ) -> Option<Self> {
         if whatami == WhatAmI::Client {
             return None;
@@ -154,6 +166,8 @@ impl SessionGossip {
                 owed,
             ),
             dialling: BoundedVec::new_static(),
+            heard: HeardAgain::over(heard()),
+            listens: false,
         })
     }
 
@@ -197,11 +211,14 @@ impl SessionGossip {
         let table = self.table.table_mut();
         table.set_self_locators(locators);
         table.face_up(face, who.seen());
+        self.listens = table.hears_twice();
     }
 
     /// The face `face` went down, and with it the node at its far end.
     pub(super) fn face_down(&mut self, face: FaceId) {
-        self.table.table_mut().face_down(face);
+        let table = self.table.table_mut();
+        table.face_down(face);
+        self.listens = table.hears_twice();
     }
 
     /// The dial the face `face` was made for ended: the node is owed a dial at its next locator.
@@ -300,17 +317,44 @@ impl SessionGossip {
         self.table.tell(face, send)
     }
 
-    /// Ask the face `face` whether it has handled the lists it was told
-    /// (`GossipTable::ask_handled`): `send` sends the question under the Interest id it is handed,
-    /// an entity id `number` takes, and answers whether the link took it, `None` where it had no room.
-    /// Whether the face is owed the question still.
-    pub(super) fn ask_handled(
+    /// Whether a message of the session's passes by the face `face`, one of a new gateway, where it goes
+    /// to the faces `goes` keeps: one of them is an older gateway's that was not told of it.
+    fn left_out(&self, face: FaceId, goes: impl Fn(FaceId) -> bool) -> bool {
+        self.table.table().left_out(face, goes)
+    }
+
+    /// Whether some face may be passed by ([`Self::left_out`]).
+    fn hands_over(&self) -> bool {
+        self.table.table().hands_over()
+    }
+
+    /// Whether a publication can come to the session by two links.
+    fn hears_twice(&self) -> bool {
+        self.listens
+    }
+
+    /// Whether any face is to be asked whether it holds what the session declares.
+    pub(super) fn asks(&self) -> bool {
+        self.table.table().asks()
+    }
+
+    /// The faces to be asked, once each was told it ([`Self::ask_gateway`]).
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn asking_faces(&self) -> impl Iterator<Item = FaceId> + '_ {
+        self.table.table().asking_faces()
+    }
+
+    /// Ask the face `face`, which was told what the session declares, whether it holds it, where it is
+    /// to be asked (`GossipTable::ask`): `send` sends the question under the Interest id it is
+    /// handed, an entity id `number` takes, and answers whether the link took it, `None` where it had
+    /// no room. Whether the face is owed the question still.
+    pub(super) fn ask_gateway(
         &mut self,
         face: FaceId,
         number: impl FnOnce() -> Option<EntityId>,
         send: impl FnOnce(u64) -> Option<bool>,
     ) -> bool {
-        self.table.table_mut().ask_handled(face, || {
+        self.table.table_mut().ask(face, || {
             let Some(id) = number().map(u64::from) else {
                 return Asked::Never;
             };
@@ -322,15 +366,10 @@ impl SessionGossip {
         })
     }
 
-    /// The Interest id of the question the face `face` was last asked (`GossipTable::question`).
+    /// Where the face `face` stands in a handing over to a new gateway (`GossipTable::handover`).
     #[cfg(feature = "router")]
-    pub(super) fn question(&self, face: FaceId) -> u64 {
-        self.table.table().question(face)
-    }
-
-    /// Whether what the session declares waits to be told the face `face` (`GossipTable::waits`).
-    pub(super) fn waits(&self, face: FaceId) -> bool {
-        self.table.table().waits(face)
+    pub(super) fn handover(&self, face: FaceId) -> Handover {
+        self.table.table().handover(face)
     }
 
     /// No face is told a list: the router speaks for the session on them.
@@ -464,70 +503,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         }
     }
 
-    /// `declare`, a Declare the face `face` read, handed to the session's gossip: the Final of a
-    /// question the face was asked behind its list says that its far end has handled the list.
-    pub(super) fn hear_handled(&mut self, face: FaceId, declare: LentDeclare<'_, '_, '_>) {
-        if let Some(gossip) = self.gossip.as_mut() {
-            gossip.table.declared(face, declare.view());
-        }
+    /// Whether `sample`, a publication the face `face` read, came by another face first.
+    pub(super) fn heard_again(&mut self, face: FaceId, sample: &SampleRef<'_>) -> bool {
+        self.gossip.as_mut().is_some_and(|gossip| {
+            let put = sample.kind == wz_session_core::sample::SampleKind::Put;
+            gossip.listens
+                && sample
+                    .name()
+                    .is_some_and(|name| gossip.heard.again(face, sample.keyexpr, put, name))
+        })
+    }
+
+    /// `declare`, a Declare the face `face` read, handed to the session's gossip: whether it is the
+    /// Final of the question the face was asked behind what the session declares, which numbers its
+    /// next entity `next`.
+    pub(super) fn hear_gateway(
+        &mut self,
+        face: FaceId,
+        declare: LentDeclare<'_, '_, '_>,
+        next: Option<EntityId>,
+    ) -> bool {
+        self.gossip.as_mut().is_some_and(|gossip| {
+            let declared = |question| numbered_after(question, next);
+            gossip.table.declared(face, declare.view(), declared)
+        })
     }
 
     /// Whether the session's gossip has anything for the session's turn to carry out: a node to
-    /// dial, and, where nothing is kept of what a face is owed, a list to send.
+    /// dial, and, where nothing is kept of what a face is owed, a list to send, or a question to a
+    /// face once it was told what the session declares.
     pub(super) fn gossip_owes(&self) -> bool {
         self.gossip.as_ref().is_some_and(|gossip| {
-            gossip.owes_dials() || (cfg!(wz_told_at_once) && gossip.owes_lists())
+            gossip.owes_dials()
+                || (cfg!(wz_told_at_once)
+                    && (gossip.owes_lists() || (gossip.asks() && self.replays_under_way.none())))
         })
     }
 }
 
-/// The replay of the face at place `at`, begun at `now_ms` as its link came up, waits until each
-/// older gateway has handled the list that names the link, where one has not.
-pub(super) fn wait_for_gateways<L, C, Abi>(
-    core: &mut EngineState<L, C, Abi>,
-    at: usize,
-    now_ms: u64,
-) where
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-{
-    let gossip = core.engine.gossip.as_ref();
-    if let Some(place) = core.engine.transport.links.face_mut(&mut core.faces, at) {
-        if gossip.is_some_and(|gossip| gossip.waits(place.id)) {
-            place
-                .replay
-                .wait_for_gateways(now_ms.saturating_add(HANDLED_WITHIN_MS));
-        }
-    }
-}
-
-/// The replays that waited for older gateways and wait no more go on: whether any did.
-fn replays_past_gateways<L, C, Abi>(core: &mut EngineState<L, C, Abi>) -> bool
-where
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-{
-    let mut any = false;
-    while let Some(face) = core
-        .engine
-        .gossip
-        .as_mut()
-        .and_then(|gossip| gossip.table.table_mut().take_waited())
-    {
-        let found = core.faces.placed().find(|(_, place)| place.id == face);
-        let Some(at) = found.map(|(at, _)| at) else {
-            continue;
-        };
-        if let Some(place) = core.engine.transport.links.face_mut(&mut core.faces, at) {
-            any |= place.replay.go_on_past_gateways();
-        }
-    }
-    if any {
-        core.engine.ledger.moved();
-    }
-    any
+/// Whether the session, which numbers its next entity `next`, numbered one after the question
+/// `question`, an entity id it took.
+pub(super) fn numbered_after(question: u64, next: Option<EntityId>) -> bool {
+    next.map(u64::from) != question.checked_add(1)
 }
 
 /// Whether the session's gossip still owes the face at place `at` a list.
@@ -577,8 +594,8 @@ where
         .min()
 }
 
-/// The lists the session's gossip owes, made debts of their faces under the hold that made them:
-/// each such face marked as owing (`SessionTables::owe_face`), so whatever is decided next is
+/// The lists the session's gossip owes, and the questions behind the declarations, made debts of
+/// their faces under the hold that made them: each such face marked as owing (`SessionTables::owe_face`), so whatever is decided next is
 /// written to it after its list. None where the router tells the faces' peers for the session, whose
 /// own gossip tells them.
 fn owe_lists<L, C, Abi>(core: &mut EngineState<L, C, Abi>)
@@ -595,7 +612,7 @@ where
         .engine
         .gossip
         .as_mut()
-        .filter(|gossip| gossip.owes_lists())
+        .filter(|gossip| gossip.owes_lists() || gossip.asks())
     else {
         return;
     };
@@ -604,7 +621,7 @@ where
         return;
     }
     #[cfg(not(wz_told_at_once))]
-    for id in gossip.owing_faces() {
+    for id in gossip.owing_faces().chain(gossip.asking_faces()) {
         if let Some((at, _)) = core.faces.placed().find(|(_, place)| place.id == id) {
             tables_mut(&mut core.app).owe_face(at);
         }
@@ -618,29 +635,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// What the session's gossip owes the faces, made their debts (`owe_lists`) and noted on each
     /// (`Self::note_owing`) under the hold `core` that made it, so no message sent after it, with a
-    /// decision of its own or with none, overtakes a list.
+    /// decision of its own or with none, overtakes a list. What the session's messages ask of its
+    /// gateways is told under the same hold (`Self::tell_gateways`).
     pub(super) fn gossip_owes_faces(&self, core: &mut EngineState<L, C, Abi>) {
         if core
             .engine
             .gossip
             .as_ref()
-            .is_some_and(SessionGossip::owes_lists)
+            .is_some_and(|gossip| gossip.owes_lists() || gossip.asks())
         {
             owe_lists(core);
             #[cfg(not(wz_told_at_once))]
             let _ = self.note_owing(core);
         }
-    }
-
-    /// Have each face whose declarations waited for the older gateways, and wait no more, told
-    /// them: its replay's next turn is the reader's, under the hold `core` that found it so.
-    pub(super) fn go_on_past_gateways(&self, core: &mut EngineState<L, C, Abi>) {
-        if replays_past_gateways(core) {
-            #[cfg(not(wz_told_at_once))]
-            let _ = self.note_owing(core);
-            #[cfg(wz_told_at_once)]
-            core.engine.ledger.owe();
-        }
+        self.tell_gateways(core);
     }
 
     /// How many faces the session's gossip still owes a list.
@@ -757,7 +765,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send each face the list it is owed, as a send of this build's form is made: in its call, a
     /// link's room waited for there. A list whose link another send holds is owed still, for the
-    /// session's next turn; one to a face that is not up is owed no more.
+    /// session's next turn; one to a face that is not up is owed no more. A new gateway that was told
+    /// what the session declares is asked whether it holds it, as a list is sent.
     #[cfg(wz_told_at_once)]
     pub(super) fn carry_lists(&self) {
         let _ = self.planned_with(None, |core, legs| {
@@ -765,7 +774,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .engine
                 .gossip
                 .as_mut()
-                .filter(|gossip| gossip.owes_lists())
+                .filter(|gossip| gossip.owes_lists() || gossip.asks())
             else {
                 return;
             };
@@ -790,14 +799,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wire.as_ref()
                         .is_none_or(|wire| legs.list(wire, list).is_some())
                 });
-                let _ = gossip.ask_handled(
-                    id,
-                    || tables_mut(&mut core.app).take_entity_id(),
-                    |question| match &wire {
-                        Some(wire) => legs.ask_handled(wire, question),
-                        None => Some(false),
-                    },
-                );
+            }
+            for place in core.faces.faces() {
+                if !place.replay.finished() {
+                    continue;
+                }
+                if let Some(wire) = FaceRec::up_wire(place) {
+                    let _ = gossip.ask_gateway(
+                        place.id,
+                        || tables_mut(&mut core.app).take_entity_id(),
+                        |question| legs.ask_gateway(&wire, question),
+                    );
+                }
             }
         });
     }
