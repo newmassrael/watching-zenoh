@@ -1711,6 +1711,7 @@ run = "bash scripts/abi-file.sh"
 inputs = [
     "configs/*_defconfig",
     "configs/profiles/**",
+    "configs/session-profiles/**",
     "crates/wz-capi-c/include/**",
     "crates/wz-capi-dissect/include/**",
     "crates/wz-capi-pico/Cargo.toml",
@@ -1780,7 +1781,9 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
            "crates/wz-capi-c/src/revision_generated.rs"]
-# The registers and the baselines beside them only grow: what a landing filed there is taken away by no run.
+# Not the registers nor the baselines (`docs/abi/capi-pico/*--*.json`): each is written from what it held, its rows and its
+# `changes` with the filing's own put after them. One run gives all its records one revision (`abi_register.assign`), so the
+# derive of two items holds one entry where the landing of the first alone had filed its own, and would take that one away.
 rewrites = ["crates/wz-capi-port/include/zext/revision.h",
             "crates/wz-capi-pico/src/revision_generated.rs",
             "crates/wz-capi-pico/src/capabilities_generated.rs",
@@ -1821,6 +1824,33 @@ reproducible = false
 network = "pinned"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
+# WHAT A LEDGER ROUND'S PROSE IS HELD TO, as a binary of its own (tools/wz-verify/wz-round-prose), made as
+# `wz-verify` above is and by the same script. A landing that files a round asks these three rules and no
+# other, and waits for the binary that answers them. The inputs are its crate, the reader it stands on and
+# what cargo loads of the workspace, the manifest of each member: a change of another gate is no input, so
+# no filing waits for the build of all of them.
+[actions.wz-round-prose]
+run = "bash scripts/wz-verify.sh --product products/wz-round-prose"
+inputs = [
+    "tools/wz-verify/wz-corpus/**",
+    "tools/wz-verify/wz-round-prose/**",
+    "tools/wz-verify/Cargo.toml",
+    "tools/wz-verify/Cargo.lock",
+    "tools/wz-verify/wz-home-path/Cargo.toml",
+    "tools/wz-verify/wz-plan/Cargo.toml",
+    "tools/wz-verify/wz-verify/Cargo.toml",
+    "rust-toolchain.toml",
+    ".cargo/**",
+    "scripts/wz-verify.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/artifact-root-bin/**",
+]
+products = ["products/wz-round-prose"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 4096, want_mb = 4096 }
+
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
@@ -1835,8 +1865,8 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # The inputs are listed here file by file because what a filing reads is small and known: the
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
-# `bx --action file-round --trace` names. The gates binary that judges the round's citations is the
-# product of `wz-verify`: naming it here has bx make it once, beside the other derives, and lay it in
+# `bx --action file-round --trace` names. The binary that judges the round's citations is the
+# product of `wz-round-prose`: naming it here has bx make it once, beside the other derives, and lay it in
 # the run's copy (bx RFC 0105, 32), where a filing on a machine without it compiled it.
 #
 # The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
@@ -1859,7 +1889,7 @@ inputs = [
     "scripts/lib/*.py",
     "scripts/lib/*.sh",
     "deploy/gate-landings.toml",
-    "products/wz-verify",
+    "products/wz-round-prose",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
            "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
@@ -2570,7 +2600,16 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in six sets. One turn of a set runs
+# WHAT A LANDING PUTS TOGETHER (scripts/lib/land_compiles.py): one `cargo check` in the default form, whatever the number
+# of packages of the merged tree that are made of files neither its item nor main had together: the library that ships
+# where it is one of them, else one that changed. The others are `postsubmit-forms`'s. It keeps the band of any run, for the
+# reason `postsubmit-gates` does.
+[checks.land-compiles]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-compiles"]
+cache = true
+local = "never"
+
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in seven sets, `land-compiles` the first. One turn of a set runs
 # at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
 # waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
@@ -2583,7 +2622,9 @@ local = "never"
 # and the next one's range starts where this one's did.
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
-# the fleet's lowest band, so that no landing waits for a machine a turn holds.
+# a band below a landing's, so that no landing waits for a machine a turn holds. The forms and the legs ask for `after`,
+# which is before a run that names no band on a quarter of each machine's memory and in the lowest band past it; the others ask for
+# the lowest, `measurement`, in which whatever else runs goes first.
 #
 # `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
 # answer within five minutes of it. So it asks for no lower band than any run's, which is still below a landing's: in the
@@ -2600,14 +2641,14 @@ priority = "measurement"
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
 local = "never"
-priority = "measurement"
+priority = "after"
 
 # `postsubmit-legs` judges the test legs: a set of its own, so that whether main compiles is answered without waiting for
 # them. By night, 01:00 to 07:00 in Korea, a turn takes as many of those that owe an answer as it has hours for.
 [checks.postsubmit-legs]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-legs"]
 local = "never"
-priority = "measurement"
+priority = "after"
 
 # `postsubmit-rest` judges every other lane that `nightly.yml` does not run, the ones that waited longest first and a few a
 # landing: the push runs of `ci.yml`, which judged them, are cancelled by the next landing's, and few of its nights end.
@@ -2728,7 +2769,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs", "postsubmit-rest"]
+after          = ["land-compiles", "postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs", "postsubmit-rest"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"

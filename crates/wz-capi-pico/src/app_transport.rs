@@ -631,42 +631,32 @@ pub unsafe extern "C" fn zext_internal_transport_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
-/// Why an open over the transport `config` names would be refused before any link is opened, or
-/// `None` when every locator it names, each of its connect locators and each of its listen
-/// locators among them, is one the transport carries on this engine.
-///
-/// A config with neither a connect nor a listen locator would scout on the system's sockets, which
-/// the transport replaces, and is refused as a capability the engine lacks. A locator no kind
-/// carries (`tls/`, `serial/`, ...) is refused as an unknown scheme, and so is one of a kind this
-/// build carries no link of, as the same locator over the system's sockets is: a `udp/` dial or
-/// listen without pico's unicast UDP link (`link-udp`), a group without the multicast transport.
-pub(crate) fn refused_open<'a>(
-    connect: impl IntoIterator<Item = &'a str>,
-    listen: impl IntoIterator<Item = &'a str>,
-) -> Option<ZResult> {
-    use wz_session_core::app_link_table::kind_for_locator;
-    let mut connect = connect.into_iter().peekable();
-    let mut listen = listen.into_iter().peekable();
-    if connect.peek().is_none() && listen.peek().is_none() {
-        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
+/// Whether a transport carries `locator` on this engine, a listen one where `listen` holds: an open
+/// over the program's transport refuses one it does not as an unknown scheme. No link of a program's
+/// is of another scheme (`tls/`, `serial/`, ...) or of a locator with no address, and a build
+/// carries none of a kind it has no link of, as over the system's sockets: a `udp/` dial or listen
+/// without pico's unicast UDP link (`link-udp`), a group without the multicast transport.
+pub(crate) fn carries(locator: &str, listen: bool) -> bool {
+    use wz_session_core::endpoint::{read_endpoint, Scheme};
+    let read = read_endpoint(locator);
+    if read.address.is_empty() {
+        return false;
     }
-    let dialled = connect.map(|locator| (locator, false));
-    for (locator, is_listen) in dialled.chain(listen.map(|locator| (locator, true))) {
-        let carried = match kind_for_locator(locator, is_listen) {
-            None => false,
-            Some(
-                AppLinkKind::StreamDial | AppLinkKind::StreamListen | AppLinkKind::StreamAccepted,
-            ) => true,
-            Some(
-                AppLinkKind::Datagram | AppLinkKind::DatagramListen | AppLinkKind::DatagramAccepted,
-            ) => DATAGRAMS_CARRIED,
-            Some(AppLinkKind::Group) => GROUPS_CARRIED,
-        };
-        if !carried {
-            return Some(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+    match read.scheme {
+        Scheme::Tcp => true,
+        // A `udp/` listen that names an interface is a group, one that names none a datagram
+        // listener, asked only of a build that carries one of the two alone.
+        Scheme::Udp if DATAGRAMS_CARRIED != GROUPS_CARRIED => {
+            let group = listen
+                && read
+                    .config
+                    .split(';')
+                    .any(|pair| pair.starts_with("iface="));
+            group == GROUPS_CARRIED
         }
+        Scheme::Udp => DATAGRAMS_CARRIED,
+        _ => false,
     }
-    None
 }
 
 /// Whether this build carries datagram links, dialled and listened for: a build with pico's unicast
@@ -681,7 +671,7 @@ const GROUPS_CARRIED: bool = cfg!(feature = "multicast-transport");
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN};
+    use crate::result::ZEXT_ERR_UNSUPPORTED;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::app_link_table::ProgramEvent;
 
@@ -1034,51 +1024,26 @@ mod tests {
         );
     }
 
+    /// A locator is judged by its scheme, by whether it names an address, and a `udp/` listen by
+    /// whether it names an interface, dialled and listened on alike. Turned red by a scheme the
+    /// transport has no link of taken, or a group told from a datagram listener by its address.
     #[test]
-    fn an_open_over_the_transport_is_refused_for_what_it_does_not_carry() {
-        assert_eq!(refused_open(Some("tcp/192.0.2.8:7447"), None), None);
-        assert_eq!(refused_open(None, Some("tcp/192.0.2.8:7447")), None);
-        assert_eq!(
-            refused_open(Some("tcp/192.0.2.8:7447"), Some("tcp/192.0.2.9:7447")),
-            None
-        );
-        assert_eq!(refused_open(None, None), Some(ZEXT_ERR_UNSUPPORTED));
-        assert_eq!(
-            refused_open(Some("tls/192.0.2.8:7447"), None),
-            Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
-        );
-        // Each connect locator is judged, not the first alone.
-        assert_eq!(
-            refused_open(["tcp/192.0.2.8:7447", "tcp/192.0.2.9:7447"], None),
-            None
-        );
-        assert_eq!(
-            refused_open(["tcp/192.0.2.8:7447", "tls/192.0.2.9:7447"], None),
-            Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
-        );
-        // Each listen locator is judged, as a listen list of several hands them.
-        assert_eq!(
-            refused_open(None, ["tcp/192.0.2.8:7447", "tcp/192.0.2.9:7447"]),
-            None
-        );
-        assert_eq!(
-            refused_open(None, ["tcp/192.0.2.8:7447", "tls/192.0.2.9:7447"]),
-            Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
-        );
-        let refused_unless =
-            |carried: bool| (!carried).then_some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
-        assert_eq!(
-            refused_open(None, Some("udp/192.0.2.8:7447")),
-            refused_unless(DATAGRAMS_CARRIED)
-        );
-        assert_eq!(
-            refused_open(Some("udp/192.0.2.8:7447"), None),
-            refused_unless(DATAGRAMS_CARRIED)
-        );
-        assert_eq!(
-            refused_open(None, Some("udp/239.4.5.6:7447#iface=lan7")),
-            refused_unless(GROUPS_CARRIED)
-        );
+    fn the_transport_carries_the_links_the_build_has_a_kind_for() {
+        for listen in [false, true] {
+            assert!(carries("tcp/192.0.2.8:7447", listen));
+            for none in ["tls/192.0.2.8:7447", "serial/ttyS0", "tcp/", "tcp", ""] {
+                assert!(!carries(none, listen), "{none:?}");
+            }
+            assert_eq!(carries("udp/192.0.2.8:7447", listen), DATAGRAMS_CARRIED);
+        }
+        for (group, listen, carried) in [
+            ("udp/239.4.5.6:7447#iface=lan7", true, GROUPS_CARRIED),
+            ("udp/239.4.5.6:7447#tout=5;iface=lan7", true, GROUPS_CARRIED),
+            ("udp/239.4.5.6:7447#iface=lan7", false, DATAGRAMS_CARRIED),
+            ("udp/239.4.5.6:7447#tout=5", true, DATAGRAMS_CARRIED),
+        ] {
+            assert_eq!(carries(group, listen), carried, "{group} {listen}");
+        }
     }
 
     /// The cooperative engine dials `udp/` and listens on it over the program's transport in a
@@ -1086,13 +1051,10 @@ mod tests {
     #[cfg(feature = "link-udp")]
     #[test]
     fn the_cooperative_engine_carries_a_udp_dial_and_a_udp_listen() {
-        assert_eq!(refused_open(Some("udp/192.0.2.8:7447"), None), None);
-        assert_eq!(refused_open(None, Some("udp/192.0.2.8:7447")), None);
-        assert_eq!(
-            refused_open(Some("udp/192.0.2.8:7447"), Some("udp/192.0.2.9:7447")),
-            None
-        );
+        assert!(carries("udp/192.0.2.8:7447", false));
+        assert!(carries("udp/192.0.2.8:7447", true));
     }
+
     /// A transport whose program accepts every open and states `facts`, and its loan; the
     /// caller drops it with `zext_transport_drop`.
     fn transport_stating(facts: zext_datagram_facts_t) -> (ZResult, zext_owned_transport_t) {

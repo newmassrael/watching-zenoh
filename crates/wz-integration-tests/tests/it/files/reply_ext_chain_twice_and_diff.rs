@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! `reply-ext-chain` -- what a querier is handed of a Reply whose own extension chain carries an
+//! What a querier is handed of a Reply whose own extension chain carries an
 //! extension that is not mandatory, read off what its reply callback prints on each original and
 //! on wz in that original's place. A peer listens and asks once; a bare initiator written here
 //! opens a session with it, declares a queryable, and answers the query with two Replies, the
@@ -453,8 +453,8 @@ fn the_replies_this_row_sends_read_as_responses() {
 
 /// Each wz arm is handed both Replies, as zenoh-c is: one with no extension and one whose own
 /// chain carries an extension that is not mandatory. zenoh-pico alone refuses the second. Turned
-/// red by a session of either interface whose `reply-ext-chain` refuses the extension, or by a
-/// zenoh-pico that hands it over.
+/// red by a session of either interface that refuses the extension, or by a zenoh-pico that hands
+/// it over.
 // wz-proves: none -- grades a Reply's own extension on both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a querier against both pico and both zenoh-c libraries and answers each \

@@ -1655,7 +1655,7 @@ pub(crate) enum OpenRefused {
     /// A stated id pico's reader cannot take ([`session_zid`]).
     Zid(ZResult),
     /// The program's transport the config is handed carries a locator it names no link of, or it
-    /// names none and would scout on the system's sockets (`crate::app_transport::refused_open`).
+    /// names none and would scout on the system's sockets (`crate::app_transport::carries`).
     #[cfg(feature = "app-transport")]
     NotCarried(ZResult),
     /// The document asks for the program's transport and the config is handed none
@@ -1848,24 +1848,26 @@ fn read_open_in<'r, 'cfg>(
     // else the reading refuses, the policies it has composed by now among it.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_some() && !endpoints.all_tcp {
-        let rides = |locator: &&str| rides_transport(cfg, locator);
+        let left = |locator: &str, listen: bool| {
+            rides_transport(cfg, locator) && !crate::app_transport::carries(locator, listen)
+        };
         // Every address of a listen list is one the transport carries or is refused.
         #[cfg(feature = "listen-set")]
-        let carried_listen = open.listen_each().filter(rides);
+        let mut listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
-        let carried_listen = open.listen.filter(rides);
-        #[cfg(not(feature = "listen-set"))]
-        let listens_carried = carried_listen.is_some();
-        #[cfg(feature = "listen-set")]
-        let listens_carried = carried_listen.clone().next().is_some();
-        if scouts || listens_carried || open.connect.iter().any(|locator| rides(&locator)) {
-            if let Some(code) = crate::app_transport::refused_open(
-                open.connect.iter().filter(rides),
-                carried_listen,
-            ) {
-                cold_path();
-                return Err(OpenRefused::NotCarried(code));
-            }
+        let mut listens = open.listen.into_iter();
+        let code = if scouts {
+            Some(crate::result::ZEXT_ERR_UNSUPPORTED)
+        } else if listens.any(|locator| left(locator, true))
+            || open.connect.iter().any(|locator| left(locator, false))
+        {
+            Some(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            cold_path();
+            return Err(OpenRefused::NotCarried(code));
         }
     }
     #[cfg(feature = "app-transport")]
@@ -2182,8 +2184,6 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 /// the string, so what it makes of it is not an id anyone named: this takes the one shape the
 /// reader was written for and refuses the rest, and an id of sixteen zero bytes, which zenoh
 /// refuses.
-// Out of line: the open and the scout each inlined the walk of the digits.
-#[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     let text: &[u8; 36] = text.as_bytes().try_into().ok()?;
     // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
@@ -2194,7 +2194,7 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     let digits = |at: usize| text.get(at..)?.first_chunk::<4>().copied();
     let mut bytes = [0u8; 16];
     let (fours, _) = bytes.as_chunks_mut::<4>();
-    for (four, (high, low)) in fours.iter_mut().zip([(0, 4), (9, 14), (19, 24), (28, 32)]) {
+    for (four, &(high, low)) in fours.iter_mut().zip(&[(0, 4), (9, 14), (19, 24), (28, 32)]) {
         let eight = u64::from(u32::from_le_bytes(digits(high)?))
             | u64::from(u32::from_le_bytes(digits(low)?)) << 32;
         four.copy_from_slice(&hex_bytes(eight)?.to_le_bytes());
@@ -2206,8 +2206,7 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
 /// The four bytes the eight hex digits `text` holds name, the first digit in the lowest byte of
 /// `text` and the first byte in the lowest of the answer; `None` where one of the eight is no hex
 /// digit of either case. The eight are read together, each in its own byte.
-// One body for the four times an id is read by it.
-#[inline(never)]
+#[inline]
 fn hex_bytes(text: u64) -> Option<u32> {
     const EACH: u64 = u64::from_le_bytes([1; 8]);
     // A letter has the bit 0x40 and a digit has not; a letter's low four bits count from 1.
@@ -2402,47 +2401,51 @@ fn open_persistence(
     whatami: WhatAmI,
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
+    let unstated = OpenPersistence {
+        listen_timeout_ms: 0,
+        listen_exit_on_failure: true,
+        connect_timeout_ms: unstated_connect_timeout_ms(whatami, policy),
+        connect_exit_on_failure: whatami == WhatAmI::Client,
+    };
     #[cfg(feature = "unstable-api")]
-    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
+    {
         use crate::config::{
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
         const FIRST: u8 = Z_CONFIG_CONNECT_TIMEOUT_KEY;
         const LAST: u8 = Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
-        let keys = [
-            Z_CONFIG_LISTEN_TIMEOUT_KEY,
-            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
-            Z_CONFIG_CONNECT_TIMEOUT_KEY,
-            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
-        ];
-        debug_assert!(keys.iter().all(|key| (FIRST..=LAST).contains(key)));
-        // Most configs state none of the four, which follow one another: one walk of the rows held
-        // tells it.
-        if cfg.entries.holds_any::<FIRST, LAST>() {
-            keys.map(|key| cfg.get(key))
-        } else {
-            [None; 4]
+        const {
+            assert!(FIRST < Z_CONFIG_LISTEN_TIMEOUT_KEY);
+            assert!(Z_CONFIG_LISTEN_TIMEOUT_KEY < LAST);
+            assert!(FIRST < Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY);
+            assert!(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY < LAST);
         }
-    };
+        // Most configs state none of the four, which follow one another, and one question tells it.
+        if cfg.entries.holds_any::<FIRST, LAST>() {
+            return Ok(OpenPersistence {
+                listen_timeout_ms: open_timeout(
+                    cfg.get(Z_CONFIG_LISTEN_TIMEOUT_KEY),
+                    unstated.listen_timeout_ms,
+                )?,
+                listen_exit_on_failure: open_flag(
+                    cfg.get(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY),
+                    unstated.listen_exit_on_failure,
+                )?,
+                connect_timeout_ms: open_timeout(
+                    cfg.get(Z_CONFIG_CONNECT_TIMEOUT_KEY),
+                    unstated.connect_timeout_ms,
+                )?,
+                connect_exit_on_failure: open_flag(
+                    cfg.get(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY),
+                    unstated.connect_exit_on_failure,
+                )?,
+            });
+        }
+    }
     #[cfg(not(feature = "unstable-api"))]
-    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
-        let _ = cfg;
-        [None::<&str>; 4]
-    };
-    let listen_timeout_ms = open_timeout(listen_timeout, 0)?;
-    let listen_exit_on_failure = open_flag(listen_exit, true)?;
-    let connect_timeout_ms = open_timeout(
-        connect_timeout,
-        unstated_connect_timeout_ms(whatami, policy),
-    )?;
-    let connect_exit_on_failure = open_flag(connect_exit, whatami == WhatAmI::Client)?;
-    Ok(OpenPersistence {
-        listen_timeout_ms,
-        listen_exit_on_failure,
-        connect_timeout_ms,
-        connect_exit_on_failure,
-    })
+    let _ = cfg;
+    Ok(unstated)
 }
 
 /// The connect timeout of an open whose config states none. zenoh-pico's is `0`, each endpoint
@@ -2468,6 +2471,7 @@ fn unstated_connect_timeout_ms(whatami: WhatAmI, policy: &SessionPolicy) -> i32 
 /// (`vendor/zenoh-pico/src/utils/string.c` @ `bool _z_str_parse_i32(const char *s, int32_t *out) {`),
 /// and at least `-1` (`vendor/zenoh-pico/src/net/session.c` @
 /// `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;`).
+#[cfg(any(test, feature = "unstable-api"))]
 fn open_timeout(stated: Option<&str>, unstated: i32) -> Result<i32, ZResult> {
     match stated.map_or(Some(unstated), |text| {
         wz_session_core::integer_text::read_i32(text)
@@ -2480,6 +2484,7 @@ fn open_timeout(stated: Option<&str>, unstated: i32) -> Result<i32, ZResult> {
 /// A flag of the open as pico reads it: none stated is `default`, and a stated one is `true` or
 /// `false` exactly (`vendor/zenoh-pico/src/utils/string.c` @
 /// `bool _z_str_parse_bool(const char *s, bool *out) {`).
+#[cfg(any(test, feature = "unstable-api"))]
 fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
     match stated {
         None => Ok(default),
@@ -7037,10 +7042,12 @@ unsafe fn place_in(
     // asks one is refused at the open rather than never run.
     #[cfg(all(feature = "link-tasks", feature = "config-drive"))]
     if drive == crate::drive_mode::Drive::Application
-        && cfg
-            .link_settings
-            .paths()
-            .any(|path| path.tasks().lease_apart)
+        && cfg.beside().is_some_and(|beside| {
+            beside
+                .link_settings
+                .paths()
+                .any(|path| path.tasks().lease_apart)
+        })
     {
         cold_path();
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);

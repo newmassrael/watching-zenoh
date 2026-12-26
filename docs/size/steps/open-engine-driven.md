@@ -418,15 +418,15 @@ the program's transport. The reading's answer is gathered in a frame and then mo
 | OC-1 | a word of the config's table says each key a value was written under, so a key not held is answered without a walk; the counts of rows and text share the word beside it | 700 | the walk of the rows in each body that looks a key up; the walk for the keys of an open's persistence and of TLS |
 | OC-2 | the reading's answer is built where the open keeps it | 110 | the move of the answer to its place |
 | OC-3a | the reading of the endpoints says whether each is a `tcp/` one it takes, and an open over a program's transport reads no locator again where each is | 300 | nothing yet: the second reading stays for every other config |
-| OC-3b | the row of a locator says its scheme and where its address ends; the locators to dial are counted once | 300 | the scheme's reading in the kind's guess and the transport's, the count of the walk |
+| OC-3b | the program's transport judges a locator by the one reading of an endpoint, and an open that names none by what the kind of the session asked already | 60, where a locator is no `tcp/` one | `refused_open`, its two lists read one ahead, and the reading of a scheme it asked of the core's table of links |
 | OC-4 | a text the caller hands is told ASCII a word at a time, and is UTF-8 with no second reading | 340 | nothing: a text of other bytes is read as before |
 | OC-5a | the carrier of a link is read without its whole statement, which an open asked of each link | 85 | the statement built and copied for one member of it |
-| OC-5b | the stated id and the persistence answer at once where nothing states them | 375 | the searches of what is not stated |
-| OC-6 | the statements beside the keys answer one bit where a config states none, in the reading and as the config goes | 350 | a question and a drop for each statement |
+| OC-5b | a config that states none of the four keys of an open's persistence is answered with the role's defaults, and a stated id is read in one body | 80 | the four texts gathered and judged where none is stated, their readers in a build that reads no such key, the two calls a digit went through |
+| OC-6 | the key ids, the link statements and the groups a config states beside its keys lie in one value it has only once a door writes one, so the reading, a copy and the config as it goes ask one question where it states none | 350 | a question, a copy and a drop for each of the three |
 | OC-7 | the values of a config are lists, one for each of zenoh-pico's sixteen buckets, from the value inserted last back; a replaced value's row is written again where it is | 260 | OC-1's word of the keys, the walk back over every row (`rows_to_last`), the walk's own search of a bucket, the copy of the rows after a replaced one |
 
-- The bit of OC-6 is set by the one way to change those statements, so none can be stated and then
-  passed over.
+- The value of OC-6 is made by the one way to write those statements (`beside_mut`), so none can be
+  stated and then passed over.
 - What does not move: what is refused, its code and its order, all at the open and none at an insert;
   a value of another key of a locator's bucket is still read as a locator, as zenoh-pico reads it; the
   place `zp_config_get` lends stays while other keys are written.
@@ -445,7 +445,18 @@ Built, OC-1: nostd -80, pdef -112, api -240, ship -96, static RAM 0 **M** (4eb19
 where several threads call **M** (d3999379911): the walk of a held key, a body of its own, gave 264
 back.
 
-Built, OC-3a, OC-4, OC-5a and OC-7: neither their images nor their instructions are measured whole.
+Built, OC-3a, OC-4, OC-5a and OC-7 in one: nostd +176, pdef +224, api +304, ship +264, static RAM 0 **M**
+(e04440d8fa3 on d3999379911). Of it the ASCII check is 188 of each and 270 of ship, the reading of
+the endpoints 61 to 119, the write of a key 95. OC-3b and OC-5b are the first of what is deleted for
+it, and OC-2 is to follow. Their instructions are not measured.
+
+Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, ship +20, static RAM 0 **M**
+(a4aae40753f on e04440d8fa3); the instructions are not measured. The growth is `stated_zid`, 582 for the
+387 of the two bodies laid in it.
+
+**To be paid back by the end of OC**: what the two landings above added, nostd +352, pdef +400, api
++320, ship +284. OC is finished only with each image at or
+below where it was before OC-1. The bodies that pay it are not named yet.
 
 ## 8. The steps
 
@@ -571,6 +582,28 @@ order), about 860 for each id passed.
 
 About 200 are left for 24 keys **E**. No second table and no kept count: the dictionary is asked again
 at each declaration, which finds the count past its ids and ends at its first search.
+
+### 8.6 OE-5a: a frame holds no value of a body that has returned
+
+The frames an open and its turns run over held large values of bodies laid in them, each live only
+before or after the calls that go deep **M** (single-threaded, 2505b20893b, pushed registers and the
+return address counted):
+
+| frame | was | what lay in it | where it lies now | to be **E** |
+|---|---:|---|---|---:|
+| `TransportState::listen_row` | 1,456 | the listener, 360, and two copies of it, 328 each, under the program's own open of the port | `AppLinks::keep_port`, once that open returned (`SessionLinks::listen_in`) | 440 |
+| `InPlace::open` | 912 | the rooms each stack makes an accepted link in, both stacks' in one frame | a frame of each stack's own, one of the two on the stack | 100, and 400 under it |
+| `Session::look` | 752 | a link's statement 176 and a new face's life, and why a session ended | `seat_besides`, `end_at_look` | 380 |
+| `Session::session_turn` | 704 | the same statement 176 and life 112 | `seat_besides` | 480 |
+| `Session::open_links` | 368 | 176 with no name, read as why the session ended | `why_the_open_ended` | 200 |
+| `Session::begin_links` | 336 | a link's statement 176 | `settle_first_open` | 250 |
+
+A stack that wraps another, and one of the host's sockets, hands its listener on as before: the
+provided `listen_in` makes it in a frame of its own. What is opened, refused and kept, and in which
+order, does not move. `refuse_unplaced`, 576, stays: it is the place of a link the session has no face
+for, and lies on the stack only while one is taken and closed.
+
+Built; neither the frames after it, nor the peaks of the two sessions, nor its images are measured.
 
 ## 9. Completion
 
