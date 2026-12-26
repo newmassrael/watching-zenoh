@@ -7014,8 +7014,6 @@ mod link_congestion_tests {
         let actions =
             super::new_session_actions(link, params, crate::runtime_impl::TokioTime::new())
                 .expect("the heap has room");
-        actions
-            .fact_negotiated_patch(|level| *level = Some(wz_session_core::extpatch::CURRENT_PATCH));
         actions.enter_established();
         actions
     }
@@ -7054,8 +7052,9 @@ mod link_congestion_tests {
 
     /// R2926 — a droppable chain that finds no room part-way is ABANDONED as
     /// upstream abandons it: the fragments already out are followed by a stop
-    /// fragment carrying the Drop extension, on the next sequence number, and
-    /// the message is a congestion drop, closing nothing.
+    /// fragment carrying the Drop extension, one sequence number past the
+    /// fragment that did not leave, and the message is a congestion drop,
+    /// closing nothing.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_droppable_chain_that_runs_out_mid_way_ends_with_a_drop_stop_fragment() {
@@ -7073,8 +7072,8 @@ mod link_congestion_tests {
         assert_eq!(frames.len(), 3, "two fragments, then the stop fragment");
         assert_eq!(
             frames[2],
-            wz_session_core::frame_encode::build_fragment_drop_wire(9, true, None),
-            "the stop fragment names the SN the third fragment would have had"
+            wz_session_core::frame_encode::build_fragment_drop_wire(10, true, None),
+            "the stop fragment leaves out the SN the third fragment would have had"
         );
         assert!(
             !actions.take_congestion_close(),
@@ -7087,8 +7086,8 @@ mod link_congestion_tests {
             .expect("push");
         assert_eq!(
             link.frames()[3][1],
-            10,
-            "the stop fragment spent SN 9; the next frame carries 10"
+            11,
+            "the stop fragment spent SN 10; the next frame carries 11"
         );
     }
 

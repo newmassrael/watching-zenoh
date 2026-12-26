@@ -750,6 +750,11 @@ if [[ $rc -ne 0 ]]; then
     echo "land: the queue did not take the item: bx --land ended $rc (the lines above say why)" >&2
     exit 3
 fi
+# An earlier call of this commit may have left a maker that was killed: --wait of the commit then waits for this item.
+if [[ ${#making_words[@]} -eq 0 && -f "$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-making/$submitted.json" ]]; then
+    python3 -I -B scripts/lib/land_making.py --taken "$submitted" --item "$said" \
+        || echo "land: what an earlier call left of this commit could not be ended (above); the item is submitted all the same" >&2
+fi
 if [[ -z "$said" ]]; then
     echo "land: main's tip holds $(git rev-parse --short=9 HEAD) already; nothing to land"
     exit 0

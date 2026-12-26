@@ -112,6 +112,15 @@ cites = [
 why = "The Init a session sends carries no QoS extension, and a unicast session numbers its frames on the two channels of reliability alone."
 
 [[answer]]
+item = "T-GIVES-UP"
+answer = "no"
+cites = [
+    '`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`',
+    '`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`',
+]
+why = "The congestion control of a message says whether it waits for another writer of the link. Its write of the socket waits until the peer reads, so what began to leave leaves whole while the link stands."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [
