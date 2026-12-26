@@ -526,7 +526,7 @@ mod tests {
         r#"{count: 1, name: 'a'}"#,
         r#"{name: 'a'}"#,
         r#"{}"#,
-        r#"{n\u0061me: 'a', count: 1}"#,
+        r#"{"n\u0061me": 'a', count: 1}"#,
         r#"{name: 'a\u0062', count: 1}"#,
         r#"{name: /*x*/'a', count: 1}"#,
         r#"{name: /*x*/ 'a', count: 0x1}"#,
@@ -599,7 +599,7 @@ mod tests {
             "{name:  'a', count: 1}",
             "{name: 'a' , count: 1}",
             "{count: 1, name: 'a'}",
-            r"{n\u0061me: 'a', count: 1}",
+            r#"{"n\u0061me": 'a', count: 1}"#,
             "{name: 'a', count: 1",
             "{name: 'a', count: 1.5}",
             "{name: 'a', count: /**/1}",
@@ -609,9 +609,13 @@ mod tests {
                 "{text}"
             );
         }
-        let escaped = last(r"{n\u0061me: 'a', count: 1}");
+        let escaped = last(r#"{"n\u0061me": 'a', count: 1}"#);
         assert!(escaped
-            .again(&mut Lexer::new(r"{n\u0061me: 'b', count: 2}"), 3, &MEMBERS)
+            .again(
+                &mut Lexer::new(r#"{"n\u0061me": 'b', count: 2}"#),
+                3,
+                &MEMBERS
+            )
             .is_some());
         assert!(
             Written::NONE
