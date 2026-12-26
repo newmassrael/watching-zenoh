@@ -92,12 +92,8 @@ pub(super) fn name(statements: &mut PolicyStatements, states_keys: bool) {
     let DocumentRows { limits, tables, .. } = &mut statements.document;
     if let Some(tables) = tables {
         let ids = tables.key_ids.ids.take();
-        tables.key_ids.ids = ids.map(|ids| {
-            ids.named(|beside| {
-                beside.put(&kept?)?;
-                limits.numbers().try_for_each(|number| beside.put(&number))
-            })
-        });
+        let beside = kept.map(|kept| (kept, limits.numbers()));
+        tables.key_ids.ids = ids.map(|ids| ids.named(beside));
     }
 }
 
@@ -125,9 +121,7 @@ pub(super) fn again(
 /// What is kept with `ids`, whose document the caller was handed, stated of `statements`: `None`,
 /// and nothing stated, where nothing whole is kept.
 fn state(statements: &mut PolicyStatements, ids: &KeyIds) -> Option<()> {
-    let mut beside = ids.beside();
-    // SAFETY: `name` alone puts anything beside a dictionary: a `KeptDocument` and then the numbers.
-    let kept = unsafe { beside.next::<KeptDocument>() }?;
+    let (kept, mut numbers) = ids.beside::<KeptDocument>()?;
     let DocumentRows {
         profile,
         limits,
@@ -135,8 +129,7 @@ fn state(statements: &mut PolicyStatements, ids: &KeyIds) -> Option<()> {
         owned_address,
         ..
     } = &mut statements.document;
-    // SAFETY: as above.
-    limits.state_again(kept.limits, || unsafe { beside.next::<usize>() })?;
+    limits.state_again(kept.limits, || numbers.next())?;
     *profile = kept.profile;
     *transport = kept.transport;
     *owned_address = kept.owned_address;

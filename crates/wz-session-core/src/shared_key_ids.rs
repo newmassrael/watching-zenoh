@@ -106,8 +106,6 @@ mod block;
 use block::live;
 #[cfg(feature = "shared-key-ids")]
 pub use block::{give_heap_block, heap_block, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
-#[cfg(all(feature = "shared-key-ids", feature = "process-runtime"))]
-pub use block::{BesideList, ReadBesideList};
 #[cfg(feature = "shared-key-ids")]
 use block::{IdsBlock, Making};
 
@@ -749,23 +747,31 @@ impl KeyIds {
 
     /// This dictionary, just read of a document, for the next reading of the process to find
     /// ([`Self::live`]): known by its list, and by its document ([`Self::is_of`]) where the
-    /// document lies whole in the block and `beside` puts what its reader is to know of the rest of
-    /// it. One another holder reads or the process named before is left as it is.
+    /// document lies whole in the block with room for `beside`, what its reader is to know of the
+    /// rest of it. One another holder reads or the process named before is left as it is.
     #[cfg(feature = "process-runtime")]
     #[must_use]
-    pub fn named(self, beside: impl FnOnce(&mut BesideList<'_>) -> Option<()>) -> Self {
+    pub fn named<T: Copy + Send + Sync + 'static>(
+        self,
+        beside: Option<(T, impl Iterator<Item = usize>)>,
+    ) -> Self {
         match Making::again(self.0) {
             Ok(mut block) => {
-                block.keep_beside(beside);
+                if let Some((value, numbers)) = beside {
+                    block.keep_beside(&value, numbers);
+                }
                 Self(block.named())
             }
             Err(block) => Self(block),
         }
     }
 
-    /// What the reader of the document this dictionary was named with put beside it.
+    /// What the reader of the document this dictionary was named with had kept beside it
+    /// ([`Self::named`]): `None` where nothing was, or a value of another type.
     #[cfg(feature = "process-runtime")]
-    pub fn beside(&self) -> ReadBesideList<'_> {
+    pub fn beside<T: Copy + Send + Sync + 'static>(
+        &self,
+    ) -> Option<(T, impl Iterator<Item = usize> + '_)> {
         self.0.beside()
     }
 
@@ -3807,6 +3813,10 @@ mod document_tests {
         Ok((read, lex.ahead()))
     }
 
+    /// What a dictionary is named with that keeps no document.
+    #[cfg(feature = "process-runtime")]
+    const NOTHING: Option<(u8, core::iter::Empty<usize>)> = None;
+
     /// The bytes of the place [`PLACED`] answers.
     #[cfg(feature = "process-runtime")]
     const PLACE: usize = 2048;
@@ -3925,7 +3935,7 @@ mod document_tests {
         let member = format!("{{ dictionary: {LIST} }}");
         // Another test's dictionary may be named in between, so the pair is made of what is live.
         let shared = (0..1024).any(|_| {
-            let first = placed_of(&member).named(|_| None);
+            let first = placed_of(&member).named(NOTHING);
             KeyIds::live().is_some_and(|live| live.is(&first))
         });
         assert!(shared);
@@ -3942,18 +3952,12 @@ mod document_tests {
         let other = format!("{{dictionary:{LIST}}}");
         let ids = placed_of(&whole);
         assert!(!ids.is_of(whole.as_bytes()), "not named");
-        let kept = ids.named(|beside| {
-            beside.put(&(7u8, 40_000u32))?;
-            beside.put(&9usize)
-        });
+        let kept = ids.named(Some(((7u8, 40_000u32), [9, 0, usize::MAX].into_iter())));
         assert!(kept.is_of(whole.as_bytes()) && !kept.is_of(other.as_bytes()));
-        let mut beside_it = kept.beside();
-        // SAFETY: the values put above, in their order.
-        unsafe {
-            assert_eq!(beside_it.next::<(u8, u32)>(), Some((7, 40_000)));
-            assert_eq!(beside_it.next::<usize>(), Some(9));
-            assert_eq!(beside_it.next::<u8>(), None);
-        }
+        let (value, numbers) = kept.beside::<(u8, u32)>().expect("kept");
+        assert_eq!(value, (7, 40_000));
+        assert!(numbers.eq([9, 0, usize::MAX]));
+        assert!(kept.beside::<(u32, u8)>().is_none(), "of another type");
         assert_eq!(kept.list(), Some(LIST));
         assert_eq!(kept.key_of(9), Some("lab/b/two"));
         assert_eq!(kept.id_of("lab/c/three"), Some(7));
@@ -3974,25 +3978,26 @@ mod document_tests {
     fn a_dictionary_is_kept_with_its_document_as_it_is_first_named() {
         let whole = format!("{{ dictionary: {LIST} }}");
         let keeps = |ids: KeyIds, document: &str| {
-            let named = ids.named(|beside| beside.put(&1u8));
+            let named = ids.named(Some((1u8, core::iter::empty())));
+            assert_eq!(
+                named.beside::<u8>().is_some(),
+                named.is_of(document.as_bytes())
+            );
             named.is_of(document.as_bytes())
         };
         assert!(keeps(placed_of(&whole), &whole), "CONTROL: one holder");
         let held = placed_of(&whole);
         assert!(!keeps(held.clone(), &whole), "another holder reads it");
-        assert!(!keeps(held.named(|_| None), &whole), "named before");
+        assert!(!keeps(held.named(NOTHING), &whole), "named before");
         let ids = lexed(&whole, 16).and_then(|read| read.ids);
         assert!(!keeps(ids.expect("entries"), &whole), "no place of its own");
         let wide = format!("{{{} dictionary: {LIST} }}", " ".repeat(PLACE));
         let ids = placed_of(&wide);
         assert_eq!(ids.list(), Some(LIST), "the list alone");
         assert!(!keeps(ids, &wide), "wider than the place");
-        let filled = placed_of(&whole).named(|beside| {
-            while beside.put(&[0u8; 64]).is_some() {}
-            while beside.put(&0u8).is_some() {}
-            None
-        });
+        let filled = placed_of(&whole).named(Some((1u8, 0..PLACE)));
         assert!(!filled.is_of(whole.as_bytes()), "refused, nothing is kept");
+        assert!(filled.beside::<u8>().is_none());
         assert_eq!(filled.key_of(9), Some("lab/b/two"));
     }
 
