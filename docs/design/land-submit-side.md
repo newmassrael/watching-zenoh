@@ -354,9 +354,9 @@ third now. A result somebody made already is still an answer within the call.
   a cancel that says so is never followed by the item, and a later one names the item to cancel in the queue. The derive
   runs on: a round written again changes nothing it reads, and the next submission takes its result.
 
-The gates that answered in the call are not asked again when a generator's making ends: main may have moved, as it may under an item that waits in
-the queue, and the integrator judges the candidate. An item stacked on one ahead that changes the same inputs is derived
-again by the integrator.
+The gates that answered in the call are not asked again when a generator's making ends: main may have moved, as it may under
+an item that waits in the queue, and the integrator judges the candidate. An item stacked on one ahead that changes the
+same inputs is derived again by the integrator.
 
 Those actions run in a worktree the preflight keeps for them (`door-generates`), one making at a time. The call that lays
 the candidate out itself is `bx --land-preview <commit> --onto main` (bx RFC 0024, 4.5h), and it was asked for some hours of

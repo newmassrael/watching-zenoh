@@ -1836,7 +1836,13 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             git(root, "config", key, value)
         git(root, "remote", "add", REMOTE, str(root))
         # A copy: a state with a link out of the tree is one no validation is recorded of.
-        shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        # Of the modules it holds what land.sh runs and that imports: all of them, with the doors, are more than a passing
+        # directory is given.
+        runs = re.findall(r"scripts/lib/(\w+)\.py", (REPO_ROOT / "scripts/land.sh").read_text(encoding="utf-8"))
+        needed = import_closure(REPO_ROOT, sorted({*runs, "changed_gate_selftests", "tool_memory"}))[0]
+        shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=lambda at, names: [
+            name for name in names if name == "__pycache__"
+            or (Path(at).name == "lib" and name.endswith(".py") and name[:-3] not in needed)])
         # The filing's own check reads a store and a gate binary (run-ci.sh, Layer C0i): here it says what it
         # was asked of, and refuses a round of one word.
         (root / "scripts/file-round.sh").write_text(
