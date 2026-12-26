@@ -1418,6 +1418,7 @@
 "C1p :: wz-session-core|tests/it/main.rs|files::session_slot_pool_deploy::the_generated_table_holds_the_deploy_files_numbers" = "the same test of tests/system/main.rs, the crate's host-asking executable"
 "C1p :: wz-session-core|tests/it/main.rs|files::session_slot_pool_deploy::the_peer_table_limits_are_the_deploy_files_numbers" = "the same test of tests/system/main.rs, the crate's host-asking executable"
 "C1p :: wz-session-core|tests/it/main.rs|files::session_slot_pool_deploy::the_shell_limits_are_the_deploy_files_numbers" = "the same test of tests/system/main.rs, the crate's host-asking executable"
+"C1q :: wz-runtime-tokio|src/lib.rs|multicast_glue::tests::fragment_rx::drive_loop_frame_ooo_aborts_open_chain" = "a stale frame ends no chain: wz-session-core multicast_rx::batch_walk_tests::chosen_chains_rejoin_a_members_fragments_where_the_session_chose"
 "C1q :: wz-runtime-tokio|src/lib.rs|udp_multicast_config_tests::a_bind_of_the_other_family_is_refused_by_name" = "held by wz-runtime-posix multicast::tests::a_links_refusals_come_before_either_socket"
 "C1q :: wz-runtime-tokio|src/lib.rs|udp_multicast_config_tests::a_group_endpoints_keys_reach_the_socket_config" = "held by wz-capi-coop host_group::tests::a_group_endpoints_keys_are_what_its_sockets_are_made_by"
 "C1q :: wz-runtime-tokio|src/lib.rs|udp_multicast_config_tests::a_link_drops_the_datagrams_of_a_group_its_socket_also_joined" = "held by wz-runtime-posix multicast::tests::a_link_keeps_its_own_destination_and_counts_what_it_drops"

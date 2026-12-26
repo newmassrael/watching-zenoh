@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the tokio engine's group loop still held the rule that went with the policy stale-sn-chain: that a frame whose number is behind its channel's ends the message being rejoined there. A stale head is dropped alone and the message stands, on a link and on a group. The group's walk in the session core has held it for each kind of chains since, so the old test goes and names the one that proves it; the notes that still said a refused head clears its channel's chain say what it does.
+'''
+changes = '''
+- multicast_glue tests: drive_loop_frame_ooo_aborts_open_chain is removed, with its row in deploy/test-sets/removed.toml
+- drive.rs, multicast_glue.rs, session_glue.rs: the notes on a refused head follow the rule; no code of the product changed
+- multicast_rx.rs tests: the member buffers of the group tests are 256 bytes (OWN_BYTES), as a build that keeps sequences in place held 262144 bytes a table and overflowed the test thread's stack
+'''
+verification = '''
+- cargo test -p wz-runtime-tokio --features reassembly,transport-multicast multicast_glue
+- cargo test -p wz-session-core --all-features --lib multicast_rx::batch_walk_tests, chosen_chains_rejoin_a_members_fragments_where_the_session_chose among them
+'''
+carry = '''
+- None.
+'''
