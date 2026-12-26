@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The check that holds a policy's name, values and unstated value now says what lets a change of one pass, and whose word that takes. Where a program states none, a policy leaves a value of zenoh-pico's own that a cell judges its defect by the owner's ruling of 2026-12-24 that no defect of zenoh-pico is followed, and the record cites it. The ruling covers nothing a program states: a value no longer taken, a name that goes and every other change are the owner's to approve by themselves, and a name that goes is said to be retired, so a record that only names it does not cover it. Four defaults had moved under that ruling before the check stood, and no revision told a reader: close-tells-peers, handshake-cookie, fragment-first-after-gap and reply-ext-chain. One pending record of a meaning tells of them. The filing that numbers it is repaired in the same landing. Since the action's inputs were narrowed to what a filing reads, a record of one family left the other family's generated Rust source out of the action's result, where bx takes an absent output for one the action removed; a landing would have taken it out of main and broken its library's build. A filing now writes every generated file of every family, and the action fails where one is not in its result. The gate that holds the action's inputs counts a file a filing only looks at, which bx refuses undeclared: the session profiles two arms name.
+'''
+changes = '''
+- scripts/lib/abi_register.py: owes, left_defect and retired, the ruling named once as DEFECT_RULING
+- docs/abi/pending/pico-defect-defaults.toml: a meaning, approved by the owner, 2026-12-24
+- docs/design/abi-revision-at-landing.md: section 7 item 8 says whose word it takes
+- scripts/lib/abi_register.py: file writes each family's generated files whichever family a record names, and --generated names them
+- scripts/abi-file.sh: after a filing, each generated file stands or the action fails
+- scripts/lib/changed_gate_selftests.py, scripts/lib/capi_abi_baseline_gate.py: the audit of a filing's reads tells the files it asked the presence of
+- bx.toml: configs/session-profiles is an input of abi-file
+'''
+verification = '''
+- abi_register.py --selftest 353 of 353 arms, two of them a filing of one family's record where no generated Rust source is held; --check rc 0 with the pending record
+- capi_abi_baseline_gate.py --check on a build machine: rc 0; before the input was declared it named the session profiles' file and failed
+- land_preflight.py --tip rc 0 on the tip
+- no crate is touched, so no clippy form was run; the action itself was not run by the lane
+'''
+carry = '''
+- a build without zenoh-session-rules no longer takes drop and refuse by name, which no revision tells yet: that word is asked of the owner with the retirement of reply-ext-chain
+'''
