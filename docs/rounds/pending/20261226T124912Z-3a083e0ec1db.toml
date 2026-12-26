@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link that names keys by the dictionary every node holds looked, for each entity it told, at how the key goes on the wire, although the session already named that key by the dictionary's own id. It read the entry of the id back and compared its text with the key's, and the name was then built again with the text compared once more. A node declares no other key under an id of the dictionary, so the id now stands as the name, and the body that read the entry back is deleted. An id with a rest after it names a prefix and is still set against the longest entry by its text.
+'''
+changes = '''
+- crates/wz-session-core/src/shared_key_ids.rs: a key named by an id of the dictionary keeps that name; `shared_wire_under` is deleted
+- crates/wz-session-core/src/session_actions.rs: an id with a rest after it is still set against the longest entry by its text
+- crates/wz-session-core/src/session_actions/bundle_tests.rs: a link of the shared form keeps a name by the dictionary's id
+- docs/size/steps/decl-receive.md, deploy/size-steps: section 27 and the row of the step
+'''
+verification = '''
+- On 3a083e0ec1d: cargo test -p wz-session-core --lib, all features, 1167 ran, none failed; the lent-send form (tx-lend-only), 1125 ran, none failed; the form of a link that keeps no keys, 90 ran, none failed
+- On 3a083e0ec1d: cargo test -p wz-capi-coop --lib, all features, 1145 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 309 ran, none failed
+- On 3a083e0ec1d: clippy --all-targets of wz-session-core with warnings denied, default and all features, exit 0
+- On 3a083e0ec1d: the static gates and the landing preflight, exit 0
+- Not run: the instructions and the cache misses of the step alone; the whole suites
+'''
+carry = '''
+- The instructions and the cache misses of the step are not measured
+- The four images were still being sized when this landed; the numbers go into the next round of this lane
+'''
