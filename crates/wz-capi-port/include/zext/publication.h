@@ -205,7 +205,7 @@ ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
 /* An encoding read as its id, the id's text and its schema, apart and where
  * they lie, so a program without a heap reads it (z_encoding_to_string
  * allocates a string). Nothing is copied: mime is the library's static table,
- * not NUL-terminated, and NULL for an id the table does not name; schema lies
+ * mime_len bytes, and NULL for an id the table does not name; schema lies
  * in the encoding and is valid while the encoding lies where it was read (a
  * short one lies in the z_owned_encoding_t itself, so a move of it takes the
  * bytes along) and is not written, NULL for none (an empty schema is none). A
@@ -245,6 +245,16 @@ typedef struct zext_encoding_parts_t {
 ZEXT_API z_result_t ZEXT_CALL
 zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
                         zext_encoding_parts_t *out);
+#endif
+
+/* The text of the encoding's id alone, as mime above and NUL-terminated: a
+ * static string, never freed. NULL for an id the table does not name;
+ * zenoh/bytes for an encoding never set, and for one made from a text whose
+ * MIME the table does not name (text_mime reads that one). encoding must not
+ * be NULL: it is read unasked. Since revision @abi-revision(encoding-name). */
+#if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
+ZEXT_API const char *ZEXT_CALL
+zext_encoding_name(const z_loaned_encoding_t *encoding);
 #endif
 
 /* ================================================ what a write states
@@ -919,6 +929,8 @@ typedef bool (ZEXT_CALL *zext_pfn_locality_allows_remote_t)(
     z_locality_t locality);
 typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_get_parts_t)(
     const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
+typedef const char *(ZEXT_CALL *zext_pfn_encoding_name_t)(
+    const z_loaned_encoding_t *encoding);
 typedef void (ZEXT_CALL *zext_pfn_put_options_default_t)(
     zext_put_options_t *options);
 typedef void (ZEXT_CALL *zext_pfn_delete_options_default_t)(

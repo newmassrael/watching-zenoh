@@ -17,6 +17,7 @@
 //! (`docs/design/zext-publication-options.md`, section 2). The node a publisher was declared for
 //! is no setting and moves with no change.
 
+use crate::encoding::Split;
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
 use crate::publication::{zext_retry_t, QosBytes, QOS_KNOWN};
@@ -374,7 +375,10 @@ pub unsafe extern "C" fn zext_publisher_get_encoding(
         // SAFETY: the parts are copied here, and the program reads the schema under the rule above.
         match unsafe { handle.encoding() } {
             Some(encoding) => {
-                out.put(&parts_of(encoding.packed_id, encoding.schema));
+                let schema = encoding.schema.unwrap_or_default();
+                out.put(&parts_of(encoding.packed_id >> 1, schema, || {
+                    Split::of(schema)
+                }));
                 Z_OK
             }
             None => ZEXT_ERR_NOT_FOUND,

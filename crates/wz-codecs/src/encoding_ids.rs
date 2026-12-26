@@ -97,11 +97,16 @@ pub const ENCODING_ID_TO_STR: [&str; 53] = [
 ];
 
 /// [`ENCODING_ID_TO_STR`] packed ([`crate::packed_names`]): what a reader at run time reads an id's
-/// text from, so the library holds no table of the texts' addresses.
+/// text from, so the library holds no table of the texts' addresses. Each text ends in a zero byte
+/// in a build that hands one out as a C string (`encoding-names-ended`).
 pub static ENCODING_NAMES: PackedNames<
     { ENCODING_ID_TO_STR.len() },
-    { packed_len(&ENCODING_ID_TO_STR) },
+    { packed_len(&ENCODING_ID_TO_STR) + ENCODING_ID_TO_STR.len() * NAME_ENDS },
+    NAME_ENDS,
 > = PackedNames::new(ENCODING_ID_TO_STR);
+
+/// How many zero bytes end each text of [`ENCODING_NAMES`].
+const NAME_ENDS: usize = cfg!(feature = "encoding-names-ended") as usize;
 
 /// zenoh-pico's `ENCODING_SCHEMA_SEPARATOR` (`src/api/encoding.c:25`).
 pub const SCHEMA_SEPARATOR: char = ';';

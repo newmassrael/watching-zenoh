@@ -60,6 +60,9 @@ alloc = ["sce-forge-runtime/alloc", "sce-portable-bytes/alloc"]
 # participant built without shared memory. wz-session-core's `transport-shm`
 # turns it on.
 shm = []
+# A zero byte after each text of the encodings' id table, which a C door hands out as a string where it
+# lies (wz-capi-pico's `encoding-parts`). Off by default: a build with no such door has no byte of it.
+encoding-names-ended = []
 codec-init-body = []
 codec-open-body = []
 # R311c — `codec-close` gates the SCXML codegen + `pub mod close` and

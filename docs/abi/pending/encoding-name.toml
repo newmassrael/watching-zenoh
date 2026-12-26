@@ -1,0 +1,7 @@
+summary = '''
+zext_encoding_name, in the encoding-parts capability: the text of an encoding's id in the library's
+table, a static NUL-terminated string, for a program that reads the text alone. NULL for an id the
+table does not name. The encoding must not be NULL. A door added, nothing changed.
+'''
+change = "addition"
+adds = []

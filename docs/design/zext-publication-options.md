@@ -550,7 +550,7 @@ typedef struct zext_encoding_parts_t {
   size_t struct_size;
   uint16_t id;              /* the encoding's id */
   const char *mime;         /* its text in the library's table, static; NULL for an id the table has not */
-  size_t mime_len;          /* not NUL-terminated */
+  size_t mime_len;
   const uint8_t *schema;    /* where its schema lies, valid while the encoding is; NULL for none */
   size_t schema_len;
 } zext_encoding_parts_t;
@@ -590,6 +590,17 @@ nothing is copied. The reading is zenoh-pico's own split (`_z_encoding_convert_f
 first separator), applied to the one place zenoh-pico leaves the text whole; an encoding of the
 default id whose schema was set apart (`z_encoding_set_schema_from_str` on `zenoh/bytes`) holds
 the same bytes and reads the same way, as zenoh-pico itself cannot tell the two apart.
+
+**The text of the id alone.**
+
+```c
+const char *zext_encoding_name(const z_loaned_encoding_t *encoding);
+```
+
+A program that asks an encoding its MIME type and no more is handed `mime` as a C string, and no
+struct is written. The table keeps a zero byte after each text in a build with `encoding-parts` for it.
+`encoding` is not NULL, which is part of what the function promises: it reads one word and answers, and
+asks nothing. NULL for an id the table does not name.
 
 ## 6. Rulings
 

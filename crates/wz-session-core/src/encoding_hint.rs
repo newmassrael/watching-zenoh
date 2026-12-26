@@ -116,13 +116,62 @@ pub fn hint_from_bytes(s: &[u8]) -> EncodingHint {
 /// on the first separator, a prefix the table names takes its id, and otherwise the whole input is
 /// the schema under the default id.
 pub fn ref_from_bytes(s: &[u8]) -> EncodingRef<'_> {
-    let (name, schema) = match separator_at(s).and_then(|at| s.split_at_checked(at)) {
+    ref_and_split_from_bytes(s).0
+}
+
+/// [`ref_from_bytes`], and where the schema first has a separator when the split of the text met it:
+/// that of a text kept whole. No byte of any other schema was looked at.
+#[inline(always)]
+pub fn ref_and_split_from_bytes(s: &[u8]) -> (EncodingRef<'_>, SchemaSplit) {
+    let at = separator_at(s);
+    let (name, schema) = match at.and_then(|at| s.split_at_checked(at)) {
         Some((name, rest)) => (name, rest.get(1..).unwrap_or_default()),
         None => (s, &[][..]),
     };
     match lookup_id(name) {
-        Some(id) => ref_from_schema_bytes(id, schema),
-        None => ref_from_schema_bytes(ENCODING_ID_DEFAULT, s),
+        Some(id) => (ref_from_schema_bytes(id, schema), SchemaSplit::UNKNOWN),
+        None => (
+            ref_from_schema_bytes(ENCODING_ID_DEFAULT, s),
+            SchemaSplit::at(at.unwrap_or(s.len())),
+        ),
+    }
+}
+
+/// Where a schema first has a separator, in a word its holder keeps beside it: zero where nobody
+/// looked, else one past the separator's place, or one past the schema's length where it has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaSplit(usize);
+
+impl SchemaSplit {
+    /// Nobody looked for a separator.
+    pub const UNKNOWN: Self = Self(0);
+
+    /// The split of `schema`, looked for.
+    pub fn of(schema: &[u8]) -> Self {
+        Self::at(separator_at(schema).unwrap_or(schema.len()))
+    }
+
+    /// The split at `place`, a place in a text or its length, so one past it does not wrap.
+    const fn at(place: usize) -> Self {
+        Self(place.wrapping_add(1))
+    }
+
+    /// The word [`Self::word`] gave.
+    pub const fn of_word(word: usize) -> Self {
+        Self(word)
+    }
+
+    /// The word a holder keeps: [`Self::UNKNOWN`]'s is zero, and one of a schema is at most one past
+    /// its length.
+    pub const fn word(self) -> usize {
+        self.0
+    }
+
+    /// Of a schema of `len` bytes, how many lie before its separator, and where the bytes past it
+    /// start and how many they are: all before and none past where it has none. Read of a split that
+    /// is known.
+    pub const fn halves(self, len: usize) -> (usize, usize, usize) {
+        (self.0.wrapping_sub(1), self.0, len.saturating_sub(self.0))
     }
 }
 
@@ -294,6 +343,38 @@ mod tests {
                 schema: Some(&[0xff][..]),
             }
         );
+    }
+
+    /// The split a text kept whole is read with is the one its schema is found to have, and that of
+    /// a text the table names is unknown, its schema not looked at. Turned red by the separator of a
+    /// named text told as its schema's, or by one place off either way.
+    #[test]
+    fn a_text_kept_whole_tells_where_it_splits() {
+        for (text, before, after) in [
+            (
+                &b"custom/x;v1;extra"[..],
+                &b"custom/x"[..],
+                &b"v1;extra"[..],
+            ),
+            (b"custom/x", b"custom/x", b""),
+            (b"custom/x;", b"custom/x", b""),
+            (b";v1", b"", b"v1"),
+        ] {
+            let (read, split) = ref_and_split_from_bytes(text);
+            assert_eq!(read, ref_from_bytes(text));
+            assert_eq!(read.schema, Some(text));
+            assert_eq!(split, SchemaSplit::of(text));
+            assert_eq!(split, SchemaSplit::of_word(split.word()));
+            let (first, from, rest) = split.halves(text.len());
+            assert_eq!(&text[..first], before);
+            assert_eq!(rest, after.len());
+            assert!(after.is_empty() || &text[from..] == after);
+        }
+        for text in [&b"text/plain;a;b"[..], b"text/plain", b"zenoh/bytes;a;b"] {
+            let (read, split) = ref_and_split_from_bytes(text);
+            assert_eq!(read, ref_from_bytes(text));
+            assert_eq!(split, SchemaSplit::UNKNOWN);
+        }
     }
 
     /// The one entry every witness in this repo keys off: `text/plain` is id 4,
