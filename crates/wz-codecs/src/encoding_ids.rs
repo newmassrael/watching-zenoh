@@ -237,8 +237,8 @@ mod tests {
     }
 
     /// A candidate has the id a compare with every name in turn gives it, the first it begins, for each
-    /// name, each start of one and each name with a byte more. Turned red by a name at another's place,
-    /// or by a name that begins one before it.
+    /// name, each start of one, each name with a byte more and each with one byte another. Turned red by a
+    /// name at another's place, by a name that begins one before it, or by a byte no compare reads.
     #[test]
     fn a_look_up_answers_as_a_compare_with_each_name_in_turn() {
         let in_turn = |candidate: &[u8]| {
@@ -257,6 +257,13 @@ mod tests {
             let longer = &longer[..name.len() + 1];
             assert_eq!(lookup_id(longer), None);
             assert_eq!(in_turn(longer), None);
+            for at in 0..name.len() {
+                let mut other = [0; 64];
+                let other = &mut other[..name.len()];
+                other.copy_from_slice(name);
+                other[at] ^= 1;
+                assert_eq!(lookup_id(other), in_turn(other), "{name:?} at {at}");
+            }
         }
     }
 }
