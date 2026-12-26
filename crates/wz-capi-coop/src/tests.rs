@@ -479,6 +479,14 @@ enum Command {
     /// it. Sent where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
+    /// Two Pushes naming id `.0` of the router's space, the place of each its payload, and behind them
+    /// what each of `.1` says of that id, a key it declares or that it undeclares it, in one batch window,
+    /// so that one frame carries them all. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushThenName(
+        wz_session_core::wire_id::ExprId,
+        &'static [Option<&'static str>],
+    ),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -2399,6 +2407,32 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .expect("a publication");
                     let _ = self.actions.send_network_message(
                         NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushThenName(id, says) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for place in 0..2u8 {
+                    let push = wz_session_core::push_build::build_push_aliased(id, None, &[place])
+                        .expect("a Push naming an id");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                for said in says {
+                    let declare = match said {
+                        Some(key) => fx::declare(fx::decl_kexpr(id.into(), key)),
+                        None => fx::declare(fx::undecl_kexpr(id.into())),
+                    };
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(fx::stamped(declare))),
                         true,
                         false,
                     );

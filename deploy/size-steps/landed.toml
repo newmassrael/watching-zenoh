@@ -2862,3 +2862,15 @@ change = "Ib49c81bc595665b6f06b7627d8d38e524de8fdd5"
 [[landed]]
 step = "one-read-5d2"
 change = "I9d6d1f39ac5b8e4105a984cd5e2c116f79ac3754"
+
+[[landed]]
+step = "one-read-5e"
+change = "I25ac5e9cb0c9d11f5406f8e2883ab18f21acd48d"
+
+[[landed]]
+step = "ST-RX3-17b"
+change = "I191e17dce5d7893aad6c82a4c6e2b75d367520a7"
+
+[[landed]]
+step = "OE-5a"
+change = "I8a3c7929b6583ff558d44e8092c571a421efe1cb"
