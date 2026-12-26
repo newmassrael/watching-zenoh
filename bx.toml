@@ -1752,6 +1752,7 @@ run = "bash scripts/abi-file.sh"
 inputs = [
     "configs/*_defconfig",
     "configs/profiles/**",
+    "configs/session-profiles/**",
     "crates/wz-capi-c/include/**",
     "crates/wz-capi-dissect/include/**",
     "crates/wz-capi-pico/Cargo.toml",
