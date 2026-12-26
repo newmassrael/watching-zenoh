@@ -226,9 +226,10 @@ verification to minutes):
 2. **generated**: the generated files of section 5 but the baselines are, all of them, byte for
    byte what `generate` writes from the register, or all of them what it writes from the register
    and the pending records (section 6.1); the register is in the one form the filer writes;
-3. **register append-only**: against the merge base with `origin/main`, every row the base holds
-   is unchanged, the new revision rows are consecutive, every new id is the next free one, and a
-   retired id never returns;
+3. **register append-only**: against the base, the last landing the commit judged holds before
+   itself (`landed_before`; no ref of the clone, which is as old as its last fetch), every row the
+   base holds is unchanged, the new revision rows are consecutive, every new id is the next free
+   one, and a retired id never returns;
 4. **catalog**: the pico capabilities of `deploy/wz-config.toml` are exactly the ids of the
    register that are not retired, less the `retires` of the pending records, plus their `adds`;
 5. **tokens**: each `@abi-revision(<record>)` token names a record a revision of the family lists,
@@ -263,7 +264,7 @@ verification to minutes):
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`;
 8. **policies**: a program states a policy, its value and a profile by text, so no header and no
-   baseline holds them, and a name retired without a record showed in neither. Against the merge
+   baseline holds them, and a name retired without a record showed in neither. Against the
    base's declaration (`deploy/wz-config.toml`), a policy or a profile that is gone, a value the
    library no longer takes, in a build with the policy's capability or in one without it, and another
    value where a program states none, are refused unless an approved record (a `"meaning"`, or the
