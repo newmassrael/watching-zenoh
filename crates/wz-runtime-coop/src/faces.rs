@@ -5380,30 +5380,34 @@ impl<
         if let Some(input) = dialled {
             return input;
         }
+        #[cfg(feature = "connectivity")]
+        let input = K::read_departure(place);
+        #[cfg(not(feature = "connectivity"))]
+        let input = LinkInput::Tick;
         #[cfg(feature = "listen")]
-        if role == LinkRole::Dial && phase == LinkPhase::Held && P::shares_nodes() {
+        if role == LinkRole::Dial && phase == LinkPhase::Held {
             let id = place.id;
-            let stands_by = self
-                .stood_by
-                .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id));
-            if !stands_by {
-                return if self.unreached {
-                    LinkInput::NodeUnreached
-                } else {
-                    LinkInput::NodeFree
-                };
-            }
-            return LinkInput::Tick;
+            return self.read_stand_by(faces, id).unwrap_or(input);
         }
         #[cfg(not(feature = "listen"))]
         let _ = role;
-        #[cfg(feature = "connectivity")]
-        {
-            K::read_departure(place)
-        }
-        #[cfg(not(feature = "connectivity"))]
-        {
-            LinkInput::Tick
+        input
+    }
+
+    /// What the dial role's face, whose number is `id`, reads of the node it stands by for:
+    /// that no other face holds it, `None` while one does.
+    #[cfg(feature = "listen")]
+    fn read_stand_by<P: FacePlaces<K, N>>(&self, faces: &P, id: FaceId) -> Option<LinkInput> {
+        let held = !P::shares_nodes()
+            || self
+                .stood_by
+                .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id));
+        if held {
+            None
+        } else if self.unreached {
+            Some(LinkInput::NodeUnreached)
+        } else {
+            Some(LinkInput::NodeFree)
         }
     }
 
@@ -6670,6 +6674,10 @@ mod tests {
             over: bool,
         ) -> LinkInput {
             let role = FacePlaces::<F>::role_at(&self.table, at);
+            // A life that stands by holds no link, whose reading asks this alone.
+            if role == LinkRole::Dial && phase == LinkPhase::Held {
+                return self.links.read_stand_by(&self.table, id).unwrap_or(input);
+            }
             self.links
                 .read_node(&self.table, at, id, role, phase, LinkRead { input, over })
         }
