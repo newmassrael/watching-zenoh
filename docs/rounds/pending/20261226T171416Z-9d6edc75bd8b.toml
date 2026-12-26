@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's read keeps a declared id's name in a build of no key plans
+'''
+changes = '''
+- A declared id's row is read off the peer's table, plan or no plan
+- An id is learned by its list, or else as the one its peer declared
+- A leg builds the runs with a list of ids and no plans of keys
+- A leg builds the tests of the kept names, which none did
+'''
+verification = '''
+- The 24 run tests pass with a list alone, with plans and threaded
+- The 5 tests of the kept names pass in their new leg's form
+- Read through its plan again, a declared key turns two tests red
+- Kept by a list alone, a declared id turns those and one more red
+- Clippy passes in four forms of the two crates, before main came in
+'''
+carry = '''
+- The images were not measured; they are read after the landing
+- The library with a read team learns names by another body, as before
+'''
