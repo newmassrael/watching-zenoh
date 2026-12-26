@@ -813,8 +813,9 @@ impl Default for OpenPersistence {
 impl OpenPersistence {
     /// The next try of a port the network refused at `now_us`, its waits grown by `rule` within
     /// [`Self::listen`]: the wait before it, the pace moved on from where the port's last refusal
-    /// left it (`kept`), or counted from now for its first; `None` once the retry is over, at once
-    /// where the open tries nothing again or `rule` tries once (`PaceRule::tries_once`), whatever the
+    /// left it (`kept`), or counted from now for its first, and whether the wait is followed by a
+    /// try is the pace's to say once it is over (`RetryPace::tries_at`); `None` once the retry is
+    /// over, at once where the open tries nothing again or `rule` tries once (`PaceRule::tries_once`), whatever the
     /// other ports wait. `now_us` is the session's clock for a port refused after
     /// the open returned, and what the retry waited so far for one the open retries in its call. A
     /// group's joins are paced by its life, given the same retry and pace (`group_link_times`).
@@ -993,11 +994,10 @@ pub struct CoopConfig {
     /// carries from its making, and on a node its router's face for the session in their stead
     /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
     /// peer sends outside it is dropped, the keys the program reads and writes left bare, as
-    /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
-    /// session with none. A session that joins a group is refused one
-    /// (`OpenError::GroupNamespace`): a group's sends are not decorated. So is a session
-    /// handed key ids every node shares (`OpenError::NamespaceKeyIds`): no declaration puts a
-    /// dictionary's id under the namespace. Always `None` in a build without
+    /// upstream's `Namespace` and `ENamespace` decorate the session's face. A group the session
+    /// joins is under it as a link is. `None` for a session with none. A session
+    /// handed key ids every node shares is refused one (`OpenError::NamespaceKeyIds`): no
+    /// declaration puts a dictionary's id under the namespace. Always `None` in a build without
     /// `routing-namespace`, whose [`SessionNamespace`] has no value.
     pub namespace: Option<SessionNamespace>,
     /// How the session gossips, as the ABI resolved its configuration's `scouting/gossip` keys
@@ -2566,10 +2566,6 @@ pub(crate) fn admit_config(
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
-    #[cfg(feature = "routing-namespace")]
-    if config.namespace.is_some() && config.groups > 0 {
-        return Err(OpenError::GroupNamespace);
-    }
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
@@ -2697,11 +2693,6 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     PathTasks(PathTaskRefused),
-    /// A routing namespace on a session that joins a group ([`CoopConfig::namespace`]): the
-    /// engine decorates what its links send and not what its groups send, so it opens no session
-    /// whose group would carry its keys outside the namespace.
-    #[cfg(feature = "routing-namespace")]
-    GroupNamespace,
     /// A table of peers ([`CoopConfig::peer_slots`]) giving a node a slot the session numbers a
     /// link of its own by, or names one node twice: the slot would name two kinds of link.
     #[cfg(feature = "link-sets")]
@@ -9572,7 +9563,8 @@ fn sleep_us(us: u64) {
 }
 
 /// [`sleep_us`] for a wait made with nothing of its session held, a read's (`direct`) or a send's
-/// look for room (`room_wait`): in a simulated world whose idle waits spend its clock, a wait of
+/// look for room (`room_wait`), or by the open alone, a port's to listen on it again
+/// (`LinkPlan::listen_retrying`): in a simulated world whose idle waits spend its clock, a wait of
 /// that world, which the system's sleep moves not at all, so a waiter that sleeps between two
 /// looks would look again for good.
 fn sleep_idle(us: u64) {
@@ -12528,8 +12520,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(wait_us) = persistence.listen_next(pace, &mut kept, waited_us) else {
                 return Err(refused);
             };
-            sleep_us(wait_us);
+            sleep_idle(wait_us);
             waited_us = waited_us.saturating_add(wait_us);
+            if kept.is_some_and(|pace| !pace.tries_at(waited_us)) {
+                return Err(refused);
+            }
         }
     }
 
@@ -12626,7 +12621,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
-            if let Err(refused) = self.engine.transport.listen_row(row) {
+            let listened = if self.engine.transport.links.port_tries_at(row, now_us) {
+                self.engine.transport.listen_row(row)
+            } else {
+                Err(TransportRefusal::Listen(EndpointRefusal::new(
+                    EndpointAt::Listen(row),
+                    Refusal::NoAnswerInTime,
+                )))
+            };
+            if let Err(refused) = listened {
                 self.port_refused(refused, PortRetry::Behind { now_us })?;
             }
         }
@@ -13657,6 +13660,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         {
             self.matching.owe();
         }
+        // A session that keeps no write filter, and kept none as its words were last written, has
+        // none to judge, no word to clear and no put or plan of one to forget. What the plans stand
+        // on is left as it was last written: no plan is made before a filter stands, and each part
+        // of it only grows.
+        let keeps_none = tables.keeps_no_write_filter();
+        if keeps_none && published.verdicts.names_none() {
+            return;
+        }
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
         // which a hold that moved one of them writes through here too: every one is forgotten, and
         // the next take of a bare put of its filter keeps it again (`Session::keep_plan`).
@@ -13668,7 +13679,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(all(feature = "push", not(wz_prepared_puts)))]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
         // None is judged where none is kept: the word of each that went is cleared.
-        if tables.keeps_no_write_filter() {
+        if keeps_none {
             published.verdicts.clear();
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             published.ways.clear();
@@ -15251,9 +15262,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         cookie_signing_key: CookieKey,
         place: ValuePlace<'p, LentInitParams>,
     ) -> ValueWritten<'p, LentInitParams> {
-        // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
-        // cookie key of its own per attempt. Written field by field, so no value of them is on this
-        // frame.
+        // A cookie key of its own per attempt. Written field by field, so no value of them is on
+        // this frame.
         let write = |at: *mut LentInitParams| {
             wz_session_core::write_fields!(at, LentInitParams {
                 whatami: self.config.whatami,
@@ -21630,7 +21640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.hand_own_token(LivelinessSampleKind::Put, key, token);
         }
-        if self.counted_locally(made.0.table) {
+        if matched {
             self.tell_matching(matched);
         }
         // A liveliness subscriber is handed its history now, past the lock.
@@ -21895,7 +21905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 told.token = None;
             }
         }
-        if self.counted_locally(row.table) {
+        if matched {
             self.tell_matching(matched);
         }
         retraction
@@ -22311,8 +22321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The faces and groups the get is asked of: those of its set, and of a querier's under
             // `write-filter-scope = link` those whose peers declared what its filter counts; of a
-            // query addressed to one node, that node's face alone, as the tokio engine asks it
-            // (`QueryFace` in `wz-capi-core`'s `fan_query`).
+            // query addressed to one node, that node's face alone.
             let reach = Reach::new(
                 links,
                 filtered
@@ -25960,7 +25969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.host_in_router(declared, id, &keyexpr, origin, kind);
             }
         }
-        if self.counted_locally(declared.table) {
+        if matched {
             self.tell_matching(matched);
         }
         changed

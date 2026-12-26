@@ -4476,7 +4476,7 @@ pub const C_ABI_SESSION_HONOURED_KEYS: &[&str] = &[
 /// Its own list and not rows of [`C_ABI_SESSION_HONOURED_KEYS`], because whether a key here is
 /// acted on is a fact of the SESSION's build and not of this reader's: the promotion needs a
 /// provider the session holds, the subsystem a build with shared memory. So a session answers
-/// for its own build (`wz_capi_core::open_plan::key_state`, which takes what the session
+/// for its own build (`open_plan::key_state`, which takes what the session
 /// reaches), and [`honours_config_key`] says only that some session of wz applies the key.
 pub const SESSION_HONOURED_KEYS: &[&str] = &[
     "qos/publication",
