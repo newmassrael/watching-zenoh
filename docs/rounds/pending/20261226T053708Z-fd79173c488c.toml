@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane failed with "No such file or directory: .zenohd.materializing.333" while the store's zenohd was copied into its checkout. The lanes of one checkout copy it side by side, each in a sandbox whose process ids begin anew, so two of them were 333 and one renamed the other's file; and a copy that ended removed as left over whatever another was still writing, under any name. One process now writes a place of a tree at a time, under a lock beside it, and one that waited asks again and takes what the other wrote. The copy of the source tree is written the same way.
+'''
+changes = '''
+- scripts/lib/oracle_store.py: the copy into a tree is made under a lock of its place, and is judged again once the lock is held
+'''
+verification = '''
+- oracle_store.py --selftest: 74 properties, among them that every file is written under the lock and that one who waited writes nothing again; --check: rc 0
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+- not run: two lanes of one checkout side by side
+'''
+carry = '''
+- None.
+'''
