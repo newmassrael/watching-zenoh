@@ -19030,7 +19030,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The row an entity's word names while it stands, at the word's whole generation
     /// (`SessionTables::row_of_entity_word`), read under a hold of its own as an operation on
-    /// its rows takes one ([`Self::planned`]): of an open session, or of one a step ended that its
+    /// its rows takes one ([`Self::planned_with`]): of an open session, or of one a step ended that its
     /// close has not let go of. `None` once the close let the session go. What an operation that
     /// takes the session's rows needs no more of than its own hold reads
     /// ([`Self::undeclare_row_as`]).
@@ -19316,18 +19316,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::live_on_link`), as one thread, or the one-lock form under the session's lock, has
     /// nothing to keep waiting behind a face's write. The one-lock form first stands behind the
     /// sends that wait for their room with nothing held (`Self::behind_waiting_sends`), whose room
-    /// a send under the lock would take. `None` once the session is closed.
-    #[cfg(not(wz_plans))]
-    #[inline(always)]
-    fn planned<U>(
-        &self,
-        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<U> {
-        self.planned_with(None, decide)
-    }
-
-    /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
-    /// the faces it chooses (`Legs::own`).
+    /// a send under the lock would take. `own` is the operation's own message, where it has one,
+    /// which `decide` tells the faces it chooses (`Legs::own`). `None` once the session is closed.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_with<U>(
@@ -19494,7 +19484,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
+    /// [`Self::planned_with`] of an operation whose declaration fails whole where a link refuses it
     /// (`Replays::announce`), and whether a write after the lock refused it: never, where no
     /// plan is written, as each refusal is found under the hold as the face is sent to.
     #[cfg(not(wz_plans))]
@@ -19515,7 +19505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// [`Self::planned`] of an operation that declares rows and fails for no link's refusal: told
+    /// [`Self::planned_with`] of an operation that declares rows and fails for no link's refusal: told
     /// straight to the faces owed nothing, where the tables keep what each face was told.
     #[inline(always)]
     fn planned_rows<U>(
@@ -19524,7 +19514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<U> {
         #[cfg(wz_told_at_once)]
         {
-            self.planned(decide)
+            self.planned_with(None, decide)
         }
         #[cfg(not(wz_told_at_once))]
         {
@@ -25480,8 +25470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::tell_entity_ahead`].
     #[cfg(feature = "replay-cache")]
     pub fn tell_entity_ahead(&self, row: EntityRow) -> Result<(), wz_capi_port::RedeclareRefusal> {
-        self.planned(|core, legs| core.tell_ahead(Self::told_row(core, row)?, legs))
-            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+        self.planned_with(None, |core, legs| {
+            core.tell_ahead(Self::told_row(core, row)?, legs)
+        })
+        .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 
     /// The session's [`SessionApi::entity_settings`]: read off the row of the subscriber or the
