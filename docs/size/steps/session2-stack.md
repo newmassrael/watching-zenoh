@@ -1427,3 +1427,42 @@ Under a query's callback 544 bytes less. The session's peak was read as 4,968 at
 **The images** over `f1819ba6b45` **M**: nostd -48, pdef +144, api -32, RAM 0. The nostd's 48 pay S2Q-17's 16 and 32 of
 S2Q-18a's 48. The pdef's 144 are the bodies that now stand apart; S2R-8 is to pay them, by the read of a Response it
 deletes.
+
+### 9.19 S2G-1: a get asks the session itself only where a queryable stands
+
+A get that allows the session's own queryables owed a leg of the session's own whether or not one stood. A session that
+only asks took a Final's row, held the engine again, walked a table with no row, settled the leg and let it go, for each get.
+
+| body, sixteen gets of stream-reply-error at `dbbe7bbae9b` **M** | instructions | code lines |
+| --- | ---: | ---: |
+| `hand_own_get` | 2,816 | 20 |
+| its closure | 1,920 | 9 |
+| `pin_walk` | 992 | 8 |
+| `settle_leg`, the third of three calls | 1,072 | none, the peer's leg runs it |
+
+The issue reads whether the table has a row under the hold that takes the get, so a queryable declared meanwhile is asked
+or not as before: by the order of the two holds. No body goes, as a session with a queryable runs each of them. zenoh asks
+its own queryables by the same rule, those that match, and zenoh-pico makes the calls and hands the Final whether or not one
+stands.
+
+### 9.20 S2W-1: a get's request leaves by one pass
+
+One question of a session with one link, of the build where each face has a send place of its own
+(`wz_request_places`), read at dbbe7bbae9b as instructions a question **M**: `own_after_take` 60,
+its pass 143, the lend's call inside it 105, `GetSend::send_to` 41 and the call inside that 66, 415
+in five bodies on 40 lines. Each was entered once a question and lent the face at one of two places,
+so no body could hold the next.
+
+| body | before | after |
+|---|---|---|
+| `own_after_take` | a body of its own, its pass inlined and its later passes a second copy | held in the issue |
+| the pass | twice in the image: the first pass in `own_after_take`, the later ones behind their callback | `request_pass`, one body, which the first pass and the later ones call |
+| the lend | `lend_actions` for a wait and `try_lend_actions` for a try, the send behind each | `lend_actions_where`, told whether it waits: the send lies in the pass |
+| the set walked | copied from the take's before the first face | the take's own, a copy only of the faces found held |
+| `GetSend::send_to` | a call | held in the leg, its one caller in this build |
+
+What a pass does is unchanged: the faces whose place is free first, a wait for the last alone, a
+link of another generation than the take's passed over, the order of the lines, the later passes'
+waits. The register keeps the images; the instructions and the lines are the measuring lane's to
+read. The ways a send asks for room and names its chain (`RoomAsk`, the sender's name) are still set
+on the link and set back: S2W-2 passes them as values, with the dispatch's own reads.

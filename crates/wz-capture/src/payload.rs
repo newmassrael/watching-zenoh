@@ -1422,34 +1422,13 @@ impl PayloadCensus {
     /// of the capture. [`Self::selection`] is what makes that legible, and it is
     /// why the report renders it beside the finding count rather than under it.
     ///
-    /// R2457 (open-debt item 702) — `spaces` is the CAPTURE's and is handed in.
-    /// See [`crate::agg::SpaceOwner`] for why one instance per flow was the
-    /// wrong unit.
-    pub fn observe_flow_where<'r>(
-        &mut self,
-        frames: impl IntoIterator<Item = crate::messages::Row<'r>>,
-        filter: &crate::filter::Filter,
-        ctx: crate::node::ListContext<'_>,
-        spaces: &mut crate::agg::KeyexprSpaces,
-    ) {
-        for frame in frames {
-            self.observe_frame_where(&frame, filter, ctx, spaces);
-        }
-    }
-
-    /// R2510 (open-debt item 713) — ONE frame, which is what the loop above
-    /// always was.
-    ///
-    /// Split out for [`payloads_grouped`], which walks the capture's frames in
-    /// CAPTURE order rather than list by list; `crate::agg` carries the argument
-    /// and `crate::Dissection::message_frames_in_capture_order` is the walk. This
-    /// plane resolves a keyexpr per payload, so list order cost it the same
-    /// thing: a publisher whose id was declared on the session's OTHER link had
-    /// its topic left blank on a finding against it.
-    /// R2757 (open debt 790) — `ctx` is NEW HERE, and the asymmetry it ends is
-    /// older than this round: `crate::agg` and `crate::exchange` took a list
-    /// index at this door and this one did not, so the three frame-level doors
-    /// disagreed about what a caller must know. They take the same value now.
+    /// One frame of the list `ctx` names, in CAPTURE order
+    /// ([`crate::Dissection::message_frames_in_capture_order`]); `crate::agg`
+    /// carries the argument. This plane resolves a keyexpr per payload, so list
+    /// order would leave the topic of a publisher blank whose id was declared on
+    /// the session's OTHER link. `spaces` is the CAPTURE's
+    /// ([`crate::agg::SpaceOwner`]), holds what the frame declares, and stands at
+    /// its row.
     pub fn observe_frame_where(
         &mut self,
         frame: &crate::messages::Row<'_>,
@@ -1532,6 +1511,7 @@ impl PayloadCensus {
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
         for (record, (message, span)) in batch.records().enumerate() {
             let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
+            spaces.at_record(record);
             let seen = Seen {
                 at,
                 record,
@@ -1554,7 +1534,7 @@ impl PayloadCensus {
     #[allow(clippy::too_many_arguments)]
     fn observe_message(
         &mut self,
-        spaces: &mut crate::agg::KeyexprSpaces,
+        spaces: &crate::agg::KeyexprSpaces,
         frame: &crate::messages::Row<'_>,
         message: &wz_session_core::network_message::NetworkMessage,
         #[cfg(feature = "dissect")] seen: Seen<'_, '_, '_>,
@@ -1570,8 +1550,8 @@ impl PayloadCensus {
         let span = at.span;
 
         let direction = frame.direction;
-        if let NetworkMessage::Declare(d) = message {
-            spaces.absorb(direction, d);
+        // The walk absorbed it.
+        if let NetworkMessage::Declare(_) = message {
             return;
         }
         // A final carries no payload and is no row this plane judges, and it
@@ -2146,7 +2126,8 @@ pub(crate) fn payloads_read_by(
 #[derive(Debug, Clone)]
 pub(crate) struct PayloadFold {
     census: PayloadCensus,
-    spaces: crate::agg::KeyexprSpaces,
+    /// The key ids a declaration text fixed, for the table its walk hands it.
+    fixed: Vec<(u64, String)>,
     filter: crate::filter::Filter,
     /// The end-to-end judge the selector's `e2e` terms read a sample by, kept
     /// with the fold so the two begin again together; `None` until a walk
@@ -2178,7 +2159,7 @@ impl PayloadFold {
         census.capture_origin_ms = dissection.capture_origin_ms();
         Self {
             census,
-            spaces: crate::agg::KeyexprSpaces::new(),
+            fixed: Vec::new(),
             filter: resolved.filter().clone(),
             e2e: None,
             judged: None,
@@ -2193,7 +2174,7 @@ impl PayloadFold {
     /// rules, so those terms are decided over a sample. A selector that names
     /// none pays nothing for the judge.
     pub(crate) fn read_by(&mut self, map: &formats::FormatMap<'_>) {
-        self.spaces.fix_key_ids(map.key_bindings());
+        self.fix_key_ids(map.key_bindings());
         if self.filter.reads_e2e() {
             self.e2e = Some(crate::e2e_plane::E2eJudging::new(map.judging_rules()));
         }
@@ -2208,7 +2189,7 @@ impl PayloadFold {
         map: &formats::FormatMap<'_>,
         judged: Option<crate::e2e_plane::E2eTable>,
     ) {
-        self.spaces.fix_key_ids(map.key_bindings());
+        self.fix_key_ids(map.key_bindings());
         if self.filter.reads_e2e() {
             self.judged = judged;
         }
@@ -2236,7 +2217,7 @@ impl PayloadFold {
         map: &formats::FormatMap<'_>,
     ) -> Self {
         let mut fold = Self::begin(dissection, &crate::filter::Filter::any(), grouping);
-        fold.spaces.fix_key_ids(map.key_bindings());
+        fold.fix_key_ids(map.key_bindings());
         fold.e2e = Some(crate::e2e_plane::E2eJudging::new(map.judging_rules()));
         fold.judge_only = true;
         fold
@@ -2280,9 +2261,11 @@ impl PayloadFold {
     /// first message on. A fold that reads payloads by declarations calls it
     /// before it takes any; the census door, which reads no declarations, never
     /// does, so its counts stay the wire's.
-    #[cfg(feature = "dissect")]
     pub(crate) fn fix_key_ids<'k>(&mut self, bindings: impl IntoIterator<Item = (u64, &'k str)>) {
-        self.spaces.fix_key_ids(bindings);
+        self.fixed = bindings
+            .into_iter()
+            .map(|(id, key)| (id, String::from(key)))
+            .collect();
     }
 
     /// The census as it stands, for a caller that keeps folding.
@@ -2328,14 +2311,17 @@ impl PayloadFold {
 
 #[cfg(feature = "network-codecs")]
 impl crate::ordered_fold::OrderedFold for PayloadFold {
-    fn key_ids_mut(&mut self) -> Vec<&mut crate::agg::KeyexprSpaces> {
-        alloc::vec![&mut self.spaces]
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        self.fixed
+            .iter()
+            .map(|(id, key)| (*id, key.as_str()))
+            .collect()
     }
 
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self {
             census,
-            spaces,
+            fixed: _,
             filter: _,
             e2e,
             // The judge's own, handed in for the call that relists and naming
@@ -2356,7 +2342,6 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
             capture_origin_ms: _,
         } = census;
         row_verdicts.relist(moves);
-        spaces.relist(moves);
         if let Some(judging) = e2e {
             judging.relist(moves);
         }
@@ -2397,17 +2382,14 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut crate::agg::KeyexprSpaces,
     ) {
         #[cfg(feature = "dissect")]
-        self.feed_selecting(flow, list, packet, frame, message, grouping, None);
+        self.feed_selecting(frame, ctx, keys, None);
         #[cfg(not(feature = "dissect"))]
-        self.feed_selecting(flow, list, packet, frame, message, grouping);
+        self.feed_selecting(frame, ctx, keys);
     }
 }
 
@@ -2417,21 +2399,13 @@ impl PayloadFold {
     /// selector picks to `sink` instead of tallying them (see
     /// [`PayloadCensus::observe_frame_selecting`]): the walk a plane that wants
     /// the payloads makes, through the same placement as the census's.
-    // Eight: the fold's own seven and the sink.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn feed_selecting(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut crate::agg::KeyexprSpaces,
         #[cfg(feature = "dissect")] sink: Option<PayloadSink<'_, '_>>,
     ) {
-        self.spaces.enter_flow(grouping.owners(list));
-        // R2513 — see `crate::agg::KeyexprSpaces::at_packet`.
-        self.spaces.at_packet(packet);
         let judge_only = self.judge_only;
         let judging = match (&mut self.e2e, &self.judged) {
             (Some(judge), _) => Some(if judge_only {
@@ -2442,26 +2416,12 @@ impl PayloadFold {
             (None, Some(table)) => Some(crate::e2e_plane::E2eReading::Read(table)),
             (None, None) => None,
         };
-        // Placed, so the selector's row terms read this frame's flow and
-        // packet: the walk is in capture order and holds both. Holding the
-        // transport message's bytes, so a path term reads the `Frame` around a
-        // record.
-        let ctx = grouping
-            .context(list)
-            .placed(*flow, Some(packet), frame.produced())
-            .holding(message);
         #[cfg(feature = "dissect")]
-        self.census.observe_frame_selecting(
-            frame,
-            &self.filter,
-            ctx,
-            &mut self.spaces,
-            sink,
-            judging,
-        );
+        self.census
+            .observe_frame_selecting(frame, &self.filter, ctx, keys, sink, judging);
         #[cfg(not(feature = "dissect"))]
         self.census
-            .observe_frame_selecting(frame, &self.filter, ctx, &mut self.spaces, judging);
+            .observe_frame_selecting(frame, &self.filter, ctx, keys, judging);
     }
 }
 

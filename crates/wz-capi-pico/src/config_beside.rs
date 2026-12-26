@@ -41,6 +41,14 @@ impl ConfigState {
         self.beside.0.as_ref()
     }
 
+    /// Whether a door or the document stated a table the open admits
+    /// (`crate::session::TablesAtOpen`): asked once by the open, which reads no table where none
+    /// was stated.
+    #[inline]
+    pub(crate) fn states_tables(&self) -> bool {
+        self.beside.0.is_some() || self.policies.document_states_tables()
+    }
+
     /// The tables for a door to write, made on the first call. A door that takes a statement back
     /// asks [`Self::beside`] first, so it makes none.
     pub(crate) fn beside_mut(&mut self) -> &mut Beside {
@@ -61,9 +69,11 @@ mod tests {
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(crate::config::Z_CONFIG_MODE_KEY, "client"), 0);
         assert!(cfg.beside().is_none(), "a key is no table");
+        assert!(!cfg.states_tables());
         assert!(cfg.clone().beside().is_none());
         let _ = cfg.beside_mut();
         assert!(cfg.beside().is_some());
+        assert!(cfg.states_tables());
         assert!(cfg.clone().beside().is_some());
         assert_eq!(
             core::mem::size_of::<BesideStated>(),

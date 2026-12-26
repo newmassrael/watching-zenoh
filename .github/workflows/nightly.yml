@@ -2907,6 +2907,9 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Read the linters' pins (scripts/lint-binaries.pins)
+        run: grep -E '^(ACTIONLINT|SHELLCHECK)_' scripts/lint-binaries.pins >> "$GITHUB_ENV"
+
       - name: Install shellcheck (pinned + checksum-verified)
         # Same contract as the actionlint step below, and for the same reason:
         # an unpinned linter turns an upstream release — or here, a runner
@@ -2928,9 +2931,6 @@ jobs:
         # findings. Bumping this pin is a deliberate commit — expect new
         # findings, and expect them in BOTH the Layer 0.2 script lane and
         # actionlint's SC* integration, which shares this binary.
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
         run: |
           set -euo pipefail
           tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
@@ -2959,9 +2959,6 @@ jobs:
         # MNEMOSYNE_REV already make in this repo. The sha256 is the one
         # published in the release's own checksums.txt.
         # Bumping the pin is a deliberate commit — expect new findings.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           set -euo pipefail
           tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
@@ -3584,7 +3581,8 @@ jobs:
       - name: Restore the zenohd the interop job built
         # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
         # is found by both. One leg of Layer C1cc dials this router; where none is kept the lane
-        # builds it as that job does, and nothing here saves it.
+        # builds it as that job does, and it is saved after the lane.
+        id: zenohd-cache
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -3722,7 +3720,18 @@ jobs:
         # drive, the `zenohd-shm` fixture, so its absence fails them.
         env:
           WZ_C1CC_REQUIRE: "1"
+        id: c1cc
         run: bash scripts/run-ci.sh --layer C1cc
+
+      - name: Save the zenohd the lane built (cache miss only)
+        # Gated on the lane, one leg of which dialled the router: only then does the binary answer.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-cache.outputs.cache-hit != 'true' && steps.c1cc.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
 
       - name: Layer C1ce — api-compat-c against the UNSTABLE oracle
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capi-c-arms/C1ce') }}

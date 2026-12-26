@@ -85,6 +85,8 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "storage-profile")]
 use super::remote::DeclKind;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use super::remote::DeclareCame;
 use super::remote::{RemoteDeclPeer, RemoteTokens};
 use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 
@@ -722,8 +724,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
     /// liveliness subscribers itself, one row at a time with the tables let go of: the token is
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
-    /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
-    /// retraction that names no key.
+    /// Whether there is any ([`DeclareCame::moved`]): none for a declaration of no token, a repeat,
+    /// a refusal, which is said beside it, and a retraction that names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -732,7 +734,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         historical: bool,
         composed: KeyexprOut<'_>,
         news: &mut TokenNews,
-    ) -> bool {
+    ) -> DeclareCame {
         let (table, lent) = self.lent_parts();
         table.take_token_view(lent, body, peer_keyexpr_table, historical, composed, news)
     }
@@ -2065,10 +2067,11 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The token rule a token's bind (`RemoteDeclPeer::bind`, which keeps the row of an id held)
     /// is asked under: the id a token a peer declared under `id` on `resolved` is held under,
-    /// `None` for a repeat of a token declared by its keyexpr, which is silent, and for one past
-    /// the last id one can be held under, refused and counted, which the rows then miss.
+    /// or what its declaration came to: nothing for a repeat of a token declared by its keyexpr,
+    /// which is silent, and refused for one past the last id one can be held under, counted, which
+    /// the rows then miss.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Option<u64> {
+    fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Result<u64, DeclareCame> {
         // A token declared by its keyexpr (id `0`) is not one id repeated but a token for each
         // keyexpr: it is held under an id of its own, found again by the keyexpr. Without
         // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by.
@@ -2077,20 +2080,20 @@ impl<P: Storage> RemoteTokens<P> {
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             if self.sourced_id(keys, resolved).is_some() {
-                return None;
+                return Err(DeclareCame::NOTHING);
             }
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
             let Some(next) = self.next_sourced_id(keys) else {
                 self.0.count_refused(keys, TOKEN);
                 self.0.miss(TOKEN);
-                return None;
+                return Err(DeclareCame::REFUSED);
             };
             next
         } else {
             id
         };
-        Some(id)
+        Ok(id)
     }
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
@@ -2185,8 +2188,8 @@ impl<P: Storage> RemoteTokens<P> {
     /// [`Self::dispatch_declare_view_historical`] for a caller that hands the token to the
     /// liveliness subscribers itself, one row at a time with the tables let go of: the token is
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
-    /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
-    /// retraction that names no key.
+    /// Whether there is any ([`DeclareCame::moved`]): none for a declaration of no token, a repeat,
+    /// a refusal, which is said beside it, and a retraction that names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -2196,7 +2199,7 @@ impl<P: Storage> RemoteTokens<P> {
         historical: bool,
         composed: KeyexprOut<'_>,
         news: &mut TokenNews,
-    ) -> bool {
+    ) -> DeclareCame {
         let (keys, link) = lent.parts();
         self.read_token_view(
             keys,
@@ -2234,8 +2237,9 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The one reading of a token's declaration or retraction lent where its frame lies: the
     /// token bound or unbound, and what its key's holders and the rows are told of it handed to
-    /// `told` (`Self::told_declared`, `Self::told_undeclared`), whose answer it returns; `false`
-    /// for a declaration of no token. The subscribers told at once and the news a caller hands
+    /// `told` (`Self::told_declared`, `Self::told_undeclared`), whose answer it returns as what the
+    /// Declare came to, beside whether the rows refused the token; nothing for a declaration of no
+    /// token. The subscribers told at once and the news a caller hands
     /// out later are both read here. A key the declaration's frame does not hold whole is composed
     /// in `composed`, the caller's.
     // Out of line: the fan to the subscribers and the news both read a token through it.
@@ -2249,7 +2253,7 @@ impl<P: Storage> RemoteTokens<P> {
         given: crate::wire_id::EntityId,
         composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
-    ) -> bool {
+    ) -> DeclareCame {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let resolved = self.0.resolved(
@@ -2261,16 +2265,17 @@ impl<P: Storage> RemoteTokens<P> {
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 // The key the undeclaration names is the entry its view kept.
-                self.told_undeclared(
+                let told = self.told_undeclared(
                     keys,
                     undecl.id,
                     undecl.wire_expr.as_option().map(ExtKeyexpr::kept),
                     peer_keyexpr_table,
                     composed,
                     told,
-                )
+                );
+                DeclareCame::moving(told)
             }
-            _ => false,
+            _ => DeclareCame::NOTHING,
         }
     }
 
@@ -2299,6 +2304,7 @@ impl<P: Storage> RemoteTokens<P> {
                     ),
                 );
                 self.told_declared(keys, decl.id, resolved, given, told)
+                    .moved()
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
@@ -2313,48 +2319,53 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// Bind the token declared under `id` on `resolved`, the key its wire expression resolved
-    /// to, none when it did not, after `given`, the last entity id handed out, which its row keeps,
-    /// and hand `told` its gain of the key: `told`'s answer, and `false` for a repeat or a miss,
-    /// which tell nothing. Generic in no space of the frame, so
-    /// every reading of a token binds it by one body.
+    /// to, or what its declaration came to when it did not (`RemoteDeclPeer::resolved`), after
+    /// `given`, the last entity id handed out, which its row keeps, and hand `told` its gain of the
+    /// key: `told`'s answer, nothing for a repeat or a miss, which tell nothing, and refused for one
+    /// the rows refused. Generic in no space of the frame, so every reading of a token binds it by
+    /// one body.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_declared(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        resolved: Option<&str>,
+        resolved: Result<&str, DeclareCame>,
         given: crate::wire_id::EntityId,
         told: &mut TokenTold<'_>,
-    ) -> bool {
+    ) -> DeclareCame {
         // S9a — a token the table has no room for, or none under the quota its creator stated
         // (or whose keyexpr is longer than a row's text, or whose key finds no room), is REFUSED
         // and counted, and is not announced to the subscribers: what they are told is what the
         // table holds, so a later `UndeclToken` can name it. The rows then miss it
         // (`RemoteDeclPeer::misses`), as they miss a token whose key did not resolve, marked here
         // once for every way; a repeat, which binds nothing either, refuses nothing.
-        let Some(resolved) = resolved else {
-            self.0.miss(TOKEN);
-            return false;
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(came) => {
+                self.0.miss(TOKEN);
+                return came;
+            }
         };
-        let Some(id) = self.bound_as(keys, id, resolved) else {
-            return false;
+        let id = match self.bound_as(keys, id, resolved) {
+            Ok(id) => id,
+            Err(came) => return came,
         };
         let said = crate::declare::remote::RowSaid::token(given);
         let Some(bound) = self.0.bind(keys, TOKEN, id, resolved, said) else {
             self.0.miss(TOKEN);
-            return false;
+            return DeclareCame::REFUSED;
         };
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept
         // the row the retraction will name.
         if bound.held {
-            return false;
+            return DeclareCame::NOTHING;
         }
         // The row now holds the key, which a context that keeps the sample may hold too.
         let held = bound
             .row
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
-        told(Holding::Gained, resolved, held, id)
+        DeclareCame::moving(told(Holding::Gained, resolved, held, id))
     }
 
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
@@ -3011,15 +3022,84 @@ mod tests {
             .expect("it decodes");
             let mut news = TokenNews::default();
             let mut tokens = peers.views_mut().remote.into_tokens();
-            assert!(tokens.take_token_view(
+            let came = tokens.take_token_view(
                 &declare.body,
                 &aliases,
                 false,
                 (&mut room).into(),
                 &mut news,
-            ));
+            );
+            assert_eq!(came, DeclareCame::MOVED, "token {id}");
             assert_eq!(room.as_str(), composed, "token {id}");
             assert_eq!(news.sample().keyexpr, key, "token {id}");
+        }
+    }
+
+    /// A token taken for a caller that tells it later is said to be refused where the rows counted
+    /// it, and for no other that leaves no news: not for a repeat, nor for one whose key does not
+    /// resolve. The CONTROL is the rows' own count, read about each. Turned red by a refusal
+    /// answered as no news alone (`RemoteTokens::told_declared`), or by a miss answered as one.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_taken_token_is_said_refused_where_the_rows_counted_it() {
+        use crate::limit_binding::Quota;
+        use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
+        let mut limits = crate::limits::SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let aliases: HashMap<u64, String> = HashMap::new();
+        let mut room = KeyexprRow::new_static();
+        peers
+            .views_mut()
+            .remote
+            .into_tokens()
+            .limit_to(limits.max_remote_decls_held());
+        for (step, (id, base, came, counted)) in [
+            (1, 0, DeclareCame::MOVED, 0),
+            (1, 0, DeclareCame::NOTHING, 0),
+            (2, 9, DeclareCame::NOTHING, 0),
+            (3, 0, DeclareCame::REFUSED, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let suffix = "liveliness/token";
+            let wire = Declare {
+                body: LentVariant::CodecZenohDeclToken(DeclToken {
+                    id,
+                    keyexpr: Wireexpr {
+                        body: WireexprVariant::WireexprLocal(WireexprLocal {
+                            id: base,
+                            suffix_len: Some(suffix.len() as u64).into(),
+                            suffix: Some(
+                                sce_forge_runtime::codec::Text::try_from(suffix)
+                                    .expect("a key's text"),
+                            )
+                            .into(),
+                        }),
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            let mut tokens = peers.views_mut().remote.into_tokens();
+            let answer = tokens.take_token_view(
+                &declare.body,
+                &aliases,
+                false,
+                (&mut room).into(),
+                &mut TokenNews::default(),
+            );
+            assert_eq!(answer, came, "step {step}");
+            assert_eq!(tokens.shared().refusals(), counted, "CONTROL: step {step}");
         }
     }
     use wz_session_core_test_support::*;

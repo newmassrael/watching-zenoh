@@ -1,0 +1,13 @@
+title = "a retraction is told where its row goes"
+design = "docs/size/steps/decl-untold.md"
+section = "2"
+status = "branch"
+branch = "drx-untold-1226"
+change = "I2a6596bb25bf17291fbc7317f1d2aa3e8a94329f"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-21"]
+# A step for instructions: a build that tells each change as it is made keeps no debt, and holds none of it.
+estimate = [-64, 128]
+deletes = ["the owed walk of a retraction its link takes"]
