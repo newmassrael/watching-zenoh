@@ -218,6 +218,16 @@ def books(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     return lock_dir / LOCK, count_dir / USAGE
 
 
+def kept_bytes(env: dict[str, str] | None = None, checkout: pathlib.Path = CHECKOUT) -> int:
+    """What the records of every store take of the disk (`base`)."""
+    total = 0
+    for top, _, names in os.walk(base(env, checkout)):
+        for name in names:
+            with contextlib.suppress(OSError):
+                total += _bytes(os.stat(os.path.join(top, name)))
+    return total
+
+
 # -- a store bounded by its limit -------------------------------------------------------------------
 #
 # A record is a cache entry: reading it back saves the work of making it, and a record that is
@@ -672,6 +682,14 @@ def selftest() -> int:
             expect(False, "an absolute store name was accepted")
         except ValueError:
             pass
+        room = base / "room"
+        expect(kept_bytes({ENV: str(room)}) == 0, "records are counted where there are none")
+        for n in ("a", "b"):
+            (room / n).mkdir(parents=True)
+            (room / n / "r").write_text("x" * 5000, encoding="utf-8")
+        # Red if a store is left out of what the records take.
+        expect(kept_bytes({ENV: str(room)}) == sum(_bytes((room / n / "r").stat()) for n in ("a", "b")) >= 10000,
+               "what the records take is not of every store")
         _bounded_selftest(base, expect)
         _elsewhere_selftest(base, expect)
         _race_selftest(base, expect)
