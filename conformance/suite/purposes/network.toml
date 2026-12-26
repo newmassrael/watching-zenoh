@@ -160,6 +160,30 @@ when = "The UT undeclares the subscriber; the LT sends a Request on e/f with req
 then = "Each subscriber or queryable undeclaration the LT reads before the ResponseFinal of request id 5 is of an id that a declaration of the same kind on the link gave before it and that no undeclaration has ended since."
 
 [[purpose]]
+id = "TP-DECL-8"
+asks = [
+    { of = "B-DECL-2", words = ["and its undeclaration 0x01"] },
+    { of = "B-DECL-3", words = ["Its undeclaration carries the expression id alone."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression c/d under the expression id 7, undeclares it, declares a under the same id, and sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."
+
+[[purpose]]
+id = "TP-DECL-9"
+asks = [
+    { of = "B-DECL-3", words = ["a key scope and, when N is set, a key suffix (B-NET-2, without the flag M: the scope is always the sender's own)"] },
+    { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b/c."
+when = "The LT declares the key expression a under the expression id 7, and under the id 8 the key scope 7 with the suffix /b; it then sends a Push whose key scope is 8, M set, and whose suffix is /c."
+then = "The UT indicates one sample on a/b/c."
+
+[[purpose]]
 id = "TP-REQ-1"
 asks = [
     { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
