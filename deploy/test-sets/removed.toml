@@ -1272,6 +1272,8 @@
 "C1p :: wz-session-core|src/lib.rs|lent_push::tests::a_head_names_its_own_declaration_alone" = "now a_key_an_id_names_whole_alone_has_a_head: a head is made of its key"
 "C1p :: wz-session-core|src/lib.rs|link::tests::a_transmit_conduit_keeps_a_lock_of_its_own" = "a transmit conduit keeps no lock of its own: the link's one lock of its writers holds it"
 "C1p :: wz-session-core|src/lib.rs|multicast_dispatch::tests::a_join_whose_row_the_heap_refuses_is_turned_away" = "a session takes its tables at its open; the form that took them on use is gone"
+"C1p :: wz-session-core|src/lib.rs|multicast_dispatch::tests::fragment_pipeline::a_stale_fragment_ends_or_keeps_the_chain_as_the_policy_says" = "the policy is retired: a_stale_fragment_leaves_its_channels_chain of the same module"
+"C1p :: wz-session-core|src/lib.rs|multicast_dispatch::tests::fragment_pipeline::stale_fragment_aborts_channel_chain" = "a stale fragment ends no chain: a_stale_fragment_leaves_its_channels_chain of the same module"
 "C1p :: wz-session-core|src/lib.rs|multicast_peer_rows::tests::rows_taken_on_use_are_grown_past_only_once_all_are_made" = "a session takes its tables at its open; the form that took them on use is gone"
 "C1p :: wz-session-core|src/lib.rs|multicast_peer_rows::tests::rows_taken_on_use_are_made_one_by_one_up_to_the_bound" = "a session takes its tables at its open; the form that took them on use is gone"
 "C1p :: wz-session-core|src/lib.rs|multicast_peer_rows::tests::rows_taken_on_use_keep_their_place_across_pages" = "a session takes its tables at its open; the form that took them on use is gone"

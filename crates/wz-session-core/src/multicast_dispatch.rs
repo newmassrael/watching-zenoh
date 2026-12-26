@@ -7206,99 +7206,35 @@ mod tests {
             assert_eq!(r.active_chains(), 0);
         }
 
-        /// A channel-gate rejection (stale / replayed fragment SN) aborts
-        /// the channel's in-progress chain silently (pico clears the dbuf
-        /// and logs; the fragment never reaches the Router).
+        /// A fragment whose number is behind its channel's is dropped alone, unreported, and the
+        /// chain under way there stands, so the fragment that follows it in order completes the
+        /// message, as zenoh leaves the buffer
+        /// (`io/zenoh-transport/src/multicast/rx.rs` @
+        /// `if !self.verify_sn("Fragment", sn, &mut guard)? {`). Turned red by a stale fragment that
+        /// ends its channel's chain (`ingest_multicast_fragment_in_place`).
         #[test]
-        fn stale_fragment_aborts_channel_chain() {
+        fn a_stale_fragment_leaves_its_channels_chain() {
             let mut d = running_dispatcher::<4>(5_000);
             d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             let mut r = reasm();
             let mut cap = Captured::default();
+            let batch = push_batch_bytes("demo/mc", b"told-in-two");
+            let (head, tail) = batch.split_at(batch.len() / 2);
+            for (sn, more, part, chains) in
+                [(0, true, head, 1), (0, true, head, 1), (1, false, tail, 0)]
             {
-                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
-                    frag(SRC_A, true, 0, true, b"head"),
+                    frag(SRC_A, true, sn, more, part),
                     0,
-                    &mut *on_event,
+                    &mut cap,
                 );
-                assert_eq!(r.active_chains(), 1);
-                // Replay of SN 0: channel-gate reject -> chain aborted.
-                ingest_multicast_fragment(
-                    &mut d,
-                    &mut r,
-                    frag(SRC_A, true, 0, true, b"head"),
-                    1,
-                    &mut *on_event,
-                );
+                assert_eq!(r.active_chains(), chains, "after {sn}, more: {more}");
             }
-            assert_eq!(r.active_chains(), 0, "channel reject clears the chain");
-            assert!(cap.payloads.is_empty() && cap.drops.is_empty());
-        }
-
-        /// Under `stale-sn-chain` = `keep` a stale fragment is dropped and the chain it would
-        /// have ended stays open, so the fragment that follows it in order completes the message;
-        /// under `end` the chain ends with the stale fragment and the message is not delivered. Turned red by a stale fragment that
-        /// clears its chain whatever the policy (`ingest_multicast_fragment_in_place`).
-        #[test]
-        fn a_stale_fragment_ends_or_keeps_the_chain_as_the_policy_says() {
-            use crate::policy::StaleSnChain;
-            use crate::policy_binding::Bound;
-            let mut read = 0;
-            for (value, delivered) in [(StaleSnChain::End, 0usize), (StaleSnChain::Keep, 1)] {
-                let Ok(stale_sn_chain) = Bound::select(value) else {
-                    continue;
-                };
-                read += 1;
-                let mut d = running_with::<4>(MulticastConfig {
-                    stale_sn_chain,
-                    ..MulticastConfig::new(5_000)
-                });
-                d.ingest_join(ZID_A, SRC_A, sn0(), 0);
-                let mut r = reasm();
-                let mut cap = Captured::default();
-                let batch = push_batch_bytes("demo/mc", b"kept-or-not");
-                let (head, tail) = batch.split_at(batch.len() / 2);
-                {
-                    let on_event = &mut cap;
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 0, true, head),
-                        0,
-                        &mut *on_event,
-                    );
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 0, true, head),
-                        1,
-                        &mut *on_event,
-                    );
-                    assert_eq!(
-                        r.active_chains(),
-                        delivered,
-                        "{value:?}: the chain after the stale fragment"
-                    );
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 1, false, tail),
-                        2,
-                        &mut *on_event,
-                    );
-                }
-                // The message whole is one record; under `end` its tail alone holds none whole.
-                let whole = cap.payloads.iter().filter(|p| p.2 == 1).count();
-                assert_eq!(whole, delivered, "{value:?}: {:?}", cap.payloads);
-                assert_eq!(r.active_chains(), 0, "{value:?}");
-            }
-            assert!(
-                read > 0,
-                "the build's domain holds a value of stale-sn-chain"
-            );
+            // The message whole is one record.
+            assert_eq!(cap.payloads.iter().filter(|p| p.2 == 1).count(), 1);
+            assert_eq!((cap.payloads.len(), cap.drops.len()), (1, 0));
         }
 
         /// A fragment from an address that never JOINed opens no chain and

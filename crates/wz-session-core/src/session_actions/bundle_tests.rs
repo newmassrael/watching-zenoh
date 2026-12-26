@@ -6685,6 +6685,40 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A `Frame` or a `Fragment` whose number is behind its channel's is dropped alone: the message
+    /// under way on the channel is as it was, and the fragment that follows in order goes on
+    /// rejoining it, as zenoh drops either and touches no buffer
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if !self.verify_sn("Fragment", sn, &mut guard)? {`). CONTROL: the frame read once was taken
+    /// once. Turned red by a receive that gives the channel's buffer back where its gate drops a
+    /// head (`drive::fragment_in_face`, `drive::dispatch_unit`).
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_stale_head_leaves_the_message_under_way_on_its_channel() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        put_filled(&actions, 0x11, 1, Priority::DEFAULT);
+        assert_eq!(link.held(), 1, "CONTROL: a frame");
+        put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+        let sent = link.sent.lock().expect("the sends").clone();
+        let [frame, first, rest @ ..] = sent.as_slice() else {
+            panic!("a frame and a chain");
+        };
+        assert!(!rest.is_empty(), "CONTROL: a chain is of two fragments");
+
+        let (peer, mut engine) = open_peer(&actions);
+        let units = [frame, first, first, frame].into_iter().chain(rest);
+        assert!(
+            values_read(&peer, &mut engine, units) == [alloc::vec![0x11], alloc::vec![0x5a; long]],
+            "the frame's value once, and the chain's whole"
+        );
+    }
+
     /// Two messages of two priorities whose fragments reach the peer interleaved, as a sender that
     /// holds a conduit for each sends them, are both read whole: each fragment's own priority says
     /// whose message it is of. Turned red by a face that reads every priority's fragments of a
