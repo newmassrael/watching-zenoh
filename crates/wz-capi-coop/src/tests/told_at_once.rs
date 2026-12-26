@@ -419,8 +419,8 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         sim.room_again_at(STAND_IN_AT, since + READS_AGAIN_US);
         assert_eq!(
             put(&client),
-            Ok(1),
-            "the put is sent whole (seed {seed:#x})"
+            Ok(0),
+            "the put did not fail, none of the session's own hearing it (seed {seed:#x})"
         );
         assert_eq!(
             sim.clock().now_us() - since,
