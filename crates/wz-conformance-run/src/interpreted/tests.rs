@@ -90,6 +90,8 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
+    /// It drops what it had of a message with a Frame or a Fragment of a number it had.
+    DropsUnderWay,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
@@ -135,6 +137,8 @@ faults! {
     JoinsPriorities,
     /// It keeps a link with Frames of its own, and sends no KeepAlive.
     KeepsByFrames,
+    /// It keeps a key expression its peer undeclared, and takes none under its id.
+    KeepsExpression,
     /// It sends a KeepAlive before its Join.
     KeepsFirst,
     /// It begins a session with the Fragments the one before it left.
@@ -371,8 +375,8 @@ struct Implementation {
     patched: bool,
     /// Whether both sides of the session offered channels of priorities.
     of_priorities: bool,
-    /// The key expression its peer declared, after its id.
-    declared: Option<(u8, String)>,
+    /// The key expressions its peer declared, each after its id.
+    declared: Vec<(u8, String)>,
     /// The key expressions it declared, each after its id.
     named: Vec<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
@@ -831,6 +835,13 @@ impl Implementation {
         }
     }
 
+    /// The key expression its peer declared under `id`.
+    fn declared_under(&self, id: u8) -> Option<&str> {
+        let mut declared = self.declared.iter();
+        let held = declared.find(|(of, _)| *of == id);
+        held.map(|(_, key)| key.as_str())
+    }
+
     /// Indicates the sample of the Push `message` to each subscriber whose key expression matches.
     fn takes_push(&mut self, message: &[u8], now: Instant) {
         const NAMED: u8 = 0x20;
@@ -840,12 +851,14 @@ impl Implementation {
         assert_eq!(body[0], PUT);
         let (length, payload) = Self::payload_of(message);
         let key = std::str::from_utf8(key).unwrap();
-        let before = match (&self.declared, message[1]) {
-            (_, 0) => String::new(),
-            (Some((id, before)), scope) if *id == scope => before.clone(),
-            _ => return,
+        let before = match message[1] {
+            0 => "",
+            scope => match self.declared_under(scope) {
+                Some(before) => before,
+                None => return,
+            },
         };
-        let key = &(before + key);
+        let key = &(before.to_string() + key);
         let payload = match self.fault {
             Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
@@ -1485,10 +1498,16 @@ impl Implementation {
             (key, &rest[length..])
         };
         match message[0] & 0x1f {
-            DECLARE if message[1] & 0x1f == 0 && self.fault != Fault::LosesDeclared => {
-                self.declared = Some((message[2], key(3).0));
-            }
-            DECLARE => {}
+            DECLARE if self.fault == Fault::LosesDeclared => {}
+            DECLARE => match message[1] & 0x1f {
+                0 if self.declared_under(message[2]).is_none() => {
+                    self.declared.push((message[2], key(3).0));
+                }
+                1 if self.fault != Fault::KeepsExpression => {
+                    self.declared.retain(|(id, _)| *id != message[2]);
+                }
+                _ => {}
+            },
             REQUEST if self.fault == Fault::GivesNothing => {}
             REQUEST => {
                 let Some(key) = self.key_of_request(message) else {
@@ -1581,6 +1600,7 @@ impl Implementation {
         const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
             _ if self.closed => return,
+            CLOSE if message[0] & EXTENDED != 0 && self.fault == Fault::DropsExtended => return,
             CLOSE if self.handle > 0 => {
                 const SESSION: u8 = 0x20;
                 if message[0] & SESSION == 0 && self.fault == Fault::KeepsLinkAlone {
@@ -1639,6 +1659,9 @@ impl Implementation {
                 let last = std::mem::replace(&mut self.taken[channel][priority], number);
                 if !self.comes_after(number, last) {
                     self.taken[channel][priority] = last;
+                    if self.fault == Fault::DropsUnderWay {
+                        self.fragments[channel][priority].clear();
+                    }
                 } else if of == FRAGMENT {
                     let follows = number == (last + 1) & self.largest;
                     self.takes_fragment(header, carried, (channel, priority), follows, now);
@@ -1928,7 +1951,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         peer_takes: 0,
         patched: false,
         of_priorities: false,
-        declared: None,
+        declared: Vec::new(),
         queries: Vec::new(),
         gets: Vec::new(),
         taken: [[0; PRIORITIES]; 2],
