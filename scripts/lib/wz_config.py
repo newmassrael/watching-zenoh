@@ -8405,7 +8405,8 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
     for pol in pols:
         out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
     out += ["}", "", "impl SnapshotField {",
-            "    /// The policy's id, then each value's after a NUL: its part of `POLICY_NAMES`.",
+            "    /// The policy's id, then each value's after a byte of its length: its part of",
+            "    /// `POLICY_NAMES`.",
             "    pub(crate) const fn names(self) -> &'static str {",
             "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
             "    }", "",
@@ -8533,9 +8534,10 @@ def statable_names_rust(pols: list[dict]) -> list[str]:
     statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     return ["",
             "/// The names of every policy a profile or a document may state, whether or not the build",
-            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
-            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
-            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            "/// carries its capability: its id, then each of its values after a byte of its length, as",
+            "/// its value type keeps them (`NAMES`). What a profile the build declares may state for a",
+            "/// build that has the policy (`crate::profile_table::check_when_built`); read as the build",
+            "/// compiles."
             ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
                                   [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
@@ -8979,10 +8981,11 @@ def rust_domain_keeping(pol: dict, index: str, carrier: str | None) -> list[str]
 
 
 def rust_policy_names(pid: str, values: list[str]) -> list[str]:
-    """`const NAMES`, the policy's id and then each of its values after a NUL, the text its row
-    of the table keeps its names in; as rustfmt lays it out: on one line when it fits, else the
-    literal on a line of its own."""
-    literal = '"' + "\\0".join(rust_word(word)[1:-1] for word in [pid, *values]) + '"'
+    """`const NAMES`, the policy's id and then each of its values after a byte of its length, the
+    text its row of the table keeps its names in; as rustfmt lays it out: on one line when it fits,
+    else the literal on a line of its own."""
+    named = "".join(f"\\x{len(value.encode()):02x}{rust_word(value)[1:-1]}" for value in values)
+    literal = f'"{rust_word(pid)[1:-1]}{named}"'
     one = f"    const NAMES: &'static str = {literal};"
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
@@ -14252,10 +14255,10 @@ Close early.
            and "impl PolicyValue for EagerFlush {" in rpolicies
            and "    const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];\n" in rpolicies
            and '    const IDS: &\'static [&\'static str] = &["off", "on"];\n' in rpolicies
-           and '    const NAMES: &\'static str = "eager-flush\\0off\\0on";\n' in rpolicies
+           and '    const NAMES: &\'static str = "eager-flush\\x03off\\x02on";\n' in rpolicies
            and rust_policy_names("p" * 60, ["v" * 20, "w" * 20])
            == ["    const NAMES: &'static str =",
-               '        "' + "p" * 60 + "\\0" + "v" * 20 + "\\0" + "w" * 20 + '";']
+               '        "' + "p" * 60 + "\\x14" + "v" * 20 + "\\x14" + "w" * 20 + '";']
            and "    const DOMAIN: Domain<Self> = Domain::from_stated(\n        &[\n"
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF"),\n'
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'

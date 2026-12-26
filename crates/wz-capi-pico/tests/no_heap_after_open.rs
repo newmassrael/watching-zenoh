@@ -4525,10 +4525,12 @@ unsafe fn supervision() {
     assert_eq!(zext_supervision_stop(0), Z_OK, "a checkpoint is disarmed");
 }
 
-/// Make an encoding with a schema, read its parts and let it go.
+/// Make an encoding with a schema, read its parts and its name and let it go.
 #[cfg(feature = "encoding-parts")]
 unsafe fn encoding_parts() {
-    use wz_capi_pico::encoding_parts::{zext_encoding_get_parts, zext_encoding_parts_t};
+    use wz_capi_pico::encoding_parts::{
+        zext_encoding_get_parts, zext_encoding_name, zext_encoding_parts_t,
+    };
     let mut encoding: z_owned_encoding_t = std::mem::zeroed();
     assert_eq!(z_encoding_from_str(&mut encoding, ENCODED.as_ptr()), Z_OK);
     let mut parts: zext_encoding_parts_t = std::mem::zeroed();
@@ -4538,6 +4540,11 @@ unsafe fn encoding_parts() {
         Z_OK
     );
     assert!(parts.schema_len > 0, "the encoding's schema is read");
+    assert_eq!(
+        zext_encoding_name(wz_capi_pico::z_encoding_loan(&encoding)),
+        parts.mime,
+        "the name is the text the parts name"
+    );
     wz_capi_pico::z_encoding_drop(z_encoding_move(&mut encoding));
 }
 

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The command `seq` that gets `selector` in the session `session` (GET, asp.toml), of the
+  consolidation monotonic and with nothing else stated of how.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_get_monotonic"
+       sce:type="record:TmpLower">
+  <sce:import kind="codec" src="../../tmp/tmp_lower.scxml" as="TmpLower"/>
+  <datamodel>
+    <data id="seq" sce:type="uint64" sce:direction="in"/>
+    <data id="session" sce:type="uint64" sce:direction="in"/>
+    <data id="selector" sce:type="string[255]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="command">
+      <sce:record-match>
+        <sce:specific field="sequence_number" param="seq"/>
+        <sce:union-match field="request" variant="GET">
+          <sce:record-match>
+            <sce:specific field="session" param="session"/>
+            <sce:specific field="selector" param="selector"/>
+            <sce:omit field="target"/>
+            <sce:specific field="consolidation" value="monotonic"/>
+            <sce:omit field="query_timeout"/>
+            <sce:omit field="payload"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

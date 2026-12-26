@@ -1189,8 +1189,8 @@ guard = "60s"
         let (_, structure) = committed();
         let check = |text: &str| check_ats(&structure, &AtsFile::parse(text).unwrap());
         refused(
-            &check(&edit(ONE_PURPOSE, r#"["TP-INIT-1"]"#, r#"["TP-INIT-9"]"#)),
-            "realises the purpose TP-INIT-9, which no purpose file states",
+            &check(&edit(ONE_PURPOSE, r#"["TP-INIT-1"]"#, r#"["TP-INIT-0"]"#)),
+            "realises the purpose TP-INIT-0, which no purpose file states",
         );
         refused(
             &check(&edit(

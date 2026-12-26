@@ -190,6 +190,15 @@ line makes. The lent form has none of it.
 
 - **What is held is unread.** The bytes under the session's hand count against the bound until they are let go
   of, so a program told full is told by the let go that makes the room, and no push writes over them.
+- **The window while a callback reads**, in the bytes the session keeps past the program's stack: 2,050 at the
+  zenoh-pico preset (`APP_LINK_QUEUE_BYTES`), what the callback reads counted, so 2,050 less that is free to the
+  program meanwhile. zenoh-pico keeps one buffer of a batch, 2,048
+  (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_zbuf_make(zbuf_size)`), and reads nothing more
+  from its socket until the callback returns. Before R2-1 the batch lay in the link's own buffer and the whole
+  bound was free. A program whose stack keeps nothing it is refused, and tells its peer at once, therefore holds a
+  blocking put of two fragments until the callback returns; one that keeps a batch, as a socket does, does not
+  (`puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends`). The link's buffer is idle while a
+  batch is read where it lies: giving the queue its storage would free the whole bound again at no RAM.
 - **A batch the storage's end cuts** is copied into the link's buffer whole, as each batch was. Of batches of b
   bytes one in C / b is.
 - **A stream with no bound** keeps the copy: its queue moves as it grows, under a reader's hand. Whether it is made

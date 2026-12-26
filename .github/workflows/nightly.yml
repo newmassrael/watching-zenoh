@@ -2819,6 +2819,9 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Read the linters' pins (scripts/lint-binaries.pins)
+        run: grep -E '^(ACTIONLINT|SHELLCHECK)_' scripts/lint-binaries.pins >> "$GITHUB_ENV"
+
       - name: Install shellcheck (pinned + checksum-verified)
         # Same contract as the actionlint step below, and for the same reason:
         # an unpinned linter turns an upstream release — or here, a runner
@@ -2840,9 +2843,6 @@ jobs:
         # findings. Bumping this pin is a deliberate commit — expect new
         # findings, and expect them in BOTH the Layer 0.2 script lane and
         # actionlint's SC* integration, which shares this binary.
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
         run: |
           set -euo pipefail
           tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
@@ -2871,9 +2871,6 @@ jobs:
         # MNEMOSYNE_REV already make in this repo. The sha256 is the one
         # published in the release's own checksums.txt.
         # Bumping the pin is a deliberate commit — expect new findings.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           set -euo pipefail
           tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"

@@ -25,9 +25,10 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use wz_corpus::jobs::par_map;
 use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
-use wz_corpus::{Corpus, ObjectId, SourceFile, Tracer};
+use wz_corpus::{pyre, Corpus, ObjectId, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
@@ -123,11 +124,27 @@ impl<'k> Parts<'k> {
         paths: &[String],
         of: impl Fn(&SourceFile) -> Option<T> + Sync,
     ) -> Vec<(String, T)> {
-        let mut sets: Vec<Vec<&SourceFile>> = vec![Vec::new(); Self::SETS];
-        for file in paths.iter().filter_map(|path| tree.file(path)) {
+        let asked: Vec<(String, ())> = paths.iter().map(|path| (path.clone(), ())).collect();
+        self.of_asked(tree, &asked, |file, ()| of(file))
+    }
+
+    /// The same, of each file by what is asked of it too: `of` is handed the question the name of
+    /// what it makes holds, so what it reads beside the file belongs in there.
+    pub fn of_asked<Q: Serialize + Sync, T: Serialize + DeserializeOwned + Send>(
+        &self,
+        tree: &Corpus,
+        asked: &[(String, Q)],
+        of: impl Fn(&SourceFile, &Q) -> Option<T> + Sync,
+    ) -> Vec<(String, T)> {
+        let mut sets: Vec<Vec<(&SourceFile, &Q)>> = Vec::new();
+        sets.resize_with(Self::SETS, Vec::new);
+        for (path, question) in asked {
+            let Some(file) = tree.file(path) else {
+                continue;
+            };
             let name = ObjectId::of_blob(file.path().as_bytes()).to_string();
             let set = usize::from_str_radix(&name[..2], 16).expect("two hexadecimal digits");
-            sets[set].push(file);
+            sets[set].push((file, question));
         }
         let mut out = Vec::new();
         let mut anew = Vec::new();
@@ -141,11 +158,11 @@ impl<'k> Parts<'k> {
                 None => anew.push((set, key)),
             }
         }
-        let files: Vec<&SourceFile> = anew.iter().flat_map(|(set, _)| set).copied().collect();
+        let files: Vec<(&SourceFile, &Q)> = anew.iter().flat_map(|(set, _)| set).copied().collect();
         // None for a file whose bytes could not be read, whose set is then not kept.
-        let made = tree.par_map(&files, |file| {
+        let made = par_map(&files, |(file, question)| {
             file.bytes().ok()?;
-            Some(of(file))
+            Some(pyre::reading(file.path(), || of(file, question)))
         });
         let mut made = files.iter().zip(made);
         for (set, key) in anew {
@@ -153,7 +170,7 @@ impl<'k> Parts<'k> {
             if let Some((kept, key)) = key.filter(|_| of_set.iter().all(|(_, of)| of.is_some())) {
                 let held: BTreeMap<&str, &T> = of_set
                     .iter()
-                    .filter_map(|(file, of)| Some((file.path(), of.as_ref()?.as_ref()?)))
+                    .filter_map(|((file, _), of)| Some((file.path(), of.as_ref()?.as_ref()?)))
                     .collect();
                 if let Ok(held) = serde_json::to_string(&held) {
                     kept.records.write(&key, &held);
@@ -162,18 +179,23 @@ impl<'k> Parts<'k> {
             out.extend(
                 of_set
                     .into_iter()
-                    .filter_map(|(file, of)| Some((file.path().to_string(), of??))),
+                    .filter_map(|((file, _), of)| Some((file.path().to_string(), of??))),
             );
         }
         out
     }
 
     /// The name of what decides what the files of `set` give, where they are to be kept.
-    fn key(&self, set: &[&SourceFile]) -> Option<(&OfFiles, String)> {
+    fn key<Q: Serialize>(&self, set: &[(&SourceFile, &Q)]) -> Option<(&OfFiles, String)> {
         let (kept, gate) = self.kept?;
-        let mut said = format!("{FILES} 2\n{}\n{gate}\n", (kept.code)(gate)?);
-        for file in set {
-            said.push_str(&format!("{} {}\n", file.blob_id().ok()?, file.path()));
+        let mut said = format!("{FILES} 3\n{}\n{gate}\n", (kept.code)(gate)?);
+        for (file, question) in set {
+            let question = serde_json::to_string(question).ok()?;
+            said.push_str(&format!(
+                "{} {}\n{question}\n",
+                file.blob_id().ok()?,
+                file.path()
+            ));
         }
         Some((kept, ObjectId::of_blob(said.as_bytes()).to_string()))
     }
@@ -437,6 +459,28 @@ mod tests {
         }
         // Red when a record that does not read is told as files that gave nothing.
         assert_eq!(long(&[empty], &parts("g")), whole);
+    }
+
+    #[test]
+    fn what_a_file_gives_is_told_by_what_was_asked_of_it_too() {
+        let dir = TempDir::new("wz-counts-").unwrap();
+        let kept = kept_in("s1", &dir.path);
+        let tree = Corpus::in_memory([("a.txt", "one")]);
+        let times = |by: usize| {
+            let read = AtomicUsize::new(0);
+            let asked = [("a.txt".to_string(), by), ("gone.txt".to_string(), by)];
+            let made = kept.files.parts("g").of_asked(&tree, &asked, |file, by| {
+                read.fetch_add(1, Ordering::SeqCst);
+                Some(file.bytes().unwrap().len() * by)
+            });
+            (made, read.into_inner())
+        };
+        let of = |long: usize| vec![("a.txt".to_string(), long)];
+        assert_eq!(times(2), (of(6), 1));
+        assert_eq!(times(2), (of(6), 0));
+        // Red when the question is no part of what the file gave is kept by.
+        assert_eq!(times(3), (of(9), 1));
+        assert_eq!(times(2), (of(6), 0));
     }
 
     #[test]

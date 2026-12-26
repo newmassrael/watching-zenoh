@@ -942,8 +942,20 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// [`Self::lend`] that waits for nothing ([`PlaceLock::try_with_place`]).
+    #[inline]
     pub fn try_lend<U>(&self, f: impl FnOnce(&mut P) -> U) -> Lend<U> {
-        let Some(mut held) = self.taken_if_free() else {
+        self.lend_where(false, f)
+    }
+
+    /// [`Self::lend`] where `waits`, which never answers [`Lend::Held`], and [`Self::try_lend`]
+    /// elsewhere: the one body of `f` of a sender that tries its faces and waits for the last.
+    pub fn lend_where<U>(&self, waits: bool, f: impl FnOnce(&mut P) -> U) -> Lend<U> {
+        let held = if waits {
+            Some(self.taken())
+        } else {
+            self.taken_if_free()
+        };
+        let Some(mut held) = held else {
             // Whoever holds the place makes a change left to it as it lets go.
             return Lend::Held;
         };
@@ -10349,6 +10361,27 @@ mod tests {
             "a send after a let go left to a holder reaches no parts"
         );
         assert_eq!(sent.load(Ordering::SeqCst), 10, "and writes nothing");
+    }
+
+    /// A lend that waits and one that does not are one door: on a place that holds its parts both
+    /// lend them, on an empty one neither runs its call, and a place found held is answered at once
+    /// where the lend does not wait. Turned red by a door that answers a held place's parts, or one
+    /// that calls on none (`FaceSite::lend_where`).
+    #[test]
+    fn a_lend_told_whether_to_wait_lends_and_answers_an_empty_or_a_held_place() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        for waits in [true, false] {
+            assert_eq!(site.lend_where(waits, |_| ()), Lend::Empty);
+        }
+        assert!(site
+            .hold(sent_parts(&aborted, &ended, &Ended::default()))
+            .is_none());
+        for waits in [true, false] {
+            assert_eq!(site.lend_where(waits, |_| 7), Lend::Lent(7));
+            let inside = site.lend_where(waits, |_| site.lend_where(false, |_| ()));
+            assert_eq!(inside, Lend::Lent(Lend::Held), "held by the lend it is in");
+        }
     }
 
     /// The read lets its link go with a send holding the place: it forgets the link's facts at once,
