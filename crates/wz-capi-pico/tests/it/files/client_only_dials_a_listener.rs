@@ -5,50 +5,46 @@
 //! to it and hears from it, answers its queries and asks it queries, holds liveliness tokens,
 //! hears the node's and asks it which are alive.
 //!
-//! Such a build cannot listen, so the node it dials is the `hold_a_listener` example of the
-//! FULL build, run as a process. The two are built by two invocations (a feature set is one per
-//! build), which is why the example's path is a named input. The client is either engine's, so
-//! the test is run once for each:
+//! Such a build cannot listen, so the node it dials is the test, which plays a zenoh peer in the
+//! bytes of its protocol (`crate::played_node`) at the other end of a stream of the simulated world
+//! (`crate::streams`). The client is stepped from the test's thread on the program's time
+//! (`crate::world`), so what each side has said when a test looks is the order of its turns and no
+//! race, and a wait that ends nowhere fails at the same turn on every host.
 //!
-//! ```text
-//! cargo build --release -p wz-capi-pico --example hold_a_listener
-//! WZ_PICO_LISTENER_BIN=$PWD/target/release/examples/hold_a_listener \
-//!     cargo test --release -p wz-capi-pico --no-default-features \
-//!     --features os-host,link-udp,link-tcp,query,queryable,liveliness-get,object-pool \
-//!     --test wz_capi_pico_it files::client_only_dials_a_listener::
-//! ```
-//!
-//! and again without `queryable`, and with the advanced plane. Layer C1co runs the three
-//! (`scripts/run-ci.sh`).
-//!
-//! A missing example is a failure and not a skip: a test that passes by not running would say a
-//! stripped build connects when nothing has shown it.
-#![cfg(feature = "link-tcp")]
-#![cfg(not(feature = "peer"))]
+//! Layer C1co runs the file in the client's build with the answering end of a query, without it,
+//! and with the advanced plane (`scripts/run-ci.sh`): a feature set is one per build.
+#![cfg(all(
+    feature = "link-tcp",
+    not(feature = "peer"),
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-use std::collections::BTreeSet;
-use std::ffi::{c_void, CStr, CString};
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-#[cfg(not(feature = "multi-thread"))]
-use wz_capi_pico::zp_spin_once;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber,
-    z_keyexpr_as_view_string, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_session_t,
-    z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_string_data, z_string_len, z_subscriber_move,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
+    z_declare_subscriber, z_keyexpr_as_view_string, z_loaned_sample_t, z_loaned_session_t,
+    z_owned_config_t, z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_loan, z_string_data,
+    z_string_len, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan, z_view_string_t, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::played_node::{Kind, PlayedNode, Said};
+use crate::world::{Node, World};
+
+/// What the node holds when its client opens.
+const HELD: [(Kind, &str); 3] = [
+    (Kind::Subscriber, "demo/**"),
+    (Kind::Queryable, "demo/listener/**"),
+    (Kind::Token, "demo/listener/alive"),
+];
 
 struct SetCtx {
-    seen: Arc<Mutex<BTreeSet<String>>>,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 unsafe extern "C" fn on_sample_record_keyexpr(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
@@ -63,7 +59,7 @@ unsafe extern "C" fn on_sample_record_keyexpr(sample: *const z_loaned_sample_t, 
         return;
     }
     if let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(data as *const u8, len)) {
-        ctx.seen.lock().unwrap().insert(key.to_owned());
+        ctx.seen.lock().unwrap().push(key.to_owned());
     }
 }
 
@@ -71,87 +67,96 @@ unsafe extern "C" fn on_drop_set(ctx: *mut c_void) {
     drop(Box::from_raw(ctx as *mut SetCtx));
 }
 
-/// The example of the full build, from `WZ_PICO_LISTENER_BIN` or beside this test's own binary.
-fn listener_binary() -> std::path::PathBuf {
-    if let Ok(path) = std::env::var("WZ_PICO_LISTENER_BIN") {
-        return path.into();
-    }
-    let test = std::env::current_exe().expect("the path of this test");
-    // How far below the profile directory cargo puts a test is its layout, not the same in every
-    // version; the example lies in the profile's `examples/` in each.
-    test.ancestors()
-        .skip(1)
-        .map(|dir| dir.join("examples").join("hold_a_listener"))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| "examples/hold_a_listener".into())
+/// A client session opened to the node the test plays, its link up.
+struct Client {
+    world: World,
+    node: PlayedNode,
+    session: Node,
 }
 
-/// The listener process, killed when dropped, and the lines it prints.
-struct Listener {
-    child: Child,
-    lines: Receiver<String>,
-}
-
-impl Listener {
-    fn start(port: u16) -> Self {
-        let binary = listener_binary();
-        assert!(
-            binary.is_file(),
-            "{} is missing: build it with `cargo build --release -p wz-capi-pico --example \
-             hold_a_listener` (the full build) and name it in WZ_PICO_LISTENER_BIN",
-            binary.display()
-        );
-        let mut child = Command::new(&binary)
-            .arg(port.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("the listener starts");
-        let stdout = child.stdout.take().expect("a piped stdout");
-        let (tx, lines) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let this = Self { child, lines };
-        this.wait_for("READY");
-        this
-    }
-
-    /// Read lines until one equals `wanted`, for at most ten seconds.
-    fn wait_for(&self, wanted: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            match self.lines.recv_timeout(left) {
-                Ok(line) if line == wanted => return,
-                Ok(_) => {}
-                Err(_) => break,
-            }
+impl Client {
+    fn open() -> Self {
+        let world = World::new();
+        // SAFETY: a config of this frame, filled by the door, which the open consumes.
+        let (node, session) = unsafe {
+            let mut config: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            state_locality(&mut config);
+            PlayedNode::with_a_client(&world, &mut config, &HELD)
+        };
+        Self {
+            world,
+            node,
+            session,
         }
-        panic!("the listener never printed {wanted:?}");
+    }
+
+    fn loan(&self) -> *const z_loaned_session_t {
+        // SAFETY: the world's session, which stands until [`Self::end`].
+        unsafe { z_session_loan(&*self.session) }
+    }
+
+    /// Turn the world, the node playing its part, until `done` holds.
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        self.node.until(&self.world, what, done);
+    }
+
+    /// Turn the world until the node heard `what`.
+    fn until_heard(&self, what: &Said) {
+        self.until(&format!("the node to hear {what:?}"), || {
+            self.node.heard(what)
+        });
+    }
+
+    /// Turn the world long past what the two still have to tell each other, so that what was not
+    /// said by then is said by neither.
+    fn settle(&self) {
+        self.node.turns_for(&self.world, 300);
+    }
+
+    fn end(self) {
+        self.world.close(self.session);
     }
 }
 
-impl Drop for Listener {
-    fn drop(&mut self) {
-        // Closing its standard input is how the example ends; killing is the fallback.
-        drop(self.child.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+/// A session's own put reaches its own subscribers, and its own get its own queryables, only under
+/// its `local-subscriber` and `local-queryable` policies, which upstream leaves off; a build without
+/// the policy doors states them in its environment (`WZ_POLICY_LOCAL_SUBSCRIBER=on`,
+/// `WZ_POLICY_LOCAL_QUERYABLE=on`).
+///
+/// # Safety
+/// `config` is an owned config.
+unsafe fn state_locality(config: &mut z_owned_config_t) {
+    #[cfg(not(feature = "config-policy"))]
+    let _ = config;
+    #[cfg(all(feature = "config-policy", feature = "local-subscriber"))]
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(config),
+            c"local-subscriber".as_ptr(),
+            c"on".as_ptr()
+        ),
+        Z_OK
+    );
+    #[cfg(all(feature = "config-policy", feature = "local-queryable"))]
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(config),
+            c"local-queryable".as_ptr(),
+            c"on".as_ptr()
+        ),
+        Z_OK
+    );
 }
 
-unsafe fn put(session: &z_owned_session_t, key: &CStr, payload: &CStr) {
+unsafe fn put(client: &Client, key: &CStr, payload: &CStr) {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
     let mut buf = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut buf, payload.as_ptr()), Z_OK);
     assert_eq!(
         z_put(
-            z_session_loan(session),
+            client.loan(),
             z_view_keyexpr_loan(&ke),
             z_bytes_move(&mut buf),
             std::ptr::null(),
@@ -160,17 +165,16 @@ unsafe fn put(session: &z_owned_session_t, key: &CStr, payload: &CStr) {
     );
 }
 
+/// Each side hears the other's publication, once and on its key. Turned red by a build without
+/// `peer` whose session leaves out a part of the dial, the handshake, the declarations or the data
+/// that the builds with it have.
 #[test]
 fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listener = Listener::start(port);
-    let seen = Arc::new(Mutex::new(BTreeSet::new()));
-    // SAFETY: a fresh config, session and subscriber, all released before the function returns.
+    let client = Client::open();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    // SAFETY: a subscriber of this frame, undeclared before the function returns.
     unsafe {
-        // A client-only build opens a client session to a listener.
-        let mut session = open_to(port);
-
         let ctx = Box::into_raw(Box::new(SetCtx { seen: seen.clone() })) as *mut c_void;
         let mut closure = std::mem::zeroed();
         assert_eq!(
@@ -187,7 +191,7 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&session),
+                client.loan(),
                 &mut sub,
                 z_view_keyexpr_loan(&ke),
                 z_closure_sample_move(&mut closure),
@@ -195,104 +199,37 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
             ),
             Z_OK
         );
+        client.until_heard(&Said::Declared {
+            kind: Kind::Subscriber,
+            key: "demo/**".to_owned(),
+        });
 
-        // Publish until the listener has heard it, and wait until it has been heard from. In
-        // pico's single-threaded arm the program advances its session itself, with
-        // `zp_spin_once`, as pico's own single-threaded examples do: the cooperative engine
-        // reads nothing between two calls.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut heard_from_listener = false;
-        while Instant::now() < deadline {
-            #[cfg(not(feature = "multi-thread"))]
-            assert!(
-                zp_spin_once(z_session_loan(&session)),
-                "the session is open"
-            );
-            put(&session, c"demo/from-client", c"payload");
-            heard_from_listener = seen.lock().unwrap().contains("demo/from-listener");
-            if heard_from_listener {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // And the listener reports the client's publication.
-        listener.wait_for("heard demo/from-client");
+        client.node.publish("demo/from-listener", "payload");
+        client.until("the listener's publication", || {
+            !seen.lock().unwrap().is_empty()
+        });
+        put(&client, c"demo/from-client", c"payload");
+        client.settle();
+        assert_eq!(*seen.lock().unwrap(), ["demo/from-listener"]);
+        let puts: Vec<Said> = client.node.said();
+        let puts = puts.iter().filter(|said| matches!(said, Said::Put { .. }));
+        assert_eq!(
+            puts.collect::<Vec<_>>(),
+            [&Said::Put {
+                key: "demo/from-client".to_owned(),
+                payload: "payload".to_owned()
+            }]
+        );
 
         z_undeclare_subscriber(z_subscriber_move(&mut sub));
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
-        assert!(
-            heard_from_listener,
-            "the client never heard the listener's publication"
-        );
     }
-}
-
-/// Open a client session to the listener on `port`.
-unsafe fn open_to(port: u16) -> z_owned_session_t {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    // A session's own put reaches its own subscribers, and its own get its own queryables, only
-    // under its `local-subscriber` and `local-queryable` policies, which upstream leaves off; a
-    // build without the policy doors states them in its environment
-    // (`WZ_POLICY_LOCAL_SUBSCRIBER=on`, `WZ_POLICY_LOCAL_QUERYABLE=on`).
-    #[cfg(all(feature = "config-policy", feature = "local-subscriber"))]
-    assert_eq!(
-        wz_capi_pico::config_policy::zext_config_set_policy(
-            z_config_loan_mut(&mut cfg),
-            c"local-subscriber".as_ptr(),
-            c"on".as_ptr()
-        ),
-        Z_OK
-    );
-    #[cfg(all(feature = "config-policy", feature = "local-queryable"))]
-    assert_eq!(
-        wz_capi_pico::config_policy::zext_config_set_policy(
-            z_config_loan_mut(&mut cfg),
-            c"local-queryable".as_ptr(),
-            c"on".as_ptr()
-        ),
-        Z_OK
-    );
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_CONNECT_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
-}
-
-/// Step the session for `span`, in the single-threaded arm; the read task steps it otherwise.
-#[cfg(any(
-    feature = "query",
-    feature = "queryable",
-    feature = "liveliness",
-    feature = "connectivity"
-))]
-unsafe fn step_for(session: &z_owned_session_t, span: Duration) {
-    #[cfg(feature = "multi-thread")]
-    let _ = session;
-    let end = Instant::now() + span;
-    while Instant::now() < end {
-        #[cfg(not(feature = "multi-thread"))]
-        assert!(zp_spin_once(z_session_loan(session)), "the session is open");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    client.end();
 }
 
 /// The answering end of a query in the build that cannot listen: the listener asks, the client's
 /// queryable answers at once and keeps the query, answers again later from the program's own
-/// thread, and the query ends only when the program lets go of the copy it kept. The CONTROL is
-/// the order the listener prints: the late reply before the end, and no end while the copy is kept.
+/// call, and the query ends only when the program lets go of the copy it kept. The CONTROL is
+/// the order the listener hears: the late reply before the end, and no end while the copy is kept.
 #[cfg(feature = "queryable")]
 mod answering {
     use super::*;
@@ -302,15 +239,8 @@ mod answering {
         z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
     };
 
-    impl Listener {
-        /// Have the listener ask a query on `key`; it prints `reply <payload>` and `done <key>`.
-        pub(super) fn ask(&mut self, key: &str) {
-            use std::io::Write;
-            let stdin = self.child.stdin.as_mut().expect("a piped stdin");
-            writeln!(stdin, "get {key}").expect("the listener reads its input");
-            stdin.flush().expect("the listener reads its input");
-        }
-    }
+    /// The id of the listener's query.
+    const ASKED: u64 = 7;
 
     /// The copy of the query the callback kept, for the test to answer and drop later.
     struct Kept(Mutex<Option<z_owned_query_t>>);
@@ -349,12 +279,9 @@ mod answering {
     #[test]
     fn a_client_only_build_answers_a_listeners_query_and_ends_it_when_let_go() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let mut listener = Listener::start(port);
-        // SAFETY: a fresh config, session and queryable, all released before the function returns.
+        let client = Client::open();
+        // SAFETY: a queryable of this frame, undeclared before the function returns.
         unsafe {
-            let mut session = open_to(port);
-
             let kept = Arc::new(Kept(Mutex::new(None)));
             let mut closure = std::mem::zeroed();
             assert_eq!(
@@ -374,7 +301,7 @@ mod answering {
             let mut queryable: z_owned_queryable_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut queryable,
                     z_view_keyexpr_loan(&ke),
                     z_closure_query_move(&mut closure),
@@ -383,35 +310,33 @@ mod answering {
                 Z_OK
             );
             // The declaration reaches the listener before it asks.
-            step_for(&session, Duration::from_millis(300));
-            listener.ask("demo/q/x");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while kept.0.lock().unwrap().is_none() {
-                assert!(
-                    Instant::now() < deadline,
-                    "the query never reached the queryable"
-                );
-                step_for(&session, Duration::from_millis(20));
-            }
-            listener.wait_for("reply now");
-            step_for(&session, Duration::from_millis(300));
-            let printed: Vec<String> = listener.lines.try_iter().collect();
+            client.until("the queryable to be offered", || {
+                client.node.is_offered(Kind::Queryable, "demo/q/x")
+            });
+            client.node.ask(ASKED, "demo/q/x");
+            client.until("the query to reach the queryable", || {
+                kept.0.lock().unwrap().is_some()
+            });
+            client.settle();
+            assert_eq!(client.node.replies(ASKED), ["now"]);
             assert!(
-                printed.iter().all(|line| !line.starts_with("done")),
-                "CONTROL: the query does not end while the program keeps it; the listener \
-                 printed {printed:?}"
+                !client.node.heard(&Said::Ended { rid: ASKED }),
+                "CONTROL: the query does not end while the program keeps it: {:?}",
+                client.node.said()
             );
 
             let mut copy = kept.0.lock().unwrap().take().expect("the kept query");
             reply(z_query_loan(&copy), c"later");
-            listener.wait_for("reply later");
+            client.settle();
+            assert_eq!(client.node.replies(ASKED), ["now", "later"]);
+            assert!(!client.node.heard(&Said::Ended { rid: ASKED }));
             z_query_drop(z_query_move(&mut copy));
-            listener.wait_for("done demo/q/x");
+            client.until_heard(&Said::Ended { rid: ASKED });
+            assert_eq!(client.node.replies(ASKED), ["now", "later"]);
 
             z_undeclare_queryable(z_queryable_move(&mut queryable));
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
@@ -469,10 +394,10 @@ mod asking {
         asked.lock().unwrap().done = true;
     }
 
-    /// Issue a get through `issue`, which is handed the moved reply closure, and step the
-    /// session until the get has ended: what it saw.
+    /// Issue a get through `issue`, which is handed the moved reply closure, and turn the
+    /// world until the get has ended: what it saw.
     pub(super) unsafe fn asked(
-        session: &z_owned_session_t,
+        client: &Client,
         what: &str,
         issue: impl FnOnce(*mut z_moved_closure_reply_t) -> ZResult,
     ) -> Vec<String> {
@@ -488,22 +413,20 @@ mod asking {
             Z_OK
         );
         assert_eq!(issue(z_closure_reply_move(&mut closure)), Z_OK);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !asked.lock().unwrap().done {
-            assert!(Instant::now() < deadline, "the get {what} never ended");
-            step_for(session, Duration::from_millis(20));
-        }
+        client.until(&format!("the get {what} to end"), || {
+            asked.lock().unwrap().done
+        });
         let replies = std::mem::take(&mut asked.lock().unwrap().replies);
         replies
     }
 
     /// Ask a get on `key` and step the session until it has ended: what it saw.
-    unsafe fn ask(session: &z_owned_session_t, key: &CStr) -> Vec<String> {
+    unsafe fn ask(client: &Client, key: &CStr) -> Vec<String> {
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-        asked(session, &format!("on {key:?}"), |closure| {
+        asked(client, &format!("on {key:?}"), |closure| {
             z_get(
-                z_session_loan(session),
+                client.loan(),
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null(),
                 closure,
@@ -514,7 +437,7 @@ mod asking {
 
     /// Declare a querier on `key` with `target`.
     pub(super) unsafe fn querier(
-        session: &z_owned_session_t,
+        client: &Client,
         key: &CStr,
         target: z_query_target_t,
     ) -> z_owned_querier_t {
@@ -526,7 +449,7 @@ mod asking {
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_querier(
-                z_session_loan(session),
+                client.loan(),
                 &mut querier,
                 z_view_keyexpr_loan(&ke),
                 &mut options,
@@ -537,8 +460,8 @@ mod asking {
     }
 
     /// Ask a get through `querier` and step the session until it has ended: what it saw.
-    unsafe fn ask_through(session: &z_owned_session_t, querier: &z_owned_querier_t) -> Vec<String> {
-        asked(session, "through the querier", |closure| {
+    unsafe fn ask_through(client: &Client, querier: &z_owned_querier_t) -> Vec<String> {
+        asked(client, "through the querier", |closure| {
             z_querier_get(
                 z_querier_loan(querier),
                 std::ptr::null(),
@@ -582,15 +505,13 @@ mod asking {
     #[test]
     fn a_client_only_build_asks_through_a_querier_its_matching_says_is_answered() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let _listener = Listener::start(port);
-        // SAFETY: a fresh config and session, released before the function returns.
+        let client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
         unsafe {
-            let mut session = open_to(port);
             // The querier that counts complete queryables alone is declared first, so the
             // declarations that reach the other have reached it too.
-            let mut complete = querier(&session, c"demo/listener/a", Z_QUERY_TARGET_ALL_COMPLETE);
-            let mut best = querier(&session, c"demo/listener/a", Z_QUERY_TARGET_BEST_MATCHING);
+            let mut complete = querier(&client, c"demo/listener/a", Z_QUERY_TARGET_ALL_COMPLETE);
+            let mut best = querier(&client, c"demo/listener/a", Z_QUERY_TARGET_BEST_MATCHING);
             let listen = |querier: &z_owned_querier_t| {
                 let heard = Arc::new(Mutex::new(Heard::default()));
                 let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
@@ -615,18 +536,10 @@ mod asking {
             let heard_complete = listen(&complete);
             let heard = listen(&best);
 
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !(matches(&best) && heard.lock().unwrap().told == [true]) {
-                assert!(
-                    Instant::now() < deadline,
-                    "the querier never matched the listener's queryable: its status reads {}, \
-                     its listener was told {:?}",
-                    matches(&best),
-                    heard.lock().unwrap().told
-                );
-                step_for(&session, Duration::from_millis(20));
-            }
-            assert_eq!(ask_through(&session, &best), vec!["listened"]);
+            client.until("the querier to match the listener's queryable", || {
+                matches(&best) && heard.lock().unwrap().told == [true]
+            });
+            assert_eq!(ask_through(&client, &best), vec!["listened"]);
 
             assert!(
                 !matches(&complete),
@@ -637,7 +550,7 @@ mod asking {
                 "and the listener on that querier counts what its filter counts"
             );
             assert_eq!(
-                ask_through(&session, &complete),
+                ask_through(&client, &complete),
                 Vec::<String>::new(),
                 "a querier nothing matches sends nothing, and its get ends"
             );
@@ -650,33 +563,29 @@ mod asking {
             );
             assert_eq!(z_undeclare_querier(z_querier_move(&mut complete)), Z_OK);
             assert!(heard_complete.lock().unwrap().dropped);
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 
     #[test]
     fn a_client_only_build_asks_a_listeners_queryable_and_the_final_ends_the_get() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let _listener = Listener::start(port);
-        // SAFETY: a fresh config and session, released before the function returns.
+        let client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
         unsafe {
-            let mut session = open_to(port);
-            assert_eq!(ask(&session, c"demo/listener/a"), vec!["listened"]);
+            assert_eq!(ask(&client, c"demo/listener/a"), vec!["listened"]);
             assert_eq!(
-                ask(&session, c"demo/nobody/a"),
+                ask(&client, c"demo/nobody/a"),
                 Vec::<String>::new(),
                 "CONTROL: a get nobody answers ends with the Final alone"
             );
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
 /// Delivery of the session's own get to its own queryables in the build that cannot listen, its
-/// `local-queryable` policy on (`open_to`, or the build's environment): a get made for the
+/// `local-queryable` policy on (`state_locality`, or the build's environment): a get made for the
 /// session alone is answered by the queryable the session declared, with no peer
 /// declaring any, and a querier matches while that queryable stands and no more once it is gone.
 /// The get names its destination, a field of the layout that lays it out.
@@ -711,15 +620,15 @@ mod local_query {
     }
 
     /// Ask a get on `key` for the session alone and step until it has ended: what it saw.
-    unsafe fn ask_locally(session: &z_owned_session_t, key: &CStr) -> Vec<String> {
+    unsafe fn ask_locally(client: &Client, key: &CStr) -> Vec<String> {
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
         let mut options: z_get_options_t = std::mem::zeroed();
         z_get_options_default(&mut options);
         options.allowed_destination = Z_LOCALITY_SESSION_LOCAL;
-        asked(session, "for the session alone", |closure| {
+        asked(client, "for the session alone", |closure| {
             z_get(
-                z_session_loan(session),
+                client.loan(),
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null(),
                 closure,
@@ -731,19 +640,17 @@ mod local_query {
     #[test]
     fn a_client_only_build_answers_its_own_get_with_its_own_queryable() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let _listener = Listener::start(port);
+        let client = Client::open();
         // SAFETY: a fresh config, session, querier and queryable, all released before the
         // function returns.
         unsafe {
-            let mut session = open_to(port);
-            let mut asker = querier(&session, c"lq/only/x", Z_QUERY_TARGET_BEST_MATCHING);
+            let mut asker = querier(&client, c"lq/only/x", Z_QUERY_TARGET_BEST_MATCHING);
             assert!(
                 !matches(&asker),
                 "CONTROL: nothing answers the key yet, and no peer ever will"
             );
             assert_eq!(
-                ask_locally(&session, c"lq/only/x"),
+                ask_locally(&client, c"lq/only/x"),
                 Vec::<String>::new(),
                 "CONTROL: a get for the session alone with no queryable ends with no reply"
             );
@@ -761,7 +668,7 @@ mod local_query {
             let mut queryable: z_owned_queryable_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut queryable,
                     z_view_keyexpr_loan(&ke),
                     z_closure_query_move(&mut closure),
@@ -770,7 +677,7 @@ mod local_query {
                 Z_OK
             );
             assert!(matches(&asker), "the session's own queryable matches");
-            assert_eq!(ask_locally(&session, c"lq/only/x"), vec!["mine"]);
+            assert_eq!(ask_locally(&client, c"lq/only/x"), vec!["mine"]);
 
             assert_eq!(
                 z_undeclare_queryable(z_queryable_move(&mut queryable)),
@@ -778,15 +685,14 @@ mod local_query {
             );
             assert!(!matches(&asker), "and matches no more once it is gone");
             assert_eq!(
-                ask_locally(&session, c"lq/only/x"),
+                ask_locally(&client, c"lq/only/x"),
                 Vec::<String>::new(),
                 "a retracted queryable answers nothing"
             );
 
             assert_eq!(z_undeclare_querier(z_querier_move(&mut asker)), Z_OK);
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
@@ -798,75 +704,72 @@ mod local_query {
 mod admin {
     use super::*;
     use wz_capi_pico::admin_space::{zp_start_admin_space, zp_stop_admin_space};
+    use wz_capi_pico::z_session_loan_mut;
 
-    /// Every reply the listener printed for the query it asked, once it printed `done`, with the
-    /// session stepped meanwhile.
-    unsafe fn replies(session: &z_owned_session_t, listener: &Listener, key: &str) -> Vec<String> {
-        let mut replies = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            assert!(Instant::now() < deadline, "the query on {key} never ended");
-            step_for(session, Duration::from_millis(20));
-            while let Ok(line) = listener.lines.try_recv() {
-                if let Some(payload) = line.strip_prefix("reply ") {
-                    replies.push(payload.to_owned());
-                } else if line == format!("done {key}") {
-                    return replies;
-                }
-            }
-        }
+    /// Ask the query `rid` on `key` and turn the world until it ended: every reply.
+    fn replies(client: &Client, rid: u64, key: &str) -> Vec<String> {
+        client.node.ask(rid, key);
+        client.until_heard(&Said::Ended { rid });
+        client.node.replies(rid)
     }
 
     #[test]
     fn a_client_only_build_serves_its_admin_space_to_a_listener() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let mut listener = Listener::start(port);
-        // SAFETY: a fresh config and session, released before the function returns.
+        let mut client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
         unsafe {
-            let mut session = open_to(port);
-            assert_eq!(zp_start_admin_space(z_session_loan_mut(&mut session)), Z_OK);
             assert_eq!(
-                zp_start_admin_space(z_session_loan_mut(&mut session)),
+                zp_start_admin_space(z_session_loan_mut(&mut *client.session)),
+                Z_OK
+            );
+            assert_eq!(
+                zp_start_admin_space(z_session_loan_mut(&mut *client.session)),
                 Z_OK,
                 "a second start declares nothing more"
             );
-            // The declaration reaches the listener before it asks.
-            step_for(&session, Duration::from_millis(300));
-
-            listener.ask("@/*/pico/session");
-            let docs = replies(&session, &listener, "@/*/pico/session");
-            assert_eq!(docs.len(), 1, "{docs:?}");
-            assert!(docs[0].contains("\"whatami\":\"client\""), "{}", docs[0]);
-            assert!(docs[0].contains("\"type\":\"unicast\""), "{}", docs[0]);
-            assert!(
-                docs[0].contains(&format!("\"address\":\"127.0.0.1:{port}\"")),
-                "the locator the session was opened on: {}",
-                docs[0]
-            );
-
-            let peers = "@/*/pico/session/transports/0/peers";
-            listener.ask(peers);
-            let docs = replies(&session, &listener, peers);
-            assert_eq!(docs.len(), 1, "{docs:?}");
-            assert!(
-                docs[0].starts_with("[{\"zid\":\""),
-                "the one peer is the listener: {}",
-                docs[0]
-            );
-
-            assert_eq!(zp_stop_admin_space(z_session_loan_mut(&mut session)), Z_OK);
-            step_for(&session, Duration::from_millis(300));
-            listener.ask("@/*/pico/session");
-            assert_eq!(
-                replies(&session, &listener, "@/*/pico/session"),
-                Vec::<String>::new(),
-                "CONTROL: a stopped admin space answers nothing"
-            );
-
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        let session = "@/*/pico/session";
+        // The declaration reaches the listener before it asks.
+        client.until("the admin space to be offered", || {
+            client.node.is_offered(Kind::Queryable, session)
+        });
+        let docs = replies(&client, 1, session);
+        assert_eq!(docs.len(), 1, "{docs:?}");
+        assert!(docs[0].contains("\"whatami\":\"client\""), "{}", docs[0]);
+        assert!(docs[0].contains("\"type\":\"unicast\""), "{}", docs[0]);
+        assert!(
+            docs[0].contains("\"address\":\"192.0.2.1:7447\""),
+            "the locator the session was opened on: {}",
+            docs[0]
+        );
+
+        let docs = replies(&client, 2, "@/*/pico/session/transports/0/peers");
+        assert_eq!(docs.len(), 1, "{docs:?}");
+        assert!(
+            docs[0].starts_with("[{\"zid\":\"b3b2b1b0"),
+            "the one peer is the listener: {}",
+            docs[0]
+        );
+
+        // SAFETY: the world's live session.
+        unsafe {
+            assert_eq!(
+                zp_stop_admin_space(z_session_loan_mut(&mut *client.session)),
+                Z_OK
+            );
+        }
+        client.until("the admin space to be retracted", || {
+            !client.node.is_offered(Kind::Queryable, session)
+        });
+        client.node.ask(3, session);
+        client.settle();
+        assert_eq!(
+            client.node.replies(3),
+            Vec::<String>::new(),
+            "CONTROL: a stopped admin space answers nothing"
+        );
+        client.end();
     }
 }
 
@@ -886,6 +789,8 @@ mod connected {
         z_transport_events_listener_options_default, z_transport_events_listener_options_t,
     };
     use wz_capi_pico::{Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
+
+    use crate::played_node::ZID;
 
     /// What the closures saw: each transport listed as `(zid, is_multicast)`, each link as
     /// `(mtu, is_streamed)`, each event's kind.
@@ -918,10 +823,7 @@ mod connected {
     }
 
     /// The transports the session lists now.
-    unsafe fn listed(
-        session: &z_owned_session_t,
-        seen: &'static Mutex<Seen>,
-    ) -> Vec<([u8; 16], bool)> {
+    unsafe fn listed(client: &Client, seen: &'static Mutex<Seen>) -> Vec<([u8; 16], bool)> {
         seen.lock().unwrap().transports.clear();
         let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
         assert_eq!(
@@ -934,10 +836,7 @@ mod connected {
             Z_OK
         );
         assert_eq!(
-            z_info_transports(
-                z_session_loan(session),
-                z_closure_transport_move(&mut closure)
-            ),
+            z_info_transports(client.loan(), z_closure_transport_move(&mut closure)),
             Z_OK
         );
         let listed = std::mem::take(&mut seen.lock().unwrap().transports);
@@ -947,17 +846,16 @@ mod connected {
     #[test]
     fn a_client_only_build_lists_its_listener_as_a_transport_and_hears_it_leave() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let mut listener = Listener::start(port);
+        let client = Client::open();
         let seen: &'static Mutex<Seen> = Box::leak(Box::default());
         // SAFETY: a fresh config and session, released before the function returns; the record
         // is leaked, so it outlives every callback.
         unsafe {
-            let mut session = open_to(port);
-
-            let transports = listed(&session, seen);
+            let transports = listed(&client, seen);
             assert_eq!(transports.len(), 1, "one link, one transport");
-            assert_ne!(transports[0].0, [0; 16], "it names its peer");
+            let (zid, past) = transports[0].0.split_at(ZID.len());
+            assert_eq!(zid, ZID, "it names its peer");
+            assert!(past.iter().all(|byte| *byte == 0), "and nothing past it");
             assert!(!transports[0].1, "a unicast transport");
 
             let mut closure: z_owned_closure_link_t = std::mem::zeroed();
@@ -972,7 +870,7 @@ mod connected {
             );
             assert_eq!(
                 z_info_links(
-                    z_session_loan(&session),
+                    client.loan(),
                     z_closure_link_move(&mut closure),
                     std::ptr::null_mut()
                 ),
@@ -1000,7 +898,7 @@ mod connected {
             options.history = true;
             assert_eq!(
                 z_declare_background_transport_events_listener(
-                    z_session_loan(&session),
+                    client.loan(),
                     z_closure_transport_event_move(&mut closure),
                     &options
                 ),
@@ -1012,27 +910,20 @@ mod connected {
                 "the listener with history is told of the transport that stands"
             );
 
-            let _ = listener.child.kill();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.lock().unwrap().events.len() < 2 {
-                assert!(
-                    Instant::now() < deadline,
-                    "the transport's departure was never told"
-                );
-                step_for(&session, Duration::from_millis(20));
-            }
+            client.node.leave();
+            client.until("the transport's departure to be told", || {
+                seen.lock().unwrap().events.len() >= 2
+            });
             assert_eq!(
                 seen.lock().unwrap().events,
                 [Z_SAMPLE_KIND_PUT as u8, Z_SAMPLE_KIND_DELETE as u8]
             );
             assert!(
-                listed(&session, seen).is_empty(),
+                listed(&client, seen).is_empty(),
                 "CONTROL: no transport stands once its peer is gone"
             );
-
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
@@ -1049,18 +940,7 @@ mod living {
     };
     use wz_capi_pico::{z_sample_kind, Z_SAMPLE_KIND_PUT};
 
-    impl Listener {
-        /// Give the listener a line of input (`token <key>`, `untoken <key>`).
-        fn tell(&mut self, line: &str) {
-            use std::io::Write;
-            let stdin = self.child.stdin.as_mut().expect("a piped stdin");
-            writeln!(stdin, "{line}").expect("the listener reads its input");
-            stdin.flush().expect("the listener reads its input");
-        }
-    }
-
-    /// What a liveliness subscriber heard, as the listener prints it: `alive <key>` and
-    /// `dropped <key>`.
+    /// What a liveliness subscriber heard: `alive <key>` and `dropped <key>`.
     type Heard = Arc<Mutex<Vec<String>>>;
 
     unsafe extern "C" fn on_token(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
@@ -1087,7 +967,7 @@ mod living {
 
     /// Subscribe to the tokens on `key`, with `history` as given.
     unsafe fn subscribe(
-        session: &z_owned_session_t,
+        client: &Client,
         key: &CStr,
         history: bool,
     ) -> (z_owned_subscriber_t, Heard) {
@@ -1108,7 +988,7 @@ mod living {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_liveliness_declare_subscriber(
-                z_session_loan(session),
+                client.loan(),
                 &mut sub,
                 z_view_keyexpr_loan(&ke),
                 z_closure_sample_move(&mut closure),
@@ -1119,30 +999,19 @@ mod living {
         (sub, heard)
     }
 
-    /// Step the session until `done` holds, for at most ten seconds.
-    unsafe fn step_until(session: &z_owned_session_t, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            step_for(session, Duration::from_millis(20));
-        }
-    }
-
     #[test]
     fn a_client_only_build_holds_a_token_and_hears_the_listeners() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let mut listener = Listener::start(port);
-        // SAFETY: a fresh config and session, released before the function returns.
+        let client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
         unsafe {
-            let mut session = open_to(port);
-            let (mut history_sub, history) = subscribe(&session, c"demo/listener/**", true);
-            step_until(&session, "the history to be told", || {
+            let (mut history_sub, history) = subscribe(&client, c"demo/listener/**", true);
+            client.until("the history to be told", || {
                 *history.lock().unwrap() == ["alive demo/listener/alive"]
             });
             // Only now, so the listener's token is alive before it subscribes however the listener
             // told the session of it (it also announces its tokens to a new peer unasked).
-            let (mut future_sub, future) = subscribe(&session, c"demo/listener/**", false);
+            let (mut future_sub, future) = subscribe(&client, c"demo/listener/**", false);
 
             let mut ke: z_view_keyexpr_t = std::mem::zeroed();
             assert_eq!(
@@ -1152,19 +1021,26 @@ mod living {
             let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
             assert_eq!(
                 z_liveliness_declare_token(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut token,
                     z_view_keyexpr_loan(&ke),
                     std::ptr::null(),
                 ),
                 Z_OK
             );
-            listener.wait_for("alive demo/client/alive");
+            let token_of = "demo/client/alive".to_owned();
+            client.until_heard(&Said::Declared {
+                kind: Kind::Token,
+                key: token_of.clone(),
+            });
             z_liveliness_token_drop(z_liveliness_token_move(&mut token));
-            listener.wait_for("dropped demo/client/alive");
+            client.until_heard(&Said::Undeclared {
+                kind: Kind::Token,
+                key: token_of,
+            });
 
-            listener.tell("token demo/listener/more");
-            step_until(&session, "the new token to reach both", || {
+            client.node.declare(Kind::Token, "demo/listener/more");
+            client.until("the new token to reach both", || {
                 history.lock().unwrap().last().map(String::as_str)
                     == Some("alive demo/listener/more")
                     && future.lock().unwrap().last().map(String::as_str)
@@ -1175,8 +1051,8 @@ mod living {
                 ["alive demo/listener/more"],
                 "CONTROL: the subscriber that asked no history was told no token alive before it"
             );
-            listener.tell("untoken demo/listener/more");
-            step_until(&session, "its drop to reach both", || {
+            client.node.undeclare(Kind::Token, "demo/listener/more");
+            client.until("its drop to reach both", || {
                 history.lock().unwrap().last().map(String::as_str)
                     == Some("dropped demo/listener/more")
                     && future.lock().unwrap().last().map(String::as_str)
@@ -1191,9 +1067,8 @@ mod living {
                 z_undeclare_subscriber(z_subscriber_move(&mut future_sub)),
                 Z_OK
             );
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
@@ -1209,16 +1084,6 @@ mod snapshot {
         z_closure_reply, z_closure_reply_move, z_loaned_reply_t, z_owned_closure_reply_t,
         z_reply_is_ok, z_reply_ok,
     };
-
-    impl Listener {
-        /// Give the listener a line of input (`token <key>`).
-        fn declare(&mut self, key: &str) {
-            use std::io::Write;
-            let stdin = self.child.stdin.as_mut().expect("a piped stdin");
-            writeln!(stdin, "token {key}").expect("the listener reads its input");
-            stdin.flush().expect("the listener reads its input");
-        }
-    }
 
     /// What a snapshot's closure saw: the key of each token (`err` for an error reply), and
     /// whether the closure has been dropped.
@@ -1256,7 +1121,7 @@ mod snapshot {
 
     /// Ask which tokens are alive on `key` and step the session until the snapshot has ended:
     /// their keys, sorted.
-    unsafe fn alive_on(session: &z_owned_session_t, key: &CStr) -> Vec<String> {
+    unsafe fn alive_on(client: &Client, key: &CStr) -> Vec<String> {
         let alive = Arc::new(Mutex::new(Alive::default()));
         let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
         assert_eq!(
@@ -1274,21 +1139,16 @@ mod snapshot {
         assert_eq!(z_liveliness_get_options_default(&mut options), Z_OK);
         assert_eq!(
             z_liveliness_get(
-                z_session_loan(session),
+                client.loan(),
                 z_view_keyexpr_loan(&ke),
                 z_closure_reply_move(&mut closure),
                 &mut options,
             ),
             Z_OK
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !alive.lock().unwrap().done {
-            assert!(
-                Instant::now() < deadline,
-                "the snapshot on {key:?} never ended"
-            );
-            step_for(session, Duration::from_millis(20));
-        }
+        client.until(&format!("the snapshot on {key:?} to end"), || {
+            alive.lock().unwrap().done
+        });
         let mut keys = std::mem::take(&mut alive.lock().unwrap().keys);
         keys.sort();
         keys
@@ -1297,38 +1157,27 @@ mod snapshot {
     #[test]
     fn a_client_only_build_asks_the_listeners_tokens_alive() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let mut listener = Listener::start(port);
-        // SAFETY: a fresh config and session, released before the function returns.
+        let client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
         unsafe {
-            let mut session = open_to(port);
             assert_eq!(
-                alive_on(&session, c"demo/listener/**"),
+                alive_on(&client, c"demo/listener/**"),
                 ["demo/listener/alive"]
             );
             assert_eq!(
-                alive_on(&session, c"demo/nobody/**"),
+                alive_on(&client, c"demo/nobody/**"),
                 Vec::<String>::new(),
                 "CONTROL: a key nothing is alive on ends with the DeclFinal alone"
             );
 
-            // A token the listener declares after the first snapshot: the answer is the ones
-            // alive when asked, so it is asked again until the new one is in.
-            listener.declare("demo/listener/more");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let keys = alive_on(&session, c"demo/listener/**");
-                if keys == ["demo/listener/alive", "demo/listener/more"] {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the new token never came back: {keys:?}"
-                );
-            }
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
+            client.node.declare(Kind::Token, "demo/listener/more");
+            assert_eq!(
+                alive_on(&client, c"demo/listener/**"),
+                ["demo/listener/alive", "demo/listener/more"],
+                "the answer is the ones alive when asked"
+            );
         }
+        client.end();
     }
 }
 
@@ -1374,7 +1223,7 @@ mod unstable {
     /// Issue a get on `key` carrying `token`, and step until its closure is dropped: the call's
     /// answer, the replies it saw, and whether the closure was dropped.
     unsafe fn get_with(
-        session: &z_owned_session_t,
+        client: &Client,
         key: &CStr,
         token: &mut z_owned_cancellation_token_t,
     ) -> (i8, usize, bool) {
@@ -1395,17 +1244,15 @@ mod unstable {
         z_get_options_default(&mut options);
         options.cancellation_token = z_cancellation_token_move(token);
         let answer = z_get(
-            z_session_loan(session),
+            client.loan(),
             z_view_keyexpr_loan(&ke),
             std::ptr::null(),
             z_closure_reply_move(&mut closure),
             &mut options,
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !seen.lock().unwrap().done {
-            assert!(Instant::now() < deadline, "the get on {key:?} never ended");
-            step_for(session, Duration::from_millis(20));
-        }
+        client.until(&format!("the get on {key:?} to end"), || {
+            seen.lock().unwrap().done
+        });
         let seen = seen.lock().unwrap();
         (answer, seen.replies, seen.done)
     }
@@ -1413,12 +1260,10 @@ mod unstable {
     #[test]
     fn a_client_only_build_names_its_entities_and_honours_a_cancellation_token() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let _listener = Listener::start(port);
-        // SAFETY: a fresh config and session, released before the function returns.
+        let client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
         unsafe {
-            let mut session = open_to(port);
-            let zid = z_info_zid(z_session_loan(&session));
+            let zid = z_info_zid(client.loan());
 
             // A global id names the session, and an entity's eid is not the session's.
             let mut ke: z_view_keyexpr_t = std::mem::zeroed();
@@ -1429,14 +1274,14 @@ mod unstable {
             let mut publisher: z_owned_publisher_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_publisher(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut publisher,
                     z_view_keyexpr_loan(&ke),
                     std::ptr::null_mut()
                 ),
                 Z_OK
             );
-            let session_id = z_session_id(z_session_loan(&session));
+            let session_id = z_session_id(client.loan());
             let publisher_id = z_publisher_id(z_publisher_loan(&publisher));
             assert_eq!(z_entity_global_id_zid(&session_id).id, zid.id);
             assert_eq!(z_entity_global_id_zid(&publisher_id).id, zid.id);
@@ -1457,7 +1302,7 @@ mod unstable {
                 z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut cancelled)),
                 Z_OK
             );
-            let (answer, replies, done) = get_with(&session, c"demo/listener/a", &mut cancelled);
+            let (answer, replies, done) = get_with(&client, c"demo/listener/a", &mut cancelled);
             assert_eq!(answer, Z_ERR_CANCELLED);
             assert!(
                 done && replies == 0,
@@ -1467,18 +1312,16 @@ mod unstable {
             // A token nobody cancels is carried, and the get answers as it does without one.
             let mut live: z_owned_cancellation_token_t = std::mem::zeroed();
             assert_eq!(z_cancellation_token_new(&mut live), Z_OK);
-            let (answer, replies, _) = get_with(&session, c"demo/listener/a", &mut live);
+            let (answer, replies, _) = get_with(&client, c"demo/listener/a", &mut live);
             assert_eq!(answer, Z_OK);
             assert_eq!(replies, 1, "the listener's queryable answered");
-
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
 /// Delivery to the session's own subscribers in the build that cannot listen, its
-/// `local-subscriber` policy on (`open_to`, or the build's environment): with no peer
+/// `local-subscriber` policy on (`state_locality`, or the build's environment): with no peer
 /// subscribing to the key, a publisher matches while the session has a subscriber of its own,
 /// and a put reaches that subscriber before the call returns; once it is gone the publisher
 /// matches nothing and the put reaches nobody.
@@ -1510,13 +1353,11 @@ mod local {
     fn a_client_only_build_delivers_a_put_to_its_own_subscriber() {
         let _program = crate::programs::admit();
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let port = free_port();
-        let _listener = Listener::start(port);
+        let client = Client::open();
         let count: &'static AtomicUsize = Box::leak(Box::default());
         // SAFETY: a fresh config and session, released before the function returns; the counter
         // is leaked, so it outlives every callback.
         unsafe {
-            let mut session = open_to(port);
             // A key the listener does not subscribe to: nothing remote matches it.
             let mut ke: z_view_keyexpr_t = std::mem::zeroed();
             assert_eq!(
@@ -1526,7 +1367,7 @@ mod local {
             let mut publisher: z_owned_publisher_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_publisher(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut publisher,
                     z_view_keyexpr_loan(&ke),
                     std::ptr::null_mut()
@@ -1556,7 +1397,7 @@ mod local {
             let mut sub: z_owned_subscriber_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_subscriber(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut sub,
                     z_view_keyexpr_loan(&own),
                     z_closure_sample_move(&mut closure),
@@ -1581,7 +1422,7 @@ mod local {
                 1,
                 "the subscriber was handed the put before the call returned"
             );
-            put(&session, c"local/only/y", c"w");
+            put(&client, c"local/only/y", c"w");
             assert_eq!(
                 count.load(Ordering::SeqCst),
                 2,
@@ -1590,7 +1431,7 @@ mod local {
 
             assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
             assert!(!matches(&publisher), "and matches no more once it is gone");
-            put(&session, c"local/only/z", c"x");
+            put(&client, c"local/only/z", c"x");
             assert_eq!(
                 count.load(Ordering::SeqCst),
                 2,
@@ -1601,16 +1442,15 @@ mod local {
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK
             );
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }
 
 /// The advanced plane in the build that cannot listen, on either engine: an advanced publisher
 /// that keeps a cache and an advanced subscriber that asks for its history, in one session whose
 /// own puts and gets reach its own subscribers and queryables under its `local-subscriber` and
-/// `local-queryable` policies (`open_to`, or the build's environment).
+/// `local-queryable` policies (`state_locality`, or the build's environment).
 ///
 /// The subscriber is declared AFTER the publisher has put, so what it receives of those puts it
 /// receives from the publisher's cache: the startup get the subscriber's host issues through the
@@ -1678,25 +1518,14 @@ mod advanced {
         );
     }
 
-    /// Step the session until `payloads` holds `count`, for at most ten seconds.
-    unsafe fn wait_for(session: &z_owned_session_t, payloads: &Payloads, count: usize) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while payloads.0.lock().unwrap().len() < count && Instant::now() < deadline {
-            step_for(session, Duration::from_millis(20));
-        }
-    }
-
     #[test]
     fn an_advanced_subscriber_is_handed_a_publishers_cache_and_then_its_live_puts_in_order() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let _listener = Listener::start(port);
+        let client = Client::open();
         let payloads = Arc::new(Payloads(Mutex::new(Vec::new())));
         // SAFETY: a fresh session, publisher and subscriber, all released before the function
         // returns; the closure's context is an `Arc` reference its drop callback releases.
         unsafe {
-            let mut session = open_to(port);
-
             let mut ke: z_view_keyexpr_t = std::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/adv".as_ptr()), Z_OK);
 
@@ -1709,7 +1538,7 @@ mod advanced {
             let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
             assert_eq!(
                 ze_declare_advanced_publisher(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut publisher,
                     z_view_keyexpr_loan(&ke),
                     &publisher_options,
@@ -1720,7 +1549,7 @@ mod advanced {
             for payload in [c"one", c"two", c"three"] {
                 advanced_put(&publisher, payload);
             }
-            step_for(&session, Duration::from_millis(100));
+            client.settle();
 
             let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
             ze_advanced_subscriber_options_default(&mut options);
@@ -1740,7 +1569,7 @@ mod advanced {
             let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
             assert_eq!(
                 ze_declare_advanced_subscriber(
-                    z_session_loan(&session),
+                    client.loan(),
                     &mut subscriber,
                     z_view_keyexpr_loan(&ke),
                     z_closure_sample_move(&mut closure),
@@ -1750,7 +1579,7 @@ mod advanced {
                 "the advanced subscriber was not declared"
             );
 
-            wait_for(&session, &payloads, 3);
+            client.until("3 payloads", || payloads.0.lock().unwrap().len() >= 3);
             assert_eq!(
                 *payloads.0.lock().unwrap(),
                 ["one", "two", "three"],
@@ -1758,7 +1587,7 @@ mod advanced {
             );
 
             advanced_put(&publisher, c"four");
-            wait_for(&session, &payloads, 4);
+            client.until("4 payloads", || payloads.0.lock().unwrap().len() >= 4);
             assert_eq!(
                 *payloads.0.lock().unwrap(),
                 ["one", "two", "three", "four"],
@@ -1770,7 +1599,7 @@ mod advanced {
                 Z_OK
             );
             advanced_put(&publisher, c"five");
-            step_for(&session, Duration::from_millis(100));
+            client.settle();
             assert_eq!(
                 payloads.0.lock().unwrap().len(),
                 4,
@@ -1780,8 +1609,7 @@ mod advanced {
                 ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
                 Z_OK
             );
-            z_close(z_session_loan_mut(&mut session), std::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        client.end();
     }
 }

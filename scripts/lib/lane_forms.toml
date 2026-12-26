@@ -26,8 +26,9 @@
 "base loopback" = "alloc,pubsub-put"
 
 # The pico ABI as a client that dials a listener, with no policy doors: its own put and get reach
-# its own subscribers and queryables by its `local-subscriber` and `local-queryable` policies.
-"base pico-client" = "os-host,link-udp,link-tcp,query,liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool"
+# its own subscribers and queryables by its `local-subscriber` and `local-queryable` policies. The
+# last four are the doors of the simulated world its test dials in.
+"base pico-client" = "os-host,link-udp,link-tcp,query,liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool,app-transport,time-base,session-step,config-drive"
 
 # The tokio crate over a unicast handshake. `transport-unicast` is on because each consumer plane
 # hangs off the unicast session; the multicast transport without it is the transport axis. The
