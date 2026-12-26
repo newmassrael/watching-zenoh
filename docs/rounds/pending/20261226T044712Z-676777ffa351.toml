@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Red of the postsubmit unit E repaid. The test of a scout's config numbers states a locator no scout can ask on, so that no window opens, and held wz's z_scout to zenoh-pico's Z_OK there. Since wz refuses such a scout with Z_ERR_CONFIG_LOCATOR_INVALID (cda474f33e6) the two answers are apart, which the cell z_scout 0 scene-locator-it-cannot-ask-on says; the test holds each library to its own answer in that cell. The library is unchanged.
+'''
+changes = '''
+- crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs: the scouts whose numbers are taken are judged by the locator's cell, the opens as one
+'''
+verification = '''
+- the test passed against both libraries, 1 of 1
+- clippy of wz-integration-tests, default form, all targets, exit 0
+- forms not run: the crate's other feature sets
+'''
+carry = '''
+- None.
+'''
