@@ -1355,7 +1355,7 @@ pub enum StartRefused {
 #[cfg(feature = "session-state")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPhase {
-    /// Made and its declarations held by its tables, its links held back until the program
+    /// Made, its declarations held by its tables, its links held back until the program
     /// starts it ([`Prepared::hold_links_to_start`]): nothing dialled, bound or joined.
     Prepared,
     /// Started, its links not opened yet: a start under way, or an opening its steps make, until

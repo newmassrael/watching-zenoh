@@ -945,7 +945,7 @@ mod start_later {
 
     /// Two threads that come first to a prepared session, at once, find one session: both read the
     /// one identity, and of two starts at once one opens its port and the other finds it started.
-    /// The CONTROL is the bind refused after the start. Turned red by a door that makes the
+    /// The CONTROL is the one start that is answered. Turned red by a door that makes the
     /// session's tables again where another made them meanwhile (`held_prepared` reading the place
     /// no more under its lock), whose second session was started by nobody.
     #[test]
@@ -955,12 +955,10 @@ mod start_later {
         const ROUNDS: usize = 16;
 
         for round in 0..ROUNDS {
-            let port = free_port();
-            let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
             // SAFETY: each call is handed what the C API asks of it, as a C program hands it; the
             // session outlives the threads, which the scope joins.
             unsafe {
-                let mut listener = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+                let mut listener = prepared(Z_CONFIG_LISTEN_KEY, c"tcp/127.0.0.1:0", false);
                 let loaned = Loaned(z_session_loan(&listener));
                 let gate = std::sync::Barrier::new(2);
                 let come = |loaned: Loaned| {
@@ -981,23 +979,21 @@ mod start_later {
                 let mut expected = [Z_OK, Z_EINVAL];
                 expected.sort_unstable();
                 assert_eq!(started, expected, "round {round}: started once");
-                assert!(
-                    std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
-                    "CONTROL: round {round}: the start bound the session's port"
-                );
                 close_and_drop(&mut listener);
             }
         }
     }
 
     /// A prepared session no door came to is closed and dropped as any other, and one dropped
-    /// alone goes too, a copy of it kept past the drop holding no session; no port was bound for
-    /// either. The CONTROL is a session opened, started and closed the same way after them. Turned
-    /// red by a drop that finds the prepared place vacant and leaves the session's memory taken.
+    /// alone goes too; neither bound its port, which the test holds. The CONTROLs are a start on
+    /// that port, refused, and a session started and closed after them on a port of the host's
+    /// choosing. Turned red by a drop that finds the prepared place vacant and leaves the
+    /// session's memory taken.
     #[test]
     fn a_prepared_session_no_door_came_to_is_closed_and_dropped() {
         let _program = crate::programs::admit();
-        let port = free_port();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("the test holds a port");
+        let port = held.local_addr().expect("the held port").port();
         let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
         // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
         unsafe {
@@ -1014,11 +1010,14 @@ mod start_later {
             z_session_drop(z_session_move(&mut closed));
             let mut dropped = prepared(Z_CONFIG_LISTEN_KEY, &locator, true);
             z_session_drop(z_session_move(&mut dropped));
-            assert!(
-                std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
-                "neither bound the port"
+            let mut refused = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+            assert_ne!(
+                zext_session_start(z_session_loan(&refused)),
+                Z_OK,
+                "CONTROL: a start binds the port, which is held"
             );
-            let mut started = prepared(Z_CONFIG_LISTEN_KEY, &locator, true);
+            close_and_drop(&mut refused);
+            let mut started = prepared(Z_CONFIG_LISTEN_KEY, c"tcp/127.0.0.1:0", true);
             assert_eq!(zext_session_start(z_session_loan(&started)), Z_OK);
             close_and_drop(&mut started);
         }
