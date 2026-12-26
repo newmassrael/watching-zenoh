@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A leg of Layer C0 that few landings move was asked by itself, and each such unit waited for a place of its own: six of them took 939 s for 313 s of work. The unit is now a row of APART with several legs, one stamp for what all of them read, and the legs that provision what they need, run before them. The six are gates:scripts, and gates:baselines holds the C ABI baseline gate and its selftest, 135 of the lane's 1,058 core-seconds, which 44 of the 245 landings before it moved. Left where they are, by what they read: runci_plan (every crate's sources, for the network doors), verdict_ledger (the scripts of each job, through git, which the audit does not see) and crate_layer_gate (the crates' sources).
+'''
+changes = '''
+- scripts/lib/gate_turn.py: Bundle (legs, reads, first) in APART; run_bundle runs four legs at once and says what each used by its own process; gates:scripts and gates:baselines
+- scripts/lib/postsubmit_forms.py: its docstring says the units, not one leg each
+'''
+verification = '''
+- gate_turn.py --selftest: 80 cases; --check: rc 0, 2 stamps in 1.0 s
+- postsubmit_forms.py --selftest: 268 cases
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+- not run: the two units themselves (gate_turn.py --run)
+'''
+carry = '''
+- None.
+'''
