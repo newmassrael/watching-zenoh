@@ -280,9 +280,9 @@ pub fn is_unit_name(name: &str) -> bool {
 pub static CRATE_PARTED: LazyLock<Vec<&str>> =
     LazyLock::new(|| parted_by(|reads| reads == "crate"));
 
-/// `LEG_TABLE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is one leg of the table of legs
-/// they run ([`crate::row_table::leg_part`]): its key reads the leg's package closure and the
-/// leg's rows alone, so a change runs the legs whose inputs it moved.
+/// `LEG_TABLE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is the legs of one build of the
+/// table of legs they run ([`crate::row_table::legs_by_part`]): its key reads their package's
+/// closure and their rows alone, so a change runs the legs whose inputs it moved.
 pub static LEG_TABLE_PARTED: LazyLock<Vec<&str>> =
     LazyLock::new(|| parted_by(|reads| reads == "table-leg"));
 
