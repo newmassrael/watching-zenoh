@@ -33,10 +33,6 @@ node stays interoperable with zenoh 1.10.1 and zenoh-pico 1.10.1 peers.
   by locator, so the dial it causes carries no expected zid: nothing on that
   path can tell the node it was meant to reach from another node now answering
   at the same locator.
-- **The C ABI checks the peer, but after the session is open.**
-  `open_scouted` compares the peer's zid once the handshake has completed and
-  then drains the session (`crates/wz-capi-core/src/drive.rs` @
-  `async fn open_scouted(`).
 - **The fixed-memory profile has the host an opener needs.**
   `wz_session_mcu::slot_host::SessionHost` opens sessions in `S` static slots
   (`pub fn dial<F>(`), and the lwIP host delegates to it. One slot is
@@ -504,14 +500,10 @@ Each step lands with its own done-when; sizes are not estimated here.
      of `wz-session-core`, and `tests::node_dial` of `wz-capi-coop`. A dial
      made for another zid sends a Close carrying INVALID and no OpenSyn. A dial
      made for the zid it carries sends its OpenSyn.
-   - **2c, the C ABI's scouted open (Round 3542).** `open_scouted` dials the
-     locator a Hello gave for the node that sent it. Its check after the
-     handshake (compare, then drain the session) is gone. The node's zid is
-     installed by the dial's staging, so a link another node answers closes
-     at its InitAck with no OpenSyn, and the open is `LinkFailed`, as before.
-     Witness: `crates/wz-capi-core/src/drive.rs`, the two
-     `a_scouted_open_*` tests over one far end. The cooperative engine of the
-     C ABI has no scouting, so it has no scouted open to change.
+   - **2c, the C ABI's scouted open (Round 3542).** The scouted open of the
+     tokio engine's C model dialled the locator a Hello gave for the node
+     that sent it, its zid installed by the dial's staging. The model is
+     deleted.
    - **2d, the fixed-memory host (Round 3542).** `SessionHost::dial`
      (`wz_session_mcu::slot_host`) takes the node a dial is made for, and
      lwIP's host takes it as a `DialTarget` (an address, or an address and a
@@ -1715,7 +1707,7 @@ link it came over, as a query's does.
 
 The heap profile reads its grants from the node's declaration. `--node-declaration <file>`
 names the declaration a fixed node of the same policy is built from, and its `[[endpoint]]`
-rows whose `role` is `commander` are the grants (`crates/wz-runtime-tokio/src/node_declaration.rs`
+rows whose `role` is `commander` are the grants (`crates/wz-open-plan/src/node_declaration.rs`
 @ `pub fn commander_grants(text: &str) -> Result<HeapGrants, DeclarationError> {`), so one
 declaration states the policy of both profiles. `--session-commander` is gone: no test needs
 it, since the end-to-end tests write a declaration.
@@ -1733,7 +1725,7 @@ with no declaration stand beside it.
 case is witnessed over the wire through a stock zenohd whose own key no grant names.
 
 The heap profile's verifier is `HeapSeal`, `SealedCommands<RingEs256, HEAP_SEALED_COMMANDERS>`
-(`crates/wz-runtime-tokio/src/lifecycle_seal.rs` @ `pub fn lifecycle_seal_from_os_entropy(`):
+(`crates/wz-open-plan/src/lifecycle_seal.rs` @ `pub fn lifecycle_seal_from_os_entropy(`):
 the node's zid, ES256 by `ring`, which the TLS links the verbs need already link, and an echo of
 sixteen bytes drawn from the OS when the node starts. It comes with `session-close-ingress`,
 which now turns on `wz-session-core/sealed-commands` and `wz-command-seal`, so a heap node that

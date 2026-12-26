@@ -41,14 +41,6 @@
       }
     },
     {
-      "crate": "wz-capi-core",
-      "layer": "engine",
-      "basis": {
-        "at": "docs/c-abi-migration/arch-l4-facade.md:74",
-        "quote": "It is the tokio engine, which no crate runs a session on,"
-      }
-    },
-    {
       "crate": "wz-capi-coop",
       "layer": "L0",
       "basis": {
@@ -702,271 +694,6 @@
       ]
     },
     {
-      "module": "wz-capi-core::column",
-      "fact": "deliveries",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "COLUMNS",
-        "GOING"
-      ]
-    },
-    {
-      "module": "wz-capi-core::drive",
-      "fact": "link-lifecycle",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "BoundListeners.legs",
-        "DialSetup.scheduled",
-        "Dialer.dial_cfgs",
-        "GroupSetup.joins",
-        "LateBinds.bound_before",
-        "LateBinds.pending",
-        "OpenStance.groups",
-        "ScoutedPeers.configured"
-      ]
-    },
-    {
-      "module": "wz-capi-core::drive",
-      "fact": "read-task",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "GateTasks.slots",
-        "ReadGate.wakers"
-      ]
-    },
-    {
-      "module": "wz-capi-core::drive::router_node",
-      "fact": "routing",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "RouterQueryHolder.kept",
-        "RouterState.listen_locators"
-      ]
-    },
-    {
-      "module": "wz-capi-core::drive::router_node::engine",
-      "fact": "routing",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "EngineState.filters",
-        "EngineState.jobs",
-        "EngineState.kept",
-        "EngineState.queryables",
-        "EngineState.subscriptions",
-        "EngineState.tokens",
-        "FilterRecord.listeners"
-      ]
-    },
-    {
-      "module": "wz-capi-core::drive::router_node::local_face",
-      "fact": "routing",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "Alive.tokens",
-        "Command::Alive.answer",
-        "LocalLiveliness.ingresses",
-        "State.gets",
-        "State.own",
-        "State.remote",
-        "State.subscribers",
-        "State.watches",
-        "Subscriber.alive",
-        "TokensGet.told"
-      ]
-    },
-    {
-      "module": "wz-capi-core::engine_port",
-      "fact": "face-reports",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "FaceHolder.kept"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "declaration-watches",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "FaceEntry.decl_watches",
-        "Inner.decl_watches"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "deliveries",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "Inner.sink_releases"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "endpoints",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "Inner.group_locators",
-        "Inner.listen_locators"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "entities",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "FaceEntry.filters",
-        "FaceEntry.live_subs",
-        "FaceEntry.matches",
-        "FaceEntry.qbls",
-        "FaceEntry.subs",
-        "FaceEntry.tokens",
-        "Inner.filters",
-        "Inner.live_subs",
-        "Inner.matches",
-        "Inner.qbls",
-        "Inner.subs",
-        "Inner.tokens",
-        "LiveSubEntry.held",
-        "QblEntry.held",
-        "SubEntry.held",
-        "TakenCopies._live_subs",
-        "TakenCopies._matches",
-        "TakenCopies._qbls",
-        "TakenCopies._subs",
-        "TakenEntries.live_subs",
-        "TakenEntries.matches",
-        "TakenEntries.qbls",
-        "TakenEntries.subs",
-        "TokenEntry.held"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "face-reports",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "Inner.face_epochs",
-        "Inner.face_peers",
-        "Inner.face_set",
-        "Inner.face_slots",
-        "Inner.face_watchers",
-        "Inner.faces",
-        "Inner.mcast_epochs",
-        "Inner.mcast_faces",
-        "Inner.mcast_set",
-        "Transports.faces",
-        "Transports.groups"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "keys",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "KeyIdPlan.connect",
-        "KeyIdPlan.listen"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "publish-faces",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "FanTargets.faces",
-        "FanTargets.groups",
-        "FanTargets.peers",
-        "FanTargets.slots",
-        "QueryTargets.faces",
-        "QueryTargets.groups"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "queries",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "SharedSession.kept_queries"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "replay",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "LinkAnnounced.told"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces",
-      "fact": "tasks-and-timers",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "SharedSession.tickers"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces::multicast",
-      "fact": "entities",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "McastFaceEntry.filters",
-        "McastFaceEntry.live_subs",
-        "McastFaceEntry.qbls",
-        "McastFaceEntry.subs"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces::multicast",
-      "fact": "replay",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "McastFaceEntry.announced"
-      ]
-    },
-    {
-      "module": "wz-capi-core::faces::send_deferral",
-      "fact": "face-send",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "OWED"
-      ]
-    },
-    {
-      "module": "wz-capi-core::fan_undo",
-      "fact": "publish-faces",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "Kept::Undos.0",
-        "OWNED",
-        "Undos.0"
-      ]
-    },
-    {
-      "module": "wz-capi-core::live_gets",
-      "fact": "queries",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "LiveGets.gets"
-      ]
-    },
-    {
-      "module": "wz-capi-core::open_plan",
-      "fact": "endpoints",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "OpenArguments.connect",
-        "OpenArguments.listen"
-      ]
-    },
-    {
-      "module": "wz-capi-core::scouting_responder",
-      "fact": "endpoints",
-      "to": "docs/c-abi-engine-and-memory.md P5",
-      "sites": [
-        "Advertised.local",
-        "Advertised.remote"
-      ]
-    },
-    {
       "module": "wz-capi-pico::config_e2e",
       "fact": "entities",
       "to": "docs/c-abi-architecture.md section 5 step 5",
@@ -1091,9 +818,6 @@
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
     "wz-capi-coop::region::StateRegion.keys",
-    "wz-capi-core::faces::FaceEntry.groups",
-    "wz-capi-core::faces::Inner.groups",
-    "wz-capi-core::faces::NamedRows.rows",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",
     "wz-capi-port::PerLeg.named",
@@ -1201,8 +925,6 @@
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
-        "wz-session-core::slot_map::Chunked",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-decl",
@@ -1232,7 +954,6 @@
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-sub",
@@ -1282,8 +1003,6 @@
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
-        "wz-session-core::reply_hold::HeldReplies",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-query",
@@ -1371,8 +1090,7 @@
         "wz-session-core::session_tables::SessionTables"
       ],
       "placement": [
-        "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables"
+        "wz-capi-coop::engine::registry::AppHold.app"
       ],
       "lane": "ONE-interest",
       "lane_owner": "one-owner-1218",
@@ -1468,7 +1186,6 @@
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::Column", "wz-capi-port::column::Column"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
-    {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},
     {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-pico::bytes::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
     {"kind": "name", "types": ["wz-capi-pico::bytes::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},
     {"kind": "name", "types": ["wz-capi-pico::bytes::reservation::Reservation", "wz-session-core::delivery_lane::Reservation", "wz-session-core::tx_ring::Reservation"]},

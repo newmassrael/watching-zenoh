@@ -239,13 +239,21 @@ the artifact `c1bnl-times-<n>` whatever its verdict, so every run can refresh th
 `nondefault_legs.py --check`: the head of the leg table states how many legs may have no row
 (`# Legs with no row, at most: <n>`), the count is held to it both ways, and a refresh lowers it.
 
+A run given `--names` (the gate's `WZ_LEGS_NAMES_DIR`, one file a shard) writes there the tests each
+leg listed, read as it runs them: a block `leg <key>`, `test <name>` lines, `end <key> <count>`. The
+hosted shard keeps that file as the artifact `c1cn-leg-names-<n>` whatever its verdict, and the census
+of Layer C1cn judges those names over what each crate holds (`nondefault_census.py`). So a leg is
+built once a night, by the lane that runs it: the census built each one a second time to list the
+same names. A leg whose block never came, or came without its last line, is not heard, and a test that
+only an unheard leg may run is reported as not known, which is red and is not a test no leg runs.
+
 ## 8. What stays identical, and what is checked
 
 Unchanged: the `LEGS` and `SKIPS` rows; the row checks (malformed row, scope word, a bare name
 prefix, an undeclared `--test-target`, `--all-features` refused by name, the `@env` word shape);
 each leg's feature arguments, filter, `--skip` arguments from `SKIPS` and handoffs, and `@env`
 words; `runtime-tokio-uring`'s memlock provisioning and its verdict; `ran < 1` is a FAIL; the
-leg's label line; `--list`, `--list-legs`, `--census` and `--all-legs`; `WZ_LEGS_SHARD(S)` and
+leg's label line; `--list`, `--list-legs` and `--all-legs`; `WZ_LEGS_SHARD(S)` and
 `shard_matrix_binding.py`'s hold on the matrix; `WZ_KEEP_TEST_EXECUTABLES=1`.
 
 `--plan` prints the plan and runs nothing:

@@ -41,7 +41,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     fn wait_room(&self, left_us: &mut u64) -> (bool, u64) {
         let spent = self.tx.wait_spent();
-        let told = Self::TOLD_BESIDE && !spent;
+        let told = StreamState::<C>::TOLD_BESIDE && !spent;
         if told {
             self.tx.note_waits();
             // A store and a load of two words, as `Self::end_wait`'s are: with a fence on each
@@ -66,11 +66,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (room, took_us)
     }
 
-    /// Whether a thread beside a sender's may tell the link its peer is gone while that sender waits:
-    /// only where the link's cells are shared. A test's link is stepped inside the wait instead.
-    const TOLD_BESIDE: bool =
-        <C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC || cfg!(test);
-
     /// End the wait for room a sender is in, the link's peer gone and its waits told to be none
     /// ([`StreamState::wait_no_more`]). The read that says so waits behind that sender for the
     /// session's sends, so the wait would else run to its bound for a peer that reads nothing more.
@@ -78,7 +73,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// be written behind the frame it waits with; a link no sender waits on keeps that half, for
     /// its Close.
     pub(super) fn end_wait(&self) {
-        if !Self::TOLD_BESIDE {
+        if !StreamState::<C>::TOLD_BESIDE {
             return;
         }
         // The other side of `Self::wait_room`'s.

@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build with QoS conduits holds a buffer for each reliability of each priority to rejoin a link's fragments in, sixteen where a build without holds two. They lay in the link's receive, among the row's parts and ahead of the locked part a row's making writes, so a row with no link was written past its first page, and the build of every feature stopped at the assertion that holds the front under one. The buffers lie now in the room that ends the row, beside the link they serve, and the receive keeps a handle that owns them there. A build without QoS conduits is as it was.
+'''
+changes = '''
+- crates/wz-session-core/src/face_rejoin.rs: a face's stage says where its peer's buffers lie: in itself, or in a place of its holder's (PlacedRejoin)
+- crates/wz-session-core/src/drive.rs, unicast_rx.rs, crates/wz-runtime-coop/src/session_drive.rs, reassembly_rx.rs: the stage's readers and names take either
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs: the row's last part (RowBody) has the buffers' room where the build has QoS conduits
+'''
+verification = '''
+- cargo check -p wz-capi-coop --all-features --tests: exit 0 on this tip merged with main; the same command failed on main at direct.rs before.
+- cargo test --all-features --lib of the row's front and face_rejoin, one commit earlier (two type aliases moved since): 10 in wz-capi-coop and 19 in wz-session-core pass.
+- The landing preflight passes on the tip, and the static gates.
+- Not run: clippy, the form with reassembly-router off, the sizes of the images.
+'''
+carry = '''
+- A row is 8 bytes longer in a build with QoS conduits, the handle, and the same elsewhere
+- The buffers are written empty as a link is placed, as they were, and not at the first fragment
+'''
