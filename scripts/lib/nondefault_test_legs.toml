@@ -3062,16 +3062,16 @@
 # The same table where a build of one thread hands Pushes as runs (`push-runs`): the table's ids a
 # link's read keeps, each with the row it reached. Its build is the one-thread leg's of
 # `tests::push_runs::` with the table and the plans of declared keys (`rx-key-plans`).
-"wz-capi-coop:tests::key_table:::5d1c7ab2" = "wz-capi-coop|hook|tests::key_table::|"
-"wz-capi-coop:tests::key_table:::5d1c7ab2 -default" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 app-transport-lend" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 listen" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 push" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 push-runs" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 rx-key-plans" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 static-key-ids" = ""
-"wz-capi-coop:tests::key_table:::5d1c7ab2 std" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2" = "wz-capi-coop|hook|tests::key_table::|"
+"wz-capi-coop:tests::key_table:::4bc9aec2 -default" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 app-transport-lend" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 listen" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 push" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 push-runs" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 rx-key-plans" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 static-key-ids" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 std" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
@@ -3727,18 +3727,6 @@
 "wz-capi-coop:tests::push_runs:::7e77dbe4 push-runs" = ""
 "wz-capi-coop:tests::push_runs:::7e77dbe4 std" = ""
 
-# The same build given the plans of declared keys (`rx-key-plans`) and a list of key ids at the open
-# (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
-"wz-capi-coop:tests::push_runs:::a94e60d1" = "wz-capi-coop|hook|tests::push_runs::|"
-"wz-capi-coop:tests::push_runs:::a94e60d1 -default" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 app-transport-lend" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 listen" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 push" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 push-runs" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 rx-key-plans" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 shared-key-ids" = ""
-"wz-capi-coop:tests::push_runs:::a94e60d1 std" = ""
-
 # The Pushes of one publisher handed as runs (`push-runs`) where the faces share the session's send
 # lock, the form the pico library with the capability and without `face-send-places` takes.
 "wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"
@@ -3748,6 +3736,18 @@
 "wz-capi-coop:tests::push_runs:::b063026c push-runs" = ""
 "wz-capi-coop:tests::push_runs:::b063026c std" = ""
 "wz-capi-coop:tests::push_runs:::b063026c threads" = ""
+
+# A build of one thread given the plans of declared keys (`rx-key-plans`) and a list of key ids at the
+# open (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
+"wz-capi-coop:tests::push_runs:::f13f8ccf" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::f13f8ccf -default" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf listen" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf push" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf push-runs" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf rx-key-plans" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf shared-key-ids" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf std" = ""
 
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
