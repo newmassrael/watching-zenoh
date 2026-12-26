@@ -36,7 +36,7 @@ use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
-use wz_tls_mbedtls::stream::{ChainTrust, Keeps, MbedPolicy};
+use wz_tls_mbedtls::stream::{ChainTrust, Keeps, Kept, MbedPolicy};
 
 use super::shared::{Made, OpenMaterial};
 use super::{HostChannel, HostTlsError};
@@ -322,9 +322,9 @@ fn unix_now() -> Option<i64> {
 pub enum OfMaterial {}
 
 impl Keeps for OfMaterial {
-    type In<T: Send + Sync + 'static> = Made<T>;
+    type In<T: Kept> = Made<T>;
 
-    fn value<T: Send + Sync + 'static>(kept: &Made<T>) -> &T {
+    fn value<T: Kept>(kept: &Made<T>) -> &T {
         kept.as_ref()
     }
 }
