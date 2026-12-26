@@ -10083,6 +10083,11 @@ def tool_table_text(text: str, name: str) -> str | None:
     return None
 
 
+def tool_table_part(name: str) -> str:
+    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
+    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
+
+
 def tool_entry(text: str, name: str) -> dict | None:
     """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
     the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
@@ -10114,7 +10119,7 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
+    entry = tool_entry(decl_toml.read_part(BX_TOML, tool_table_part(tool)), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
@@ -16505,6 +16510,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a tool of the form of platform tables is the Linux platform's, read as the shorthand's",
            tool_entry(tabled, "kconfiglib") == entry and tool_entry(tabled, "cmake") is None
            and bx_tools(read_decl_toml(tool_table_text(tabled, "zig") or "")) == {"zig": {"path": "z"}})
+    # Red where a run that reads one tool's table sees another table than the whole file's reader does, or is asked
+    # again for a change to a table beside it.
+    expect("the part of bx.toml that is a tool's table reads as the table in the whole file, in either form",
+           all(tool_table_text(decl_toml.part_of_text(text, tool_table_part(name)), name) == tool_table_text(text, name)
+               for text in (fleet, tabled, *([] if bx_text is None else [bx_text]))
+               for name in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL, "zig", "cmake")))
+    expect("and is the same text where another table changed",
+           decl_toml.part_of_text(tabled.replace('path = "z"', 'path = "y"'), tool_table_part("kconfiglib"))
+           == decl_toml.part_of_text(tabled, tool_table_part("kconfiglib")) != "")
     expect("the tool tables of a read bx.toml are the shorthand's top level or the Linux platform's",
            bx_tools({"tools": {"a": {}}}) == {"a": {}}
            and bx_tools({"platform": {"linux": {"tools": {"b": {}}}, "windows": {"tools": {"c": {}}}}}) == {"b": {}}
