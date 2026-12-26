@@ -1481,6 +1481,9 @@ pub fn write_misbindings<W: DocOut>(declarations: Option<&Declarations<'_>>, out
 pub struct KeyexprAt<'a> {
     direction: Direction,
     spaces: &'a KeyexprSpaces,
+    /// Where the row, or the record of it being read, stands among the
+    /// declarations.
+    place: crate::key_place::KeyPlace,
     /// R2062 (open-debt item 478) — WHO sent this row, when the caller knows.
     ///
     /// `None` by default and set with [`Self::published_by`], so a caller that
@@ -1492,7 +1495,8 @@ pub struct KeyexprAt<'a> {
 }
 
 impl<'a> KeyexprAt<'a> {
-    /// A row travelling `direction`, resolved against `spaces`.
+    /// A row travelling `direction`, resolved against `spaces` where that
+    /// stands. A record of the row's batch is read where it stands in the batch.
     ///
     /// A constructor rather than public fields, because the pair is one fact:
     /// a caller that could supply one without the other could hand over a
@@ -1501,7 +1505,16 @@ impl<'a> KeyexprAt<'a> {
         Self {
             direction,
             spaces,
+            place: spaces.here(),
             publisher: None,
+        }
+    }
+
+    /// This, for record `record` of the row.
+    pub(crate) fn at_record(self, record: usize) -> Self {
+        Self {
+            place: self.place.at_record(record),
+            ..self
         }
     }
 
@@ -2252,7 +2265,7 @@ pub fn subtree_keyexpr_reference<'f>(
                     } else {
                         at.direction.peer()
                     };
-                    at.spaces.resolve_parts(space, id, suffix)
+                    at.spaces.resolve_parts(at.place, space, id, suffix)
                 }
                 // No `mapping` node: the walk records one only where the
                 // header has an M bit, and this is the key expression a
@@ -2261,7 +2274,9 @@ pub fn subtree_keyexpr_reference<'f>(
                 // so a row and the references to the id it mints cannot
                 // disagree. Defaulting to `0` here would have read the
                 // receiver's table alone.
-                None => at.spaces.resolve_declared_parts(at.direction, id, suffix),
+                None => at
+                    .spaces
+                    .resolve_declared_parts(at.place, at.direction, id, suffix),
             };
             let outcome = match resolved {
                 Ok(keyexpr) if !keyexpr.is_empty() => Ok(keyexpr),
@@ -2291,7 +2306,7 @@ pub fn subtree_keyexpr_reference<'f>(
     }
     if let FieldValue::Nested(children) = &field.value {
         let mut first_miss = None;
-        for child in children {
+        for (child, at) in each_where_it_reads(field, children, at) {
             match subtree_keyexpr_reference(child, at) {
                 Some(found @ KeyReference { outcome: Ok(_), .. }) => return Some(found),
                 Some(miss) => first_miss = first_miss.or(Some(miss)),
@@ -2301,6 +2316,21 @@ pub fn subtree_keyexpr_reference<'f>(
         return first_miss;
     }
     None
+}
+
+/// The `children` of `field`, each with where it reads its keys: a record of a
+/// batch behind the records before it, and any other child where `field` does. The
+/// batch of a `Frame` is the one nested group the walkers name `payload`.
+fn each_where_it_reads<'f, 'a>(
+    field: &'f Field,
+    children: &'f [Field],
+    at: KeyexprAt<'a>,
+) -> impl Iterator<Item = (&'f Field, KeyexprAt<'a>)> {
+    let batch = field.name == "payload";
+    children.iter().enumerate().map(move |(record, child)| {
+        let at = if batch { at.at_record(record) } else { at };
+        (child, at)
+    })
 }
 
 /// The payload BYTES anywhere under `field`.
@@ -2360,7 +2390,7 @@ struct MessageNode<'a> {
 /// bytes, which is exactly the defect that doc warns about for `payload`.
 fn message_node<'a>(field: &'a Field, at: KeyexprAt<'_>) -> Option<MessageNode<'a>> {
     if let FieldValue::Nested(children) = &field.value {
-        for child in children {
+        for (child, at) in each_where_it_reads(field, children, at) {
             if let Some(found) = message_node(child, at) {
                 return Some(found);
             }

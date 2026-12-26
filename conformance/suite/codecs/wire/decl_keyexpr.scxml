@@ -4,8 +4,8 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  A key expression declaration: the expression id and the expression, whose scope is always the
-  sender's (B-DECL-3).
+  A key expression declaration: the expression id and the expression, with no flag M to say whose its
+  scope is (B-DECL-3).
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

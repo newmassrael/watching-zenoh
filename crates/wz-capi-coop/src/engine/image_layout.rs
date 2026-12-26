@@ -263,13 +263,15 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(wz_window_waits)]
+    #[cfg(any(wz_window_waits, wz_prepared_puts))]
     engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
     #[cfg(feature = "group")]
     engine.push(("groups_rest_owed", offset_of!(Engine, groups_rest_owed)));
     engine.push(("batching", offset_of!(Engine, batching)));
+    #[cfg(feature = "liveliness-to-self")]
+    engine.push(("hears_own", offset_of!(Engine, hears_own)));
     engine.push(("held_drop", offset_of!(Engine, held_drop)));
     #[cfg(feature = "push")]
     engine.push(("droppable", offset_of!(Engine, droppable)));

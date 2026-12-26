@@ -620,6 +620,7 @@ fn chain_over(
         TokioTime::new(),
     )
     .expect("the heap has room");
+    actions.fact_negotiated_patch(|level| *level = Some(wz_session_core::extpatch::CURRENT_PATCH));
     actions.enter_established();
     actions.set_fragment_tx_budget(fragment_budget);
     let sent = actions.send_push_literal("home/lent", payload, true);

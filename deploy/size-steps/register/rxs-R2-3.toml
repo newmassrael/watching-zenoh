@@ -1,0 +1,13 @@
+title = "a program's stream is read where its queue holds it, step 3: the let go says what the link holds"
+design = "docs/size/steps/receive-hand.md"
+section = "8.5"
+status = "branch"
+branch = "rxs-held-1226"
+change = "I0a3ad07e418b85ec80987b109a7a19edab24e41b"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement receive-hand, and step 5h of one-read's plan. Read on receive-gathered-keys-2 at bf85ecadf2c,
+# one thread: StreamFlow::input_held takes 50 instructions and 4 lines a batch, LinkBody::holds_input 2 and 1. After, estimated: none.
+deletes = ["the ask of the link after a let go (StreamFlow::unit_after, StreamFlow::receive_placed)", "the walk's ask of its link after a take (RowRx::holds_input, PumpRx::holds_input)"]
+after = ["rxs-R2-2"]

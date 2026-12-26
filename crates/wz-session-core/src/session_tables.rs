@@ -1197,7 +1197,8 @@ pub type KeyexprHolds = u16;
 /// Where a key expression declaration stands toward the peers: the one state of its life on the
 /// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
 /// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
-/// `OnWire` ([`SessionTables::tell_keyexpr`]), and one moved for a declaration no peer is told yet
+/// `OnWire` ([`SessionTables::tell_keyexpr`]), a write filter's under `at-first-match` only once a
+/// peer declares what it names ([`SessionTables::held_back_for`]), and one moved for a declaration no peer is told yet
 /// is held `Local` again until it is ([`SessionTables::untell_keyexprs`]); its last holder's going removes it, or keeps an
 /// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
 /// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
@@ -1222,13 +1223,20 @@ pub enum KeyexprStage {
 pub const RETIRES: bool = cfg!(feature = "close-undeclarations")
     || DeclaredKeyRetire::DOMAIN.contains_index(DeclaredKeyRetire::AtClose as usize);
 
+/// Whether a declaration is ever held back in this build until a peer declares what it names:
+/// where `declared-key-announce` may be `at-first-match`. Where it may not, nothing reads the
+/// peers' declarations for a held-back key.
+pub const HOLDS_FOR_MATCH: bool =
+    DeclaredKeyAnnounce::DOMAIN.contains_index(DeclaredKeyAnnounce::AtFirstMatch as usize);
+
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
 /// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
 /// build fixes to a value is held in no byte and read as a constant, and the branches of its other
 /// values are compiled out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyexprRules {
-    /// `declared-key-announce`: `at-first-entity` makes a new declaration `Local`.
+    /// `declared-key-announce`: `at-first-entity` and `at-first-match` make a new declaration
+    /// `Local`.
     announce: Bound<DeclaredKeyAnnounce, { DeclaredKeyAnnounce::HELD }>,
     /// `declared-key-retire`: `at-close` retires a told declaration at its last holder's going.
     retire: Bound<DeclaredKeyRetire, { DeclaredKeyRetire::HELD }>,
@@ -1278,11 +1286,17 @@ impl KeyexprRules {
 
     /// The stage a new declaration is made in.
     fn made(self) -> KeyexprStage {
-        if self.announce.get() == DeclaredKeyAnnounce::AtFirstEntity {
-            KeyexprStage::Local
-        } else {
+        if self.announce.get() == DeclaredKeyAnnounce::AtDeclare {
             KeyexprStage::OnWire
+        } else {
+            KeyexprStage::Local
         }
+    }
+
+    /// Whether a held-back declaration that no entity's declaration names goes on the wire once a
+    /// peer declares what it names.
+    fn waits_for_match(self) -> bool {
+        HOLDS_FOR_MATCH && self.announce.get() == DeclaredKeyAnnounce::AtFirstMatch
     }
 
     /// Whether a told declaration's last holder retires it rather than retracting it.
@@ -2986,19 +3000,6 @@ mod quota_counts {
     }
 }
 
-/// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
-/// slots kept past rows that went until their retractions are told: refused as waiting on those
-/// retractions where the standing rows alone leave room, as full where they do not.
-fn quota_room(held: usize, kept: usize, bound: usize) -> Result<(), RegisterError> {
-    if held.saturating_add(kept) < bound {
-        Ok(())
-    } else if held < bound {
-        Err(RegisterError::RetractionsOwed)
-    } else {
-        Err(RegisterError::TableFull)
-    }
-}
-
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
 #[derive(Clone, Copy)]
 enum FilterNumber {
@@ -3097,6 +3098,26 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             self.meets_itself.set(met);
         }
         met
+    }
+
+    /// Whether a peer's declaration on `key`, which meets the filter's, is enough for it to let a
+    /// write through whatever else the peers declared: not one that counts one node's peer alone,
+    /// nor one that counts a queryable by more than its key meeting the filter's (a complete one, or
+    /// one whose key includes it), nor one that asked for an aggregated answer, unless on its own
+    /// key.
+    fn opened_by(&self, key: &str) -> bool {
+        let by_meeting = match self.plane {
+            Plane::Subscribers => true,
+            Plane::Queryables { complete_required } => !complete_required && self.is_entitys(),
+        };
+        by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
+    }
+
+    /// Keep `verdict` as what the peers answer while their tables' count is `written`
+    /// ([`PeerDeclarations::written`]).
+    fn keep_answer(&self, verdict: bool, written: u64) {
+        self.verdict.set(Some(verdict));
+        self.verdict_at.set(written);
     }
 
     /// What it counts.
@@ -3517,6 +3538,17 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .map(|(handle, row)| (handle.tag(), row))
     }
 
+    /// The next token standing at or after `cursor`, the cursor moved past it, so a walk goes on in
+    /// a later hold: one that stands all along is read once ([`SessionTables::next_entity`]).
+    pub fn next_from(&self, cursor: &mut usize) -> Option<&Subscriber<F, P>> {
+        while let Some((_, row)) = self.0.next_entity(cursor) {
+            if row.callback.kind() == ListenerKind::Token {
+                return Some(row);
+            }
+        }
+        None
+    }
+
     /// Whether the table still holds the row `handle` names in a slot.
     pub fn holds_slot(&self, handle: TokenHandle) -> bool {
         self.0.subscribers().holds_slot(handle.tag())
@@ -3755,11 +3787,11 @@ pub struct HistoryQueryables {
     pub declared: usize,
 }
 
-/// A share of the rows kept for history caches past those the session's open kept
-/// ([`SessionTables::share_history_queryables`]).
+/// A share of the rows kept for history caches past those the session's open kept, or any share
+/// where it kept none ([`SessionTables::share_history_queryables`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShareRefused {
-    /// The rows the open kept, the most a share may be.
+    /// The rows the open kept, the most a share may be: zero refuses every share.
     pub reserved: usize,
 }
 
@@ -4861,6 +4893,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
+            #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+            own_tokens: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival,
             owner,
@@ -4979,7 +5013,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Moves after every subscriber, queryable or write filter declared or undeclared
     /// ([`Self::declared_epoch`]).
     declared_epoch: u64,
-    /// Moves after every write filter declared or undeclared ([`Self::filter_moves`]).
+    /// Moves after every write filter declared or undeclared, and every key expression held back for
+    /// a peer's match ([`Self::filter_moves`]).
     filter_moves: crate::declare::remote::FilterMoves,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
@@ -5119,6 +5154,18 @@ enum RowWrite<'a, F: RowCallbacks> {
     /// A write filter's, in the write filters' table: what it counts and how its entity writes, what
     /// numbers it on the wire, whose bound it is counted under, and the links its entity writes on.
     Filter(&'a FilterAsk<'a>, FilterNumber, FilterOwner, RowLinks),
+}
+
+impl<F: RowCallbacks> RowWrite<'_, F> {
+    /// Leave what a refused row's caller lets go of where it holds no lock.
+    // Out of line: a row is written on the way past it.
+    #[cold]
+    #[inline(never)]
+    fn leave(self) {
+        if let Self::Listener(_, _, callback, left) = self {
+            *left = Some(TakenRow::of_listener(callback));
+        }
+    }
 }
 
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
@@ -5369,7 +5416,7 @@ fn admit_key<P: Storage>(
             .key
     });
     let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
-    let id = match ids.as_deref() {
+    let id = match ids.as_ref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
     };
@@ -5687,66 +5734,95 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Whether a row of `kind`, a history cache's queryable with `cache`, finds room in the one
-    /// table of entities: under its kind's own bound ([`Self::subscriber_kind_room`]), then
-    /// under the table's rows ([`Self::table_room`]).
-    #[cfg(feature = "key-matching-listener")]
-    fn entity_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
-        self.subscriber_kind_room(kind, cache)?;
-        self.table_room(ToldTable::Entities, self.subscribers.is_full())
+    /// The rows of `kind` the open left in the one table of entities: none for a kind the tables
+    /// keep no row of.
+    fn entity_bound(&self, kind: ListenerKind) -> usize {
+        match Self::keeps(kind) {
+            true => self.subscriber_bounds.of_kind(kind),
+            false => 0,
+        }
     }
 
-    /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
-    /// its kind it holds, with the slots kept past those of its kind that went until their
-    /// retractions are told, are fewer than the bound the session's open gave. Tables that keep no
-    /// row of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
-    #[cfg(feature = "key-matching-listener")]
-    fn subscriber_kind_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
-        if !Self::keeps(kind) {
-            return Err(RegisterError::TableFull);
-        }
-        if !Self::OTHER_ROWS {
+    /// Whether a row counted under `quota`, of which the open left `bound`, finds room: the one
+    /// reading of every kind's room, in either table. What counts under a quota, a row or a slot
+    /// kept past one, has a slot of its table, so a bound past every slot taken has room whatever
+    /// kinds took them, and no row is counted.
+    #[inline(always)]
+    fn room(&self, quota: Quota, bound: usize) -> Result<(), RegisterError> {
+        // Whether the table is full is read apart from the take of a slot only where a slot may be
+        // kept past its row, which the refusal names; the take refuses a full one either way.
+        let (taken, full) = if quota.is_filter() {
+            let filters = self.write_filters_table();
+            (
+                filters.map_or(0, |filters| filters.len()),
+                Self::TOLD_KEPT && filters.is_some_and(|filters| filters.is_full()),
+            )
+        } else {
+            (
+                self.subscribers.len(),
+                Self::TOLD_KEPT && self.subscribers.is_full(),
+            )
+        };
+        if taken < bound && !full {
             return Ok(());
         }
-        let bound = self.subscriber_bounds.of_kind(kind);
-        if kind == ListenerKind::Queries {
-            return self.queryables_room(bound, cache);
-        }
-        let (held, kept) = self.counted_under(ToldTable::Entities, Quota::of_entity(kind, cache));
-        quota_room(held, kept, bound)
+        self.crowded_room(quota, bound, full)
     }
 
-    /// Whether a queryable, a history cache's with `cache`, has a row: a cache's takes one of the
-    /// share of rows kept for caches while one is free there; past it, and for an application's,
-    /// the queryables of the common rows, `MAX_QUERYABLES` (`bound`), are an application's and
-    /// every cache's past the share. The rows the open kept for caches are never an application's,
-    /// so a lowered share leaves those it no longer covers idle rather than lend them to it. A
-    /// queryable's slot kept until its retraction is told counts as the queryable did.
-    fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
-        let (_, share) = self.subscriber_bounds.history();
-        let (caches, kept_caches) =
-            self.counted_under(ToldTable::Entities, Quota::HistoryQueryables);
-        let (applications, kept_applications) =
-            self.counted_under(ToldTable::Entities, Quota::Queryables);
-        let room = |caches: usize, applications: usize| {
-            (cache && caches < share)
-                || applications.saturating_add(caches.saturating_sub(share)) < bound
+    /// [`Self::room`] where the slots taken reach the bound, or the table is `full`: the rows that
+    /// count under the quota are fewer than the bound with the slots kept past those that went
+    /// until their retractions are told, then the table has a slot. Tables that keep no row of a
+    /// kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    ///
+    /// A history cache's queryable takes one of the share of rows kept for caches while one is free
+    /// there; past it, and for an application's, the queryables of the common rows,
+    /// `MAX_QUERYABLES` (`bound`), are an application's and every cache's past the share. The rows
+    /// the open kept for caches are never an application's, so a lowered share leaves those it no
+    /// longer covers idle rather than lend them to it.
+    // Out of line: a table under its bounds never comes here, and the walks would lie in the middle
+    // of the one body that writes every row.
+    #[cold]
+    #[inline(never)]
+    fn crowded_room(&self, quota: Quota, bound: usize, full: bool) -> Result<(), RegisterError> {
+        let filter = quota.is_filter();
+        let table = match filter {
+            true => ToldTable::Filters,
+            false => ToldTable::Entities,
         };
-        if room(
-            caches.saturating_add(kept_caches),
-            applications.saturating_add(kept_applications),
-        ) {
-            Ok(())
-        } else if room(caches, applications) {
-            Err(RegisterError::RetractionsOwed)
-        } else {
-            Err(RegisterError::TableFull)
+        if filter || Self::OTHER_ROWS || bound == 0 {
+            let queryable = Self::QUERYABLE_ROWS
+                && matches!(quota, Quota::Queryables | Quota::HistoryQueryables);
+            let cache = queryable && quota == Quota::HistoryQueryables;
+            let (caches, kept_caches) = match queryable {
+                true => self.counted_under(table, Quota::HistoryQueryables),
+                false => (0, 0),
+            };
+            let common = if cache { Quota::Queryables } else { quota };
+            let (held, kept) = self.counted_under(table, common);
+            let (_, share) = self.subscriber_bounds.history();
+            let fits = |caches: usize, held: usize| {
+                (cache && caches < share)
+                    || held.saturating_add(caches.saturating_sub(share)) < bound
+            };
+            if !fits(
+                caches.saturating_add(kept_caches),
+                held.saturating_add(kept),
+            ) {
+                // Refused as waiting on the retractions where the standing rows alone leave room.
+                return Err(match fits(caches, held) {
+                    true => RegisterError::RetractionsOwed,
+                    false => RegisterError::TableFull,
+                });
+            }
         }
+        self.table_room(table, full)
     }
 
     /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
     /// stand, each under the quota its own facts name, and the slots kept past rows that went
     /// until their retractions are told. The one count every kind's bound is judged by.
+    // Out of line: a quota known where it is asked would lay the walk of the whole table there again.
+    #[inline(never)]
     fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
         #[cfg(test)]
         quota_counts::one();
@@ -5778,12 +5854,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// State the share of the rows kept for history caches the caches take from now on: at most
-    /// the rows the open kept, refused past them with nothing changed. A lower share keeps the
-    /// caches already declared; the next cache past it takes a row of `MAX_QUERYABLES`, as an
+    /// the rows the open kept, refused past them with nothing changed, and refused whatever it is
+    /// where the open kept none. A lower share keeps the caches already declared; the next cache past it takes a row of `MAX_QUERYABLES`, as an
     /// application's does, or is refused where none is free.
     pub fn share_history_queryables(&mut self, share: usize) -> Result<(), ShareRefused> {
         let (reserved, _) = self.subscriber_bounds.history();
-        if share > reserved {
+        if reserved == 0 || share > reserved {
             return Err(ShareRefused { reserved });
         }
         self.subscriber_bounds.share(share);
@@ -5948,6 +6024,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             in_dictionary,
             faces: RowTold::default(),
         });
+        // A peer's declaration is read against the held-back keys too
+        // ([`Self::held_back_reached`]).
+        if self.keyexpr_rules.waits_for_match() {
+            self.filter_moves.moved();
+        }
         let (_, row) = KeyexprRow::of((handle, row, head));
         row.count().first_hold(handle);
         Ok(KeyexprDeclared {
@@ -6060,6 +6141,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether a declaration no entity's declaration names is held back until a peer declares what
+    /// it names (`declared-key-announce` `at-first-match`).
+    #[inline(always)]
+    pub fn holds_for_match(&self) -> bool {
+        self.keyexpr_rules.waits_for_match()
+    }
+
+    /// The first held-back declaration whose key `reached` answers for: one a peer's declaration
+    /// names, where the session tells it then ([`Self::holds_for_match`]). Its caller moves it
+    /// ([`Self::tell_keyexpr`]) and tells it.
+    pub fn held_back_for(&self, mut reached: impl FnMut(&str) -> bool) -> Option<KeyexprHandle> {
+        if !self.holds_for_match() {
+            return None;
+        }
+        self.keyexpr_rows()
+            .find(|(_, row)| !row.told() && reached(row.key()))
+            .map(|(handle, _)| handle)
+    }
+
+    /// Whether a peer's declaration of `kind` on `key` reaches a held-back declaration
+    /// ([`reaches_from`](crate::declare::remote::reaches_from)): a subscriber or a queryable, the
+    /// two a put and a get are sent for.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn held_back_reached(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+    ) -> bool {
+        use crate::declare::remote::{reaches_from, DeclKind};
+        matches!(kind, DeclKind::Subscriber | DeclKind::Queryable)
+            && self.held_back_for(|held| reaches_from(key, held)).is_some()
+    }
+
     /// Whether a declaration of these tables may stand [`KeyexprStage::Local`] as another entity
     /// names it: where each waits for its first entity, and where what each face was told is kept,
     /// so that one is held back for a later telling ([`Self::untell_keyexprs`]). Known as the build is
@@ -6085,6 +6199,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     row.stage.set(KeyexprStage::Local);
                 }
             }
+        }
+        if self.keyexpr_rules.waits_for_match() {
+            self.filter_moves.moved();
         }
     }
 
@@ -6485,14 +6602,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (quota, bound, spends, form) = match &what {
             RowWrite::Listener(stated, _, callback, _) => {
                 let kind = callback.kind();
-                // A kind the tables keep no row of has no room for one.
-                let bound = match Self::keeps(kind) {
-                    true => self.subscriber_bounds.of_kind(kind),
-                    false => 0,
-                };
                 // A listener is named on no wire, so it spends none of the bounded ids.
                 let spends = kind != ListenerKind::Matching;
-                (Quota::of_entity(kind, stated.history), bound, spends, form)
+                let quota = Quota::of_entity(kind, stated.history);
+                (quota, self.entity_bound(kind), spends, form)
             }
             RowWrite::Filter(ask, number, owner, _) => {
                 // A filter's retraction is its Interest's Final, which names no key, and its row
@@ -6517,9 +6630,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (vacant, admitted, schema) = match self.admit(quota, bound, spends, key, form, &what) {
             Ok(admitted) => admitted,
             Err(why) => {
-                if let RowWrite::Listener(_, _, callback, left) = what {
-                    *left = Some(TakenRow::of_listener(callback));
-                }
+                what.leave();
                 return Err(why);
             }
         };
@@ -6670,37 +6781,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .map_err(unkept)?,
             RowWrite::Listener(..) => None,
         };
-        // Whether the table is full is read apart from the take of a slot only where a slot may be
-        // kept past its row, which the refusal names; the take refuses a full one either way.
-        let (table, taken, full) = match filter {
-            true => {
-                let filters = self.write_filters_table();
-                (
-                    ToldTable::Filters,
-                    filters.map_or(0, |filters| filters.len()),
-                    Self::TOLD_KEPT && filters.is_some_and(|filters| filters.is_full()),
-                )
-            }
-            false => (
-                ToldTable::Entities,
-                self.subscribers.len(),
-                Self::TOLD_KEPT && self.subscribers.is_full(),
-            ),
-        };
-        match quota {
-            // What counts under a quota, a row or a slot kept past one, has a slot of the table,
-            // so a bound past every slot taken has room whatever kinds took them.
-            _ if taken < bound => {}
-            Quota::Queryables | Quota::HistoryQueryables if Self::QUERYABLE_ROWS => {
-                self.queryables_room(bound, quota == Quota::HistoryQueryables)?;
-            }
-            _ if filter || Self::OTHER_ROWS || bound == 0 => {
-                let (held, kept) = self.counted_under(table, quota);
-                quota_room(held, kept, bound)?;
-            }
-            _ => {}
-        }
-        self.table_room(table, full)?;
+        self.room(quota, bound)?;
         let keyexprs = self.keyexprs_lend();
         let vacant = if filter {
             let lend = self.write_filters_lend();
@@ -7599,8 +7680,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 count_local,
                 peers,
             } => {
+                let kind = ListenerKind::Matching;
                 let filter = self
-                    .entity_room(ListenerKind::Matching, false)
+                    .room(Quota::of_entity(kind, false), self.entity_bound(kind))
                     .and_then(|()| {
                         // One that counts the peers asks them by an Interest of its own.
                         let owner = FilterOwner::KeyListener { peers };
@@ -7791,8 +7873,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
                 };
-                row.verdict.set(Some(verdict));
-                row.verdict_at.set(written);
+                row.keep_answer(verdict, written);
                 verdict
             }
         }
@@ -8111,6 +8192,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .kept_write_filter(listener.filter)
             .is_some_and(|filter| filter.matching.get());
         (listener.told.get() != now && !row.callback.running()).then_some((listener, now))
+    }
+
+    /// Begin the call the matching listener `listener` is owed, if it is owed one
+    /// ([`Self::read_listened`]): the call, and the status it is told, recorded as told. What the
+    /// hold that declared it begins, so its first call is found by no walk of the table.
+    pub fn begin_owed(
+        &self,
+        listener: MatchingListenerHandle,
+    ) -> Option<(RowCall<SubscriberCallback<F>>, bool)> {
+        let named = DeclaredRow::of(listener);
+        let (listener, owed) = self.owed_status(self.entity_row(named)?)?;
+        let call = self.begin_entity(named)?;
+        listener.told.set(owed);
+        Some((call, owed))
     }
 
     // ---- pending gets ----------------------------------------------------------------------
@@ -8541,6 +8636,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The session's own tokens answer the snapshot `handle` names beside its peers', as one
+    /// addressed to another node is not: read by the row
+    /// ([`GetRow::answered_by_own_tokens`]) as a peer's answer arrives.
+    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+    pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle) {
+        if let Some(row) = self.kept_pending_get_mut(handle) {
+            row.own_tokens = true;
         }
     }
 
@@ -9470,24 +9575,50 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// which every rule a filter counts the peers' declarations by implies (equality, inclusion).
     /// A declaration that meets none moves no filter's verdict and none of its listeners. A token
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
-    pub fn write_filters_meet(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
+    ///
+    /// A declaration can only open a filter, so one a peer makes now answers each filter it opens
+    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked: `opens` is the count the peers'
+    /// answer is kept under ([`PeerDeclarations::written`]), and `None` keeps none.
+    pub fn write_filters_meet(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        opens: Option<core::num::NonZeroU64>,
+    ) -> bool {
         use crate::declare::remote::DeclKind;
         let Some(table) = self.write_filters_table() else {
             return false;
         };
+        let mut met = false;
         table.any_in(self.write_filters_lend(), |row| {
-            let planes = match (kind, row.plane) {
+            let meets = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
-                | (DeclKind::Queryable, Plane::Queryables { .. }) => true,
-                (DeclKind::Token, _) => return true,
+                | (DeclKind::Queryable, Plane::Queryables { .. }) => row.meets(key),
+                (DeclKind::Token, _) => {
+                    met = true;
+                    return true;
+                }
                 _ => false,
             };
-            planes && row.meets(key)
-        })
+            met |= meets;
+            // Every filter is asked where one opened keeps its answer, and the first met ends the
+            // walk where none does.
+            match opens {
+                Some(at) => {
+                    if meets && row.opened_by(key) {
+                        row.keep_answer(true, at.get());
+                    }
+                    false
+                }
+                None => meets,
+            }
+        });
+        met
     }
 
-    /// How many times the write filters were declared or undeclared: under one count a key's answer
-    /// of [`Self::write_filters_meet`] stands.
+    /// How many times the write filters were declared or undeclared, and a declaration held back for
+    /// a peer's match: under one count a key's answer of [`Self::write_filters_meet`], and of
+    /// whether it reaches a held-back one, stands.
     pub fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
         self.filter_moves
     }
@@ -10435,7 +10566,6 @@ impl<'k> PinnedFanOut<'k> {
     /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
     /// row declared since holds a later id, found the token standing, and is reached by its history
     /// alone, so no row hears the token twice.
-    #[cfg(feature = "liveliness-by-key")]
     pub fn declared_as(mut self, id: EntityId) -> Self {
         self.place.fence = id;
         self

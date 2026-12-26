@@ -2240,7 +2240,7 @@ fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 #[cfg(feature = "liveliness-to-self")]
-                liveliness_to_self: Some(crate::LivelinessToSelf),
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
                 ..config
             }),
             sets_policy(),

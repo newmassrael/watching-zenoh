@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-QUERY-3 (purposes/network.toml): the Query of a get has the consolidation and the parameters
+  its user gave.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_query_3"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_query_3_configuration.scxml"
+              as="Configuration"/>
+</scxml>

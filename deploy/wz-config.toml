@@ -2122,8 +2122,9 @@ implies = ["unstable-api"]
 help = "zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors)."
 
 # An encoding read as its id, the id's text and its schema where they lie
-# (zext_encoding_get_parts), for a program without a heap, which zenoh-pico's z_encoding_to_string
-# allocates for. Off by default (docs/design/zext-publication-options.md, section 5).
+# (zext_encoding_get_parts), and the id's text alone as a C string (zext_encoding_name), for a program
+# without a heap, which zenoh-pico's z_encoding_to_string allocates for. Off by default
+# (docs/design/zext-publication-options.md, section 5).
 [[capability]]
 id = "encoding-parts"
 kconfig = "WZ_CAP_ENCODING_PARTS"
@@ -2132,7 +2133,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, wz-own door)."
+help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_name, wz-own doors)."
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
 # on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
@@ -3192,14 +3193,15 @@ kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
 # Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's numbered
 # sets of a config, lent by the program (zext_config_set_link_sets) or stated by its document
 # (zext/link-sets), which an entity of the closed key set names in its own row, so an entity
-# declared with no set takes the set its row names; a door over the sets switch-doors states,
-# which it implies. Without it a document that states zext/link-sets, and a key set row that
-# names a set, are refused.
+# declared with no set takes the set its row names; a door over the sets switch-doors states and
+# the key set key-set-closed takes, which it implies: with no key set no row names a set, and
+# z_open would refuse every config that holds a table. Without it a document that states
+# zext/link-sets, and a key set row that names a set, are refused.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["switch-doors"]
+implies = ["switch-doors", "key-set-closed"]
 help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
 
 [[capability]]
@@ -10049,8 +10051,7 @@ publisher attaches the timestamp it is given. On, an entity takes part only
 if it was declared to: a subscriber or a querier sees no timestamp unless it
 asks to, and a publisher refuses a timestamped put unless it was declared to
 stamp. Each declaration can still state its own choice either way; this sets
-the default for the ones that do not. A publisher given a time supplies its
-own node identity, so a caller cannot sign a sample as another node.
+the default for the ones that do not.
 '''
 
 [policy.original_default]
@@ -12961,7 +12962,7 @@ zenoh-pico = "ask"
 id = "declared-key-announce"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARED_KEY_ANNOUNCE"
-choices = ["at-declare", "at-first-entity"]
+choices = ["at-declare", "at-first-entity", "at-first-match"]
 default = "at-declare"
 upstream = "Sends a key expression's declaration as the program declares it (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`)."
 scope = "session"
@@ -12978,9 +12979,18 @@ and zenoh-pico's: the declaration is sent as the program declares the key.
 `at-first-entity` keeps it in the session until a publisher, subscriber,
 queryable, querier, token or liveliness subscriber is declared on it, and sends
 it then, before that entity; a put, a delete or a get on a key no entity named
-yet sends the key whole. A key no entity ever named is never on the wire, and
-its undeclaration sends nothing. What the session receives is read the same
-under either value.
+yet sends the key whole. `at-first-match` does the same for a subscriber, a
+queryable, a token and a liveliness subscriber, whose own declaration names the
+key, and keeps a publisher's and a querier's key, and one the program only
+declared, in the session until a peer declares a subscriber or a queryable whose
+key meets it or a key beneath it: every link is told the key then, once, and
+each later link as it comes up. Until then a put, a delete, a get and the
+Interest a publisher or a querier asks send the key whole, so it suits a session
+most of whose publishers no peer listens to. A peer's declaration is known only
+where the peer is asked for it, so a key put on with no publisher declared may
+stay whole. A key told stays told when the peer's declaration goes. A key that
+was never told is never on the wire, and its undeclaration sends nothing. What
+the session receives is read the same under every value.
 '''
 
 [policy.original_default]
@@ -12988,6 +12998,9 @@ under either value.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "at-declare"
+
+[policy.basis]
+at-first-match = "use: A node most of whose publishers have no subscriber spends no declaration, and no row of its peer's, on the keys nobody listens to."
 
 [[policy]]
 id = "declared-key-retire"

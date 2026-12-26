@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 144,
+ "revision": 148,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -632,7 +632,7 @@
   "local_queryable": false,
   "admin_space": false
  },
- "read_from": "fbe0dd4bb98b543580f5ce87f71085c95dac022549cf3a6c5602c8c923b84e9d",
+ "read_from": "f2d3739aabf706ad1c5af7c20ab9800152e9211e80857ecc9bff0461b5f697f0",
  "functions": {
   "z_bytes_clone": "z_result_t z_bytes_clone(z_owned_bytes_t *, const z_loaned_bytes_t *)",
   "z_bytes_copy_from_buf": "z_result_t z_bytes_copy_from_buf(z_owned_bytes_t *, const uint8_t *, size_t)",
@@ -1485,6 +1485,7 @@
   "zext_e2e_sender_protect_cell": "z_result_t zext_e2e_sender_protect_cell(const zext_loaned_e2e_sender_t *, size_t, const zext_e2e_cell_t *, const uint8_t *, size_t, uint8_t *, size_t, size_t *, uint64_t *, z_owned_string_t *)",
   "zext_e2e_sender_set_next": "z_result_t zext_e2e_sender_set_next(zext_loaned_e2e_sender_t *, size_t, uint64_t)",
   "zext_encoding_get_parts": "z_result_t zext_encoding_get_parts(const z_loaned_encoding_t *, zext_encoding_parts_t *)",
+  "zext_encoding_name": "const char * zext_encoding_name(const z_loaned_encoding_t *)",
   "zext_entropy_drop": "void zext_entropy_drop(struct <zext_moved_entropy_t> *)",
   "zext_entropy_loan": "const struct <zext_loaned_entropy_t> * zext_entropy_loan(const struct <zext_owned_entropy_t> *)",
   "zext_entropy_move": "struct <zext_moved_entropy_t> * zext_entropy_move(struct <zext_owned_entropy_t> *)",
@@ -2979,6 +2980,7 @@
   "zext_pfn_e2e_sender_protect_t": "typedef zext_pfn_e2e_sender_protect_t = z_result_t (*)(const zext_loaned_e2e_sender_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t, size_t *, uint64_t *, z_owned_string_t *)",
   "zext_pfn_e2e_sender_set_next_t": "typedef zext_pfn_e2e_sender_set_next_t = z_result_t (*)(zext_loaned_e2e_sender_t *, size_t, uint64_t)",
   "zext_pfn_encoding_get_parts_t": "typedef zext_pfn_encoding_get_parts_t = z_result_t (*)(const z_loaned_encoding_t *, zext_encoding_parts_t *)",
+  "zext_pfn_encoding_name_t": "typedef zext_pfn_encoding_name_t = const char * (*)(const z_loaned_encoding_t *)",
   "zext_pfn_entropy_drop_t": "typedef zext_pfn_entropy_drop_t = void (*)(zext_moved_entropy_t *)",
   "zext_pfn_entropy_loan_t": "typedef zext_pfn_entropy_loan_t = const zext_loaned_entropy_t * (*)(const zext_owned_entropy_t *)",
   "zext_pfn_entropy_move_t": "typedef zext_pfn_entropy_move_t = zext_moved_entropy_t * (*)(zext_owned_entropy_t *)",
@@ -3422,7 +3424,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 144",
+  "ZEXT_ABI_REVISION": "= 148",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

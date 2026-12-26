@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one Frame of the reliable channel, of the sequence number `sn`, that holds one Push:
+  a Put of `payload` on the key `key`, written whole (scope 0), of the encoding id `encoding_id`
+  with no schema (B-ZENC-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_push_encoded"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+    <data id="key" sce:type="string[256]" sce:direction="in"/>
+    <data id="encoding_id" sce:type="uint32" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="frame">
+            <sce:record-match>
+              <sce:specific field="header_r" value="true"/>
+              <sce:specific field="header_x6" value="false"/>
+              <sce:specific field="sn" param="sn"/>
+              <sce:omit field="extensions"/>
+              <sce:list-match field="messages">
+                <sce:record-match>
+                  <sce:union-match field="arm" variant="push">
+                    <sce:record-match>
+                      <sce:specific field="header_m" value="false"/>
+                      <sce:record-match field="key">
+                        <sce:specific field="scope" value="0"/>
+                        <sce:specific field="suffix" param="key"/>
+                      </sce:record-match>
+                      <sce:omit field="extensions"/>
+                      <sce:record-match field="body">
+                        <sce:union-match field="arm" variant="put">
+                          <sce:record-match>
+                            <sce:omit field="timestamp"/>
+                            <sce:record-match field="encoding">
+                              <sce:specific field="packed_id_id" param="encoding_id"/>
+                              <sce:omit field="schema"/>
+                            </sce:record-match>
+                            <sce:omit field="extensions"/>
+                            <sce:specific field="payload" param="payload"/>
+                          </sce:record-match>
+                        </sce:union-match>
+                      </sce:record-match>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

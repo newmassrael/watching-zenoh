@@ -153,6 +153,7 @@ import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals item
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
+# lane-digest: builds in . -- a leg is a package of the workspace of the tree itself
 
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {"--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv")}
