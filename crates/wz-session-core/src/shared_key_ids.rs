@@ -67,6 +67,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "shared-key-ids")]
+use core::cmp::Ordering;
 use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use core::mem::size_of;
@@ -380,8 +382,8 @@ struct Entry {
     /// How many bytes past its key the entry ends in the text, where the text holds a document's
     /// list; 0 where it is the keys alone.
     tail: u16,
-    /// No fact of this entry: the place of the entry whose key is, by its bytes, the one after as
-    /// many keys as there are entries before this one.
+    /// No fact of this entry: the place of the entry whose key is, in the order of [`key_rank`],
+    /// the one after as many keys as there are entries before this one.
     by_key: u16,
 }
 
@@ -450,20 +452,21 @@ impl PartialEq for KeyIds {
 impl Eq for KeyIds {}
 
 /// The rank of the entry whose key is `key` among the entries by key, or the rank it belongs at.
+/// The keys are in the order of their lengths, those of one length in the order of their bytes: an
+/// entry's length lies in its row, so its text is read only where the lengths are one.
 #[cfg(feature = "shared-key-ids")]
 fn key_rank(text: &str, entries: &[Entry], key: &str) -> Result<usize, usize> {
-    let key_at = |ranked: &Entry| {
-        entries
-            .get(usize::from(ranked.by_key))
-            .map_or("", |entry| entry.key(text))
-    };
-    match entries.last() {
-        // A list written in the order of its keys asks one comparison an entry.
-        Some(last) if key_at(last) >= key => {
-            entries.binary_search_by(|ranked| key_at(ranked).cmp(key))
-        }
-        _ => Err(entries.len()),
-    }
+    let key = key.as_bytes();
+    entries.binary_search_by(|ranked| {
+        let Some(entry) = entries.get(usize::from(ranked.by_key)) else {
+            return Ordering::Less;
+        };
+        let len = usize::from(entry.len).cmp(&key.len());
+        len.then_with(|| {
+            let held = text.as_bytes().get(entry.at as usize..entry.key_end());
+            held.unwrap_or_default().cmp(key)
+        })
+    })
 }
 
 /// A dictionary being made, each entry put at its place in both orders as it is read.
