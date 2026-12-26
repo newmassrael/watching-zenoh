@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The C program that counts what the pico C ABI allocates after an open asked its listener's lists of peers and of routers whether a dialler was still linked. Those lists name no client since z_info_peers_zid was held to peers, so the listener took its last client for gone and closed, and that client's remaining puts were refused. The program now counts the transports the session holds, which a client's link is one of.
+'''
+changes = '''
+- wz-capi-pico, tests/c/pico_no_heap_after_open.c: linked() counts what z_info_transports hands its callback
+- every other test and bench that reads the two lists was read: each asks a dialling session, or a listener whose diallers open as peers, or a group's members, so none counts a client
+'''
+verification = '''
+- land_preflight.py --tip on this tip: exit 0; prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0
+- not run on this tip: the program itself, which Layer C1nh and the Windows package test build and run
+'''
+carry = '''
+- the program stands on the host's sockets and clock still: its waits are bounded by the host's time
+'''
