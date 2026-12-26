@@ -457,7 +457,7 @@ def selftest() -> int:
         'schema = "wz-lanes/7"\n\n'
         '[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\ntier = "presubmit"\npackages = ["crates:*"]\n\n'
         '[[lane]]\nid = "E"\nfn = "layer_e_y"\nclass = "E"\nreason = "zenohd of the machine"\n'
-        'decl = ["deploy/**"]\nlegs = "scripts/lib/t.sh"\nresources = { parallelism = 8, mem_gb = 8 }\n\n'
+        'decl = ["alpha/**"]\nlegs = "scripts/lib/t.sh"\nresources = { parallelism = 8, mem_gb = 8 }\n\n'
         '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\ntier = "postsubmit"\nreason = "multicast"\nnondet = ["interfaces"]\n'
         'sample = { runs = 5, passes = 5 }\ncadence = "nightly"\ncadence_reason = "one run is 5 h (run 1)"\n'
     )
@@ -478,7 +478,7 @@ def selftest() -> int:
         (good.replace('"interfaces"', '"weather"'), "FIELD", "the nondet vocabulary check"),
         (good.replace('class = "D"\n', 'class = "D"\nnondet = ["cores"]\n'), "FIELD", "only S carries nondet"),
         (good.replace('packages = ["crates:*"]', 'packages = ["*"]'), "FIELD", "a bare * names no workspace"),
-        (good.replace('decl = ["deploy/**"]', 'decl = ["/abs/**"]'), "FIELD", "a glob must be relative"),
+        (good.replace('decl = ["alpha/**"]', 'decl = ["/abs/**"]'), "FIELD", "a glob must be relative"),
         (good.replace('fn = "layer_c1_x"\n', 'fn = "layer_c1_x"\nowner = "me"\n'), "FIELD", "unknown keys are refused"),
         (good.replace('id = "E"', 'id = "C1"'), "DUPLICATE", "an id declared twice"),
         (good.replace('"wz-lanes/7"', '"wz-lanes/4"'), "FIELD", "the schema word"),

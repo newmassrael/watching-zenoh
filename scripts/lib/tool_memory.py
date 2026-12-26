@@ -19,7 +19,7 @@ refused. docs/design/tool-memory-budgets.md is the design.
 table `[tool."<script> <flag>"]`, and `[tool."<script>"]` is the tool's budget for a run whose
 flag has no table of its own:
 
-    [tool."lane_digest.py --check"]
+    [tool."dll_lanes.py --check"]
     mem_mb = 6144
     where = "bx"
 
