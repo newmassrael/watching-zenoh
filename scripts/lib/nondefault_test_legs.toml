@@ -2519,9 +2519,9 @@
 
 # A group's fragments paced as a link's are (`tests::fragment_pacing::on_the_wire::a_paced_group`):
 # no leg that carries the pacing holds a group.
-"wz-capi-coop:tests::fragment_pacing:::cef445b9" = "wz-capi-coop|hook|tests::fragment_pacing::|"
-"wz-capi-coop:tests::fragment_pacing:::cef445b9 fragment-pacing" = ""
-"wz-capi-coop:tests::fragment_pacing:::cef445b9 group" = ""
+"wz-capi-coop:tests::fragment_pacing:::6fe0e714" = "wz-capi-coop|hook|tests::fragment_pacing::|"
+"wz-capi-coop:tests::fragment_pacing:::6fe0e714 fragment-pacing" = ""
+"wz-capi-coop:tests::fragment_pacing:::6fe0e714 group" = ""
 
 # A close begun with nothing closed refuses new gets and lets the standing one end
 # (`session-state`).
