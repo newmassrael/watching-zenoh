@@ -1724,12 +1724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // As `Self::lost_first` reads it, off the session's links: they are the ones the put's
             // legs walk here, each lent under the session's lock.
             #[cfg(wz_puts_let_go)]
-            asked.again_if(|| {
-                sent.is_ok()
-                    && !wait.took()
-                    && !(self.direct.walked_at())
-                        .any(|(_, face)| face.site.facts().read().established)
-            });
+            asked.again_if(|| sent.is_ok() && !wait.took() && self.none_stands(|_, _| true));
             (asked.answer_or(|| self.decide_alone(put, remote)), sent)
         };
         // Where one thread sends on the dial role's one face, one take decides every put, one that
@@ -2724,20 +2719,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         reached: &DroppedOn,
     ) -> bool {
-        sent.is_ok() && !wait.took() && !reached.is_empty() && self.none_stands(reached)
-    }
-
-    /// Whether no face holds, its session established, the link the take that read `reached` found.
-    // Out of line and cold: asked of a put no link took, which most that a link stands for are not.
-    #[cfg(all(wz_puts_let_go, any(wz_face_places, wz_send_lock)))]
-    #[cold]
-    #[inline(never)]
-    fn none_stands(&self, reached: &DroppedOn) -> bool {
-        use direct::SessionRow;
-        !self
-            .direct
-            .walked_at()
-            .any(|(at, face)| face.reached_by(reached, at) && face.site.facts().read().established)
+        sent.is_ok()
+            && !wait.took()
+            && !reached.is_empty()
+            && self.none_stands(|at, face| direct::SessionRow::reached_by(face, reached, at))
     }
 
     /// `answer`, a take's to a put whose legs came to `sent`, or that the put is made again where
@@ -2842,7 +2827,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let whole = put.saying(own.body);
         let put = KeptPut::of(named, &put, &whole, rides, report);
         let sent = wait.answer(self.put_by_passes(Leg::Kept(&put), reached, &wait, send));
-        #[cfg(not(wz_in_place))]
         if self.lost_first(&sent, &wait, reached) {
             return None;
         }

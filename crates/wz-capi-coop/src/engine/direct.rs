@@ -15496,6 +15496,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether no face `of` names, by its place and its row, holds a link whose session is
+    /// established, as the reads of the faces last told it, before each let the link go: read with
+    /// nothing of the session held.
+    // Out of line and cold: asked of a put no link took, which most puts are not.
+    #[cfg(wz_puts_let_go)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn none_stands(&self, of: impl Fn(usize, &DirectFace<L, C, Abi>) -> bool) -> bool {
+        let stands = |face: &DirectFace<L, C, Abi>| face.site.facts().read().established;
+        !(self.direct.walked_at()).any(|(at, face)| of(at, face) && stands(face))
+    }
+
     /// Whether a face's link owes its stack the rest of a frame it was handed, as its writers last
     /// told the face's facts (`SiteFacts::owes_write`), read with nothing of the session held.
     /// With [`Self::holds_input`], what a simulated world reads to tell whether the session rests.

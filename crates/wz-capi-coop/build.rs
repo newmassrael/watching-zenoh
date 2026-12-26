@@ -55,6 +55,9 @@
 //! bare put a take sent to every group of a session
 //! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
 //! in the same two forms.
+//! A put whose links may all be lost between the take that decides it and its last leg is made
+//! again where they were and none took it, as the cfg `wz_puts_let_go` reads it: every form that
+//! sends a put's legs, waits for room or pauses with nothing of the session held.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -547,12 +550,13 @@ fn main() {
         println!("cargo:rustc-cfg=wz_in_place");
     }
     // A put lets go of what keeps its links between the take that decides it and the last of its
-    // legs, so every one of them may be lost to it there: each face's place is taken after the
-    // session, or the put waits for its links' room with nothing held, or pauses between the
-    // passes of its admission retry. Not where its one send of each face, under the hold that
-    // decided it, is all it makes. The dial role's one face is decided again on each pass.
+    // legs, so every one of them may be lost to it there: its legs are sent after that take, or it
+    // waits for its links' room with nothing held, or pauses between the passes of its admission
+    // retry. Not where its one send of each face, under the hold that decided it, is all it makes.
+    // The dial role's one face is decided again on each pass.
     let retries = set("CARGO_FEATURE_ADMISSION_RETRY") && set("CARGO_FEATURE_LISTEN");
-    if pushes && !dial_alone && !one_link && (!in_place || retries) {
+    let legs_apart = face_places || send_lock;
+    if pushes && !dial_alone && !one_link && (legs_apart || !in_place || retries) {
         println!("cargo:rustc-cfg=wz_puts_let_go");
     }
     // The links wait for their own room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
