@@ -7548,7 +7548,7 @@ unsafe fn assemble_stated(
             Err(ref refused) => return Err(opening.purpose.refused(refused)),
         };
     // Nothing of the open refuses from here: what follows states on the session what its tables are
-    // made with, once this frame has returned (`make_tables`).
+    // made with.
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     if let Some(catalogue) = cfg.key_set {
