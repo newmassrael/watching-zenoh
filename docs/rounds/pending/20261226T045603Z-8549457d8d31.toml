@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The register of the scripts a ported gate keeps, retired-scripts.tsv, moves from tools/wz-verify to scripts/lib, beside the scripts it registers. The gates' binary is keyed by every file under tools/wz-verify, no build of it reads the register, and each new digest in it gave every checkout a binary nobody had made. On 26 December three submissions waited 200, 598 and 600 seconds for a build after main had moved that file and nothing else of the tool.
+'''
+changes = '''
+- scripts/lib/retired-scripts.tsv holds the rows; tools/wz-verify/retired-scripts.tsv is gone
+- retired_script_gate reads the register at its new place, which its declared reads cover already
+- bx.toml, .gitattributes and row_table.py name the new path for the row merge
+- bump_sweep.py, the pre-push hook's comment, PORTING.md and agent-reference.md name the new path
+'''
+verification = '''
+- cargo test -p wz-verify retired_script: 6 passed, 1 ignored
+- row_table.py --selftest (106 cases) and --check, bump_sweep.py --selftest: rc 0
+- git check-attr names wz-row-table for the new path
+'''
+carry = '''
+- A submission whose own change moves the gates' binary still waits for the build; the next step hands that wait to a process of its own
+- A branch that edits a row at the old path meets this move as a rename when it merges main
+'''
