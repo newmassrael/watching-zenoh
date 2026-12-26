@@ -35,7 +35,7 @@ const LOCATORS: usize = 2 * PEERS;
 
 /// Where a dial made for a peer stands ([`PeerHost::dial_stands`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DialStands {
+pub enum HeldDialStands {
     /// Its connection or its handshake is under way.
     UnderWay,
     /// Its link is up, to the peer it was made for.
@@ -64,7 +64,7 @@ pub trait PeerHost {
     fn dial(&self, locator: &str, peer: DirectoryZid) -> Result<u64, NotDialled>;
 
     /// Where the dial `face` was begun for stands.
-    fn dial_stands(&self, face: u64) -> DialStands;
+    fn dial_stands(&self, face: u64) -> HeldDialStands;
 
     /// Whether `face` has a link up to `peer`.
     fn face_reaches(&self, face: u64, peer: &DirectoryZid) -> bool;
@@ -302,15 +302,15 @@ impl HeldPeers {
         let now_ms = host.now_ms();
         for dial in self.dials.clone() {
             let stands = host.dial_stands(dial.face);
-            if stands == DialStands::UnderWay {
+            if stands == HeldDialStands::UnderWay {
                 continue;
             }
             self.dials.retain(|under_way| under_way.id != dial.id);
             let end = match stands {
-                DialStands::Up => DialEnd::Established {
+                HeldDialStands::Up => DialEnd::Established {
                     remote: Some(dial.peer),
                 },
-                DialStands::OtherNode => DialEnd::Mismatch,
+                HeldDialStands::OtherNode => DialEnd::Mismatch,
                 // The link may have ended because the peer is held by another face, its own
                 // session to the host or one the dial's link joined.
                 _ => self
@@ -552,7 +552,7 @@ mod tests {
         refuses: Option<NotDialled>,
         /// What was dialled, each as the face its number counts to.
         dialled: core::cell::RefCell<Vec<String>>,
-        stands: core::cell::Cell<Option<DialStands>>,
+        stands: core::cell::Cell<Option<HeldDialStands>>,
         /// The face the peer is reached at, and whether its key proved its zid.
         reached: core::cell::Cell<Option<(u64, bool)>>,
     }
@@ -571,8 +571,8 @@ mod tests {
             Ok(dialled.len() as u64)
         }
 
-        fn dial_stands(&self, _face: u64) -> DialStands {
-            self.stands.get().unwrap_or(DialStands::UnderWay)
+        fn dial_stands(&self, _face: u64) -> HeldDialStands {
+            self.stands.get().unwrap_or(HeldDialStands::UnderWay)
         }
 
         fn face_reaches(&self, face: u64, _peer: &DirectoryZid) -> bool {
@@ -616,7 +616,7 @@ mod tests {
         assert!(!peers.is_at_work());
         peers.open(&host, PEER).expect("room");
         assert_eq!(peers.state(&PEER), Some(S::Connecting));
-        host.stands.set(Some(DialStands::Gone));
+        host.stands.set(Some(HeldDialStands::Gone));
         peers.settle(&host);
         assert_eq!(peers.state(&PEER), Some(S::Backoff));
         host.now_ms.set(999);
@@ -626,7 +626,7 @@ mod tests {
         host.stands.set(None);
         peers.settle(&host);
         assert_eq!(*host.dialled.borrow(), host.locators);
-        host.stands.set(Some(DialStands::Up));
+        host.stands.set(Some(HeldDialStands::Up));
         host.reached.set(Some((2, false)));
         peers.settle(&host);
         assert_eq!(peers.state(&PEER), Some(S::Established));
@@ -665,7 +665,7 @@ mod tests {
 
         let mut peers = HeldPeers::new(OWN);
         peers.open(&host, PEER).expect("room");
-        host.stands.set(Some(DialStands::OtherNode));
+        host.stands.set(Some(HeldDialStands::OtherNode));
         peers.settle(&host);
         assert_eq!(peers.state(&PEER), Some(S::IdentityMismatch));
 

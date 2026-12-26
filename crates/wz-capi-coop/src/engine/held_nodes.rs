@@ -83,7 +83,7 @@ mod by_zid {
     use crate::engine::{link_times, FaceRec, OpenError, UpFacts};
     use wz_routing_graph::Zid;
     use wz_session_core::credential_identity::zid_from_wire;
-    use wz_session_core::held_peers::{DialStands, NotDialled, PeerHost};
+    use wz_session_core::held_peers::{HeldDialStands, NotDialled, PeerHost};
     use wz_session_core::link_life::LinkPhase;
     use wz_session_core::transport_refusal::Refusal;
 
@@ -139,16 +139,18 @@ mod by_zid {
                 })
         }
 
-        fn dial_stands(&self, face: FaceId) -> DialStands {
+        fn dial_stands(&self, face: FaceId) -> HeldDialStands {
             let Some(live) = self.live() else {
-                return DialStands::Gone;
+                return HeldDialStands::Gone;
             };
             let placed = live.0.faces.placed().find(|(_, place)| place.id == face);
             match placed {
-                Some((_, place)) if FaceRec::facts(place).is_some() => DialStands::Up,
-                Some((_, place)) if place.life.phase() != LinkPhase::Closed => DialStands::UnderWay,
-                None if live.0.engine.other_nodes.holds(face) => DialStands::OtherNode,
-                _ => DialStands::Gone,
+                Some((_, place)) if FaceRec::facts(place).is_some() => HeldDialStands::Up,
+                Some((_, place)) if place.life.phase() != LinkPhase::Closed => {
+                    HeldDialStands::UnderWay
+                }
+                None if live.0.engine.other_nodes.holds(face) => HeldDialStands::OtherNode,
+                _ => HeldDialStands::Gone,
             }
         }
 

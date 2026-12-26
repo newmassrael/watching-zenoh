@@ -1248,6 +1248,15 @@
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
 
+# The dials a router made for the nodes it holds by their zid that another node answered
+# (`engine::held_nodes::`, `session-close-ingress` with `router`), in the build of the session
+# lifecycle queries' leg.
+"wz-capi-coop:engine::held_nodes:::0e7207fe" = "wz-capi-coop|hook|engine::held_nodes::|"
+"wz-capi-coop:engine::held_nodes:::0e7207fe query" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe router" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe session-close-ingress" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe tls-rustls" = ""
+
 # A report that notes a group once for each member: a get's members noted at its group leg and a
 # write's kept at the take and settled by the group's leg (`engine::link_report::`, with `group`
 # beside `link-report`, `listen` giving the write its reports).
@@ -4254,8 +4263,8 @@
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
-# a peer that only claims that zid closes none, and a node's router names who asked (`router`). The
-# verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
+# a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
+# holds the peers it is told to open by their zid until a close. The verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe" = "wz-capi-coop|hook|tests::session_lifecycle::|"
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe query" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
