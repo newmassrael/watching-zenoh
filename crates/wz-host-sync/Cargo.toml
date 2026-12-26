@@ -131,9 +131,18 @@ features = [
     "Win32_System_Threading",
 ]
 
-# A thread of the host's that a test has panic says so (`expected`).
 [dev-dependencies]
+# The one wait of a test on the host (`stall`).
+wz-host-test-support = { path = "../wz-host-test-support" }
+# A thread of the host's that a test has panic says so (`expected`).
 wz-test-panics = { path = "../wz-test-panics" }
+
+# The tests whose subject is the host itself, its waits, its sleeps and its threads, as one executable
+# named after the crate: a run of several packages prints a test by its executable's name alone
+# (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_host_sync_system"
+path = "tests/system/main.rs"
 
 # The models of this crate's locks, condition variables, parkers, clock and threads, each run under
 # every schedule of its threads up to the model checker's bound (`model`).
@@ -145,11 +154,6 @@ required-features = ["model"]
 [[test]]
 name = "model_atomics"
 path = "tests/model_atomics.rs"
-required-features = ["model"]
-
-[[test]]
-name = "model_outside"
-path = "tests/model_outside.rs"
 required-features = ["model"]
 
 [lints]

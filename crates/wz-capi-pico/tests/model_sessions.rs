@@ -26,6 +26,8 @@
     feature = "multi-thread"
 ))]
 
+use wz_test_panics as _;
+
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]
@@ -87,6 +89,8 @@ mod models {
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
     use wz_session_core::caps::PICO_CONNECT_TIMEOUT_MS;
+    use wz_session_core::limit_binding::LimitSpec;
+    use wz_session_core::limits::PicoUnicastBatchBytes;
 
     use super::streams::{Answers, Handed, Streams};
 
@@ -1073,6 +1077,172 @@ mod models {
         });
     }
 
+    /// The payload whose delivery stops the listening session's read task for [`STALL_MS`] of the
+    /// model's clock, as a slow callback of a program's does.
+    const TRIGGER: &CStr = c"trigger-that-stalls";
+    const STALL_MS: u64 = 200;
+
+    /// The length of a put that must leave as fragments, past the batch the sessions open at and
+    /// within the largest message the peer rejoins (zenoh-pico's `FRAG_MAX_SIZE`).
+    const TAIL_BYTES: usize = wz_session_core::caps::PICO_FRAG_MAX_BYTES - 256;
+    const _: () = assert!(
+        TAIL_BYTES > <PicoUnicastBatchBytes as LimitSpec>::DEFAULT,
+        "a tail past one batch, or no put fragments"
+    );
+
+    /// The most tails put before the link refuses one: past what the peer's buffers of a link hold.
+    const MOST_TAILS: usize = 256;
+
+    /// What the listening session's program keeps in its stack of what the session has no room for:
+    /// one batch and its length, as zenoh-pico leaves in its socket what comes while its read task
+    /// is in a callback. The bytes a callback reads are the link's still, so a queue of one batch
+    /// has no room for a second while it runs.
+    const STACK_BYTES: usize = <PicoUnicastBatchBytes as LimitSpec>::DEFAULT + 2;
+
+    /// The bytes of tail `at`: each byte says where it stands and in which tail, so a chain cut
+    /// short, or joined of two, is no tail.
+    fn tail(at: usize) -> Vec<u8> {
+        (0..TAIL_BYTES)
+            .map(|byte| ((byte + 7 * at) % 251) as u8)
+            .collect()
+    }
+
+    /// What the listening session's subscriber heard: the calibration, whether its read task
+    /// stands in the stall, and every other payload whole.
+    #[derive(Default)]
+    struct Tails {
+        calibrated: AtomicBool,
+        stalled: AtomicBool,
+        heard: Mutex<Vec<Vec<u8>>>,
+    }
+
+    unsafe extern "C" fn on_tail(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        // SAFETY: the context the test made, leaked; the sample is the call's.
+        let (tails, payload) = unsafe {
+            let mut slice: wz_capi_pico::z_owned_slice_t = std::mem::zeroed();
+            assert_eq!(
+                wz_capi_pico::z_bytes_to_slice(z_sample_payload(sample), &mut slice),
+                Z_OK
+            );
+            let loaned = wz_capi_pico::z_slice_loan(&slice);
+            let bytes = std::slice::from_raw_parts(
+                wz_capi_pico::z_slice_data(loaned),
+                wz_capi_pico::z_slice_len(loaned),
+            )
+            .to_vec();
+            wz_capi_pico::z_slice_drop(wz_capi_pico::z_slice_move(&mut slice));
+            (&*context.cast::<Tails>(), bytes)
+        };
+        if payload == CALIBRATION.to_bytes() {
+            tails.calibrated.store(true, Ordering::SeqCst);
+        } else if payload == TRIGGER.to_bytes() {
+            tails.stalled.store(true, Ordering::SeqCst);
+            wz_host_sync::sleep_ms(STALL_MS);
+            tails.stalled.store(false, Ordering::SeqCst);
+        } else {
+            tails.heard.lock().push(payload);
+        }
+    }
+
+    /// Fragmented puts behind a peer that stopped reading, and the close on the next line: every
+    /// put that returned `Z_OK` reaches the peer whole and in its order, however much of it the
+    /// session still held when the close came, as zenoh-pico's put, which writes in its own call,
+    /// leaves nothing for its close to lose. The puts go on until the link has no room for one, the
+    /// peer's read task still in its callback as the close begins. Turned red by a close that lets
+    /// the session go with frames queued, or that cuts a chain of fragments short.
+    #[test]
+    fn puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends() {
+        model::check_with(LONG, || {
+            let streams = Streams::new();
+            streams.keep_refused(STACK_BYTES);
+            // SAFETY: every object is the test's own, alive while it is used; the context is
+            // leaked.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let tails: &'static Tails = Box::leak(Box::default());
+                let mut subscriber = subscriber_on(
+                    &listener,
+                    c"teardown/**",
+                    on_tail,
+                    core::ptr::from_ref(tails).cast_mut().cast(),
+                );
+                let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                assert!(
+                    until(|| {
+                        put(&dialler, c"teardown/calibration", CALIBRATION);
+                        tails.calibrated.load(Ordering::SeqCst)
+                    }),
+                    "CONTROL: no put of the dialling session reached the subscriber"
+                );
+                put(&dialler, c"teardown/stall", TRIGGER);
+                assert!(
+                    until(|| tails.stalled.load(Ordering::SeqCst)),
+                    "CONTROL: the peer's callback never stalled"
+                );
+                let mut options: z_put_options_t = std::mem::zeroed();
+                z_put_options_default(&mut options);
+                options.congestion_control = CONGESTION_BLOCK;
+                let mut made = 0;
+                while streams.refused_for_room() == 0 && made < MOST_TAILS {
+                    let payload = tail(made);
+                    let view = key(c"teardown/tail");
+                    let mut bytes = std::mem::zeroed();
+                    assert_eq!(
+                        wz_capi_pico::z_bytes_copy_from_buf(
+                            &mut bytes,
+                            payload.as_ptr(),
+                            payload.len()
+                        ),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        z_put(
+                            z_session_loan(&dialler),
+                            z_view_keyexpr_loan(&view),
+                            z_bytes_move(&mut bytes),
+                            &options,
+                        ),
+                        Z_OK,
+                        "tail {made} was refused before the close"
+                    );
+                    made += 1;
+                }
+                assert!(
+                    streams.refused_for_room() > 0,
+                    "CONTROL: {made} tails and the link had room for each"
+                );
+                assert!(
+                    tails.stalled.load(Ordering::SeqCst),
+                    "CONTROL: the peer reads again before the close"
+                );
+                close(dialler);
+                let _ = until(|| tails.heard.lock().len() >= made);
+                let heard = tails.heard.lock();
+                assert_eq!(
+                    heard.len(),
+                    made,
+                    "of {made} tails that returned Z_OK the peer heard {}",
+                    heard.len()
+                );
+                for (at, payload) in heard.iter().enumerate() {
+                    assert!(
+                        *payload == tail(at),
+                        "tail {at} arrived as {} other bytes",
+                        payload.len()
+                    );
+                }
+                drop(heard);
+                assert_eq!(
+                    streams.kept_refused(),
+                    0,
+                    "bytes the peer's session refused were never handed in again"
+                );
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                close(listener);
+            }
+        });
+    }
+
     /// The key a round trip's ping is put on, and the one its answer comes back on.
     const PING: &CStr = c"rtt/ping";
     const PONG: &CStr = c"rtt/pong";
@@ -1480,6 +1650,102 @@ mod models {
     #[test]
     fn batched_round_trips_after_a_ping_held_past_its_timeout_come_back() {
         model::check_with(SAMPLED, || round_trips(true, Pause::Ping, |_config| ()));
+    }
+
+    /// The key the dialling session puts its last messages on, and how many it puts before it
+    /// closes.
+    const STOP: &CStr = c"rtt/stop";
+    const STOPS: usize = 3;
+
+    /// The teardown a program makes of a dialling session whose peer closed: a few last puts, the
+    /// close, the drop of each publisher and the drop of the session, each a call that returns with
+    /// the model's clock where it stood. A round trip came back before the peer closed, answered
+    /// from inside its callback; the network then answers the session's dials as `answers` says,
+    /// and the teardown finds its read task dialling the lost endpoint again. A teardown whose peer
+    /// is open is an idle close, one behind a burst of puts and one beside a callback that writes,
+    /// each a scenario of its own here.
+    fn tears_down(answers: Answers) {
+        let streams = Streams::new();
+        // SAFETY: every object is the test's own, alive while it is used; the contexts are leaked,
+        // and the answerer's session outlives the subscriber that reads it.
+        unsafe {
+            let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+            let answerer: &'static Answerer = Box::leak(Box::new(Answerer {
+                session: &listener,
+                publisher: publisher_on(&listener, PONG),
+                batched: false,
+                pause: Pause::Never,
+                heard: Heard::default(),
+                refused: AtomicUsize::new(0),
+            }));
+            let mut pinged = subscriber_on(
+                &listener,
+                PING,
+                on_ping,
+                core::ptr::from_ref(answerer).cast_mut().cast(),
+            );
+            let from = streams.next_session();
+            let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+            let pinger: &'static Pinger = Box::leak(Box::default());
+            let _answers = subscriber_on(
+                &dialler,
+                PONG,
+                on_pong,
+                core::ptr::from_ref(pinger).cast_mut().cast(),
+            );
+            let mut publishers = [publisher_on(&dialler, PING), publisher_on(&dialler, STOP)];
+            assert!(
+                until(|| {
+                    ping(&dialler, &publishers[0], FIRST_PING, false, false);
+                    pinger.last.load(Ordering::SeqCst) == FIRST_PING
+                }),
+                "CONTROL: no ping came back, so the sessions never spoke"
+            );
+            streams.answer_dials(from, Streams::LOCATOR, answers);
+            let _ = z_undeclare_subscriber(z_subscriber_move(&mut pinged));
+            close(listener);
+            assert!(
+                until(|| streams.dials(from, Streams::LOCATOR).len() > 1),
+                "CONTROL: the session whose peer closed never dialled it again"
+            );
+
+            let began = model::now_ns();
+            for _ in 0..STOPS {
+                let mut bytes = std::mem::zeroed();
+                assert_eq!(z_bytes_copy_from_str(&mut bytes, c"stop".as_ptr()), Z_OK);
+                // What a put to a peer that is gone answers is no question of a teardown's.
+                let _ = z_publisher_put(
+                    z_publisher_loan(&publishers[1]),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null(),
+                );
+            }
+            z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+            for publisher in &mut publishers {
+                z_publisher_drop(z_publisher_move(publisher));
+            }
+            z_session_drop(z_session_move(&mut dialler));
+            let took = model::now_ns() - began;
+            assert_eq!(
+                took, 0,
+                "the teardown waited {took} ns of the model's clock, its dials answered {answers:?}"
+            );
+        }
+    }
+
+    /// A session whose peer closed tears down while its read task dials the lost endpoint over
+    /// and over, each dial refused at once.
+    #[test]
+    fn a_session_whose_dials_are_refused_tears_down_without_the_clock() {
+        model::check_with(SEARCH, || tears_down(Answers::Refused));
+    }
+
+    /// As above, the dial under way and never answered, as a host's that refuses a connection only
+    /// after tries of its own. Turned red by a dial the read task waits for with the session held,
+    /// which the teardown then waits for without end.
+    #[test]
+    fn a_session_whose_dial_is_never_answered_tears_down_without_the_clock() {
+        model::check_with(SEARCH, || tears_down(Answers::Late));
     }
 
     /// A close with nothing to send returns without the model's clock moving: a drain that ended

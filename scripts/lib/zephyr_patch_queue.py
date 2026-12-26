@@ -4,7 +4,7 @@
 """R<landing> (no register item) -- the patches carried over the pinned Zephyr tree, and the tree they make.
 
 The Zephyr tree the lanes build with is a commit of Zephyr's own repository, the pin `ZEPHYR_REF` of
-.github/workflows/ci.yml, provisioned once per host (scripts/provision-zephyr.sh) and shared by every
+deploy/zephyr.pin, provisioned once per host (scripts/provision-zephyr.sh) and shared by every
 lane and every measurement there, so it stays the pin and nothing commits on it. A defect of that tree
 that a measurement meets is fixed in Zephyr's source, not beside it: deploy/zephyr-patches/ holds the
 fixes as `git format-patch` mails numbered in the order they apply. A copy of a fixed file kept beside
@@ -54,7 +54,8 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 QUEUE = ROOT / "deploy" / "zephyr-patches"
-WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+PINS = ROOT / "deploy" / "zephyr.pin"
+PROVISION = ROOT / "scripts" / "provision-zephyr.sh"
 PATCH_NAME = re.compile(r"^(\d{4})-[A-Za-z0-9._-]+\.patch$")
 APPLIES_TO = "Applies-to"
 UPSTREAM = "Upstream"
@@ -73,14 +74,12 @@ class QueueError(Exception):
     """An input this cannot read: the message says which."""
 
 
-def pin_of(workflow: str) -> str:
-    """The one Zephyr revision the workflow pins, from every `ZEPHYR_REF:` line it states."""
-    values = set(re.findall(r'^\s*ZEPHYR_REF:\s*"?([0-9a-f]{40})"?\s*$', workflow, re.M))
-    if not values:
-        raise QueueError("the workflow states no ZEPHYR_REF")
-    if len(values) > 1:
-        raise QueueError(f"the workflow states more than one ZEPHYR_REF: {' '.join(sorted(values))}")
-    return values.pop()
+def pin_of(pins: str) -> str:
+    """The Zephyr revision the pin file states, in the one `ZEPHYR_REF=` line it has."""
+    values = re.findall(r"^ZEPHYR_REF=(.*)$", pins, re.M)
+    if len(values) != 1 or not re.fullmatch(r"[0-9a-f]{40}", values[0]):
+        raise QueueError(f"the pin file states no one ZEPHYR_REF of 40 hex digits: {' '.join(values) or 'none'}")
+    return values[0]
 
 
 def patches_of(queue: pathlib.Path) -> list[pathlib.Path]:
@@ -271,10 +270,29 @@ def selftest() -> int:
 
     sha = "0123456789abcdef0123456789abcdef01234567"
     other = "fedcba9876543210fedcba9876543210fedcba98"
-    expect("the pin is the workflow's one ZEPHYR_REF, quoted or not",
-           pin_of(f"  ZEPHYR_REF: {sha}\n x: 1\n    ZEPHYR_REF: \"{sha}\"\n") == sha)
-    expect("two pins are refused", raises(lambda: pin_of(f"ZEPHYR_REF: {sha}\nZEPHYR_REF: {other}\n")))
-    expect("no pin is refused", raises(lambda: pin_of("ZEPHYR_SDK_VERSION: 1.0.1\n")))
+    expect("the pin is the file's one ZEPHYR_REF", pin_of(f"# ZEPHYR_REF={other}\nZEPHYR_REF={sha}\nZEPHYR_SDK_VERSION=1\n") == sha)
+    expect("two pins are refused", raises(lambda: pin_of(f"ZEPHYR_REF={sha}\nZEPHYR_REF={other}\n")))
+    expect("no pin is refused", raises(lambda: pin_of("ZEPHYR_SDK_VERSION=1.0.1\n")))
+    expect("a pin that is no revision is refused", raises(lambda: pin_of("ZEPHYR_REF=main\n")))
+
+    # Red if the script that provisions a host reads its pins from anything but the pin file: bx makes its tools anew when a
+    # file it reads moves, and the workflow moves several times a day. Its steps are printed and none is taken.
+    with tempfile.TemporaryDirectory() as scratch:
+        tree = pathlib.Path(scratch) / "tree"
+        (tree / "scripts").mkdir(parents=True)
+        (tree / "deploy").mkdir()
+        shutil.copy(PROVISION, tree / "scripts")
+
+        def provision(pins: str) -> subprocess.CompletedProcess[str]:
+            (tree / "deploy" / PINS.name).write_text(pins, encoding="utf-8")
+            return subprocess.run(["bash", str(tree / "scripts" / PROVISION.name), "--sdk", "--dry-run"], capture_output=True, text=True,
+                                  check=False, env={**os.environ, "ZEPHYR_HOME": f"{scratch}/home", "ZEPHYR_SDK_DIR": f"{scratch}/sdk"})
+
+        both = provision(f"# a word\nZEPHYR_REF={sha}\nZEPHYR_SDK_VERSION=9.8.7\n")
+        expect("a tree of the script and the pin file alone provisions at the file's pins",
+               f"zephyr {sha[:12]}, SDK 9.8.7;" in both.stdout, both.stdout + both.stderr)
+        for broken in (f"ZEPHYR_REF={sha}\n", f"ZEPHYR_REF={sha}\nZEPHYR_SDK_VERSION=\n", f"ZEPHYR_REF={sha}\nZEPHYR_REF={other}\nZEPHYR_SDK_VERSION=1\n"):
+            expect("and at none where one is missing, empty or stated twice", provision(broken).returncode == 2, broken)
 
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
@@ -407,7 +425,7 @@ def main(argv: list[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     try:
-        ref = pin_of(WORKFLOW.read_text(encoding="utf-8"))
+        ref = pin_of(PINS.read_text(encoding="utf-8"))
     except (OSError, QueueError) as why:
         print(f"zephyr_patch_queue: {why}", file=sys.stderr)
         return 2

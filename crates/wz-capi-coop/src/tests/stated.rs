@@ -138,9 +138,30 @@ impl Stated {
         Self { statements, ..self }
     }
 
-    /// This, speaking `dialect` (`CoopConfig::spoken_in`).
-    pub(crate) fn spoken_in(self, dialect: wz_session_core::wire_dialect::WireDialect) -> Self {
-        self.with(|config| config.spoken_in(dialect))
+    /// This, speaking `dialect`.
+    #[cfg(any(
+        wz_initial_final,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    pub(crate) fn spoken_in(
+        self,
+        wire_dialect: wz_session_core::wire_dialect::WireDialect,
+    ) -> Self {
+        self.with(|config| CoopConfig {
+            wire_dialect,
+            ..config
+        })
+    }
+
+    /// This, its close telling the peer of each link where `tells` (`close-tells-peers`).
+    pub(crate) fn telling(self, tells: bool) -> Self {
+        self.with(|mut config| {
+            config.tx_queue.tells_its_end = tells;
+            config
+        })
     }
 
     /// The text of the endpoint `at` names: what a refusal of a session opened from this reads
@@ -185,9 +206,9 @@ impl core::ops::DerefMut for Stated {
 impl Stated {
     /// `open` of the input whose config and limits are written at `places`, as an ABI writes what it
     /// reads (`crate::open_ahead`).
-    pub(crate) fn open_read_to<R>(
+    pub(crate) fn open_read_to<Room, R>(
         self,
-        places: crate::open_ahead::ReadPlaces<'_>,
+        places: crate::open_ahead::ReadPlaces<'_, Room>,
         open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R,
     ) -> R {
         use crate::open_source::RowText;
@@ -224,7 +245,11 @@ impl crate::open_source::OpenSource for Stated {
         let mut limits = core::mem::MaybeUninit::uninit();
         let mut config = core::mem::MaybeUninit::uninit();
         self.open_read_to(
-            crate::open_ahead::ReadPlaces::apart(&mut limits, &mut config),
+            crate::open_ahead::ReadPlaces::<()>::apart(
+                &mut limits,
+                &mut config,
+                &mut core::mem::MaybeUninit::uninit(),
+            ),
             open,
         )
     }

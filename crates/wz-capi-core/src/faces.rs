@@ -70,8 +70,6 @@ use tokio::sync::Notify;
 
 use crate::cancellation::TokenLink;
 use crate::deliveries::Deliveries;
-#[cfg(feature = "group")]
-use crate::group::{retire_copies, FaceGroup, GroupAggregate, GroupError, GroupId};
 use wz_capi_port::EngineDeliveries;
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId, HeldFace};
@@ -85,13 +83,9 @@ use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 
 #[cfg(feature = "peer")]
 use crate::gossip::GossipPolicy;
-#[cfg(feature = "group")]
-use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
 use wz_runtime_tokio::node_clock::NodeHlc;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
-#[cfg(feature = "group")]
-use wz_runtime_tokio::qos::Priority;
 use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
 use wz_runtime_tokio::reply::ReplyHandle;
 use wz_runtime_tokio::reply_sink::ReplyRef;
@@ -134,7 +128,8 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::session_tables::{
-    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
+    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, OwnIds, RowCallbacks, SessionTables,
+    KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(any(
@@ -1756,11 +1751,6 @@ struct FaceEntry {
         feature = "declarations-synced-event"
     ))]
     decl_watches: BTreeMap<DeclWatchId, DeclListener>,
-    /// R2932 — this session's copy of each C GROUP, same replay contract as
-    /// `subs`. Each copy forwards what it hears into the C group's
-    /// [`GroupAggregate`], which is what the C program reads.
-    #[cfg(feature = "group")]
-    groups: BTreeMap<GroupId, FaceGroup>,
     /// R311y296 — the signal that this face's drive loop should re-arm its wake
     /// because a `z_get` just registered a pending query with a nearer deadline
     /// than whatever the loop is currently parked on. Owned per face because
@@ -2061,14 +2051,6 @@ impl TakenCopies {
 }
 
 impl FaceEntry {
-    /// R2932 — retire this face's group copies: their members leave the union the way a
-    /// dead link's do, since nothing will carry a Leave over it. Outside the registry lock,
-    /// because it delivers. A build without the group plane has no copies to retire.
-    fn retire_groups(&mut self) {
-        #[cfg(feature = "group")]
-        retire_copies(std::mem::take(&mut self.groups).into_values());
-    }
-
     /// Undeclare this face's declaration-watch listeners, so a watch's sink is let go of when the
     /// face goes and not when the last holder of its session does. Outside the registry lock,
     /// because an undeclare takes the session's observer and the last reference to a sink runs
@@ -2206,7 +2188,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    type Told = wz_session_core::session_tables::told::Untold;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
@@ -2374,16 +2356,6 @@ struct LiveSubEntry {
     row: Option<LivelinessSubscriberRow<TokioRuntime>>,
     /// See [`SubEntry::loan`].
     loan: Box<wz_session_core::session_tables::KeyLoan>,
-}
-
-/// R2932 — a C-joined GROUP, the eighth SSOT. The aggregate carries the group
-/// id and the local member, so a replay joins the same group as the same
-/// member; `priority` is the one join knob the aggregate does not need.
-#[cfg(feature = "group")]
-struct GroupEntry {
-    id: GroupId,
-    agg: Arc<GroupAggregate>,
-    priority: Priority,
 }
 
 /// A C-declared matching listener — the SIXTH SSOT. Its row is in the node's half, registered
@@ -2892,10 +2864,6 @@ struct Inner {
     last_decl_watch_id: DeclWatchId,
     filters: Vec<FilterEntry>,
     next_filter_id: FilterId,
-    #[cfg(feature = "group")]
-    groups: Vec<GroupEntry>,
-    #[cfg(feature = "group")]
-    next_group_id: GroupId,
 }
 
 impl Inner {
@@ -3386,7 +3354,7 @@ pub struct SessionResources {
 #[cfg(feature = "shared-key-ids")]
 #[derive(Clone)]
 pub struct KeyIdPlan {
-    ids: Option<wz_session_core::shared_key_ids::SharedKeyIds>,
+    ids: Option<wz_session_core::shared_key_ids::KeyIds>,
     forms: wz_session_core::shared_key_ids::LinkKeyForms,
     connect: Vec<String>,
     listen: Vec<String>,
@@ -3501,7 +3469,7 @@ impl KeyIdPlan {
 
     /// The dictionary, when the node holds one.
     fn ids(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
-        self.ids.as_deref()
+        self.ids.as_ref()
     }
 }
 
@@ -3645,25 +3613,6 @@ impl SharedSession {
         Self::new_with_resources(clock, zid, SessionResources::under(session_policy))
     }
 
-    /// [`Self::new`] for a node that holds the clock `node_hlc` (R3064): the plane and every face
-    /// session made later carry a clone of it. `new` is the node that holds none, which is what
-    /// every session was until the C ABI read its `timestamping` config.
-    pub fn new_with_node_clock(
-        clock: TokioTime,
-        zid: SessionZid,
-        node_hlc: NodeHlc,
-        session_policy: SessionPolicy,
-    ) -> Result<Self, PlaneRefused> {
-        Self::new_with_resources(
-            clock,
-            zid,
-            SessionResources {
-                node_hlc,
-                ..SessionResources::under(session_policy)
-            },
-        )
-    }
-
     /// [`Self::new`] for a node with the `resources` it was opened over (R3065): the plane and
     /// every face session made later are given the clock and the shared-memory reader in them, so
     /// the node is ONE node, however many sessions it grows.
@@ -3762,8 +3711,7 @@ impl SharedSession {
             &session_limits,
         )));
         // R2932 — the plane's wake is handed to the plane itself, so a loopback
-        // publish this file does not make (a group's keep-alive beacon, on its
-        // own task) still wakes `drive_local_plane`. The explicit notifies after
+        // publish this file does not make still wakes `drive_local_plane`. The explicit notifies after
         // this file's own publishes stay: they are the same permit, and
         // `notify_one` stores at most one.
         let local_wake = Arc::new(Notify::new());
@@ -3812,8 +3760,6 @@ impl SharedSession {
                     feature = "declarations-synced-event"
                 ))]
                 decl_watches: BTreeMap::new(),
-                #[cfg(feature = "group")]
-                groups: BTreeMap::new(),
                 // The plane's re-arm signal is `local_wake`, held beside the
                 // session for the same outside-the-lock reason; this one is
                 // never notified.
@@ -4549,8 +4495,6 @@ impl SharedSession {
                     feature = "declarations-synced-event"
                 ))]
                 decl_watches: BTreeMap::new(),
-                #[cfg(feature = "group")]
-                groups: BTreeMap::new(),
                 revised: Arc::new(Notify::new()),
                 peer_zid,
                 dialled,
@@ -4563,12 +4507,9 @@ impl SharedSession {
         // Outside the lock: the teardown of a replaced entry drops its subscribers and
         // queryables and may release the last `Arc<CClosure>`, running the C `drop(context)`
         // under the registry lock. A fresh face id makes this `None` in practice; the
-        // discipline is uniform rather than conditional on that. R2932 -- its group copies
-        // are copies of a session that is gone, so their members leave the union the way
-        // `face_down`'s do.
+        // discipline is uniform rather than conditional on that.
         if let Some(mut old) = replaced {
             old.retire_watches();
-            old.retire_groups();
         }
         Some(LinkAnnounced { told, watched })
     }
@@ -4734,23 +4675,6 @@ impl SharedSession {
         if self.initial_interest {
             let _ = session.send_initial_interest_final();
         }
-        // R2932 — the groups, so a member joined before this peer connected
-        // announces itself to it. Best-effort per face like every replay above:
-        // the join's only fallible checks (canon, wildcards) already passed on
-        // the local plane when the C program joined.
-        #[cfg(feature = "group")]
-        let mut groups = BTreeMap::new();
-        #[cfg(feature = "group")]
-        for entry in &guard.groups {
-            if held.groups.contains_key(&entry.id) {
-                continue;
-            }
-            if let Ok(copy) =
-                FaceGroup::join(&session, &entry.agg, Locality::Remote, entry.priority)
-            {
-                groups.insert(entry.id, copy);
-            }
-        }
         // R2259 (item 593) — taken BEFORE the entry moves into the map, and
         // fired after the lock drops. The face is Established by the time
         // `face_up` runs (both callers reach it past a completed handshake), so
@@ -4771,8 +4695,6 @@ impl SharedSession {
                 feature = "declarations-synced-event"
             ))]
             face.decl_watches.extend(decl_watches);
-            #[cfg(feature = "group")]
-            face.groups.extend(groups);
         }
         drop(guard);
         // Outside the lock, for the reason `fire_face_event` states: a C
@@ -4930,12 +4852,9 @@ impl SharedSession {
             // cannot come over a link that is gone, and the get that asked waits for them.
             entry.session.end_pending_queries();
         }
-        // R2932 — the group plane, as the flush above: nothing will carry a
-        // Leave over a dead link, so the members only this face could see
-        // leave the union here. Outside the registry lock, because it delivers.
+        // Outside the registry lock, because it lets go of what the watches hold.
         if let Some(mut entry) = removed {
             entry.retire_watches();
-            entry.retire_groups();
             drop(entry);
         }
     }
@@ -4993,11 +4912,8 @@ impl SharedSession {
             };
             drop(groups);
         }
-        // R2932 — a closed session sees no peer, so a C group's union loses
-        // every member it heard over the wire, as `face_down` would take them.
         for mut entry in faces.into_values() {
             entry.retire_watches();
-            entry.retire_groups();
             drop(entry);
         }
     }
@@ -5056,7 +4972,7 @@ impl SharedSession {
     /// dial role's own drive closure and, via [`CApiForwarder::forward`], every
     /// accepted face). That is the one thread on which a C closure may be
     /// invoked, and sweeping a timed-out `z_get` FIRES the C reply closure's
-    /// `on_final`. Calling [`TokioSession::sweep_expired_queries`] from the C
+    /// `on_final`. Sweeping and draining it from the C
     /// application thread instead — e.g. straight out of `z_get` — would run
     /// that closure's `drop`/final concurrently with a drive-thread `call` on
     /// another face: two C callbacks at once on one context, which is exactly
@@ -5065,7 +4981,7 @@ impl SharedSession {
     /// The hazard is real rather than theoretical, and it is NOT contained by
     /// the `Locality::Remote` pin that protects the queryable plane: unlike
     /// [`TokioSession::query`], whose in-process fan and drain are both gated on
-    /// `allows_local`, `sweep_expired_queries`' `drain_deferred_fires` is
+    /// `allows_local`, the sweep's `drain_deferred_fires` is
     /// UNGATED (`session/mod.rs`) — it takes the whole per-session deferred
     /// queue and runs it on the CALLING thread whatever the locality. So the
     /// only thing keeping it sound is the caller, and the caller is this
@@ -6233,23 +6149,23 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_where(&keyexpr, true, |id| self.mapping_id_free(id))
+            .declare_keyexpr_where(&keyexpr, true, self.own_ids())
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true, LinkRestriction::Any);
         Some(declared.id)
     }
 
-    /// Whether a key expression id of this session's may be handed out: an id of the shared
-    /// dictionary names its key in this node's space too, so no declaration takes one.
+    /// The ids this session's declarations of key expressions may take, beside the shared
+    /// dictionary's.
     #[cfg(feature = "shared-key-ids")]
-    fn mapping_id_free(&self, id: ExprId) -> bool {
-        !matches!(self.key_ids.ids(), Some(ids) if ids.reserves(id))
+    fn own_ids(&self) -> OwnIds<'_> {
+        OwnIds::beside(self.key_ids.ids())
     }
 
     /// Without the shared dictionary every id is the session's to hand out.
     #[cfg(not(feature = "shared-key-ids"))]
-    fn mapping_id_free(&self, _id: ExprId) -> bool {
-        true
+    fn own_ids(&self) -> OwnIds<'_> {
+        OwnIds::any()
     }
 
     /// Tell every live face `links` admits, the local plane and, for a declaration on no set, every
@@ -6325,13 +6241,7 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_on(
-                &keyexpr,
-                RowLinks::of(links),
-                false,
-                |id| self.mapping_id_free(id),
-                None,
-            )
+            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, self.own_ids(), None)
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
@@ -7296,9 +7206,13 @@ impl SharedSession {
         given: Option<wz_runtime_tokio::session::PlainPutParams>,
     ) -> FilteredPut {
         let scope = self.session_policy.write_filter_scope();
-        // The kept answer is the filter's for the whole session, which is all `session` asks.
+        // The kept answer is the filter's for the whole session, which is all `session` asks, and
+        // `peer-told`, whose faces the routing step below the filter reads (`peer_wants_no_put_on`).
         #[cfg(all(target_has_atomic = "64", not(debug_assertions)))]
-        if scope == WriteFilterScope::Session {
+        if matches!(
+            scope,
+            WriteFilterScope::Session | WriteFilterScope::PeerTold
+        ) {
             let kept = {
                 let guard = self.lock();
                 let targets = guard.fan_targets();
@@ -7937,57 +7851,6 @@ impl SharedSession {
         drop(guard);
         self.local.drain_registration_fires(staging);
         id
-    }
-
-    /// The QUERIER-side twin of [`Self::declare_matching_listener`]: watch for
-    /// remote QUERYABLES rather than remote subscribers.
-    ///
-    /// R311y528 — the publisher half shipped at R311y527 and this one did not,
-    /// which left `z_querier_get_matching_status` and the two
-    /// `z_querier_declare_*_matching_listener` forms unexported while all 19
-    /// publisher-side names were present. That asymmetry is the exact shape the
-    /// matching module's own header warns about, and it went unnoticed because
-    /// the ranking was by PROGRAMS BLOCKED and no upstream example calls the
-    /// querier form.
-    ///
-    /// Everything else (the one watch over every face, the registration outside
-    /// the lock, the calls one at a time) is shared with the publisher path by
-    /// construction: the only difference is which declaration the row is made
-    /// through.
-    ///
-    /// `complete_required` is a querier whose target is `ALL_COMPLETE`: only a complete
-    /// queryable matches it, as zenoh's querier asks
-    /// (`zenoh/src/api/querier.rs` @ `self.target == QueryTarget::AllComplete,`).
-    pub fn declare_querier_matching_listener(
-        &self,
-        keyexpr: String,
-        sink: MatchingSink,
-        complete_required: bool,
-    ) -> MatchId {
-        self.declare_plane_matching_listener(
-            FilterPlane::Queryables { complete_required },
-            keyexpr,
-            sink,
-            false,
-        )
-    }
-
-    /// The SESSION's matching verdict for a QUERIER's `keyexpr` (pico
-    /// `z_querier_get_matching_status`): `true` when any connected peer has a
-    /// matching QUERYABLE, or this session itself declared one — a complete one
-    /// when `complete_required`, as [`Self::declare_querier_matching_listener`]
-    /// counts. The publisher twin is [`Self::has_matching`].
-    ///
-    /// R2579 — over [`Self::matching_planes`], not `face_sessions`: the doc on
-    /// that method carries the measurement, and the clause this sentence used to
-    /// open with ("ANY connected peer") was the defect written down.
-    pub fn has_matching_queryable(&self, keyexpr: &str, complete_required: bool) -> bool {
-        self.matching_planes().into_iter().any(|session| {
-            session
-                .declare_querier(keyexpr.to_owned(), querier_watching(complete_required))
-                .get_matching_status()
-                .matching
-        })
     }
 
     /// The SESSION's matching verdict for `keyexpr` (pico
@@ -8705,14 +8568,14 @@ impl SharedSession {
                 continue;
             }
             if held.tokens.contains_key(&id) {
-                state.note_told(slot);
+                state.note_told(slot.map_or(0, |slot| 1 << slot.get()));
             } else {
                 state.owed = true;
             }
         }
         #[cfg(feature = "multicast-transport")]
         if !entry.links.is_restricted() && Self::token_told_to_a_group(&guard, id) {
-            state.note_told(None);
+            state.note_told(0);
         }
         Some(state)
     }
@@ -8842,86 +8705,6 @@ impl SharedSession {
 }
 
 impl SharedSession {
-    /// R2932 — join the zenoh-ext GROUP `gid` as `member`: record it in the
-    /// SSOT and join it on the local plane and on every live face. Returns
-    /// the C-level id and the [`GroupAggregate`] the C program reads.
-    ///
-    /// The PLANE joins first and its result is the verdict. Its join makes
-    /// every check a join can fail (canonical ids, no wildcards) and nothing a
-    /// per-face join adds can fail differently, so a refusal there is the
-    /// refusal the C program gets and nothing is recorded. The faces are then
-    /// best-effort, like every other per-face declaration: a face mid-teardown
-    /// is skipped, and `face_up` covers every face that arrives later.
-    #[cfg(feature = "group")]
-    pub fn join_group(
-        &self,
-        gid: String,
-        member: Member,
-        priority: Priority,
-    ) -> Result<(GroupId, Arc<GroupAggregate>), GroupError> {
-        let agg = Arc::new(GroupAggregate::new(gid, member));
-        let mut guard = self.lock();
-        // `local_face` is `Some` for the session's whole life (see the field);
-        // the `Option` is only `Inner: Default`'s.
-        let plane_copy = guard
-            .local_face
-            .as_ref()
-            .map(|plane| FaceGroup::join(&plane.session, &agg, Locality::SessionLocal, priority))
-            .transpose()?;
-        let id = guard.next_group_id;
-        guard.next_group_id = guard.next_group_id.wrapping_add(1);
-        for face in guard.faces.values_mut() {
-            if let Ok(copy) = FaceGroup::join(&face.session, &agg, Locality::Remote, priority) {
-                face.groups.insert(id, copy);
-            }
-        }
-        if let (Some(plane), Some(copy)) = (guard.local_face.as_mut(), plane_copy) {
-            plane.groups.insert(id, copy);
-        }
-        guard.groups.push(GroupEntry {
-            id,
-            agg: Arc::clone(&agg),
-            priority,
-        });
-        drop(guard);
-        // The plane copy announced itself with a loopback publish; the plane's
-        // stage wake already fired for it, and this is the same permit.
-        self.wake_local_plane();
-        Ok((id, agg))
-    }
-
-    /// R2932 — leave a C group: drop the SSOT entry so no future face replays
-    /// it, and drop every session's copy.
-    ///
-    /// The C sink is retired FIRST, so the teardown cannot deliver into a
-    /// group the C program has already released, and so its `drop(context)`
-    /// runs before this returns — unless this is called from inside that
-    /// group's own callback, where the sink falls with the aggregate instead
-    /// (see `GroupAggregate::retire`).
-    #[cfg(feature = "group")]
-    pub fn leave_group(&self, id: GroupId) {
-        let mut copies = Vec::new();
-        let agg = {
-            let mut guard = self.lock();
-            let agg = guard
-                .groups
-                .iter()
-                .position(|entry| entry.id == id)
-                .map(|pos| guard.groups.remove(pos).agg);
-            for face in guard.declaration_targets() {
-                if let Some(copy) = face.groups.remove(&id) {
-                    copies.push(copy);
-                }
-            }
-            agg
-        };
-        let sink = agg.as_ref().and_then(|agg| agg.retire());
-        // Outside the lock: dropping a copy undeclares its subscriber and
-        // queryable on that session.
-        drop(copies);
-        drop(sink);
-    }
-
     /// Record a C queryable in the SSOT and declare it on every live face of `links` (policy
     /// `entity-link-restriction`; see `Self::declare_subscriber_on_links`), announced to every
     /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
@@ -12066,9 +11849,7 @@ mod declared_key_put_tests {
         const DECLARED_AT: &str = "tcp/127.0.0.1:7448";
         let resources = || {
             let at_open = KeyIdsAtOpen {
-                ids: Some(Arc::new(
-                    KeyIds::new([(1, "wz/other")]).expect("a valid dictionary"),
-                )),
+                ids: Some(KeyIds::new([(1, "wz/other")]).expect("a valid dictionary")),
                 links: vec![(SHARED_AT.to_owned(), KeyWireForm::Shared)],
             };
             let mut resources = zenoh_c();
@@ -14241,9 +14022,7 @@ mod face_reception_tests {
         use wz_session_core::policy::KeyWireForm;
         use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
         let at_open = KeyIdsAtOpen {
-            ids: Some(Arc::new(
-                KeyIds::new([(1, KEY)]).expect("a valid dictionary"),
-            )),
+            ids: Some(KeyIds::new([(1, KEY)]).expect("a valid dictionary")),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
         let mut resources = SessionResources::under(SessionPolicy::of_original(
@@ -14320,9 +14099,7 @@ mod face_reception_tests {
         use wz_session_core::policy::KeyWireForm;
         use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
         let at_open = KeyIdsAtOpen {
-            ids: Some(Arc::new(
-                KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary"),
-            )),
+            ids: Some(KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary")),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
         let mut resources = SessionResources::under(policy);

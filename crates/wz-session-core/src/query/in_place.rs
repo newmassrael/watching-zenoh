@@ -190,8 +190,7 @@ impl<'f> AskedQuery<'f> {
             #[cfg(not(feature = "query-attachment"))]
             attachment: None,
             #[cfg(feature = "query-source-info")]
-            source_info: crate::sample::extract_source_info_in(query.source_info.as_option())
-                .map(crate::sample::SourceRef::to_info),
+            source_info: crate::sample::kept_source_info(query.source_info.as_option()),
             #[cfg(not(feature = "query-source-info"))]
             source_info: None,
             #[cfg(all(feature = "alloc", feature = "query-value"))]
@@ -236,6 +235,13 @@ impl<'f> RequestAsk<'f> {
     #[cfg(wz_asked_requests)]
     pub(crate) fn key(&self) -> (crate::wire_id::RequestId, ViewedParts<'f>) {
         (self.envelope.rid, self.key)
+    }
+
+    /// Whether its key lies whole where the frame or the peer's table keeps it
+    /// ([`ViewedParts::lies_whole`]).
+    #[cfg(wz_asked_requests)]
+    pub(crate) fn key_lies_whole(&self) -> bool {
+        self.key.lies_whole()
     }
 
     /// The bytes it was read from.
@@ -547,9 +553,11 @@ impl QueryPeer {
     /// rules of `Self::dispatch_request_in_place`:
     /// the key resolved through `peer_keyexpr_table` and borrowed where it lies, the frame or the
     /// peer's literal, and composed into `room`, an empty buffer, only where an alias and a suffix
-    /// join; every other part read where the frame lies. The query borrows the frame and what
-    /// `record` asks, and nothing of its view. It so borrows the peer's space: a caller that walks with the session's lock let go of keeps the peer's tables unwritten while
-    /// it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
+    /// join or the alias is ours; a caller that asked first whether the key lies whole
+    /// ([`InPlaceRecord::asks_by_whole_key`]) lends none. Every other part is read where the frame
+    /// lies. The query borrows the frame and what `record` asks, and nothing of its view. It so
+    /// borrows the peer's space: a caller that walks with the session's lock let go of keeps the
+    /// peer's tables unwritten while it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
     /// dispatch stages it, for a record that is no Query (a publication's Final staged where its
     /// key resolves), one the table has no room to owe a Final for, one whose key does not resolve and one past the bounds the face holds queries to. The
     /// query handed back owes its Final once the walk is over, which stages nothing here. Refused
@@ -560,7 +568,7 @@ impl QueryPeer {
         &mut self,
         record: &InPlaceRecord<'q, 'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
-        room: &'q mut KeyexprBuf,
+        room: Option<&'q mut KeyexprBuf>,
         pending_final_rids: &mut S,
     ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection>
     where
@@ -601,7 +609,10 @@ impl QueryPeer {
             return lent_form_refused(qos, arrival).map(|()| None);
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
-        let resolved = ask.key.resolve(spaces, room.into());
+        let resolved = match room {
+            Some(room) => ask.key.resolve(spaces, room.into()),
+            None => ask.key.resolve_whole(&spaces),
+        };
         let (query, keyexpr) = match (&ask.query, resolved) {
             (_, Ok(None)) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
@@ -641,8 +652,7 @@ impl QueryPeer {
             target: ask.envelope.target,
             qos,
             requester: self.requester(),
-            keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            key: crate::keyexpr_match::AskedKey::new(keyexpr),
             asked: query,
             // Handed its value and attachment borrowed, never as ranges.
             #[cfg(feature = "alloc")]
@@ -1313,7 +1323,7 @@ mod tests {
             attachment: view.attachment.map(<[u8]>::to_vec),
             payload: view.payload.map(<[u8]>::to_vec),
             encoding: view.encoding.map(crate::sample::EncodingHint::of),
-            source_info: view.source_info.cloned(),
+            source_info: view.source_info.map(crate::sample::SourceRef::to_info),
             rid: view.rid,
             is_local: view.is_local,
             qos: view.qos,
@@ -1397,7 +1407,7 @@ mod tests {
             let pinned = QueryPeer::default().pin_request_in_place(
                 &record,
                 &peer,
-                &mut room,
+                Some(&mut room),
                 &mut finals.of_link(1, 0),
             );
             let staged: Vec<_> = owed(&mut finals);
@@ -1442,8 +1452,8 @@ mod tests {
 
     /// What a Request asks is dispatched, and its query is pinned, once the view it was read by and
     /// the record that lent it are gone: only the frame is still there, and a queryable is shown
-    /// what the dispatch under the view shows it. Turned red by a part of either held off the view,
-    /// which does not compile here.
+    /// what the dispatch under the view shows it, the source it names read in the frame itself. Turned
+    /// red by a part of either held off the view, which does not compile here, or a source copied.
     #[test]
     fn what_a_request_asks_outlives_the_view_it_was_read_by() {
         let builder = RequestQueryBuilder::new(
@@ -1462,6 +1472,8 @@ mod tests {
                 schema: Some(b"text".to_vec()),
             },
         );
+        #[cfg(feature = "query-source-info")]
+        let builder = builder.query_source_info(SourceInfo::new(&[0xA1, 2, 3], 4, 5));
         let request = builder.build().expect("build");
         let (_, (seen, replies, finals)) = both(&request);
         assert_eq!(seen.len(), 1, "CONTROL: one queryable is reached");
@@ -1510,7 +1522,7 @@ mod tests {
                 QueryPeer::default().pin_request_in_place(
                     &record,
                     &peer,
-                    &mut room,
+                    Some(&mut room),
                     &mut pinned_finals.of_link(1, 0),
                 )
             };
@@ -1518,6 +1530,14 @@ mod tests {
                 .expect("the lent form holds it")
                 .expect("its key resolves through the peer's alias");
             assert_eq!([seen_of(&query.record())], *seen);
+            #[cfg(feature = "query-source-info")]
+            {
+                let source = query.record().source_info.expect("the source it says");
+                assert!(
+                    wire.as_ptr_range().contains(&source.zid().as_ptr()),
+                    "read where the frame holds it"
+                );
+            }
         }
     }
 
@@ -1705,7 +1725,7 @@ mod tests {
                 let pinned = QueryPeer::default().pin_request_in_place(
                     &record,
                     &peer,
-                    &mut room,
+                    Some(&mut room),
                     &mut finals.of_link(1, 0),
                 );
                 assert!(
@@ -1951,6 +1971,79 @@ mod tests {
         (wire, peer, own)
     }
 
+    /// A Request on a key that lies whole says so, and its query is pinned with no buffer lent,
+    /// showing what one pinned with the buffer shows. One whose key has to be composed says it
+    /// does not, and with none lent its query is refused, to the owned projection where the build
+    /// makes one and ended with its Final elsewhere. Turned
+    /// red by `asks_by_whole_key` answering for a composed key, or by a pin that resolves a whole
+    /// key otherwise.
+    #[cfg(wz_asked_requests)]
+    #[test]
+    fn a_query_on_a_whole_key_is_pinned_with_no_room_lent() {
+        let mut peer: HashMap<u64, String> = HashMap::new();
+        peer.insert(5, String::from("demo/base"));
+        for (id, suffix, key) in [
+            (0, Some("demo/literal"), Ok("demo/literal")),
+            (5, None, Ok("demo/base")),
+            (5, Some("/more"), Err("demo/base/more")),
+        ] {
+            let wire = RequestQueryBuilder::new(
+                41,
+                crate::wire_key::WireKey::from_parts(id, suffix).expect("a key"),
+            )
+            .build()
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+            let ask = RequestAsk::of(&read_of(&wire), None);
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Asked(&ask, None),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            assert_eq!(record.asks_by_whole_key(), key.is_ok(), "{key:?}");
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = QueryPeer::default().pin_request_in_place(
+                &record,
+                &peer,
+                None,
+                &mut finals.of_link(1, 0),
+            );
+            match key {
+                Ok(key) => {
+                    let query = pinned
+                        .expect("the lent form holds it")
+                        .expect("its key resolves");
+                    assert_eq!(seen_of(&query.record()).keyexpr, key);
+                }
+                Err(key) => {
+                    // A build that makes no owned projection ends the query here, with its Final.
+                    if OwedToProjection::BUILT {
+                        assert!(matches!(pinned, Err(OwedToProjection)), "{key}: composed");
+                    } else {
+                        assert!(matches!(pinned, Ok(None)), "{key}: composed");
+                        assert_eq!(owed(&mut finals).len(), 1, "{key}: its Final is owed");
+                    }
+                    let mut room = KeyexprBuf::new();
+                    let mut finals =
+                        crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+                    let query = QueryPeer::default()
+                        .pin_request_in_place(
+                            &record,
+                            &peer,
+                            Some(&mut room),
+                            &mut finals.of_link(1, 0),
+                        )
+                        .expect("CONTROL: the lent form holds it with a room")
+                        .expect("its key resolves");
+                    assert_eq!(seen_of(&query.record()).keyexpr, key);
+                }
+            }
+        }
+    }
+
     /// R311y740 (N37) -- the own-space witness of the lent query plane: a query pinned where its
     /// frame lies reads an `M=0` alias in OUR space, so it is shown under `demo/ours`. Turned red
     /// by a pin that reads an `M=0` alias in the peer's space, which shows `demo/theirs`.
@@ -1971,7 +2064,7 @@ mod tests {
             .pin_request_in_place(
                 &record,
                 MappingSpaces::with_own(&peer, &own),
-                &mut room,
+                Some(&mut room),
                 &mut finals.of_link(1, 0),
             )
             .expect("the lent form holds it")
@@ -1997,7 +2090,7 @@ mod tests {
         let pinned = QueryPeer::default().pin_request_in_place(
             &record,
             MappingSpaces::peer_only(&peer),
-            &mut room,
+            Some(&mut room),
             &mut finals.of_link(1, 0),
         );
         assert!(matches!(pinned, Ok(None)));

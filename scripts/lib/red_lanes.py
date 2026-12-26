@@ -45,9 +45,7 @@ each closing and reopening.
           "since":   "YYYY-MM-DD",    the day the row was written
           "note":    "..."            optional
           "owner":   "..."            optional: who repays it (a lane, a session)
-          "source":  "hosted"         optional: "hosted", "postsubmit" or "land" (a form of main
-                                      the tier compiled, `postsubmit_forms.py`), who
-                                      judged it red
+          "source":  "hosted"         optional: "hosted" or "postsubmit", who judged it red
           "evidence": {               optional: where it was seen red first
             "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>",
             "tests": ["<package>|<target>|<test path>", ...]   the tests its leg failed (test_legs FAILED)
@@ -149,7 +147,7 @@ ABOUT = ("The units red on main until a run sees them go: hosted CI's, landed by
          "merged tree; life and states in docs/design/red-lifecycle.md.")
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
 OPTIONAL = ("note", "owner", "source", "evidence")
-SOURCES = ("hosted", "postsubmit", "land")
+SOURCES = ("hosted", "postsubmit")
 EVIDENCE = {"run": int, "job": str, "unit": str, "line": str, "tests": list, "legs": list}
 #: The most failed tests a row's evidence names.
 TESTS_MAX = 20
@@ -837,7 +835,7 @@ def selftest() -> int:
     # A form a landing compiles is a unit of its own: its row holds by its id alone, a malformed id is
     # refused, and a `Repays:` of it is moved by any change, as a hosted job's is. Red when a form's
     # row is read as a lane's, or its repay as an unknown lane's.
-    form_row = dict(good, lane="form:wz-capi-coop.0a1b2c3d", source="land", owner="the item of 8ebb4494af")
+    form_row = dict(good, lane="form:wz-capi-coop.0a1b2c3d", source="postsubmit", owner="the item of 8ebb4494af")
     expect("a form's row holds", kinds(form_row) == [], check({"rows": [form_row]}, lanes))
     for bad in ("form:wz-capi-coop", "form:wz-capi-coop.0A1B2C3D", "form:x.0a1b2c3"):
         expect(f"a form's unit {bad!r} is refused", kinds(dict(form_row, lane=bad)) == ["FIELD"],

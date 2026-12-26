@@ -100,6 +100,9 @@
 //! records each directory it read by a token, so two links of the same inputs write the same image
 //! and the same symbols wherever they ran.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 mod archive;
 mod bind;
 mod c_paths;

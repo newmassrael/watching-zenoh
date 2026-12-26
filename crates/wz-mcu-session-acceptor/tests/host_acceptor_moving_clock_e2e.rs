@@ -14,6 +14,8 @@
 //! An executable of its own: lwIP comes up once per process (`Cargo.toml`).
 #![cfg(not(feature = "fixed-memory"))]
 
+use wz_test_panics as _;
+
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use wz_mcu_session_acceptor::{

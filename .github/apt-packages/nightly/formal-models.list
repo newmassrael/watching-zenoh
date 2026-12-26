@@ -1,4 +1,5 @@
 image ubuntu22
 clang
 libclang-dev
+libxml2-dev
 pkg-config

@@ -5,12 +5,11 @@
 //! callback that read runs, in a session of one reader (the multi-threaded build without
 //! `concurrent-reads`): each reads nothing, hands no sample out on its own thread and answers
 //! `Z_OK` at once with its report written. A release build lends the reader's rows under its seat
-//! and takes no lock of them, so the step beside the read is what it must keep out; the test is run
-//! in that build as well (`--release`).
+//! and takes no lock of them, so the step beside the read is what it must keep out.
 //!
 //! The sessions run over the streams of the program's transport (`crate::streams`), so no socket
-//! is opened; the dialler is stepped by the test's threads, and the listener by its read task.
-//! The thread the test starts beside the read is its subject.
+//! is opened; the dialler is stepped by the test's threads, and the listener by its read task. The
+//! threads, the locks between them and the time are the model checker's (`wz_host_sync::model`).
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
@@ -20,14 +19,13 @@
     feature = "app-transport",
     feature = "time-base",
     feature = "config-drive",
+    feature = "model",
     not(feature = "concurrent-reads")
 ))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::thread::ThreadId;
-use std::time::Duration;
+use std::sync::Arc;
 
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::{
@@ -40,14 +38,13 @@ use wz_capi_pico::{
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
+use wz_host_sync::{model, Mutex};
+
+use crate::model_runs::SEARCH;
 use crate::streams::Streams;
 
-/// How long the step beside the read is waited for before the test fails rather than hangs: a
-/// stall guard alone.
-const STALL: Duration = Duration::from_secs(10);
-
-/// The bound of the step beside the read: past [`STALL`], so a step that waited for input, or
-/// for the read to end, instead of answering at once is a stall.
+/// The bound of the step beside the read, which one that waited for input would wait on the model's
+/// clock.
 const BESIDE_BOUND_MS: u32 = 60_000;
 
 /// The most a step of the dialler waits for its input, and how many such steps a wait takes
@@ -74,17 +71,19 @@ impl Loaned {
     }
 }
 
-/// What the two refused steps answered: the code and the links up of each report, the one beside
-/// none where it did not answer within [`STALL`].
-#[derive(Debug)]
+/// What the refused steps answered: the code of one that asks for no report, the code and the links
+/// up of each that does, and how far the model's clock moved while they did.
+#[derive(Debug, PartialEq, Eq)]
 struct Answers {
+    unreported: ZResult,
     inside: (ZResult, u16),
-    beside: Option<(ZResult, u16)>,
+    beside: (ZResult, u16),
+    waited_ns: u64,
 }
 
 /// What the dialler's subscriber saw, and the steps it makes once armed.
 struct Probe {
-    stepper: ThreadId,
+    stepper: usize,
     session: Loaned,
     on_stepper: AtomicUsize,
     elsewhere: AtomicUsize,
@@ -103,7 +102,7 @@ unsafe fn step(session: Loaned, most_ms: u32) -> (ZResult, u16) {
 
 unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
     let probe = &*(ctx as *const Probe);
-    if std::thread::current().id() == probe.stepper {
+    if wz_host_sync::current_thread() == probe.stepper {
         probe.on_stepper.fetch_add(1, Ordering::SeqCst);
     } else {
         probe.elsewhere.fetch_add(1, Ordering::SeqCst);
@@ -111,17 +110,20 @@ unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_vo
     if !probe.armed.swap(false, Ordering::SeqCst) {
         return;
     }
-    let inside = step(probe.session, 0);
-    let (told, answer) = mpsc::channel();
-    let session = probe.session;
-    std::thread::spawn(move || {
-        let _ = told.send(step(session, BESIDE_BOUND_MS));
-    });
+    let (session, from_ns) = (probe.session, model::now_ns());
+    let unreported = zext_session_step(session.get(), 0, std::ptr::null_mut());
+    let inside = step(session, 0);
     // The read stays in this callback until the step beside it answered.
-    let beside = answer.recv_timeout(STALL).ok();
-    if let Ok(mut answers) = probe.answers.lock() {
-        *answers = Some(Answers { inside, beside });
-    }
+    let beside = model::scope(|threads| {
+        let beside = threads.spawn(move || step(session, BESIDE_BOUND_MS));
+        beside.join()
+    });
+    *probe.answers.lock() = Some(Answers {
+        unreported,
+        inside,
+        beside,
+        waited_ns: model::now_ns() - from_ns,
+    });
 }
 
 unsafe extern "C" fn on_drop(ctx: *mut c_void) {
@@ -172,12 +174,17 @@ unsafe fn steps_until(session: Loaned, what: &str, mut done: impl FnMut() -> boo
 /// A step made beside the read of another thread, and one made inside that read's callback, read
 /// nothing and answer `Z_OK` at once, their reports written; no sample is handed out on the
 /// thread beside. CONTROL: once no read is under way, a step on that other thread reads and hands
-/// a sample out there. Turned red by a step beside a read that reads the rows the read holds (a
-/// release build whose slot is lent to both), one that waits for the read or its bound, or one
-/// answered with an error (`StepRefused::ReadUnderWay` given its own code at the door).
+/// a sample out there. Turned red by a step beside a read that reads the rows the read holds, one
+/// that waits for the read or its bound, or one answered with an error: `StepRefused::ReadUnderWay`
+/// given a code of its own at the door, or refused by the step that reports.
 #[test]
 fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
     let _program = crate::programs::admit();
+    model::check_with(SEARCH, steps_beside_a_read);
+}
+
+/// One run of [`a_step_beside_a_read_reads_nothing_and_answers_at_once`].
+fn steps_beside_a_read() {
     let streams = Streams::new();
     // SAFETY: each call is handed what the C API asks of it, as a C program hands it; every
     // thread the test starts has ended before the sessions drop, and the streams outlive them.
@@ -197,7 +204,7 @@ fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
         let loaned = Loaned(z_session_loan(&dialler));
 
         let probe = Arc::new(Probe {
-            stepper: std::thread::current().id(),
+            stepper: wz_host_sync::current_thread(),
             session: loaned,
             on_stepper: AtomicUsize::new(0),
             elsewhere: AtomicUsize::new(0),
@@ -243,17 +250,16 @@ fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
         put_once(&listener);
         put_once(&listener);
         steps_until(loaned, "both samples and the answers beside them", || {
-            probe.on_stepper.load(Ordering::SeqCst) >= before + 2
-                && probe.answers.lock().unwrap().is_some()
+            probe.on_stepper.load(Ordering::SeqCst) >= before + 2 && probe.answers.lock().is_some()
         });
-        let answers = probe.answers.lock().unwrap().take().unwrap();
-        assert_eq!(answers.inside, (Z_OK, UP), "a step inside the callback");
-        assert_eq!(
-            answers.beside,
-            Some((Z_OK, UP)),
-            "a step beside the read answers at once, within {STALL:?} of a bound of \
-             {BESIDE_BOUND_MS} ms"
-        );
+        let answers = probe.answers.lock().take().unwrap();
+        let at_once = Answers {
+            unreported: Z_OK,
+            inside: (Z_OK, UP),
+            beside: (Z_OK, UP),
+            waited_ns: 0,
+        };
+        assert_eq!(answers, at_once, "the steps inside and beside the read");
         assert_eq!(
             probe.elsewhere.load(Ordering::SeqCst),
             0,
@@ -261,17 +267,14 @@ fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
         );
 
         put_once(&listener);
-        let control = std::thread::spawn({
-            let probe = probe.clone();
-            move || {
+        // CONTROL: a step on another thread reads.
+        model::scope(|threads| {
+            threads.spawn(|| {
                 steps_until(loaned, "a sample on the thread beside", || {
                     probe.elsewhere.load(Ordering::SeqCst) > 0
                 })
-            }
+            });
         });
-        control
-            .join()
-            .expect("CONTROL: a step on another thread reads");
 
         assert_eq!(
             z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),

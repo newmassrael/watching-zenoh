@@ -12,7 +12,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sce_rust_runtime::test::Trace;
-use wz_conformance_run::{At, Cancel, Direction, Outcome, Over, Record, Tap, TappedLink, Verdict};
+use wz_conformance_lt::pixit::{GROUP_INTERFACE, GROUP_LOCATOR, IUT_LOCATORS, LT_LOCATORS};
+use wz_conformance_run::{
+    cases, prepare, At, Cancel, ComponentEnd, Direction, Outcome, Over, Pixit, Record, Selected,
+    Tap, TappedLink, Verdict,
+};
+use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement, Suite};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
@@ -37,10 +42,14 @@ impl Run {
         tap: Option<Arc<dyn Tap>>,
         cancel: &Cancel,
     ) -> Self {
+        let over = Over::Live { upper, tap };
+        Self::over(ComponentEnd::Dials, implementation, over, cancel)
+    }
+
+    /// The case started `over` what is given, its lower tester at `end` of the test link.
+    fn over(end: ComponentEnd, address: SocketAddr, over: Over<'static>, cancel: &Cancel) -> Self {
         let cancel = cancel.clone();
-        Self(thread::spawn(move || {
-            run(implementation, Over::Live { upper, tap }, &cancel)
-        }))
+        Self(thread::spawn(move || run(end, address, over, &cancel)))
     }
 
     /// The connection the run dials `listener` for.
@@ -124,7 +133,12 @@ fn a_live_run_is_judged_and_its_record_replays_the_verdict_and_the_log() {
         assert_eq!(*error, None);
 
         let read = Record::parse(&record.text()).expect("the record's text");
-        let (again, again_log) = run(upper, Over::Recorded(&read), &Cancel::default());
+        let (again, again_log) = run(
+            ComponentEnd::Dials,
+            upper,
+            Over::Recorded(&read),
+            &Cancel::default(),
+        );
         assert_eq!(again, outcome, "the record gives the same end");
         let lines = |log: &Log| -> Vec<String> {
             let lines = log[1..].iter();
@@ -202,6 +216,29 @@ fn a_test_link_that_cannot_be_opened_ends_the_run_as_the_test_system_s_failure()
     assert!(log.last().unwrap().0.contains("message-sent"), "{log:?}");
 }
 
+/// The case sends on a link the implementation never dialled: nothing left, so the run says
+/// nothing of the implementation. Turned red by a send that is lost and judged as one that was
+/// answered by nothing.
+#[test]
+fn a_send_on_a_link_nobody_dialled_is_the_test_system_s_failure() {
+    let (upper, at_upper) = listening();
+    let anywhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let over = Over::Live {
+        upper: at_upper,
+        tap: None,
+    };
+    let run = Run::over(ComponentEnd::Accepts, anywhere, over, &Cancel::default());
+    let mut channel = run.greeted(&upper);
+    channel.write_all(&ANSWER).expect("the answer");
+    let (outcome, _) = run.ended();
+    let (at, why) = failed(&outcome);
+    assert_eq!(*at, At::Suite);
+    assert!(
+        why.contains("a send before the implementation dialled"),
+        "{why}"
+    );
+}
+
 #[test]
 fn an_upper_tester_that_leaves_before_the_case_ends_is_the_test_system_s_failure() {
     let (_implementation, at_implementation) = listening();
@@ -262,6 +299,39 @@ fn a_cancel_from_another_thread_ends_a_run_that_waits_and_closes_its_channel() {
         let written = log.iter().any(|(line, _)| line.contains(past));
         assert!(!written, "{past} is of no run: {log:?}");
     }
+}
+
+/// The address of every test link is held by the test: a case that listened there would be refused,
+/// and the first dial taken there is the one the test makes.
+#[test]
+fn listing_and_preparing_every_case_opens_nothing() {
+    let suite = Suite::committed().unwrap();
+    let pics = answer(
+        &suite.pics,
+        &AnswerFile::committed_wz().unwrap(),
+        &Statement::defaults(&Catalogue::committed().unwrap(), "pico"),
+    )
+    .unwrap();
+    let (listener, address) = listening();
+    let link = format!("tcp/{address}");
+    let group = format!("udp/224.0.0.224:{}#iface=lo", address.port());
+    let pixit: Pixit = [
+        (LT_LOCATORS, link.as_str()),
+        (IUT_LOCATORS, link.as_str()),
+        (GROUP_LOCATOR, group.as_str()),
+        (GROUP_INTERFACE, "127.0.0.1"),
+    ]
+    .map(|(item, answer)| (item.to_string(), answer.to_string()))
+    .into();
+    let listed = cases(&pics).unwrap();
+    assert!(!listed.is_empty());
+    for case in listed.iter().filter(|case| case.selected == Selected::Yes) {
+        let prepared = prepare(&case.id, &pics, &pixit);
+        assert!(prepared.is_ok(), "{}: {prepared:?}", case.id);
+    }
+    let own = TcpStream::connect(address).expect("the listener listens");
+    let (_, first) = until("the test's own dial", || listener.accept().ok());
+    assert_eq!(first, own.local_addr().unwrap());
 }
 
 /// The first dial the upper tester takes is the one the test makes after the run.

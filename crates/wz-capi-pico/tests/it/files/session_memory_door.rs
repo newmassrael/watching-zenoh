@@ -385,11 +385,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
 /// A session opened with a document that guarantees one row of each table reports what it reserved
 /// and, apart, the less it committed; the listener opened with no document commits all it reserves.
 /// Turned red by a limit the open does not read, or by a report that states the reserved bytes as committed.
-#[cfg(all(
-    feature = "config-document",
-    feature = "commit-rows",
-    not(feature = "tables-on-use")
-))]
+#[cfg(all(feature = "config-document", feature = "commit-rows"))]
 #[test]
 fn a_document_that_guarantees_one_row_leaves_the_rest_to_commit() {
     let _program = crate::programs::admit();

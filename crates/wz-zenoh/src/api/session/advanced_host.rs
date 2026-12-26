@@ -37,37 +37,29 @@ use wz_session_core::sample::{EncodingHint, EntityGlobalId as EngineEntityId, Ti
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use zenoh_config::wrappers::{EntityGlobalId, ZenohId};
+use zenoh_core::Wait;
 use zenoh_protocol::core::CongestionControl;
 use zenoh_result::ZResult;
 
 use super::{port_glue, Engine, Session, SessionClosedError, WeakSession};
 use crate::api::{
+    builders::publisher::PublisherBuilder,
     cancellation::SyncGroup,
     encoding::Encoding,
     key_expr::KeyExpr,
-    publisher::Priority,
-    sample::{Locality, Sample, SourceInfo},
+    publisher::{Priority, Publisher},
+    sample::{Locality, Sample, SourceInfo, TimedWrites},
     subscriber::{HostRetraction, Subscriber, SubscriberInner, SubscriberKind},
     timestamp_stack::TimestampSource,
 };
 
-/// What holds the engine of this build's sessions: the port's object on the tokio engine, the
-/// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
-#[cfg(feature = "engine-tokio")]
-pub type EngineHold = std::sync::Arc<wz_capi_port::PortEngine>;
-/// What holds the engine of this build's sessions: the port's object on the tokio engine, the
-/// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
-#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+/// What holds the engine of a session.
 pub type EngineHold = super::coop_engine::Hold;
 
 /// The engine a session runs on and the node clock its publications are stamped with, as an
 /// entity hosted on the session holds them for its life.
 pub struct SessionHost {
     engine: EngineHold,
-    /// The tokio engine's node clock, which its registry or its node keeps beside the port; the
-    /// cooperative engine lends its own through its holder.
-    #[cfg(feature = "engine-tokio")]
-    clock: wz_node_time::node_clock::NodeHlc,
     /// What the session records on an instrumented sample it delivers.
     timestamps: Arc<TimestampSource>,
 }
@@ -82,19 +74,6 @@ impl SessionHost {
         }
         let timestamps = session.0.timestamps.clone();
         match &*session.0.engine {
-            #[cfg(feature = "engine-tokio")]
-            Engine::Tokio(state) => Ok(Self {
-                engine: state.shared.as_engine(),
-                clock: state.shared.node_hlc().clone(),
-                timestamps,
-            }),
-            #[cfg(feature = "engine-tokio")]
-            Engine::Router(router) => Ok(Self {
-                engine: router.node.as_engine(),
-                clock: router.node.node_hlc(),
-                timestamps,
-            }),
-            #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
             Engine::Coop(coop) => Ok(Self {
                 engine: coop.engine_hold().clone(),
                 timestamps,
@@ -115,14 +94,7 @@ impl SessionHost {
 
     /// The node clock the session's publications are stamped with, lent for one use.
     pub fn clock(&self) -> NodeHlcRef<'_> {
-        #[cfg(feature = "engine-tokio")]
-        {
-            self.clock.view()
-        }
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.engine.node_clock().view()
-        }
+        self.engine.node_clock().view()
     }
 
     /// The wall clock's time as the session reads it, an NTP64 word: what a hosted publisher stamps
@@ -236,6 +208,16 @@ pub fn stamps_of(options: &PublishOptions<'_>) -> (Option<uhlc::Timestamp>, Opti
 /// caller set, which the sample is sent and kept with.
 pub fn timestamp_hint(timestamp: &uhlc::Timestamp) -> TimestampHint {
     port_glue::timestamp_hint_of(timestamp)
+}
+
+/// Declare the publisher `declaration` asks for as one that stamps what it writes, as an advanced
+/// publisher's plain one does with its host's stamps: its writes may state a time on a session
+/// whose `entity-timestamp-opt-in` policy is on, where any other publisher's are refused. Said
+/// once, by the declaration, and internal: a program that declares a publisher has no such door.
+pub fn declare_stamping<'b>(declaration: PublisherBuilder<'_, 'b>) -> ZResult<Publisher<'b>> {
+    let mut publisher = declaration.wait()?;
+    publisher.timed_writes = TimedWrites::Sent;
+    Ok(publisher)
 }
 
 /// The engine's hint for `encoding`, or `None` for the default one, as a publication of this

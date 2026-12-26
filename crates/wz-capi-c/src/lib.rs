@@ -56,6 +56,9 @@
 // being enforced.
 #![allow(non_camel_case_types)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The pico ABI's files this library compiles for its doors name `alloc`, as a library without
 // `std` does.
 #[cfg(feature = "transfer-endpoint")]

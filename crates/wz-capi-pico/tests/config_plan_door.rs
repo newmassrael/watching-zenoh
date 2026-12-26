@@ -24,6 +24,8 @@
 //! session listens in the simulated world (`world`) over streams of the program's transport
 //! (`streams`): no socket of the host is opened.
 
+use wz_test_panics as _;
+
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]

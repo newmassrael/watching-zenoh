@@ -120,7 +120,7 @@ pub(crate) fn counted_instead(made_up: impl FnOnce() -> bool) -> bool {
 }
 
 /// The releases `run` asks of the one drop body, counted and not run.
-fn releases(run: impl FnOnce()) -> usize {
+pub(crate) fn releases(run: impl FnOnce()) -> usize {
     COUNTED.with(|counted| counted.set(Some(0)));
     run();
     COUNTED.with(Cell::take).unwrap_or(0)
@@ -561,7 +561,7 @@ mod tests {
             .arg("-I")
             .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
             .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(crate::zext_headers::include())
             .arg(source)
             .output()
             .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
@@ -669,7 +669,7 @@ mod tests {
         let program = scratch.path().join("owned_types.c");
         std::fs::write(&program, "#include \"zenoh-pico.h\"\n#include \"zext.h\"\n")
             .expect("the program");
-        let core_include = wz_codegen_build::data_dir("crates/wz-capi-core/include");
+        let core_include = crate::zext_headers::include();
         let zext = from_files(&preprocessed(&overlay, &program), |file| {
             std::path::Path::new(file).starts_with(&core_include)
         });

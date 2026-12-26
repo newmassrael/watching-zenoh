@@ -28,6 +28,9 @@
 //! unresponsive peer up then, and the client closes at once rather than let a later put wait again
 //! or reach a link made again behind it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;

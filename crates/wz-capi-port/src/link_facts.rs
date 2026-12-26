@@ -98,7 +98,12 @@ impl LinkFacts {
 /// unicast links that are up, by the end that opened each and by whether its declarations are
 /// synced, with what they and the links of the groups it joined lost, and the links that went. A
 /// group's members, and a link whose role the engine cannot say, are counted in none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// The counts are the body of the struct an ABI writes for its program (`zext_session_links_t`,
+/// after its size), laid out as that struct's header lays them out, so what the engine counted is
+/// what the program reads and no field is copied into another's: the fields keep their order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLinkCounts {
     /// The links up that the session dialled.
     pub dialled: usize,
@@ -115,27 +120,54 @@ pub struct SessionLinkCounts {
     /// groups the session joined lost in their joins', each group's link once however many members
     /// it has, summed, saturating. A link whose count the engine does not keep adds none.
     pub messages_lost_this_life: u64,
-    /// The data messages those links and groups lost after a frame had taken them, summed
-    /// likewise. Read only where [`Self::declared_links_lost`] is kept.
-    #[cfg(feature = "link-loss-detail")]
-    pub framed_data_lost_this_life: u64,
     /// The unicast links of the session that went since it opened, each departure of a link that
     /// came up counted (a link that comes back and goes again counts again), saturating, whether
-    /// or not a watcher of the links was set; no link's life resets it. `None` where the engine
-    /// keeps no such count.
-    pub links_lost: Option<u64>,
-    /// Of those, the links whose peer the session had begun to tell its declarations before they
-    /// went: its first send of them was made ready, or it had none to send and its telling ended.
-    /// Saturating; `None` where the engine keeps no count of a loss's detail.
-    #[cfg(feature = "link-loss-detail")]
-    pub declared_links_lost: Option<u32>,
+    /// or not a watcher of the links was set; no link's life resets it. [`Self::UNREAD`] where the
+    /// engine keeps no such count.
+    pub links_lost: u64,
+    /// The data messages those links and groups lost after a frame had taken them, summed as
+    /// [`Self::messages_lost_this_life`] is. A detail of a loss, 0 in a build without
+    /// `link-loss-detail`.
+    pub framed_data_lost_this_life: u64,
+    /// Of [`Self::links_lost`], the links whose peer the session had begun to tell its
+    /// declarations before they went: its first send of them was made ready, or it had none to
+    /// send and its telling ended. Saturating. A detail of a loss, as the count before it.
+    pub declared_links_lost: u32,
+    /// What the ABI tells its program of the two details of a loss, in the ABI's own number: its
+    /// to write, and 0 as an engine leaves it.
+    pub loss_detail_result: i8,
+    /// Zero: the bytes a C compiler would pad the struct with.
+    pub reserved: [u8; 3],
     /// The samples the dispatch lanes of the session's paths lost since it opened, summed,
-    /// saturating; `None` where the engine runs no dispatch task. Each link of a path reports its
-    /// path's lane, so no sum over the links is this.
-    pub dispatch_lost: Option<u64>,
+    /// saturating; [`Self::UNREAD`] where the engine runs no dispatch task. Each link of a path
+    /// reports its path's lane, so no sum over the links is this.
+    pub dispatch_lost: u64,
+}
+
+impl Default for SessionLinkCounts {
+    /// No link counted, and no count kept of what the engine may not keep.
+    fn default() -> Self {
+        Self {
+            dialled: 0,
+            accepted: 0,
+            dialled_synced: 0,
+            accepted_synced: 0,
+            lost_frames: 0,
+            messages_lost_this_life: 0,
+            links_lost: Self::UNREAD,
+            framed_data_lost_this_life: 0,
+            declared_links_lost: 0,
+            loss_detail_result: 0,
+            reserved: [0; 3],
+            dispatch_lost: Self::UNREAD,
+        }
+    }
 }
 
 impl SessionLinkCounts {
+    /// A count the engine does not keep.
+    pub const UNREAD: u64 = u64::MAX;
+
     /// Count `links` links that `facts` is said of, whose losses in `facts` are all of theirs
     /// summed.
     // Each count is added to on every link, by none where the link is not of its end: a count chosen
@@ -177,7 +209,9 @@ impl SessionLinkCounts {
 /// it held and every join of a group, those up and those let go of: no link's life resets a count,
 /// and each saturates. The transport counters carry upstream's names and quantities
 /// (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), which upstream keeps for a
-/// transport's life alone.
+/// transport's life alone. The body of the struct an ABI writes (`zext_session_counts_t`), as
+/// [`SessionLinkCounts`] is of its own: the fields keep their order.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionCounts {
     /// The bytes written on the links, as they went on the wire.

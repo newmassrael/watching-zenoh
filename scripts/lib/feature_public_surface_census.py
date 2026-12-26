@@ -418,10 +418,10 @@ ABI_MACRO_CALL = re.compile(
 # `wz-runtime-tokio-test-support` read "a test-support crate; same reason as the
 # other one", and the other one reads "its consumers are this workspace's own
 # test targets, which the lanes already compile under every combination". The
-# first half is FALSE and the graph says so: `wz-e2e-harness` consumes it as a
-# NORMAL dependency, from a `lib` target, and its own manifest argues the case
-# in a comment nobody could reach from here. A `lib` is not a test target; it is
-# exactly the shape whose public paths a Rust consumer names.
+# first half was FALSE and the graph said so: `wz-e2e-harness` consumed it as a
+# NORMAL dependency, from a `lib` target, until that harness left the tokio
+# engine. A `lib` is not a test target; it is exactly the shape whose public
+# paths a Rust consumer names.
 #
 # The row is still RIGHT to be off the axis, and the reason for it was wrong --
 # the same shape R2260 found one row over. So the reason becomes a predicate,
@@ -465,7 +465,7 @@ ABI_MACRO_CALL = re.compile(
 #: non-dev edges. Empty means no library consumes it at all.
 TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-codecs-test-support": frozenset(),
-    "wz-runtime-tokio-test-support": frozenset({"wz-e2e-harness"}),
+    "wz-runtime-tokio-test-support": frozenset(),
     # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
     # naming no engine; that crate re-exports them through a normal edge, so its closure is
     # this one's too, and it is a test-only crate the predicate above holds. `wz-integration-tests`
@@ -477,7 +477,6 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-host-test-support": frozenset(
         {
             "wz-runtime-tokio-test-support",
-            "wz-e2e-harness",
             "wz-integration-tests",
         }
     ),
@@ -762,15 +761,12 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
 # session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
 # Nor is `program-driver`, the open that hands its session to a driver of the program's, which
-# the cooperative engine alone carries and a build that runs the tokio engine refuses by name,
-# nor `app-transport`, the transport a program supplies in place of the system's sockets, which
-# that engine alone carries too and the tokio engine's build refuses by name,
-# nor `time-base`, the time a program supplies in place of the system's clock, carried and
-# refused the same way,
+# names the cooperative engine it is a door of,
+# nor `app-transport`, the transport a program supplies in place of the system's sockets,
+# nor `time-base`, the time a program supplies in place of the system's clock, each naming that
+# engine the same way,
 # nor `test-support`, the simulated world the crate's own tests open sessions in, handed to the
-# tests of a crate above it,
-# nor `engine-coop`, the build whose sessions run on that engine where nothing else claims them,
-# which names the engine's holder an advanced entity keeps (`internal::advanced_host`).
+# tests of a crate above it.
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -782,7 +778,6 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "app-transport",
             "atomic-publish",
             "declaration-watch",
-            "engine-coop",
             "link-restriction",
             "open-policies",
             "program-driver",

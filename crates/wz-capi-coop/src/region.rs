@@ -17,9 +17,6 @@
 //! rows and the key space's state lie in it beside the tables, reached through the tables, and a unique
 //! reference to the whole would cover them too. Each field is projected from the pointer alone.
 //!
-//! A session whose tables take their memory at their first row (`tables-on-use`) has no region:
-//! its registry is its state's own value, and the places of its own values and its key budget lie
-//! in a state of its own the allocator gives (`OwnState`, beside `StatePlaces`).
 
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};

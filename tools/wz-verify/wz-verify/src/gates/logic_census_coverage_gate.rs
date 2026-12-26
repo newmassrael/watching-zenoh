@@ -407,7 +407,8 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
         return Err(format!("{TABLE} is missing"));
     };
     let (rows, bad) = parse_table(&table);
-    let crates = crate_dirs(corpus.entries().keys().map(String::as_str));
+    let manifests = corpus.entries_in(&["crates/*/Cargo.toml"]);
+    let crates = crate_dirs(manifests.map(|(path, _)| path.as_str()));
     if rows.is_empty() || crates.is_empty() {
         return Err(format!(
             "read {} row(s) and {} tracked crate(s); the gate lost its subject and must not pass over an empty population",
@@ -417,7 +418,7 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
     }
     let mut slice_text = BTreeMap::new();
     let prefix = format!("{CENSUS_DIR}/");
-    for path in corpus.entries().keys() {
+    for (path, _) in corpus.entries_in(&[format!("{prefix}S*.md")]) {
         let Some(name) = path.strip_prefix(&prefix) else {
             continue;
         };
@@ -444,8 +445,8 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
                 .map(|(c, _, _)| c.as_str())
                 .collect();
             let mut listed: Vec<String> = corpus
-                .entries()
-                .keys()
+                .entries_in(&["crates/*/src/**/*.rs"])
+                .map(|(path, _)| path)
                 .filter(|p| {
                     p.ends_with(".rs")
                         && read_crates

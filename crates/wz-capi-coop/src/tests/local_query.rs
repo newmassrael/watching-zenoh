@@ -27,7 +27,7 @@ use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
-use wz_session_core::sample::SourceInfo;
+use wz_session_core::sample::EncodingHint;
 
 use super::get::{ask, ask_stepping, settle, Leg};
 use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST};
@@ -83,7 +83,7 @@ fn reply_own(
     engine.reply_query(
         row,
         key,
-        &AnswerParts::keyed(key, payload).into(),
+        &(&AnswerParts::keyed(key, payload)).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     )
 }
@@ -461,6 +461,195 @@ fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
     });
 }
 
+/// A get for any destination whose request the session's one link did not take is refused with why,
+/// and asks none of the session's own queryables, as zenoh-pico's get asks them only once its send
+/// succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && allow_local) {`): its callback is told it was refused before its drop,
+/// whatever the issue hands out between that hold and the call's return
+/// (`Takes::hands_out_mid_issue`), and the one row of a Final goes back with the get, so the get
+/// after it is refused as the link's and not as one past a full table. The link's writer is lost
+/// (`Sim::lose_writes_to`) after the first get. The CONTROL is that first get, which goes out and
+/// asks the queryable, and the last, made for the session alone, which it answers. Turned red by a
+/// get that asks the session's own after a send that failed, or by an own leg left owed by one
+/// refused (`Session::issue_order`).
+#[test]
+fn a_get_no_link_took_is_refused_and_asks_no_queryable_of_the_session() {
+    use wz_capi_port::GetOutcome;
+    for hands_out in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering_on(SESSION_HOST, sim.config().under(limits));
+            settle(&sim, &router, &engine, Command::Silence);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            declare(
+                &engine,
+                "demo/lq/**",
+                Locality::Any,
+                move |engine, query, row| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+                },
+            );
+            sim.rest(&engine);
+            let (issued, _first) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+            assert_eq!(
+                issued,
+                Ok(2),
+                "CONTROL: the peer's leg and the session's own"
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "CONTROL: its own is asked");
+            sim.lose_writes_to(super::sim::STAND_IN_AT);
+
+            engine
+                .takes
+                .hands_out_mid_issue
+                .store(hands_out, Ordering::SeqCst);
+            for key in ["demo/lq/b", "demo/lq/c"] {
+                let (refused, told) =
+                    super::get::ask_told(&engine, key, &get_unconsolidated(), None);
+                assert_eq!(refused, Err(Refusal::Unavailable), "{key}: told why");
+                assert!(told.dropped(), "{key}: over before the call returned");
+                assert_eq!(told.end(), Some(GetOutcome::Refused), "{key}");
+                assert_eq!(told.ends(), 1, "{key}: told its end once");
+                assert_eq!(
+                    asked.load(Ordering::SeqCst),
+                    1,
+                    "{key}: no queryable is asked of a get no link took"
+                );
+            }
+            engine
+                .takes
+                .hands_out_mid_issue
+                .store(false, Ordering::SeqCst);
+
+            let (own, leg) = ask(&engine, "demo/lq/d", &get_for(Locality::SessionLocal), None);
+            assert_eq!(
+                own,
+                Ok(1),
+                "CONTROL: a get for the session alone is sent nowhere"
+            );
+            assert!(leg.lock().unwrap().ended);
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        });
+    }
+}
+
+/// A get on a session with a link to each of two peers, one of which takes nothing, goes out on
+/// the other and asks the session's own queryables, as zenoh-pico writes each peer of its transport
+/// and answers by none of their writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). The CONTROL is the get
+/// before the second link's writer is lost (`Sim::lose_writes_to`), which both peers are sent.
+/// Turned red by one link's failure read as the get's, which refuses it and asks no queryable.
+#[cfg(feature = "listen")]
+#[test]
+fn a_get_one_of_two_links_took_asks_the_sessions_own_queryables() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::WhatAmI;
+    const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+    const SECOND_ZID: u8 = 0xc5;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open_delivering_on(
+            SESSION_HOST,
+            sim.config()
+                .with(|config| CoopConfig {
+                    dial_set: crate::DialSet::Every,
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{}", super::sim::STAND_IN_AT),
+                    format!("udp/{SECOND_AT}"),
+                ]),
+        );
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 2, "CONTROL: a link to each peer");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, query, row| {
+                count.fetch_add(1, Ordering::SeqCst);
+                reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+            },
+        );
+        sim.rest(&engine);
+        let (issued, _leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+        assert_eq!(issued, Ok(3), "CONTROL: both peers' legs and the session's");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "CONTROL: its own is asked");
+        sim.rest(&engine);
+        assert_eq!(
+            (first.seen(|s| s.queries), second.seen(|s| s.queries)),
+            (1, 1),
+            "CONTROL: both peers are sent it"
+        );
+        sim.lose_writes_to(SECOND_AT);
+        for (at, key) in ["demo/lq/b", "demo/lq/c"].into_iter().enumerate() {
+            let (issued, _leg) = ask(&engine, key, &get_unconsolidated(), None);
+            assert!(issued.is_ok(), "{key}: {issued:?}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2 + at,
+                "{key}: the session's own is asked"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                (first.seen(|s| s.queries), second.seen(|s| s.queries)),
+                (2 + at, 1),
+                "{key}: the link that stands is sent it"
+            );
+        }
+    });
+}
+
+/// A get for any destination on a session that delivers locally and declared no queryable is the
+/// link's alone: it takes the session once, as one with the policy off, and ends with the peer's
+/// Final. The CONTROL is the same get once a queryable stands, on a key it does not reach, which
+/// issues a leg of the session's own and takes the session again for it. Turned red by a get
+/// owed a leg of the session's own whether or not a queryable stands (`Session::issue_order`).
+#[test]
+fn a_get_on_a_session_with_no_queryable_owes_no_leg_of_its_own() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::Answer("demo/lq/**", b"peer"),
+        );
+        let get = |legs: usize| {
+            let before = engine.takes.core.load(Ordering::SeqCst);
+            let (issued, leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+            let held = engine.takes.core.load(Ordering::SeqCst) - before;
+            assert_eq!(issued, Ok(legs), "seed {seed:#x}");
+            sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(leg.lock().unwrap().replies.len(), 1, "seed {seed:#x}");
+            held
+        };
+        assert_eq!(
+            get(1),
+            1,
+            "seed {seed:#x}: one leg in one hold, the issue's"
+        );
+        answering(&engine, "demo/elsewhere", Locality::Any, b"own");
+        assert!(
+            get(2) > 1,
+            "CONTROL: seed {seed:#x}: a queryable that stands is looked for"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+    });
+}
+
 /// A get for any destination that consolidates `Latest` hands its callback one reply of a key over
 /// its two legs, the peer's and the session's own, at its end, as zenoh consolidates a query over
 /// every Final; each leg consolidating apart handed one reply of the key from each. The CONTROL is
@@ -579,7 +768,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
             .reply_query(
                 held,
                 "demo/lq/a",
-                &AnswerParts::keyed("demo/lq/a", b"later").into(),
+                &(&AnswerParts::keyed("demo/lq/a", b"later")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("a reply on the query's own key");
@@ -593,6 +782,49 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
         }
         engine.release_query(held);
         assert!(leg.lock().unwrap().ended, "the last hold let go: the Final");
+    });
+}
+
+/// A close ends a get that a query kept by the session's own queryable holds open: its callback is
+/// let go of by the time the close returns, a reply to the kept query after it reaches nobody, and
+/// the program's letting go of the query ends nothing more. The CONTROL is the get, open as the
+/// session closes. Turned red by a close that leaves the get to the kept query's last hold
+/// (`Session::retire_gets_by`).
+#[test]
+fn a_close_ends_a_get_a_kept_query_holds_open() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let kept: Arc<wz_host_sync::Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, _query, row| {
+                *slot.lock() = engine.keep_query(row).expect("room to keep the query");
+            },
+        );
+        let (asked, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+        assert!(asked.is_ok(), "{asked:?}");
+        sim.rest(&engine);
+        assert!(
+            !leg.lock().unwrap().ended,
+            "CONTROL: the kept query holds the get open"
+        );
+        let held = kept.lock().take().expect("the kept query");
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(leg.lock().unwrap().ended, "the close ended the get");
+        let _ = engine.reply_query(
+            held,
+            "demo/lq/a",
+            &(&AnswerParts::keyed("demo/lq/a", b"late")).into(),
+            wz_session_core::query_sink::ReplyFrom::default(),
+        );
+        engine.release_query(held);
+        assert!(leg.lock().unwrap().replies.is_empty(), "nothing was handed");
     });
 }
 
@@ -1038,9 +1270,10 @@ fn a_queryable_undeclared_inside_the_walk_of_an_own_get_is_not_called() {
     });
 }
 
-/// A get for the session alone whose body the codec refuses (a source info that names no zid) asks
-/// none of the session's queryables, and its Final comes inside the call, as for a get no queryable
-/// matched. CONTROL: the same get with a source info that names a zid is answered.
+/// A get for the session alone whose body the codec refuses (an encoding whose schema is past the 255
+/// bytes the codec carries) asks none of the session's queryables, and its Final comes inside the
+/// call, as for a get no queryable matched. CONTROL: the same get with a schema the codec carries is
+/// answered.
 #[test]
 fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     each_seed(|seed| {
@@ -1050,7 +1283,13 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
         settle(&sim, &router, &engine, Command::Silence);
         answering(&engine, "demo/lq/**", Locality::Any, b"any");
 
-        let refused = get_for(Locality::SessionLocal).with_source_info(SourceInfo::default());
+        let of_schema = |len: usize| {
+            get_for(Locality::SessionLocal).with_encoding(EncodingHint {
+                packed_id: 1,
+                schema: Some(vec![b's'; len]),
+            })
+        };
+        let refused = of_schema(256);
         let (issued, leg) = ask(&engine, "demo/lq/a", &refused, None);
         assert_eq!(issued, Ok(1));
         let leg = leg.lock().unwrap();
@@ -1058,8 +1297,7 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
         assert!(leg.replies.is_empty(), "no queryable was asked");
         drop(leg);
 
-        let named =
-            get_for(Locality::SessionLocal).with_source_info(SourceInfo::new(&[0x5a], 1, 2));
+        let named = of_schema(255);
         let (issued, leg) = ask(&engine, "demo/lq/a", &named, None);
         assert_eq!(issued, Ok(1));
         assert_eq!(
@@ -1505,7 +1743,7 @@ fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
                                     *slot.lock().unwrap() = Some(engine.reply_query(
                                         held,
                                         "demo/lq/a",
-                                        &AnswerParts::keyed("demo/lq/a", b"inside").into(),
+                                        &(&AnswerParts::keyed("demo/lq/a", b"inside")).into(),
                                         wz_session_core::query_sink::ReplyFrom::default(),
                                     ));
                                 }
@@ -1786,7 +2024,7 @@ mod searches {
                     session.reply_query(
                         held,
                         "demo/lq/a",
-                        &AnswerParts::keyed("demo/lq/a", b"racing").into(),
+                        &(&AnswerParts::keyed("demo/lq/a", b"racing")).into(),
                         wz_session_core::query_sink::ReplyFrom::default(),
                     )
                 });

@@ -18,9 +18,8 @@ use crate::session_actions::EgressAsk;
 /// The promises a publish holds between asking its faces for room and sending to them, one at most
 /// at each face's place: one set for every pass of the publish, emptied by each pass that sends
 /// nothing ([`Self::give_back`]), every promise still held given back as it drops. A row for each
-/// of `N` faces lies where the publish keeps them, on the publishing thread's stack, in a build
-/// whose tables take their memory on use as in one that reserves it, so a publish sent under
-/// promises takes nothing of the heap. `WORDS` is as many words as name `N` places.
+/// of `N` faces lies where the publish keeps them, on the publishing thread's stack, so a publish
+/// sent under promises takes nothing of the heap. `WORDS` is as many words as name `N` places.
 pub struct Promises<H, const N: usize, const WORDS: usize> {
     /// The name the publish's promises are asked and its sends made under, zero for a publish that
     /// waits for no room: such a one cannot come back for the rest of a chain, and is promised

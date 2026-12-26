@@ -46,7 +46,7 @@ use wz_session_core::ext_member;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::limits::{RuntimeLimits, SessionLimits};
-use wz_session_core::locator::{LinkTlsMaterial, PemSource};
+use wz_session_core::locator::{LinkTlsMaterial, LocatorParseError, PemSource};
 use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
 use wz_session_core::policy_document::Resolved;
 use wz_session_core::process_limits::ProcessStatement;
@@ -1421,16 +1421,37 @@ fn read_at_link(path: &str) -> Result<Vec<u8>, TlsFileUnread> {
     wz_tls_pem::pem_of_file(bytes).map_err(|_| TlsFileUnread::Empty)
 }
 
-/// Why the open did not read a certificate file the config names, under the
-/// `tls-material-at-link` policy: kept for the link made of it, which fails when it is made, as
-/// upstream's fails where it reads the file.
+/// Why the open did not read a certificate file the config names, or decode a material an endpoint
+/// states in base64, under the `tls-material-at-link` policy: kept for the link made of it, which
+/// fails when it is made, as upstream's fails where it reads the material.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TlsFileUnread {
     /// Reading it failed, in the words the host's file system gives (`std::io::Error`'s).
     Failed(String),
     /// It holds nothing.
     Empty,
+    /// The endpoint's text of it is not base64, for this reason: the decoder's error in its debug
+    /// form, which upstream's link quotes (`io/zenoh-link-commons/src/quic/utils.rs` @
+    /// `.map_err(|e| zerror!("Unable to perform base64 decoding: {e:?}"))?)`).
+    NotBase64(String),
 }
+
+/// A switch among an endpoint's own TLS keys whose value is neither `true` nor `false`, under the
+/// `tls-material-at-link` policy: kept for the link that reads it, as [`TlsFileUnread`] is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TlsSwitchUnread {
+    /// The key, one of [`TLS_SWITCHES`].
+    pub key: &'static str,
+    /// What the endpoint gives it.
+    pub value: String,
+}
+
+/// The keys of an endpoint's own TLS material that are switches.
+pub const TLS_SWITCHES: [&str; 3] = [
+    "close_link_on_expiration",
+    "enable_mtls",
+    "verify_name_on_connect",
+];
 
 /// The certificate files of the config's `transport/link/tls` keys the open did not read, by key
 /// ([`TlsFileUnread`]); every one `None` outside the `tls-material-at-link` policy, where a file
@@ -1474,29 +1495,49 @@ pub struct EndpointMaterial {
     /// `tls_handshake_timeout_ms`: how long a listener of the endpoint gives a peer to finish the
     /// handshake, where the endpoint states it.
     pub handshake_timeout_ms: Option<u64>,
+    /// The first switch of the endpoint its link cannot read, for which no link is made of the
+    /// material: its other keys are not read either.
+    pub switch_unread: Option<TlsSwitchUnread>,
 }
 
-/// The TLS keys `endpoint`'s `#` config states, read by the one reading of a locator's TLS keys
-/// ([`LinkTlsMaterial::from_config_span`]): `None` for an endpoint of another scheme than `tls/`,
-/// whose keys the open refuses where its link would read them, and for one that states none. A
-/// value that reading refuses is refused as an unreadable file is.
-fn endpoint_tls_keys(endpoint: &str) -> std::io::Result<Option<LinkTlsMaterial>> {
-    let tls = endpoint
+/// The TLS keys `endpoint`'s `#` config states for its link in `role`, read by the one reading of a
+/// locator's TLS keys ([`LinkTlsMaterial::read_by`]): `None` for an endpoint of a scheme whose link
+/// is not sealed by TLS, and for one that states none its link reads.
+fn endpoint_tls_keys(
+    endpoint: &str,
+    role: TlsRole,
+) -> Result<Option<LinkTlsMaterial>, LocatorParseError> {
+    let Some((scheme, _)) = endpoint
         .split_once('/')
-        .is_some_and(|(scheme, _)| scheme == "tls");
-    let Some((_, config)) = endpoint.split_once('#').filter(|_| tls) else {
+        .filter(|(scheme, _)| ["tls", "quic", "quic-datagram"].contains(scheme))
+    else {
         return Ok(None);
     };
-    let keys = LinkTlsMaterial::from_config_span(config).map_err(|refused| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{refused:?}"))
-    })?;
+    let Some((_, config)) = endpoint.split_once('#') else {
+        return Ok(None);
+    };
+    let keys = LinkTlsMaterial::read_by(config, |key| link_reads(scheme, role, key))?;
     Ok((!keys.is_empty()).then_some(keys))
 }
 
+/// Whether upstream's link of `scheme` in `role` reads the TLS key `key`: a dial presents the
+/// `connect_*` pair and may check its server's name, a listener presents the `listen_*` pair, and
+/// the `tls/` listener alone bounds a handshake
+/// (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.get(config::TLS_HANDSHAKE_TIMEOUT_MS)`).
+fn link_reads(scheme: &str, role: TlsRole, key: &str) -> bool {
+    match (key, role) {
+        ("tls_handshake_timeout_ms", role) => scheme == "tls" && role == TlsRole::Listen,
+        ("verify_name_on_connect", TlsRole::Listen) => false,
+        (key, TlsRole::Listen) => !key.starts_with("connect_"),
+        (key, TlsRole::Dial) => !key.starts_with("listen_"),
+    }
+}
+
 /// The PEM `source` gives in place of the session's `held`: its text, its base64 decoded, or its
-/// file read as [`tls_of`] reads the session's, at the open, or where `at_link`, kept unread in
-/// `kept` with why it was not. A material the endpoint leaves out keeps what the session's is, and
-/// a file it names is added to `files`. The bytes are wiped where the caller takes none.
+/// file read as [`tls_of`] reads the session's; what cannot be read or decoded is refused at the
+/// open, or where `at_link`, kept unread in `kept` with why it was not. A material the endpoint
+/// leaves out keeps what the session's is, and a file it names is added to `files`. The bytes are
+/// wiped where the caller takes none.
 fn lay_source<Pem: From<Vec<u8>>>(
     source: Option<&PemSource>,
     at_link: bool,
@@ -1512,8 +1553,19 @@ fn lay_source<Pem: From<Vec<u8>>>(
         PemSource::Raw(pem) => Some(pem.as_bytes().to_vec()),
         PemSource::Base64(token) => {
             let mut pem = WipedBytes::default();
-            wz_tls_pem::decode_base64_pem_into(token, &mut pem)?;
-            Some(std::mem::take(&mut *pem))
+            match wz_tls_pem::pem_of_base64_into(token, &mut pem) {
+                Ok(()) => Some(std::mem::take(&mut *pem)),
+                Err(wz_tls_pem::PemError::Base64(why)) if at_link => {
+                    *kept = Some(TlsFileUnread::NotBase64(format!("{why:?}")));
+                    None
+                }
+                Err(refused) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        refused,
+                    ))
+                }
+            }
         }
         PemSource::File(path) => {
             files.push(path.clone());
@@ -1536,9 +1588,10 @@ fn lay_source<Pem: From<Vec<u8>>>(
 
 /// The material of each endpoint of `connect` and `listen` whose `#` config states TLS keys of its
 /// own ([`EndpointMaterial`]), laid over the session's `tls` and the files of it left `unread`,
-/// and the files those keys name, which the open reads; an engine without a `tls/` link reads
-/// none. A file is read as [`tls_of`] reads the session's: at the open, or kept unread for the link
-/// where `at_link` and the engine reads it there.
+/// and the files those keys name, which the open reads; an engine without a `tls/` or a `quic/`
+/// link reads none. A file is read as [`tls_of`] reads the session's: at the open, or kept unread
+/// for the link where `at_link` and the engine reads it there, as is a switch the link cannot
+/// read; any other value that cannot be read is refused as an unreadable file is.
 fn endpoint_material_of<E: EngineBuild>(
     tls: &CapiTlsConfig,
     unread: &TlsUnread,
@@ -1554,8 +1607,21 @@ fn endpoint_material_of<E: EngineBuild>(
     let at_link = at_link && E::CARRIES.tls_at_link;
     for (role, endpoints) in [(TlsRole::Dial, connect), (TlsRole::Listen, listen)] {
         for (row, endpoint) in endpoints.iter().enumerate() {
-            let Some(keys) = endpoint_tls_keys(endpoint)? else {
-                continue;
+            let (keys, switch_unread) = match endpoint_tls_keys(endpoint, role) {
+                Ok(Some(keys)) => (keys, None),
+                Ok(None) => continue,
+                Err(LocatorParseError::BadConfigValue { key, value })
+                    if at_link && TLS_SWITCHES.contains(&key) =>
+                {
+                    let unread = TlsSwitchUnread { key, value };
+                    (LinkTlsMaterial::NONE, Some(unread))
+                }
+                Err(refused) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{refused:?}"),
+                    ))
+                }
             };
             let mut own = EndpointMaterial {
                 role,
@@ -1563,6 +1629,7 @@ fn endpoint_material_of<E: EngineBuild>(
                 tls: tls.clone(),
                 unread: unread.clone(),
                 handshake_timeout_ms: keys.handshake_timeout_ms,
+                switch_unread,
             };
             for (source, pem, kept) in [
                 (
@@ -2530,9 +2597,9 @@ impl OpenPlan {
             _ => Vec::new(),
         };
 
-        // The material each `tls/` endpoint's own keys state, laid over the session's and read as
-        // the session's is: a file that cannot be read refuses the open unless it is read at the
-        // link, and so does a value the reading of the keys refuses.
+        // The material each `tls/` and `quic/` endpoint's own keys state, laid over the session's and
+        // read as the session's is: a file that cannot be read refuses the open unless it is read
+        // at the link, and so does a value the reading of the keys refuses.
         let (endpoint_tls, endpoint_files) =
             endpoint_material_of::<E>(&tls, &tls_unread, &connect, &listen, at_link)
                 .map_err(|_| OpenRefusal::TlsMaterial)?;
@@ -2697,11 +2764,14 @@ fn states_gossip(node: &ZenohNodeConfig) -> bool {
 }
 
 #[cfg(test)]
+mod document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// An engine that carries everything.
-    enum Everything {}
+    pub(super) enum Everything {}
 
     impl EngineBuild for Everything {
         const CARRIES: EngineCarries = EngineCarries::EVERYTHING;
@@ -2808,7 +2878,7 @@ mod tests {
     const GROUP: &str = "udp/224.0.0.224:7446#iface=lo";
 
     /// The node a config document reads as, through the one reader an open uses.
-    fn node_of(document: &str) -> ZenohNodeConfig {
+    pub(super) fn node_of(document: &str) -> ZenohNodeConfig {
         ZenohNodeConfig::from_json5(document)
             .expect("the document is one the reader accepts")
             .config
@@ -2816,7 +2886,7 @@ mod tests {
 
     /// The plan the engine `E` reads `document` into as `role`, with `connect` and `listen`
     /// stated by the caller.
-    fn plan_of<E: EngineBuild>(
+    pub(super) fn plan_of<E: EngineBuild>(
         role: WhatAmI,
         connect: &[&str],
         listen: &[&str],
@@ -2835,7 +2905,7 @@ mod tests {
     }
 
     /// The refusal a document meets on the engine `E`, for a document that must be refused.
-    fn refusal_of<E: EngineBuild>(
+    pub(super) fn refusal_of<E: EngineBuild>(
         role: WhatAmI,
         connect: &[&str],
         listen: &[&str],
@@ -4444,7 +4514,7 @@ mod tests {
         .expect("a readable file");
         let connect = vec![
             "tcp/127.0.0.1:7447#root_ca_certificate_file=/nonexistent/wz-tls.pem".to_owned(),
-            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false"),
+            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false;connect_certificate_base64=RElBTA==;connect_private_key_raw=DIALKEY"),
             "tls/127.0.0.1:7448#retry_period_init_ms=10".to_owned(),
         ];
         let listen = vec![
@@ -4460,6 +4530,8 @@ mod tests {
         };
         assert_eq!((dial.role, dial.row), (TlsRole::Dial, 1));
         assert_eq!(dial.tls.root_ca_pem.as_deref(), Some(&b"OWN"[..]));
+        assert_eq!(dial.tls.connect_cert_pem.as_deref(), Some(&b"DIAL"[..]));
+        assert_eq!(dial.tls.connect_key_pem.as_deref(), Some(&b"DIALKEY"[..]));
         assert!(!dial.tls.verify_name_on_connect);
         assert!(!dial.tls.require_client_auth);
         assert_eq!(dial.handshake_timeout_ms, None);
@@ -4493,8 +4565,34 @@ mod tests {
             Some(TlsFileUnread::Failed(_))
         ));
         assert!(endpoint_material_of::<NoTlsAtLink>(&tls, &unread, &missing, &[], true).is_err());
+        // A switch no link can read, and a text that is not base64, are the link's to refuse where
+        // it reads its material, and the open's otherwise.
         let malformed = vec!["tls/127.0.0.1:7447#enable_mtls=yes".to_owned()];
-        assert!(endpoint_material_of::<Everything>(&tls, &unread, &malformed, &[], true).is_err());
+        assert!(endpoint_material_of::<Everything>(&tls, &unread, &malformed, &[], false).is_err());
+        assert!(endpoint_material_of::<NoTlsAtLink>(&tls, &unread, &malformed, &[], true).is_err());
+        let (kept, _) = endpoint_material_of::<Everything>(&tls, &unread, &malformed, &[], true)
+            .expect("kept for the link");
+        assert_eq!(
+            kept.first().map(|own| own.switch_unread.clone()),
+            Some(Some(TlsSwitchUnread {
+                key: "enable_mtls",
+                value: "yes".to_owned(),
+            }))
+        );
+        let not_base64 = vec!["tls/127.0.0.1:7447#root_ca_certificate_base64=!!!!".to_owned()];
+        assert!(
+            endpoint_material_of::<Everything>(&tls, &unread, &not_base64, &[], false).is_err()
+        );
+        let (kept, _) = endpoint_material_of::<Everything>(&tls, &unread, &not_base64, &[], true)
+            .expect("kept for the link");
+        let [kept] = kept.as_slice() else {
+            panic!("the endpoint states its roots: {kept:?}");
+        };
+        assert!(kept.tls.root_ca_pem.is_none() && kept.switch_unread.is_none());
+        assert_eq!(
+            kept.unread.root_ca_certificate,
+            Some(TlsFileUnread::NotBase64("InvalidByte(0, 33)".to_owned()))
+        );
         // And the open names it.
         assert_eq!(
             refusal_of::<NoTlsAtLink>(
@@ -4505,6 +4603,77 @@ mod tests {
             ),
             OpenRefusal::TlsMaterial
         );
+    }
+
+    /// A `quic/` and a `quic-datagram/` endpoint's own keys are laid over the session's as a `tls/`
+    /// one's are, and an endpoint's keys its link does not read in its role change nothing, whatever
+    /// their value: a dial's `listen_*`, a listener's `connect_*` and its name check, and the
+    /// handshake bound of any but a `tls/` listener. The `tls/` listener's own bound is refused, the
+    /// CONTROL. Turned red by a scheme left out of `endpoint_tls_keys`, or a key `link_reads` answers
+    /// for a link that has none.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn an_endpoint_states_the_tls_keys_its_link_reads_in_its_role() {
+        let of = |connect: &[String], listen: &[String]| {
+            endpoint_material_of::<Everything>(
+                &CapiTlsConfig::default(),
+                &TlsUnread::default(),
+                connect,
+                listen,
+                false,
+            )
+            .map(|(own, _)| own)
+        };
+        for scheme in ["quic", "quic-datagram"] {
+            let connect = [format!(
+                "{scheme}/127.0.0.1:7447#connect_private_key_raw=KEY;listen_private_key_raw=;verify_name_on_connect=false;tls_handshake_timeout_ms=soon"
+            )];
+            let listen = [format!(
+                "{scheme}/127.0.0.1:7448#listen_certificate_base64=Q0hBSU4=;connect_certificate_file=/nonexistent/wz-tls.pem;verify_name_on_connect=maybe;tls_handshake_timeout_ms=soon;close_link_on_expiration=true"
+            )];
+            let own = of(&connect, &listen).expect("each link reads its own keys");
+            let [dial, listener] = own.as_slice() else {
+                panic!("one endpoint of each role states keys: {own:?}");
+            };
+            assert_eq!((dial.role, dial.row), (TlsRole::Dial, 0));
+            assert_eq!(dial.tls.connect_key_pem.as_deref(), Some(&b"KEY"[..]));
+            assert!(!dial.tls.verify_name_on_connect);
+            assert_eq!(dial.handshake_timeout_ms, None);
+            assert_eq!((listener.role, listener.row), (TlsRole::Listen, 0));
+            assert_eq!(listener.tls.listen_cert_pem.as_deref(), Some(&b"CHAIN"[..]));
+            assert!(listener.tls.connect_cert_pem.is_none());
+            assert!(listener.tls.close_link_on_expiration);
+        }
+        let bounded = ["tls/127.0.0.1:7447#tls_handshake_timeout_ms=soon".to_owned()];
+        assert!(of(&bounded, &[]).is_ok_and(|own| own.is_empty()));
+        assert!(of(&[], &bounded).is_err(), "CONTROL");
+    }
+
+    /// Whether an endpoint's link closes at its peer's expiry is what its own key says, over what
+    /// the session's says, either way; an engine that closes no link at it is told so by neither.
+    /// CONTROL: an endpoint whose own keys leave it out takes the session's. Turned red by a key of
+    /// the endpoint lost, or by one that can turn the close on and not off.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_tls_endpoints_own_close_at_expiry_wins_over_the_sessions() {
+        fn closes<E: EngineBuild>(session: bool, key: &str) -> bool {
+            let tls = CapiTlsConfig {
+                close_link_on_expiration: session,
+                ..CapiTlsConfig::default()
+            };
+            let at = [format!("tls/127.0.0.1:7447#enable_mtls=true{key}")];
+            let (own, _) = endpoint_material_of::<E>(&tls, &TlsUnread::default(), &at, &[], false)
+                .expect("no file is named");
+            own[0].tls.close_link_on_expiration
+        }
+        for session in [false, true] {
+            assert_eq!(closes::<Everything>(session, ""), session, "CONTROL");
+            for own in [false, true] {
+                let key = format!(";close_link_on_expiration={own}");
+                assert_eq!(closes::<Everything>(session, &key), own, "over {session}");
+                assert!(!closes::<NoLinkExpiry>(session, &key));
+            }
+        }
     }
 
     /// Where a session reads its certificate files is its policy's: a session of an original whose

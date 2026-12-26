@@ -320,12 +320,15 @@ fn take_name_place() -> u32 {
 /// The allocating thread's name as the operating system holds it, read with no allocation. None
 /// where it cannot be read, so every thread there holds one name, which the window marks shared.
 fn own_name() -> [u64; 2] {
-    let mut name = [0u8; 16];
     #[cfg(target_os = "linux")]
-    {
+    let name = {
+        let mut name = [0u8; 16];
         // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
         unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
-    }
+        name
+    };
+    #[cfg(not(target_os = "linux"))]
+    let name = [0u8; 16];
     let len = name
         .iter()
         .position(|&byte| byte == 0)

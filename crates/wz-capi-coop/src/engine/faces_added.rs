@@ -10,6 +10,8 @@ use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::dial::Begun;
 use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
+#[cfg(any(feature = "scout-autoconnect", all(wz_face_joins, feature = "gossip")))]
+use wz_session_core::credential_identity::canonical_zid;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
 use wz_session_core::link_life::{LinkInput, LinkPhase};
@@ -155,8 +157,7 @@ pub(super) enum Untaken {
 /// What the read's row of a free place of the face table is to a face that would take the place
 /// (`AddedFaces::place_for`): made, with its place for a link free (`Free`, where the link is
 /// written); made, the parts of its last link still held by a send on another thread, so the place
-/// is not free yet (`Held`); or not made, where the tables take their memory on use and the
-/// allocator has no room for it (`Unmade`).
+/// is not free yet (`Held`); or none, past the rows the open lent (`Unmade`).
 pub(super) enum RowFor<R> {
     Free(R),
     #[cfg(wz_place_waits)]
@@ -203,9 +204,9 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
     /// Whether every node a peer's open connected to told the session what the open waits for of
-    /// it, and no node its gossip named is still to be reached: of a peer, where the open waits for
-    /// its `declares`, the end of its initial declarations, and of any other node the list its
-    /// gossip sends, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
+    /// it, and no node its gossip named is still to be reached: of a peer the end of its initial
+    /// declarations, and of any node, but a peer whose `declares` the open waits for, the list its
+    /// gossip sends too, whichever comes, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
     /// `if (!self.wait_declares) || src_whatami != WhatAmI::Peer {` and
     /// `zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). A session that does not gossip hears no
@@ -442,14 +443,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         self.connectors_up().all(|(at, id, ends)| {
-            if declares && ends {
-                return self.faces.face(at).is_some_and(|place| {
+            let ended = ends
+                && self.faces.face(at).is_some_and(|place| {
                     place
                         .row
                         .peer
                         .remote_subscribers()
                         .initial_declarations_final()
                 });
+            if ended || (declares && ends) {
+                return ended;
             }
             #[cfg(feature = "gossip")]
             {
@@ -564,6 +567,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    // Out of line: the life of the face is made in this frame, not in the walk of the ports, which
+    // listens on them again and refuses them by calls deeper than this one.
+    #[inline(never)]
     fn take_face(&mut self, held: HeldFace, port: usize) -> Result<usize, Untaken> {
         // A port whose entry has no room left is held apart, or under `accept-pending-close` has
         // its link taken and closed unread here, as the session's one budget closes it.
@@ -867,6 +873,65 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.dial_named(&mut guard.0, &named, node).map_err(refused)
     }
 
+    /// Whether a link dialled at `locator` would give the node `zid` nothing the session does not
+    /// hold: a face holds the node, and the session holds one link to a peer, or the peer does, or
+    /// a link of the face carries the same priorities with the same reliability
+    /// (`SessionLinkActions::holds_link_as`). No count is asked: the end that takes a link counts
+    /// it (`DirectIo::join_held_face`), as upstream's does.
+    #[cfg(all(wz_face_joins, any(feature = "gossip", feature = "scout-autoconnect")))]
+    pub(super) fn repeats_link(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        zid: &[u8],
+        locator: &str,
+    ) -> bool {
+        let zid = canonical_zid(zid);
+        let held = core.faces.placed().find_map(|(at, place)| {
+            let peer = FaceRec::facts(place)?.peer.as_ref()?;
+            (canonical_zid(peer.as_slice()) == zid).then_some(at)
+        });
+        held.is_some_and(|at| {
+            core.engine.transport.peer_links.is_none() || self.face_takes_no_link(core, at, locator)
+        })
+    }
+
+    /// Whether a face opened at `locator` would give the session a link to the node `zid` it holds
+    /// none of and dials none of itself: what the autoconnect asks before each dial.
+    #[cfg(feature = "scout-autoconnect")]
+    pub(crate) fn wants_link(&self, zid: &[u8], locator: &str) -> bool {
+        let Some(live) = self.live() else {
+            return false;
+        };
+        let core = &live.0;
+        if core.engine.transport.endpoints.dials_locator(locator) {
+            return false;
+        }
+        #[cfg(wz_face_joins)]
+        let repeated = self.repeats_link(core, zid, locator);
+        #[cfg(not(wz_face_joins))]
+        let repeated = core.faces.placed().any(|(_, place)| {
+            FaceRec::facts(place)
+                .and_then(|facts| facts.peer.as_ref())
+                .is_some_and(|peer| canonical_zid(peer.as_slice()) == canonical_zid(zid))
+        });
+        !repeated
+    }
+
+    /// Whether the link the face `id` was dialled for is still being made or shaken hands on.
+    #[cfg(feature = "scout-autoconnect")]
+    pub(crate) fn dial_under_way(&self, id: FaceId) -> bool {
+        self.live().is_some_and(|live| {
+            live.0.faces.placed().any(|(_, place)| {
+                let phase = place.life.phase();
+                place.id == id
+                    && matches!(
+                        phase,
+                        LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
+                    )
+            })
+        })
+    }
+
     /// [`AddedFaces::dial_named`] at the place the face is given, the face held by the read, which
     /// steps each face itself: the id it is known by.
     pub(super) fn dial_named(
@@ -888,6 +953,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// an endpoint past the places waits for one, which the face of an endpoint that refused its
     /// dial leaves it. The face's first look opens that life (`Self::look_input`), which dials the
     /// endpoint as the dial role's dials its own.
+    // Out of line, for the stack: a new face's life and the statement its row's pace is read of lie in
+    // this frame, and not under the dial and the replay of the look that asks.
+    #[inline(never)]
     pub(super) fn seat_besides(&self, core: &mut EngineState<L, C, Abi>) {
         while let Some((row, retry)) = core.next_beside() {
             let Some((held, _)) = self.free_place(core) else {
@@ -912,9 +980,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The free place a face added now would take, and its row's place for a link, the read's row
-    /// made first: where the tables take their memory on use, one the allocator has no room for
-    /// is refused as a face past `max_faces` is. `None` when the session holds as many faces as
-    /// `max_faces` admits, or no free place or row is left.
+    /// made first. `None` when the session holds as many faces as `max_faces` admits, or no free
+    /// place or row is left.
     // Out of line: an endpoint's face, a link taken off a port and an attach each ask it.
     #[inline(never)]
     pub(super) fn free_place(

@@ -27,6 +27,9 @@
 //! module of its family, so that what a macro expands to can be tested without a compiler driving
 //! it; `conformance/differential` compiles both crates' expansions and holds their behaviour equal.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use proc_macro::TokenStream;
 
 mod annotate;

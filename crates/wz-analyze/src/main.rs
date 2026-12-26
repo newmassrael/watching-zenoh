@@ -5,6 +5,9 @@
 //! beside it, which is what lets the behaviour be tested without writing
 //! anything to disk.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::process::ExitCode;
 
 use wz_analyze::{analyze_request, parse, Request, USAGE};

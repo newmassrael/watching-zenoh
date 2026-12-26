@@ -22,7 +22,7 @@
 //!
 //! Topology (four processes):
 //!
-//!   pico z_pub -m peer ─┐ UDP mcast 224.0.0.225:7452
+//!   pico z_pub -m peer ─┐ UDP mcast 224.0.0.245:7461
 //!                       ├─► R1 (--router-hat) ◄── TCP mesh ──► R2 (--router-hat)
 //!                       └─►                          │
 //!                          (both on the group)       │ TCP (peer mesh)
@@ -81,12 +81,9 @@
 //! A<->B JOIN exchange; the membership barrier converts an asymmetric-loopback
 //! environment into a clean fast failure instead of a silent hang.
 //!
-//! Shared-group caveat: the group+port (224.0.0.225:7452) is the demo default, also
-//! used by I2/S4. A STRAY `whatami=Router` beacon on it (a leaked prior-run process)
-//! would enter the candidate pool and could out-rank both R1 and R2 (a larger zid)
-//! -> neither federates -> assertion C fails LOUD (never a flaky pass). run-ci runs the Layer-M interop
-//! tests as separate sequential `cargo test` invocations, so an in-CI collision does
-//! not occur.
+//! The group is this test's own, stated to both routers by `--multicast-locator`: a third
+//! `whatami=Router` on it would enter the candidate pool and could out-rank both R1 and R2
+//! (a larger zid), and then neither federates.
 //!
 //! ## Environment dependence (`#[ignore]`, Layer M)
 //!
@@ -111,8 +108,8 @@ use wz_integration_tests::common::{
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
 const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
-const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
-const PORT: u16 = 7452;
+const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 245);
+const PORT: u16 = 7461;
 const KEY: &str = "demo/mcast/i3c";
 const VALUE: &str = "WZ-MCAST-I3C-FEDERATION";
 
@@ -175,8 +172,15 @@ fn wz_router_hat_multicast_ingress_federates_loop_safe_from_pico_zpub() {
     let members_converged = "router-hat: on-group router members converged";
 
     // ── R1: joins the group + binds TCP. Binds FIRST so R2 can dial it. ──
-    let (mut r1_guard, mut r1_reader, p_r1) =
-        spawn_router_hat("router-hat-1", &["--router-hat", "127.0.0.1:0"]);
+    let (mut r1_guard, mut r1_reader, p_r1) = spawn_router_hat(
+        "router-hat-1",
+        &[
+            "--router-hat",
+            "127.0.0.1:0",
+            "--multicast-locator",
+            &locator,
+        ],
+    );
     let addr_r1 = format!("127.0.0.1:{p_r1}");
     if let Err(c) = wait_for_substring(&mut r1_reader, &ingress_marker, Duration::from_secs(5)) {
         let _ = r1_guard.child_mut().kill();
@@ -191,7 +195,14 @@ fn wz_router_hat_multicast_ingress_federates_loop_safe_from_pico_zpub() {
     // ── R2: joins the group + dials R1 (mesh peering). ──
     let (mut r2_guard, mut r2_reader, p_r2) = spawn_router_hat(
         "router-hat-2",
-        &["--router-hat", "127.0.0.1:0", "--connect", &addr_r1],
+        &[
+            "--router-hat",
+            "127.0.0.1:0",
+            "--connect",
+            &addr_r1,
+            "--multicast-locator",
+            &locator,
+        ],
     );
     let addr_r2 = format!("127.0.0.1:{p_r2}");
     if let Err(c) = wait_for_substring(&mut r2_reader, &ingress_marker, Duration::from_secs(5)) {

@@ -11,7 +11,7 @@
 //!
 //! The port of `scripts/lib/no_heap_ratchet_gate.py`, whose docstring states the reading, the
 //! table and the rules. `scripts/run-ci.sh` and the hook run it with `--declared` (and
-//! `--selftest`); the lane that measures runs `--check`, `--fill` and `--release-form`.
+//! `--selftest`); the lane that measures runs `--check` and `--fill`.
 //!
 //! This file also holds a reader the ports of batch 8 share until a shared module holds it:
 //! [`pyjson`] (Python's `json.loads` with floats, `object_pairs_hook` and its error texts, and
@@ -696,8 +696,6 @@ static DECLARED_FAMILY: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 const LAYER: &str = "C1nh";
-/// The cargo feature of the form whose tables take their memory at their first row.
-const ON_USE_FEATURE: &str = "tables-on-use";
 
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--selftest"], "selftest"),
@@ -708,9 +706,6 @@ const CLI: Cli = Cli::new(&[
     Arg::many(&["--fill"], "fill")
         .metavar("READING")
         .help("print the rows the readings write"),
-    Arg::value(&["--release-form"], "release_form")
-        .metavar("ARGS")
-        .help("refuse a host profile's resolved cargo arguments of the on-use form"),
     Arg::value(&["--table"], "table"),
     Arg::value(&["--profile"], "profile")
         .metavar("PROFILE")
@@ -718,7 +713,7 @@ const CLI: Cli = Cli::new(&[
 ])
 .description("hold the allocations after open of each family")
 .groups(&[Group {
-    dests: &["selftest", "declared", "check", "fill", "release_form"],
+    dests: &["selftest", "declared", "check", "fill"],
     required: true,
 }]);
 
@@ -1224,29 +1219,6 @@ fn coverage(
     out
 }
 
-fn release_form_findings(cargo_args: &str) -> Vec<String> {
-    let words = py::split_ws(cargo_args);
-    let mut features: Vec<&str> = Vec::new();
-    for (at, word) in words.iter().enumerate() {
-        if *word == "--features" && at + 1 < words.len() {
-            features.extend(words[at + 1].split(','));
-        } else if let Some(list) = word.strip_prefix("--features=") {
-            features.extend(list.split(','));
-        }
-    }
-    let Some(named) = features
-        .iter()
-        .find(|f| f.rsplit('/').next() == Some(ON_USE_FEATURE))
-    else {
-        return Vec::new();
-    };
-    vec![format!(
-        "the package form resolved to on-use: its cargo arguments name `{named}`, whose tables \
-         take their memory after the open; the profile states CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y \
-         over its base"
-    )]
-}
-
 fn fill_row(m: &Measure, row: Option<&Row>) -> Pj {
     if m.zero_everywhere() {
         return locked_row();
@@ -1675,12 +1647,6 @@ impl Gate for NoHeapRatchet {
         Some(READS)
     }
 
-    /// The package form the no-heap lane resolves before it measures.
-    #[cfg(test)]
-    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
-        &[&["--release-form", "--features os-host"]]
-    }
-
     fn check_args(&self) -> &'static [&'static str] {
         &["--declared"]
     }
@@ -1701,15 +1667,6 @@ impl Gate for NoHeapRatchet {
         };
         if args.flag("selftest") {
             return selftest_report();
-        }
-        if let Some(release) = args.value("release_form") {
-            let mut report = Report::default();
-            let findings = release_form_findings(release);
-            for finding in &findings {
-                report.err(format!("  no-heap-ratchet FAIL: {finding}"));
-            }
-            report.code = u8::from(!findings.is_empty());
-            return report;
         }
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
@@ -1860,7 +1817,6 @@ const CASES: &[(&str, Case)] = &[
     ("spread", case_spread),
     ("program", case_program),
     ("capabilities", case_capabilities),
-    ("release_form", case_release_form),
 ];
 
 fn fixture_doc(rows: Vec<(&str, Pj)>) -> Pj {
@@ -2386,25 +2342,6 @@ fn case_capabilities() -> Result<usize, String> {
     Ok(1)
 }
 
-fn case_release_form() -> Result<usize, String> {
-    let at_open = "--no-default-features --features os-host,link-udp,peer,multi-thread";
-    let found = release_form_findings(at_open);
-    ensure!(found.is_empty(), "{found:?}");
-    let found = release_form_findings("--no-default-features --features os-host,tables-on-use-x");
-    ensure!(found.is_empty(), "{found:?}");
-    for on_use in [
-        "--no-default-features --features os-host,tables-on-use,peer",
-        "--no-default-features --features=abi/os-host,abi/tables-on-use",
-    ] {
-        let found = release_form_findings(on_use);
-        ensure!(
-            found.len() == 1 && found[0].contains("resolved to on-use"),
-            "({on_use:?}, {found:?})"
-        );
-    }
-    Ok(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2489,16 +2426,11 @@ mod tests {
     }
 
     #[test]
-    fn no_heap_ratchet_refuses_the_on_use_release_form() {
-        holds(case_release_form);
-    }
-
-    #[test]
     fn no_heap_ratchet_selftest_counts_the_cases_the_script_counts() {
         let report = selftest_report();
         assert_eq!(
             (report.code, report.stdout.as_str()),
-            (0, "no_heap_ratchet_gate selftest: 47 cases pass\n"),
+            (0, "no_heap_ratchet_gate selftest: 46 cases pass\n"),
             "{}",
             report.stderr
         );
@@ -2515,17 +2447,12 @@ mod tests {
         assert_eq!(none.code, 2);
         assert!(none.stderr.ends_with(
             "no_heap_ratchet_gate.py: error: one of the arguments --selftest --declared --check \
-             --fill --release-form is required\n"
+             --fill is required\n"
         ));
         let both = run(&["--selftest", "--declared"]);
         assert!(both
             .stderr
             .ends_with("error: argument --declared: not allowed with argument --selftest\n"));
-        let release = run(&["--release-form=--features os-host,tables-on-use"]);
-        assert_eq!(release.code, 1);
-        assert!(release.stderr.contains("resolved to on-use"));
-        let at_open = run(&["--release-form", "--features os-host"]);
-        assert_eq!((at_open.code, at_open.stderr.as_str()), (0, ""));
     }
 
     #[test]

@@ -9,10 +9,9 @@
 //!
 //! The rows lie in a store of the build's ([`RowStore`]): inline, where the dial role's face is
 //! the only one; in the blocks of the face table's span, each beside its place's part under the
-//! session's lock ([`crate::once_rows::BlockRows`]); or counted at the open and each made
-//! at its first use ([`OnceRows`]). A read walks them up to the last row that holds a face or a
-//! group ([`PumpRows::walked`]), a bound the table keeps beside its rows ([`RowBound`]), so the
-//! rows past the last face cost a walk nothing.
+//! session's lock and made there at its first use ([`crate::once_rows::BlockRows`]). A read walks
+//! them up to the last row that holds a face or a group ([`PumpRows::walked`]), a bound the table
+//! keeps beside its rows ([`RowBound`]), so the rows past the last face cost a walk nothing.
 
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -20,8 +19,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use wz_session_core::bounded::{BoundedVec, Lent};
 use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::runtime_cell::WordCell;
-
-use crate::once_rows::OnceRows;
 
 /// How far a walk of a table's rows reaches ([`PumpRows::walked`]): the rows up to the last that
 /// holds a face or a group. Moved under the session's lock, where every change of a row's face is
@@ -174,33 +171,6 @@ impl<R, const N: usize> RowStore for BoundedVec<R, N, Lent> {
     #[inline(always)]
     fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&R>> + ExactSizeIterator {
         self.iter().map(Some)
-    }
-
-    fn made_mut(&mut self) -> impl Iterator<Item = &mut R> {
-        self.iter_mut()
-    }
-}
-
-/// The rows counted at the open, each made at its place's first use.
-impl<R, const N: usize> RowStore for OnceRows<R, N> {
-    type Row = R;
-    type Bound = SeveralRows;
-
-    // Out of line: a row made at its place's first use is read through its bound and its made
-    // mark, and every read of a face's row by its place (the supervisor's walks through the
-    // session's record, the engine's sends and reads) reaches it here rather than carrying both.
-    #[inline(never)]
-    fn row(&self, at: usize) -> Option<&R> {
-        self.get(at)
-    }
-
-    fn count_rows(&self) -> usize {
-        self.rows().len()
-    }
-
-    #[inline(always)]
-    fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&R>> + ExactSizeIterator {
-        self.rows()
     }
 
     fn made_mut(&mut self) -> impl Iterator<Item = &mut R> {
@@ -465,6 +435,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::once_rows::{BlockRows, MarkedRow, UnmadeBlockRows};
     use alloc::vec;
     use core::cell::Cell;
     use wz_session_core::bounded::{Arena, ARENA_ALIGN};
@@ -528,6 +499,35 @@ mod tests {
         table
     }
 
+    // SAFETY: the made mark is a bit of the row's marks word, zero before its making and set by
+    // `mark_made` alone; a test's rows are read and made on one thread.
+    unsafe impl MarkedRow for Row {
+        unsafe fn made_at(at: NonNull<Self>) -> bool {
+            // SAFETY: the caller's contract: the bytes are a row's or zero, a word either way.
+            unsafe { (*core::ptr::addr_of!((*at.as_ptr()).marks)).made() }
+        }
+
+        unsafe fn mark_made(at: NonNull<Self>) {
+            // SAFETY: as `made_at`.
+            unsafe { (*core::ptr::addr_of!((*at.as_ptr()).marks)).set_made() }
+        }
+    }
+
+    /// `rows` rows in blocks of a row each, none made, over zero bytes the test leaks.
+    fn unmade(rows: usize) -> BlockRows<Row, 8> {
+        let stride = core::mem::size_of::<Row>().next_multiple_of(ARENA_ALIGN);
+        let blocks: &'static mut [Block] = vec![
+            Block {
+                _bytes: [0; ARENA_ALIGN]
+            };
+            rows * stride / ARENA_ALIGN
+        ]
+        .leak();
+        // SAFETY: each row lies at a multiple of `ARENA_ALIGN` inside the zero bytes, which are
+        // leaked, so nothing else uses them and they outlive the table.
+        unsafe { UnmadeBlockRows::over(NonNull::from(blocks).cast::<u8>(), stride, rows) }.rows()
+    }
+
     fn places<'r>(rows: impl Iterator<Item = &'r Row>) -> vec::Vec<usize> {
         rows.map(|row| row.at).collect()
     }
@@ -572,7 +572,7 @@ mod tests {
     /// it was (`hold_face` passing over place 0).
     #[test]
     fn a_first_row_of_no_dial_role_holds_the_face_that_takes_it() {
-        let table = PumpRows::new(OnceRows::<Row, 8>::counted(3).expect("the allocator answers"));
+        let table = PumpRows::new(unmade(3));
         assert_eq!(places(table.walked()), [0; 0], "no row is made");
         // SAFETY: the write leaves a whole row.
         let made = unsafe {
@@ -618,14 +618,14 @@ mod tests {
         );
     }
 
-    /// A table of rows made on use walks only the rows made, each at its place: a row not made
+    /// A table of rows made at their first use walks only the rows made, each at its place: a row not made
     /// is passed over and keeps its place, and a face held in a row not made marks nothing.
     /// CONTROL: the table counts its rows made or not. Turned red by a walk that hands a row not
     /// made (`slots` without the flatten), or by places counted over the made rows alone
     /// (`walked_at` enumerating after the filter).
     #[test]
-    fn a_walk_of_rows_made_on_use_passes_over_those_not_made() {
-        let rows = OnceRows::<Row, 8>::counted(5).expect("the test allocator answers");
+    fn a_walk_of_rows_made_at_first_use_passes_over_those_not_made() {
+        let rows = unmade(5);
         for at in [0, 2, 4] {
             // SAFETY: the write leaves a whole row.
             let made = unsafe { rows.made(at, |place| place.as_ptr().write(Row::of(at))) };

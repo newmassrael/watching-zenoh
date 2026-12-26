@@ -11,7 +11,7 @@ says whether the profile `host-peer-ext-admin` (`configs/profiles/host-peer-ext-
 build `scripts/lib/ship_image.py` links) carries the capability today; a door that exists in wz but
 not in that profile reads to a program as absent.
 
-Read for it: `crates/wz-capi-core/include/zext/*.h`, `deploy/Kconfig.capabilities`,
+Read for it: `crates/wz-capi-port/include/zext/*.h`, `deploy/Kconfig.capabilities`,
 `deploy/Kconfig.policies`, `deploy/Kconfig.limits`, the host profile, and the engine code each
 row cites. Design documents searched by keyword (task attributes, poll period, deadlines, crossing,
 path, readiness, dispatch, history gate, locality, metadata, targets, link report, prepared session,
@@ -245,7 +245,7 @@ small-medium (the get's final is then the group's, not one member's).
 ## I. Session life
 
 **I1 (1), verified in code.** `zext_open` with `ZEXT_OPEN_START_LATER` holds the links back
-(`crates/wz-capi-pico/src/session.rs:5488-5503`, `Session::hold_links_to_start`,
+(`crates/wz-capi-pico/src/session.rs:5488-5503`, `Prepared::hold_links_to_start`,
 `crates/wz-capi-coop/src/engine.rs:21495`: "nothing dialled, bound or joined"). Ports are bound
 and groups joined only inside `open_links` (`crates/wz-capi-coop/src/engine/direct.rs:7347`,
 `core.open_ports()`), which the start calls (`engine.rs` `start_held_links`); the open's link

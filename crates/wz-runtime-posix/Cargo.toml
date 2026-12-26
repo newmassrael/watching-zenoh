@@ -119,6 +119,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # The one place a test of the host waits for what the host does (`stall::until`). It names no engine,
 # so the test build's features are the crate's own.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The configurations this crate has, which Layers C1bf and C1bz build in place of
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). `session-slot` names
@@ -170,6 +171,10 @@ fragment-pacing = ["wz-runtime-coop/fragment-pacing"]
 # datagram a group's socket refused waits by on a link that keeps it (`wz-runtime-coop`'s
 # `multicast-send-hold`). Off by default.
 multicast-send-hold = ["fragment-pacing", "wz-runtime-coop/multicast-send-hold"]
+# The host datagram sockets' word of whether they take a datagram now (`wait_to_send` with no
+# wait), which a link asks before it promises a publish to all of its faces or none room
+# (`wz-runtime-coop`'s `room-promises`). Off by default: a socket then says it always does.
+room-promises = ["wz-runtime-coop/room-promises"]
 # Each datagram of a group link read with the address it was sent to and the interface it arrived
 # on, and kept only where it was sent to the link's group or a `#join=` group of it
 # (`wz-dgram-dest`): what lets several group links of one host share a port, the host handing
@@ -232,6 +237,11 @@ ws = ["alloc", "wz-runtime-coop/ws"]
 # (`so_sndbuf`, `so_rcvbuf`): the host's TCP dial and listener size each socket so before it
 # connects or binds (`stream`, `windows::stream`), as upstream's tcp link sizes its own.
 stream-socket-buffers = ["wz-runtime-coop/stream-socket-buffers"]
+# Where a link's socket is bound and how its packets are marked, as a `tcp/`, `tls/`, `udp/` or
+# `quic/` endpoint's `#config` states (`iface`, `bind`, `dscp`): the host's sockets are bound to the
+# device (`SO_BINDTODEVICE` on Linux and Android, passed over and told elsewhere), a dial's to its
+# address, and marked (`IP_TOS`, `IPV6_TCLASS`), as upstream's links place theirs.
+link-socket-place = ["wz-runtime-coop/link-socket-place"]
 
 # The host's named FIFOs as the ends of the cooperative engine's `unixpipe/` links (`unixpipe`:
 # `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux, Android and
@@ -261,6 +271,11 @@ owner-ports = ["alloc"]
 
 [lints]
 workspace = true
+
+# Why wz has a feature upstream does not, one line a feature.
+[package.metadata.wz.basis]
+room-promises = "use: A program that publishes to all of its links or to none has a datagram link whose socket is full send none of it, in place of the other links sending it alone."
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

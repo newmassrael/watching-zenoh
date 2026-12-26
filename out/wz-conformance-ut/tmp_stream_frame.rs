@@ -1,11 +1,16 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 22a3fddbbeb77b45f8c58ab1c400c502cea10389b87ba0caa036ef04fc928ad6
+// source-hash: 9953d79cb307baa4d627e49c3389dd4ad7d8856df2086fe1aa573c8c0f3e67bb
 // source: tmp_stream_frame.scxml
 // SCE-MAP: tmp_stream_frame.scxml:11 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x9953d79cb307baa4;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -30,7 +35,7 @@ sce_forge_runtime::with_alloc! {
 pub struct TmpStreamFrameBodyField;
 
 impl ::sce_forge_runtime::codec::HoldsBytes<TmpStreamFrameBodyField> for ::sce_forge_runtime::codec::Inline {
-    type Bytes = ::sce_forge_runtime::codec::SceBytes<13731, ::sce_forge_runtime::portable::Inline>;
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<13751, ::sce_forge_runtime::portable::Inline>;
 }
 
 
@@ -120,7 +125,7 @@ impl<S: TmpStreamFrameStorage> TmpStreamFrameWrite for S {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TmpStreamFrameIn<S: TmpStreamFrameStorage> {
     pub body_length: u32,
-    pub body: ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<TmpStreamFrameBodyField>>::Bytes, 13731>,
+    pub body: ::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsBytes<TmpStreamFrameBodyField>>::Bytes, 13751>,
 }
 
 /// The eager form: bytes and text borrowed from the frame, lists held inline.
@@ -202,7 +207,7 @@ impl<S: TmpStreamFrameStorage> TmpStreamFrameIn<S> {
         let raw = cursor.peek_at_least::<4>();
         let _frame_len = raw.len();
         let body_length = ((raw[0] as u32) << 24) | ((raw[1] as u32) << 16) | ((raw[2] as u32) << 8) | raw[3] as u32;
-        if body_length > 13731 {
+        if body_length > 13751 {
             cursor.fail(CodecError::LengthOutOfRange);
         }
         let body = cursor.settle(raw.get(4..).and_then(|_r| _r.get(..body_length as usize)).ok_or(CodecError::NeedMoreBytes));
@@ -239,7 +244,7 @@ impl<S: TmpStreamFrameStorage> TmpStreamFrameIn<S> {
     /// The largest frame of this codec: no value encodes to more bytes.
     /// What `encode_to_vec` reserves, and the size of a caller-owned
     /// `SliceSink` that holds every frame.
-    pub const MAX_ENCODED_BYTES: usize = 13735;
+    pub const MAX_ENCODED_BYTES: usize = 13755;
 
     /// Encode `self` into the caller-owned sink. Every value has a frame
     /// (docs/adr/0065), so the only error is the sink's own:
@@ -281,7 +286,7 @@ impl<S: TmpStreamFrameStorage> TmpStreamFrameIn<S> {
 /// computes those from what is.
 pub trait TmpStreamFrameSource {
     /// The `body` field.
-    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13731>;
+    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13751>;
 
     /// Write the value into `w` by the codec's printed body, which reads
     /// each accessor where the value lies. A parent writes a value it
@@ -297,7 +302,7 @@ pub trait TmpStreamFrameSource {
 pub use self::TmpStreamFrameSource as TmpStreamFrameForm;
 
 impl<T: TmpStreamFrameForm + ?Sized> TmpStreamFrameForm for &T {
-    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13731> {
+    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13751> {
         (**self).body()
     }
     #[inline]
@@ -317,11 +322,11 @@ impl<T: TmpStreamFrameForm + ?Sized> TmpStreamFrameForm for &T {
 #[derive(Debug, Clone)]
 pub struct TmpStreamFrameParts<'a> {
     /// The `body` field.
-    pub body: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 13731>,
+    pub body: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 13751>,
 }
 
 impl<'a> TmpStreamFrameForm for TmpStreamFrameParts<'a> {
-    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13731> {
+    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13751> {
         self.body
     }
 }
@@ -346,12 +351,12 @@ impl<'a> TmpStreamFrameParts<'a> {
     /// slot of a list it stages: the build decided each fact a
     /// constructor of it would check.
     pub const VACANT: Self = Self {
-        body: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 13731>>::empty(),
+        body: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 13751>>::empty(),
     };
 }
 
 impl<S: TmpStreamFrameWrite> TmpStreamFrameForm for TmpStreamFrameOwned<S> {
-    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13731> {
+    fn body(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 13751> {
         self.body.as_bytes()
     }
 }

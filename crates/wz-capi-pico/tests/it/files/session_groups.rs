@@ -10,6 +10,9 @@
 //! Join advertises the batch its row states; a peer's Join is judged by the group of the link it
 //! came on; and a row's member cap turns away a Join past it while the other group admits more.
 //!
+//! A last test joins three sessions over the groups of the streams (`crate::streams`) and reads
+//! what each hears of the others.
+//!
 //! The session is driven by the program on the program's time (`crate::world`), stepped from the
 //! test's thread, so every wait is a count of turns.
 
@@ -31,6 +34,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::group_peers::{members, pico_join};
 use crate::program_transports::ProgramTransports;
+use crate::streams::Streams;
 use crate::world::{Node, World};
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_datagram_facts_t, zext_internal_transport_check,
@@ -43,8 +47,12 @@ use wz_capi_pico::session_groups::{
     zext_config_group, zext_group_options_default, zext_group_options_t,
 };
 use wz_capi_pico::{
-    z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
-    Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_sample, z_closure_sample_move,
+    z_config_default, z_config_loan_mut, z_declare_subscriber, z_loaned_sample_t, z_owned_config_t,
+    z_owned_slice_t, z_owned_subscriber_t, z_put, z_sample_payload, z_session_loan, z_slice_data,
+    z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_subscriber_drop, z_subscriber_move,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
+    Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
 /// The group the listen key names and the one a row adds. Synthetic: no socket is opened.
@@ -352,6 +360,140 @@ fn two_groups_on_one_port_open_only_over_a_table_that_states_the_destination() {
                     let_go(&net);
                 }
             }
+        }
+    }
+}
+
+/// The payloads a member's subscriber was handed.
+type Heard = Mutex<Vec<Vec<u8>>>;
+
+unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    let mut slice: z_owned_slice_t = std::mem::zeroed();
+    assert_eq!(z_bytes_to_slice(z_sample_payload(sample), &mut slice), Z_OK);
+    let loaned = z_slice_loan(&slice);
+    let payload = std::slice::from_raw_parts(z_slice_data(loaned), z_slice_len(loaned)).to_vec();
+    z_slice_drop(z_slice_move(&mut slice));
+    let heard = &*context.cast_const().cast::<Heard>();
+    heard.lock().unwrap().push(payload);
+}
+
+/// A view of the key every member puts on and subscribes to.
+unsafe fn spoken_on() -> z_view_keyexpr_t {
+    let mut view: z_view_keyexpr_t = std::mem::zeroed();
+    assert_eq!(
+        z_view_keyexpr_from_str(&mut view, c"demo/session-groups".as_ptr()),
+        Z_OK
+    );
+    view
+}
+
+/// A session of `world` in the group `listen` names and the group of `row`, if any, over
+/// `streams`, and its subscriber, which writes what it is handed to `heard`.
+unsafe fn member(
+    world: &World,
+    streams: &Arc<Streams>,
+    listen: &CStr,
+    row: Option<&CStr>,
+    heard: &Heard,
+) -> (Node, z_owned_subscriber_t) {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    if let Some(row) = row {
+        assert_eq!(
+            zext_config_group(
+                z_config_loan_mut(&mut cfg),
+                std::ptr::null(),
+                row.as_ptr(),
+                std::ptr::null()
+            ),
+            Z_OK
+        );
+    }
+    let node = streams
+        .open_with(world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, listen)])
+        .expect("a member opens");
+    let mut closure = std::mem::zeroed();
+    let context = core::ptr::from_ref(heard).cast_mut().cast();
+    assert_eq!(
+        z_closure_sample(&mut closure, Some(on_sample), None, context),
+        Z_OK
+    );
+    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_subscriber(
+            z_session_loan(&*node),
+            &mut subscriber,
+            z_view_keyexpr_loan(&spoken_on()),
+            z_closure_sample_move(&mut closure),
+            std::ptr::null(),
+        ),
+        Z_OK
+    );
+    (node, subscriber)
+}
+
+/// Three sessions, one in both groups and one in each: what the first puts is heard once by each
+/// of the others, what each of them puts by the first alone, and nothing one group carried is
+/// handed to the other, as zenoh-pico's peer forwards nothing between its transports. Turned red
+/// by a put sent to the key's group alone or twice, a datagram of the row's link given to no
+/// subscriber, or one passed on to the other group.
+#[test]
+#[cfg(all(feature = "link-udp", feature = "link-tcp"))]
+fn a_session_in_two_groups_hears_each_and_the_groups_stay_apart() {
+    let _program = crate::programs::admit_sessions(3);
+    let world = World::new();
+    let streams = Streams::new();
+    let heard: [Heard; 3] = Default::default();
+    // SAFETY: each handle is made here and let go of once; `heard` outlives the subscribers.
+    unsafe {
+        let groups = [
+            (KEY_GROUP, Some(ROW_GROUP)),
+            (KEY_GROUP, None),
+            (ROW_GROUP, None),
+        ];
+        let mut sessions: Vec<_> = groups
+            .iter()
+            .zip(&heard)
+            .map(|((listen, row), heard)| member(&world, &streams, listen, *row, heard))
+            .collect();
+        world.until("each member to know the others of its groups", || {
+            let known: Vec<usize> = sessions.iter().map(|(at, _)| members(at).len()).collect();
+            known == [2, 1, 1]
+        });
+        let says: [&CStr; 3] = [c"of both", c"of the first", c"of the second"];
+        for ((node, _), says) in sessions.iter().zip(says) {
+            let mut payload = std::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, says.as_ptr()), Z_OK);
+            assert_eq!(
+                z_put(
+                    z_session_loan(&**node),
+                    z_view_keyexpr_loan(&spoken_on()),
+                    z_bytes_move(&mut payload),
+                    std::ptr::null(),
+                ),
+                Z_OK,
+                "a put {says:?}"
+            );
+        }
+        let told = || {
+            heard.each_ref().map(|heard| {
+                let mut told = heard.lock().unwrap().clone();
+                told.sort();
+                told
+            })
+        };
+        let all = |told: &[Vec<Vec<u8>>; 3]| told.iter().map(Vec::len).sum::<usize>() >= 4;
+        world.until("every put to reach its group", || all(&told()));
+        // What a session passed on from one group to the other would come in the turns after.
+        world.for_ms(500);
+        let [both, first, second] = says.map(|says| says.to_bytes().to_vec());
+        assert_eq!(
+            told(),
+            [vec![first, second], vec![both.clone()], vec![both]]
+        );
+        for (node, mut subscriber) in sessions.drain(..) {
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.close(node);
         }
     }
 }

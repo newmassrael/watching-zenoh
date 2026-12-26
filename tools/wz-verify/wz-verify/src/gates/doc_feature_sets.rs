@@ -4,7 +4,7 @@
 //! `doc-feature-sets`: which feature configurations Layers C1bz and C1bzr document a crate under,
 //! and which the lanes that build a crate's targets build.
 //!
-//! `scripts/run-ci.sh`, `scripts/lib/nondefault-tests-gate.sh` and
+//! `scripts/run-ci.sh`, `scripts/lib/nondefault-tests-census.sh` and
 //! `scripts/lib/nondefault-features-gate.sh` run this gate as `scripts/wz-verify.sh
 //! doc_feature_sets`, in place of its script. The script stays for the modules that import it
 //! (`reduced_docs_gate`, `reduced_points_gate`), until they are ported.
@@ -110,7 +110,7 @@ what the lane always did.
 
 THE TARGETS. The same sets are the configurations the lanes that build a crate's TARGETS use: Layer
 C1bf and pre-push gate 7 clippy each one, the reduced points clippy each one without a feature, and
-the test census of `nondefault-tests-gate.sh` lists the tests each one builds. A set builds every
+the census `nondefault-tests-census.sh` lists the tests each one builds. A set builds every
 target unless it declares `clippy-targets`, a list of cargo target selectors. That is for a set
 whose test targets cannot be built on its own configuration: a dev-dependency follows its own
 features and not the crate's, or the tests name the heap the set gives up. The manifest says why
@@ -553,8 +553,7 @@ fn documented_texts(package: &J, corpus: &Corpus) -> Vec<String> {
             };
             files.extend(
                 corpus
-                    .files()
-                    .iter()
+                    .files_in(&[format!("{prefix}**/*.rs")])
                     .map(|f| f.path())
                     .filter(|p| p.starts_with(&prefix) && p.ends_with(".rs"))
                     .map(str::to_string),

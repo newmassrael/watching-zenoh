@@ -89,13 +89,9 @@ fn decode_open_syn(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), AuthError> {
 /// Where a responder's `(user, password)` table LIVES — the seam that lets the
 /// table be SHARED and MUTATED while this `no_std` core stays ignorant of locks.
 ///
-/// R2567. wz previously had no such seam: `UsrPwdMethod` OWNED its table by
-/// value, so every session got a private copy and runtime mutation was not
-/// expressible at all. zenoh's per-handshake FSM instead holds a REFERENCE to a
-/// shared store (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`
-///  @ `inner: &'a RwLock<AuthUsrPwd>`), which is precisely why its `add_user` /
-/// `del_user` take effect. Both of this atom's remaining residuals -- the config
-/// dictionary and runtime user mutation -- were consequences of that absence.
+/// zenoh's per-handshake FSM holds a REFERENCE to a shared store
+/// (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`
+///  @ `inner: &'a RwLock<AuthUsrPwd>`), so its sessions hold no copy of the table.
 ///
 /// ⚠ THE ACCESSOR IS A CALLBACK, NOT A GETTER, AND THAT IS A SECURITY CHOICE.
 /// A `-> Option<Vec<u8>>` would copy a password into a fresh, un-zeroized heap
@@ -235,11 +231,8 @@ impl UsrPwdMethod {
 
     /// A RESPONDER-side method reading a SHARED credential source.
     ///
-    /// R2567 — the constructor residuals 2 and 3 need: the store outlives this
-    /// method and can be mutated (`add_user` / `del_user`) or loaded from a
-    /// dictionary file by the runtime, while each session's method merely
-    /// BORROWS through it. That is zenoh's arrangement, where the FSM holds
-    /// `&RwLock<AuthUsrPwd>` rather than a copy.
+    /// The source outlives this method and is one for all of a node's sessions, as zenoh's is,
+    /// whose FSM holds `&RwLock<AuthUsrPwd>` rather than a copy.
     pub fn responder_with_source(source: Box<dyn CredentialSource>, nonce: u64) -> Self {
         Self {
             credentials: None,

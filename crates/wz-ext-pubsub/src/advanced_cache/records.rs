@@ -38,7 +38,7 @@ use wz_session_core::cache_arena::{table_over, ALIGN};
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::sample::{QosLevel, SampleKind, SourceRef, TimestampHint};
 use wz_session_core::sink::SampleRef;
 
 use super::{Overflow, SampleBody};
@@ -62,12 +62,7 @@ pub(crate) struct Record {
     payload: u32,
 }
 
-const _: () = assert!(
-    offset_of!(Record, _size) == SIZE_WORD_AT
-        && align_of::<Record>() <= GRANULE
-        && TAIL.is_multiple_of(align_of::<SourceInfo>())
-        && SHARED_TAIL.is_multiple_of(align_of::<SourceInfo>())
-);
+const _: () = assert!(offset_of!(Record, _size) == SIZE_WORD_AT && align_of::<Record>() <= GRANULE);
 
 const DEL: u32 = 1;
 const BEST_EFFORT: u32 = 1 << 1;
@@ -105,9 +100,43 @@ const SHARED_TAIL: usize = TAIL;
 /// The bytes of an identity.
 const ZID_BYTES: usize = 16;
 
+/// The bytes a record lays of a source, at most ([`Room::lay_source`]).
+const SOURCE_BYTES: usize = 1 + ZID_BYTES + 2 * size_of::<u32>();
+
+/// The bytes `number` is laid in: its lowest up to the last that is not zero, and one of a zero.
+#[inline(always)]
+const fn number_bytes(number: u32) -> usize {
+    match number.leading_zeros() / u8::BITS {
+        4 => 1,
+        zeros => size_of::<u32>() - zeros as usize,
+    }
+}
+
+/// The source [`Room::lay_source`] laid at `from`, and where what follows it lies.
+///
+/// # Safety
+/// A source was laid there, kept unwritten for `'t`.
+#[inline(always)]
+unsafe fn source_at<'t>(from: *const u8) -> (SourceRef<'t>, *const u8) {
+    // SAFETY: the caller's: the lengths come first, and as many bytes as they count follow.
+    unsafe {
+        let lens = usize::from(from.read());
+        let zid = core::slice::from_raw_parts(from.add(1), (lens >> 4) + 1);
+        let mut from = from.add(1 + zid.len());
+        let [eid, sn] = [(lens >> 2) & 3, lens & 3].map(|last| {
+            let laid = from;
+            from = laid.add(last + 1);
+            (0..=last).rev().fold(0, |number, at| {
+                (number << u8::BITS) | u32::from(laid.add(at).read())
+            })
+        });
+        (SourceRef::of_parts(zid, eid, sn), from)
+    }
+}
+
 /// The bytes of the stamps a publisher puts on a sample once it is admitted, at most: who sent it
 /// and when, the time's id the sender's own.
-const OWN_STAMPS: usize = size_of::<SourceInfo>() + size_of::<u64>();
+const OWN_STAMPS: usize = SOURCE_BYTES + size_of::<u64>();
 
 /// The bytes of a record before its sample's bytes, every field there.
 const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u32>();
@@ -128,7 +157,7 @@ fn schema_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
 /// source's, which lies there already.
 fn stamp_id<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
     let (_, zid) = sample.timestamp?;
-    if sample.source_info.is_some_and(|by| by.zid == zid) {
+    if sample.source_info.is_some_and(|by| by.zid() == zid) {
         return None;
     }
     Some(zid.get(..ZID_BYTES).unwrap_or(zid))
@@ -170,6 +199,22 @@ impl Room {
         }
         Some(())
     }
+
+    /// Lay `source` next, as [`source_at`] reads it: a byte of lengths, each less one (the zid's
+    /// in four bits, then the entity's and the number's in two), the zid, and the two numbers in
+    /// the bytes they need, the lowest first.
+    #[inline(always)]
+    fn lay_source(&mut self, source: SourceRef<'_>) -> Option<()> {
+        let zid = source.zid();
+        let numbers = [source.eid(), source.sn()].map(|number| (number, number_bytes(number)));
+        let [(_, eid), (_, sn)] = numbers;
+        self.lay((((zid.len() - 1) << 4) | ((eid - 1) << 2) | (sn - 1)) as u8)?;
+        self.lay_bytes(zid)?;
+        for (number, bytes) in numbers {
+            self.lay_bytes(number.to_le_bytes().get(..bytes)?)?;
+        }
+        Some(())
+    }
 }
 
 /// Where the fields of a record of `shape` start.
@@ -186,7 +231,7 @@ impl Record {
     /// a part's word counts.
     // The sum of what [`Self::write`] lays, which never writes past it: a count in line at the few
     // callers, where a second walk of the sample would cost a put as much as its write.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bytes(sample: &SampleRef<'_>, shared: u32) -> Option<usize> {
         let (schema, attachment) = (schema_of(sample), attachment_of(sample));
         let words = [
@@ -197,8 +242,9 @@ impl Record {
         ];
         let words: usize = words.into_iter().map(usize::from).sum();
         let mut bytes = tail(shared) + words * size_of::<u32>();
-        if sample.source_info.is_some() {
-            bytes += size_of::<SourceInfo>();
+        if let Some(source) = sample.source_info {
+            bytes +=
+                1 + source.zid().len() + number_bytes(source.eid()) + number_bytes(source.sn());
         }
         if sample.timestamp.is_some() {
             bytes += size_of::<u64>() + stamp_id(sample).map_or(0, <[u8]>::len);
@@ -267,7 +313,7 @@ impl Record {
         }
         if let Some(source) = sample.source_info {
             shape |= SOURCE;
-            room.lay(source.to_info())?;
+            room.lay_source(source)?;
         }
         if let Some((time, _)) = sample.timestamp {
             shape |= STAMPED;
@@ -319,17 +365,20 @@ impl Record {
             let shape = addr_of!((*record).shape).read();
             let has = |flag: u32| shape & flag != 0;
             let mut from = record.cast::<u8>().add(tail(shape));
+            let source_info: Option<SourceRef<'t>> = has(SOURCE).then(|| {
+                let (source, past) = source_at(from);
+                from = past;
+                source
+            });
             let mut field = |len: usize| {
                 let here = from;
                 from = from.add(len);
                 here
             };
-            let source_info: Option<&'t SourceInfo> =
-                has(SOURCE).then(|| &*field(size_of::<SourceInfo>()).cast::<SourceInfo>());
             let timestamp = has(STAMPED).then(|| {
                 let time = field(size_of::<u64>()).cast::<u64>().read_unaligned();
                 let zid: &'t [u8] = match source_info.filter(|_| has(OWN_STAMP)) {
-                    Some(source) => source.zid_prefix(),
+                    Some(source) => source.zid(),
                     None => {
                         let len = (shape >> STAMP_LEN_AT) as usize;
                         core::slice::from_raw_parts(field(len), len)
@@ -354,7 +403,7 @@ impl Record {
                 qos: has(QOS).then(|| QosLevel::from_raw((shape >> QOS_AT) as u8)),
                 attachment: has(ATTACHMENT).then_some(attachment),
                 timestamp,
-                source_info: source_info.map(SourceInfo::view),
+                source_info,
                 encoding: has(ENCODING).then(|| (encoding, has(SCHEMA).then_some(schema))),
                 ..SampleRef::new(
                     core::str::from_utf8_unchecked(key),
@@ -379,7 +428,9 @@ impl Record {
     ///
     /// # Safety
     /// As [`Self::view`]'s.
+    // Out of line: every order a chain of records is kept in is read through this one body.
     #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
     pub(crate) unsafe fn keys(at: NonNull<Self>) -> (u32, u64) {
         let record = at.as_ptr().cast_const();
         // SAFETY: the caller's: the source starts the fields, and the time follows it.
@@ -388,8 +439,8 @@ impl Record {
             let mut from = record.cast::<u8>().add(tail(shape));
             let mut sn = 0;
             if shape & SOURCE != 0 {
-                sn = addr_of!((*from.cast::<SourceInfo>()).sn).read();
-                from = from.add(size_of::<SourceInfo>());
+                let (source, past) = source_at(from);
+                (sn, from) = (source.sn(), past);
             }
             let time = if shape & STAMPED != 0 {
                 from.cast::<u64>().read_unaligned()
@@ -695,13 +746,13 @@ pub(crate) struct RecordQueue {
 pub(crate) fn sample_of<'a>(
     keyexpr: &'a str,
     body: &SampleBody<'a>,
-    source_info: Option<&'a SourceInfo>,
+    source_info: Option<SourceRef<'a>>,
     timestamp: Option<&'a TimestampHint>,
 ) -> SampleRef<'a> {
     SampleRef {
         encoding: body.encoding.map(|of| (of.packed_id, of.schema)),
         attachment: body.attachment,
-        source_info: source_info.map(SourceInfo::view),
+        source_info,
         timestamp: timestamp.map(|stamp| (stamp.time, stamp.zid_prefix())),
         ..SampleRef::new(keyexpr, body.payload, body.kind, Reliability::Reliable)
     }
@@ -879,7 +930,7 @@ impl RecordQueue {
         table: &mut CacheTable,
         reserved: Reserved,
         body: &SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
+        source_info: Option<SourceRef<'_>>,
         timestamp: &TimestampHint,
     ) {
         let sample = sample_of("", body, source_info, Some(timestamp));

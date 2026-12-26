@@ -1,0 +1,20 @@
+title = "the slots of the prepared puts lie among the engine's late rows"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.20"
+status = "branch"
+branch = "ao-prepared-1226"
+change = "I199527d5ddab33fd8a7e27e4dfb2ae215c8755f0"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place. The slots, one for each row of the write filters, were a hole of 8,006 B
+# between two parts of the state an open writes; where the rows lie apart (the system's pages) they are a
+# row of the late rows, and the engine keeps a handle of 8 B. The sum of the two stays, as do the images
+# whose tables hold their rows. A page a session at the open and one at the first put are read off the
+# places, not measured. It is a step of pages: no step of L1, as the sets that conflict go from ten to
+# nine only.
+# Measured: nostd +0, pdef +16 B (the open writes the handle), RAM +0 in each; api was not measured,
+# as its base did not build. The 16 are owed at the finished replacement.
+estimate = [0, 0]
+deletes = ["the array of prepared puts in the engine, where the rows lie apart"]
+after = ["AO-told-row"]

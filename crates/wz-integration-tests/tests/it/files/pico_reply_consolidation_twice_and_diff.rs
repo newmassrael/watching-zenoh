@@ -336,6 +336,7 @@ fn deliveries<'o>(stdout: &'o str, tag: &str) -> Vec<&'o str> {
 /// later than the one before; an unstamped one is stale to neither, and leaves wz the time it had.
 /// Each is stated here as it is: turned red by either library handing another set, or by any other
 /// line that differs.
+// wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]

@@ -362,7 +362,6 @@ struct BodyParts<'m> {
     timestamp: Option<&'m crate::sample::TimestampHint>,
     /// A Put's alone: a Del has no encoding.
     encoding: Option<crate::sample::EncodingRef<'m>>,
-    /// Absent where the info names no source, which the owned builder leaves out too.
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
     attachment: Option<(u8, &'m [u8])>,
@@ -400,25 +399,28 @@ impl<'m> BodyParts<'m> {
         )),
         allow(unused_variables)
     )]
-    fn of(put: bool, meta: &'m crate::metadata::PushMetadata) -> Self {
+    fn read(
+        put: bool,
+        timestamp: Option<&'m crate::sample::TimestampHint>,
+        encoding: Option<crate::sample::EncodingRef<'m>>,
+        source_info: Option<&'m crate::sample::SourceInfo>,
+        attachment: Option<&'m [u8]>,
+    ) -> Self {
         Self {
             #[cfg(feature = "pubsub-timestamp")]
-            timestamp: meta.timestamp,
+            timestamp,
             #[cfg(not(feature = "pubsub-timestamp"))]
             timestamp: None,
             #[cfg(feature = "pubsub-encoding")]
-            encoding: meta.encoding.filter(|_| put),
+            encoding: encoding.filter(|_| put),
             #[cfg(not(feature = "pubsub-encoding"))]
             encoding: None,
             #[cfg(feature = "pubsub-source-info")]
-            source_info: meta
-                .source_info
-                .as_ref()
-                .filter(|info| !info.zid_prefix().is_empty()),
+            source_info,
             #[cfg(not(feature = "pubsub-source-info"))]
             source_info: None,
             #[cfg(feature = "pubsub-attachment")]
-            attachment: meta.attachment.map(|bytes| {
+            attachment: attachment.map(|bytes| {
                 let id = if put {
                     crate::attachment::ATTACHMENT_EXT_ID_PUSH
                 } else {
@@ -429,8 +431,35 @@ impl<'m> BodyParts<'m> {
             #[cfg(not(feature = "pubsub-attachment"))]
             attachment: None,
             #[cfg(feature = "pubsub-ts-stack")]
-            stack: meta.ts_stack.as_ref(),
+            stack: None,
         }
+    }
+
+    /// The fields of a publication's metadata, with the timestamp stack it starts.
+    fn of(put: bool, meta: &'m crate::metadata::PushMetadata) -> Self {
+        Self {
+            #[cfg(feature = "pubsub-ts-stack")]
+            stack: meta.ts_stack.as_ref(),
+            ..Self::read(
+                put,
+                meta.timestamp,
+                meta.encoding,
+                meta.source_info,
+                meta.attachment,
+            )
+        }
+    }
+
+    /// The fields of a write of a declared entity, read where they lie: it starts no timestamp
+    /// stack, which lies before the body.
+    fn of_write(body: &'m crate::publish_options::WriteBody<'_>) -> Self {
+        Self::read(
+            body.kind == crate::sample::SampleKind::Put,
+            body.timestamp.as_ref(),
+            body.encoding,
+            body.source_info.as_ref(),
+            body.attachment,
+        )
     }
 
     /// Whether a field of the body, or a Put's (`put`) payload `value`, is past its protocol bound:
@@ -623,7 +652,7 @@ fn lay_fields(out: &mut Layout<'_>, put: bool, body: &BodyParts<'_>) {
     if let Some(info) = source_info {
         left = left.saturating_sub(1);
         out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
-        out.identity(info.zid_prefix(), info.eid, Some(info.sn));
+        out.source(info.view());
     }
     // The attachment is last, under the id of the arm it rides.
     if let Some((id, bytes)) = body.attachment {
@@ -665,8 +694,7 @@ pub fn lay_put_fields(
     into: &mut [u8],
     body: &crate::publish_options::WriteBody<'_>,
 ) -> Option<LaidFields> {
-    let fields = body.metadata(None);
-    let parts = BodyParts::of(true, &fields);
+    let parts = BodyParts::of_write(body);
     if body.timestamp.is_some()
         || parts.refused(true, &crate::byte_run::RunRef::EMPTY)
         || parts.encoding.is_some() != body.encoding.is_some()
@@ -793,6 +821,15 @@ impl PutHead {
         (mapping_id != 0).then(|| Self::laid(mapping_id, qos))
     }
 
+    /// The head of a plain Put on `key` with `qos`: `None` for a key an id does not name whole,
+    /// whose text, or the rest of it after the id, a head does not hold.
+    pub fn on(key: crate::wire_key::WireKey<'_>, qos: crate::sample::QosLevel) -> Option<Self> {
+        match key {
+            crate::wire_key::WireKey::Id(id) => Self::new(id.get(), qos),
+            _ => None,
+        }
+    }
+
     /// [`Self::new`] for a declaration's id: the bytes `lay_push` lays before the length of a Put
     /// with no field in its body, joined in one word, as each write that states levels of its own
     /// makes its head anew. The word is the longest head's, eight bytes.
@@ -860,11 +897,6 @@ impl PutHead {
         self.qos
     }
 
-    /// Whether this is the head of a Put on `key`: the head's declaration with nothing after it.
-    pub fn names(&self, key: crate::wire_key::WireKey<'_>) -> bool {
-        matches!(key, crate::wire_key::WireKey::Id(id) if id.get() == self.id)
-    }
-
     /// The bytes [`Self::write`] writes for `value`.
     pub fn len_with(&self, value: &crate::byte_run::RunRef<'_>) -> usize {
         let len = value.len();
@@ -891,22 +923,19 @@ impl PutHead {
         write_plain_put(out, self.id, None, value, self.qos)
     }
 
-    /// The Put or the Del (`kind`) with `fields` in its body next in `out`: the envelope the head
-    /// keeps and the body [`write_publication`] writes for the same fields, by the same writer, so
-    /// the bytes are that writer's for the head's key and QoS. A field past its bound is refused
-    /// with `LengthOutOfRange` before a byte is written, as that writer refuses it. `fields` starts
-    /// no timestamp stack, which lies in the envelope (`PushParts::kept_head`).
+    /// The Put or the Del `body` says next in `out`: the envelope the head keeps and the body
+    /// [`write_publication`] writes for the same fields, by the same writer, so the bytes are that
+    /// writer's for the head's key and QoS. A field past its bound is refused with
+    /// `LengthOutOfRange` before a byte is written, as that writer refuses it.
     #[inline(never)]
     pub fn write_body(
         &self,
         out: &mut Layout<'_>,
-        kind: crate::sample::SampleKind,
         value: &crate::byte_run::RunRef<'_>,
-        fields: &crate::metadata::PushMetadata,
+        body: &crate::publish_options::WriteBody<'_>,
     ) -> Result<(), CodecError> {
-        let put = kind == crate::sample::SampleKind::Put;
-        let body = BodyParts::of(put, fields);
-        debug_assert!(!body.has_stack(), "a stack lies before the body");
+        let put = body.kind == crate::sample::SampleKind::Put;
+        let body = BodyParts::of_write(body);
         if body.refused(put, value) {
             return Err(CodecError::LengthOutOfRange);
         }
@@ -998,6 +1027,21 @@ impl PutHead {
 mod tests {
     use super::*;
     use crate::push_build::build_push_literal;
+
+    /// The write of an entity that carries what `meta` does after its key.
+    #[cfg(feature = "storage-profile")]
+    fn write_of<'a>(
+        kind: crate::sample::SampleKind,
+        meta: &crate::metadata::PushMetadata<'a>,
+    ) -> crate::publish_options::WriteBody<'a> {
+        crate::publish_options::WriteBody {
+            kind,
+            timestamp: meta.timestamp.cloned(),
+            encoding: meta.encoding,
+            source_info: meta.source_info.cloned(),
+            attachment: meta.attachment,
+        }
+    }
 
     /// A Put composed here carries the header its own bytes carry: a literal, and an alias with
     /// and without a suffix. Turned red by a composition whose header leaves out a flag its key's
@@ -1322,11 +1366,11 @@ mod tests {
         assert_eq!(direct(&split), 1, "a payload of pieces");
     }
 
-    /// The literal key has no head, and a head names its own declaration alone: not that
-    /// declaration with a suffix after it, not another declaration, not the literal. Turned red by
-    /// a head that would be written for a key it does not name.
+    /// A key has a head where an id names it whole, and that id's: neither the literal nor a key
+    /// with a rest after its id has one. Turned red by a head made for a key it does not say whole
+    /// (`PutHead::on`).
     #[test]
-    fn a_head_names_its_own_declaration_alone() {
+    fn a_key_an_id_names_whole_alone_has_a_head() {
         fn under(
             text: &'static str,
             id: u16,
@@ -1339,19 +1383,15 @@ mod tests {
         }
         let qos = crate::sample::QosLevel::DEFAULT;
         assert_eq!(PutHead::new(0, qos), None, "the literal key has no head");
-        let head = PutHead::new(7, qos).expect("a declared id");
-        assert_eq!(head.id(), 7);
-        assert!(head.names(under("demo/x", 7, "demo/x")));
-        assert!(
-            !head.names(under("demo/x/y", 7, "demo/x")),
+        let head = PutHead::on(under("demo/x", 7, "demo/x"), qos);
+        assert_eq!(head, PutHead::new(7, qos), "by its declaration");
+        assert_eq!(
+            PutHead::on(under("demo/x/y", 7, "demo/x"), qos),
+            None,
             "a suffix after it"
         );
-        assert!(
-            !head.names(under("demo/x", 8, "demo/x")),
-            "another declaration"
-        );
         let literal = crate::named_key::NamedKey::literal("demo/x").expect("a key");
-        assert!(!head.names(literal.wire()), "the literal");
+        assert_eq!(PutHead::on(literal.wire(), qos), None, "the literal");
     }
 
     /// A kept head laid for a Put's own QoS writes what the direct writer writes for the head's
@@ -1428,8 +1468,7 @@ mod tests {
             },
         ];
         for body in &bodies {
-            let fields = body.metadata(None);
-            let kept = BodyParts::of(true, &fields);
+            let kept = BodyParts::of_write(body);
             let writes_all = kept.encoding.is_some() == body.encoding.is_some()
                 && kept.attachment.is_some() == body.attachment.is_some();
             let bytes = body.encoding.and_then(|encoding| encoding.schema);
@@ -1455,8 +1494,7 @@ mod tests {
                         bytes
                     };
                     let whole = written(&|out| head.write_laid(out, run, &value));
-                    let said =
-                        written(&|out| head.write_body(out, SampleKind::Put, &value, &fields));
+                    let said = written(&|out| head.write_body(out, &value, body));
                     assert_eq!(whole, said, "{body:?}");
                     assert_eq!(head.len_laid(run, &value), whole.len(), "{body:?}");
                 }
@@ -2108,11 +2146,11 @@ mod tests {
                 packed_id: 42 << 1,
                 schema: (fields & 4 != 0).then(|| b"text/plain;x".to_vec()),
             };
+            let source = SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001);
             let meta = PushMetadata {
                 timestamp: (fields & 1 != 0).then_some(&stamp),
                 encoding: (fields & 2 != 0).then(|| encoded.view()),
-                source_info: (fields & 8 != 0)
-                    .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
+                source_info: (fields & 8 != 0).then_some(&source),
                 attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                 qos: (fields & 32 != 0).then(|| QosLevel::from_raw(0x1a)),
                 // A publication starts no timestamp stack; a build with the slot states it empty.
@@ -2236,12 +2274,12 @@ mod tests {
                 packed_id: 42 << 1,
                 schema: (fields & 4 != 0).then(|| b"text/plain;x".to_vec()),
             };
+            let source = SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001);
             for qos in [QosLevel::DEFAULT, QosLevel::from_raw(0x1a)] {
                 let meta = PushMetadata {
                     timestamp: (fields & 1 != 0).then_some(&stamp),
                     encoding: (fields & 2 != 0).then(|| encoded.view()),
-                    source_info: (fields & 8 != 0)
-                        .then(|| SourceInfo::new(&[0xa1, 0xa2, 0xa3], 0x5150, 9001)),
+                    source_info: (fields & 8 != 0).then_some(&source),
                     attachment: (fields & 16 != 0).then_some(&[3u8; 200] as &[u8]),
                     qos: Some(qos),
                     #[cfg(feature = "pubsub-ts-stack")]
@@ -2258,7 +2296,7 @@ mod tests {
                             .expect("a Vec grows");
                             let mut got = alloc::vec::Vec::new();
                             crate::tx_buf::over_vec(&mut got, |out| {
-                                head.write_body(out, kind, value, &meta)
+                                head.write_body(out, value, &write_of(kind, &meta))
                             })
                             .expect("a Vec grows");
                             let case = alloc::format!("fields {fields:#07b} id {id} {kind:?}");
@@ -2364,9 +2402,8 @@ mod tests {
                 let written = crate::tx_buf::over_vec(&mut got, |out| {
                     head.write_body(
                         out,
-                        SampleKind::Put,
                         &crate::byte_run::RunRef::of(b"x"),
-                        &meta,
+                        &write_of(SampleKind::Put, &meta),
                     )
                 });
                 assert_eq!(written.is_err(), refused, "after a kept head");

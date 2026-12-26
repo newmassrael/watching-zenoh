@@ -128,7 +128,9 @@ if [ "${WZ_PICO_FORM:-nostd}" != nostd ]; then
 fi
 roles="${WZ_PICO_PROGRAM_ROLES:-}"
 # wz's extension header, for a program that uses a zext_* door.
-ext_inc="$PWD/crates/wz-capi-core/include"
+# shellcheck source=scripts/lib/zext-include.sh
+source "$(dirname "$0")/lib/zext-include.sh"
+ext_inc="$(zext_include_of "$PWD")" || exit 2
 # The examples' own headers, for a program a package carries beside them that lives in another
 # directory of the tree (tests/c/pico_app_transport.c, which reads their number reader).
 example_inc="$PWD/crates/wz-capi-pico/examples/c"

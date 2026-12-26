@@ -16,6 +16,8 @@
 //! peer that stalls, sends junk, or is not trusted, and is not wedged by any of them.
 #![cfg(feature = "vendored")]
 
+use wz_test_panics as _;
+
 mod common;
 #[path = "common/memory.rs"]
 mod memory;

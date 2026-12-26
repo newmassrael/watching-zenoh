@@ -396,8 +396,8 @@ the counts do not hold is said in the row.
 | the chain hook put on the cursor and taken off, the view's default made and written over | `lend_view` | in DRX-4's 67 | not counted | DRX-4 |
 
 - **DRX-5 is the one deletion this reading found**, 37 a record, so 74 in an item of two (M). It does not wait
-  for SCE. DRX-4 writes the same read again: whether its 67 held a part of these 37 was not counted when
-  it was estimated, so its rows in 5.3 may hold up to 37 a record too much.
+  for SCE. DRX-4, withdrawn since (section 6), writes the same read again: whether its 67 held a part of
+  these 37 was not counted when it was estimated, so its rows in 5.3 may hold up to 37 a record too much.
 - Not a deletion: the face looked up again for each record (`split_mut` 20, and about 13 around it), since
   the lock is let go of between two of them; the row taken out of the sorted column of aliases
   (`place_of_id`, a block move); the release of the alias's text.
@@ -614,7 +614,13 @@ belief that the relation walks both keys whole. It does not (section 3), and `Ke
 declared key, which is more. At most 151 was there to take, in decl/sub alone. `rxs-T3` falls with it on
 this side.
 
-**DRX-4. The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
+**DRX-4 is withdrawn (2026-12-25).** Three things were to come of it, and none is left to it. The five items a session
+receives, which it was a part of winning, are won without it (section 12, M). The body it named for deletion,
+`SubscriberPeer::take_declare`'s match, went with DRX-2b. And no cell still lost is won by it: its estimate was 67 to 358 an
+item (E), and the received cells still lost are over by 371 and more (M, 13.4). SCE's straight read comes, if it comes,
+with the move of SCE's pin and is judged there. What it was, for that day:
+
+**The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
 straight read (`dec.md` 8.0), without which the read stands beside the walker and grows the images.
 SCE's answer (2026-12-23), not on its main yet:
 
@@ -1130,3 +1136,536 @@ first would still be 2,496, which leaves 344 for the whole of it. This step move
 The places of 48 B and more in the declaration's part: two copies of the spaces a key is read in, 72 B each, and a row
 taken out, 64 B, in the planes' reading (frame 512); a whole key's text, 256 B, in a token's reading (frame 368) and again
 in its caller's (496) where a pending get may claim it.
+
+## 13. What the last steps left dear, and the frames of a token received: DRX-12
+
+Four changes, each a commit, and no step of a new kind: what sections 10 to 12 read as left over.
+
+- **What a face is owed is handed at one place.** The owed writer called its sink from three places and settled a told
+  row in three, so neither body was built into it. One loop hands the one or two changes and settles them.
+- **The send's 380 of 12.2 is answered on main**, by `LC-K6`: a pair is said in the byte the message's place reads
+  already. This step had a second way of saying it and took it back at the merge.
+- **A token's key is composed in the session's one room**, as every other declared key since DRX-8, and no longer in a
+  room of its reading's frame and again in its caller's.
+- **A token's subscribers are pinned in the hold that read the token.** The hand gave the session back and took it again
+  to find them. One take reads the token, finds them and pins them.
+- **A declaration's own row is stepped to from its key's.** A declaration marks two rows, its key's and its own, and the
+  write walked every row between them. It steps from the first to the last while no third row was marked, and walks as
+  before once one was, or once a link came up and is owed everything.
+
+No old path is left beside a new one. A queryable's chain of extensions is read in a frame of its own, since only a
+declaration that carries one needs it.
+
+**The images** of `384544831d9` over its merge base `2758dc56db7` (M): static rows 0, the client -240 B, the whole interface
+-416, the shipped library -380; static RAM 0 in each. The send's own change is no part of them.
+
+### 13.1 The frames
+
+Read off the images' code (M), `0de3fef3794` over main `4c1a0cfcb05`; sub bytes, then pushed registers.
+
+| body | before | after |
+|---|---:|---:|
+| `lend_token` | 424 | 152 |
+| `read_token_view` | 296 | 40 |
+| `dispatch_declare_record` | 376 | 280 |
+| `hand_peer_token` | 104 + 48 | 88 + 0 |
+| `declare_token` | 336 | 336 |
+
+- Of the 1,816 B a token's record stood on in the second scene (12.3), 624 go: 272, 256 and 96.
+- Of the 1,144 B of an entity's record, 96 go.
+- These are the images' frames. The library's own build keeps other bodies apart, and its two peaks are not measured
+  after this step.
+
+### 13.2 The cells it can move
+
+The declaring session's walk over the rows is `next_untold` 654 and `SpanCols::next` 356 of a token declared, 1,010 (M,
+main `f3acc11be02`, two messages, many threads); one thread is taken the same. Stepping costs something still, so
+1,010 is the most that can go. DRX-11's own 92 on that session is in none of the figures.
+
+| cell the main then lost | reference | wz (M) | at most less | left at best (E) | won by it |
+|---|---:|---:|---:|---:|---|
+| a token declared, the session that declares, many threads | 8,439 | 9,278 | 1,010 | 8,268 | by 171 at best |
+| the same with a watcher standing | 8,439 | 9,390 | 1,010 | 8,380 | by 59 at best |
+| a token declared, the session that declares, one thread | 7,127 | 8,645 | 1,010 | 7,635 | no, 508 over |
+| the same with a watcher standing | 7,127 | 8,757 | 1,010 | 7,747 | no, 620 over |
+| a watch begun, the session that asks, many threads | 11,332 | 16,021 | 429 + 208 | 15,384 | no |
+| the same, one thread | 9,470 | 14,456 | 429 + 208 | 13,819 | no |
+| a token declared, the session told, many threads | 6,486 | 6,641 | the second take, not split | - | not known |
+| a token undeclared, the session told, many threads | 5,741 | 6,111 | the second take, not split | - | not known |
+| a watch begun, the session asked, many threads | 3,787 | 4,481 | nothing | 4,481 | no |
+
+- **What is left on the declaring session** is the one neighbour's face looked for by each stage (10.8, first line). The
+  209 of `canon_status` are no second check: they are the one check of the call that makes the key, inside the cell.
+- **A watch begun is a line of its own.** It loses in the form of one message too, 12,254 against 11,332 (M, DRX-11), so
+  neither the number of messages nor the walk above is its whole. Its face walks, `next_known_token`, `next_held`,
+  `Standing::next` and `next_id`, are 1,432 (M), and are the router lane's to change.
+- **The session asked** reads two records; it wins with one, 3,268 (M). Nothing here changes how a record is read.
+
+### 13.3 The tests of DRX-11, turned red
+
+Each new test of section 12 was run once against the change it guards undone, in the many-thread lent-send form:
+
+| test | the change undone | what it said |
+|---|---|---|
+| `a_history_with_no_token_on_its_key_is_walked_once_and_asks` | the look meets each known token with the key | "the tokens' keys are met by one walk", 0 against 1 |
+| `a_declaration_writes_no_leg_of_its_plan` | the plan is written where no face owes | "and none has a leg to write", 2 against 0 |
+
+The two of this step and the one it changed, the change undone, in the declaring lent-send form of the core and the
+many-thread one of the engine:
+
+| test | the change undone | what it said |
+|---|---|---|
+| `a_write_steps_between_the_two_rows_a_declaration_marks` | the write walks from the first marked row | row 1 where 897 is the next |
+| `a_taken_tokens_key_is_composed_in_the_callers_room` | the key is composed in a room of the read's own | the caller's room is empty at token 2 |
+| `every_lent_kind_is_read_under_one_take_of_the_session` | the hold is given back and taken again before the hand | two takes where one is |
+
+### 13.4 Measured
+
+`9a82d3506fd` beside `4c1a0cfcb05` (M), two messages, instructions of one operation, in a build with the lent receive
+(`app-transport-lend`) on. That tip still held the send's own change, which the merge took back. The reference is met in
+the build with that receive off, where a step that receives takes 65 to 81 more: the last column is the tip carried to
+that build by the difference measured at `57d5640d7da`.
+
+| cell | reference | before | after | carried, against the reference |
+|---|---:|---:|---:|---|
+| a token declared, the session that declares, many threads | 8,439 | 9,141 | 8,479 | 8,480, 41 over |
+| the same with a watcher standing | 8,439 | 9,252 | 8,590 | 8,591, 152 over |
+| a token declared, the session that declares, one thread | 7,127 | 8,611 | 7,947 | 7,947, 820 over |
+| the same with a watcher standing | 7,127 | 8,722 | 8,058 | 8,058, 931 over |
+| a token declared, the session told, many threads | 6,486 | 6,551 | 6,446 | 6,523, 37 over |
+| a token undeclared, the session told, many threads | 5,741 | 6,010 | 5,908 | 5,987, 246 over |
+| a watch begun on two chosen links, the session that asks, one thread | 18,203 | 20,441 | 18,181 | 18,181, won by 22 |
+| a token declared on two chosen links, the session told, one thread | 5,728 | 6,199 | 6,099 | 6,170, 442 over |
+| a watch begun, the session that asks, many threads | 11,332 | 13,331 | 13,056 | 13,057, 1,725 over |
+
+- **The step between the two rows took 662 of the 1,010** that 13.2 gave as the most (M): the walk's first row and its last
+  are still read. The two cells 13.2 called won at best are not won. One cell is won by this step, the watch begun on two
+  chosen links with one thread.
+- **The one thread's deepest calls rose 16 B**, eight of them (4,904 to 4,920, 4,728 to 4,744, 4,424 to 4,440). Where their
+  chains were read (M, main `57d5640d7da`) each ends in a send: a put, or a reply. Of this step only the send's own change
+  lay on those chains, and it is taken back, so the 16 are to go with it (D). They are not measured since.
+- The same change is the 34 to 36 more an operation that sends once cost, and the 140 of a key declared for each
+  neighbour (D).
+
+## 14. What a declaration made, written straight: DRX-13
+
+An operation that declares marks its rows owed to every face, finds the faces that owe, walks the tables for the rows it
+has just made, writes them, and takes the marks off. The rows and the faces are both known where the declaration is made.
+This step hands the rows to the writer, and marks only what a link did not take.
+
+### 14.1 Where it goes
+
+One token declared, the declaring session, two messages, one thread (M, main `f3acc11be02`; the walk less the 662 of
+13.4). "After" is an estimate until it is measured. The cells' "now" is `f590f49cf7d` (M), DRX-12's tip.
+
+| work | functions | now (M) | after (E) |
+|---|---|---:|---:|
+| marking every face and the rows | `owe_declared`, `note_owing`, `set_bit` | 207 | 25 |
+| finding the faces | `owing_changes`, `tell_owed_faces`, `first_bit_from` | 288 | 130 |
+| finding the rows | `next_untold`, `SpanCols::next` | 348 | 0 |
+| writing | `tell_owing`, `write_face` | 355 | 105 |
+| noting them told | `settle_owed`, `ToldRows::entry`, `hold_told_slot` | 345 | 345 |
+| sum | | 1,543 | 605 |
+
+| cell | reference | now | after (E) | if the rest costs 700 (E) |
+|---|---:|---:|---:|---:|
+| a token declared, the session that declares, many threads | 8,439 | 8,453 | 7,515 | 7,610 |
+| the same with a watcher standing | 8,439 | 8,565 | 7,627 | 7,722 |
+| a token declared, the session that declares, one thread | 7,127 | 7,931 | 6,993 | 7,088 |
+| the same with a watcher standing | 7,127 | 8,043 | 7,105 | 7,200, 73 over |
+
+The many-thread form also drops `owing_faces` and part of `write_told_decided`, 140 more (M less E). The reading of the
+two rows, `say_declared` 192, stays.
+
+### 14.2 What goes and what stays
+
+| body | goes | stays |
+|---|---|---|
+| `SessionTables::owe_declared` | the call each declaration makes | the mark, of the faces that did not take a row |
+| `SessionTables::tell_again` | its mark of every face | the row told to no face from there on |
+| `ToldRows::owed_between` | the field and the step between a declaration's two rows (13) | the span |
+| `write_owed` | the key and the entity of a debt handed as one, its second walk | the walk of the debts, a retraction and its key's as one |
+| `Replays::announce` | the mark, and a client's own write of it | the hand of the row to the operation's rows |
+| `Legs::whole`, `Plan::whole` | the fields, which the operation's rows hold | |
+| `tell_owing` | its own offer of a change to a link | a replay's turn, and the answer to a refusal |
+| `tell_owed_faces`, `write_told_decided` | their run where no face is left owing | the debts of the faces that have some |
+
+The one new body, `Replays::tell_made`, tells the rows; it offers a change to a link by the function `tell_owing` offers one
+by. A debt's key and entity go in two frames, as zenoh-pico sends them always, and its walk reads the rows between the two
+again, the 662 of 13.4: a declaration that met a link with no room, or a place another send held, pays both.
+
+### 14.3 The five cases
+
+A face is written straight where it is up, its replay is done and it is owed nothing. Every other face has the rows
+marked, as before this step, under the same take.
+
+| case | what holds |
+|---|---|
+| one face of several refuses | Each face's answer is its own bit: those that took a row are told it, the one with no room is marked, and a refusal is answered as a debt's is. |
+| a declaration made in a callback | The callback holds nothing of the session, and the link's place is tried and not waited for, as now. A place its own thread holds leaves the rows marked. |
+| another thread's send stands ahead | The place is held, so the rows are marked under the take, and the face's word says so before the lock is let go of. The holder, or this operation once the place is free, writes the debts in their order. A later declaration finds the face owing and is marked behind them. |
+| closing | A face that is not up is written nothing and is marked. The next link starts from a told set emptied. |
+| a replay after a link comes back | The face's replay is under way, so the rows are marked, and the replay's turn tells them among the rest. |
+
+**A link that ends in between.** A row is told to a face only after its link took it, and what was not taken is marked,
+both before the session's lock is let go of. A link's end empties the face's told set under that lock, so no row stays
+told over a link that is gone, and none is left neither told nor marked.
+
+**The peak.** The operation's rows are 40 bytes in the frame of the call that declares (D: four rows of eight and the one
+that fails whole; 48 where an open takes a plan), and a plan's whole marks go. The writer's own frame stands where
+`tell_owing`'s stood, one frame above the link's write, and calls it no deeper. Below 64 bytes more (E); the peak measured
+decides.
+
+**A refusal that takes the declaration back** (a client's) is found under the take in both forms, and is answered to the
+operation as the plan's write answered it.
+
+## 15. An undeclaration received, its id found without a walk: DRX-14
+
+One cell of the received declarations still costs more instructions than the reference where both name a declared entity
+by its whole key: a liveliness token undeclared, the session that watches the space, many threads, 4,963 against 4,217 (M,
+main `0db17f6ad93`). The steps below were to take back 799 (E), 53 more than the 746 it is over. Without the record's step they
+take back 729, 17 too few, so the section is open for one step more. Each is one body that goes, and none of them makes a
+second one beside it.
+
+| step | what goes | read on (M) | taken back (E) |
+|---|---|---|---:|
+| ids | the walk of a peer's rows for an id it has just made, or names while it is the newest | `find_id` 62, `bind_place` 144 of a token declared | 15 here, 120 for a token declared |
+| token | the subscriber table's body and the listeners' for a record of a token | `dispatch_declare_record` 187, `dispatch_record_unclaimed` 75 | 150 |
+| chain | the general walk of a chain that holds the one entry the document knows, and the second read of its body | 525 | 425 |
+| record | the second lending of a run of records | `lend_view` 394 to 443 | withdrawn: 0 |
+| pins | the kind asked of each row of a watch | 268 | 78 |
+| detach | the next place and the drop asked of a row that is taken out | `detach` 106, `take_lent_id` 94 | 40 |
+| state | a state of the walk read twice | `walk_read` 105, `take_held` 61 | 21 |
+
+The record's step was made and is not landed. One body that lends every kind of record needs the frame of the largest of
+them at once: 704 bytes, where a declaration takes 480, an interest 512, a final answer 208 and an extension's record 224. The images
+grew by 184, 212 and 164 bytes (nostd, pdef, api) where the estimate was 900 fewer (M).
+
+The chain's step leans on the codec runtime and lands with the pin that carries it. The figures of the undeclarations are
+read again on the released profile's form, which also names a retraction by its whole key, before the table is closed.
+
+### 15.1 The ids
+
+A peer's rows of one kind hang on a chain in the order it made them, and to find an id was to walk from the first; a peer
+that numbers its declarations as it makes them names the newest most often, at the far end.
+
+The step as first made put both ends in the head: the last row and the count, the last row's link leading to the first,
+and a bit that says the ids climb. It landed on a count of its instructions and was read after, where it lost (M, one
+thread, twenty link orders, before the run of 15.2):
+
+| flow | before | with the circle |
+|---|---:|---:|
+| a sample on one of 2 keys, gathered | 29,989 | 30,749 |
+| a sample on one of 8 keys, gathered | 30,517 | 31,373 |
+| a sample on one of 14 keys, gathered | 31,587 | 32,311 |
+| `decl/mat`, session 2 | 3,698 | 3,757 |
+| `decl/wat`, session 2 | 3,984 | 4,043 |
+
+To read the first row was to read the last row's link first; a lookup answered the row, its place and the place before it
+through memory; and it kept a frame for the one walk it may call. A lookup of the run took 49 instructions, 8 of them the
+frame, 9 the link of the last row, 12 the place and the three stores (counted from the assembly).
+
+So the circle is gone. The head holds the first row and the count, as before this section, and the run of 15.2 answers
+what the circle was for:
+
+| case | what is read |
+|---|---|
+| an id of the run | the first row and its note |
+| an id past the run, the run being the whole table | the same, and that the last row links to none |
+| any other | the rows past the run, one body of the walk (`walk_past`) |
+| a new row | linked past the run's end, found by counting; past other rows where there are any |
+
+Two lookups ask it: `row_of_id` answers the row alone, and `place_of_id` where it lies, which only taking it out asks.
+Each answers in a register, and neither keeps a frame for the walk. The bit that said the ids climb is deleted: a table
+that is one run knows as much, and no other was measured to need it.
+
+Memory: the head is as large as it was and a row's link is the one it had, so no table grows.
+
+### 15.2 The run
+
+The ids step leaves one walk: an id between the first row and the newest. A sample that names its key by an id looks
+that id up, so a peer that declared N keys and publishes on them in turn walks (N + 1) / 2 rows for a sample. Counted
+from the assembly of the api image, a lookup is 19 instructions for the first row, 2 more for the second on and 11 for
+each row walked.
+
+A peer counts its ids up and a pool hands its slots out in order, so the rows of a table start with a run: each row one
+slot and one id past the row before. The first row's slot notes how many rows follow it so. An id of the run is found by
+counting: its slot is as far past the first row's as its id is past that row's, and no row between is read.
+
+| keys a peer declared | a lookup before (counted) | a lookup by the run (E) |
+|---:|---:|---:|
+| 2 | 25.5 | 20 |
+| 4 | 37 | 20 |
+| 8 | 59 | 20 |
+| 14 | 92.5 | 20 |
+
+| case | what happens |
+|---|---|
+| a row bound one id and one slot past the run, the run being the whole table | the run is one longer |
+| a row bound past a gap, or in a slot another table's row lies before | the run stays, and the walk starts past it |
+| a row of the run taken out | the run ends before it; the first row taken out hands the rest on |
+| a pool that holds no row | its slots are handed out from the first again, so a table filled again is a run again |
+
+The note takes the word a slot map's slot counts its generations in. No handle names a slot of a chain, so a chain
+counts none; a chain's slot is read through a type of its own (`ChainedMark`), which alone reads the word as a run.
+Memory: a slot is as large as it was, and a pool's head keeps the count of slots it touched in the span it had, whose
+bytes are rounded up to sixteen.
+
+What goes: the walk of the rows of a run. The one walk left starts past it, and serves the two lookups and the bind.
+
+### 15.3 The token
+
+A peer's declaration of a liveliness token, or its undeclaration, was handed to the body that keeps the peers' subscribers
+and queryables, which reads it, finds it is of neither kind and answers what it says beside its body; then to the
+listeners on tokens, whether there are any or none.
+
+A token has an arm of its own. What a record says beside its body, an Interest answered, is read there by the one line the
+tables read it by; the listeners are handed the record where one is installed.
+
+| a record of a token | before | after |
+|---|---|---|
+| the tables of subscribers and queryables | asked, and answer nothing of it | not asked |
+| the listeners on tokens, none installed | asked, the key resolved for none | not asked |
+| the listeners on tokens, one installed | told | told |
+| a key past the room, none installed | counted as not told | not counted: nobody was to be told |
+
+Memory: none.
+
+### 15.4 The detach
+
+A row taken out of its table had its run cut before it was unlinked, in a body that asked again where the row lies. The
+two are one branch now: the row's place says which link is written and whether the run is.
+
+| the row taken out | before | after |
+|---|---|---|
+| the one row of its table | the row after it, the first row's run, the link and the count | the head set to that of an empty table |
+| the first of several | the row after it, the run, both written | the same, the place asked once |
+| any other | the row after it, the run, both written | the same, the place asked once |
+
+A peer that declares one entity of a kind and lets it go is the first line, and is what the undeclarations of a token
+and of a subscriber measure: 63 instructions of the body before, 31 after (counted from the assembly of the pdef image).
+
+What goes: the body that cut the run (`cut_run`) and its second compare of the row's place. Memory: none.
+
+## 16. The bound of matching listeners read off the filters: DRX-15
+
+In a build that reserves matching listeners for a writer (`filter-listeners`, which the extension profiles select and the
+default ones do not), a listener is declared under a bound: the listeners that stand and those a writer was promised. The
+listeners that stand were counted by a walk of the table of entities, though each writer's filter keeps the count of its
+own, and the other filters were walked beside for what each is owed.
+
+One walk of the filters answers it. Each needs the more of what stands on it and what it was promised, and the one
+declared on counts one more.
+
+| declaring one listener, or reserving some | before | after |
+|---|---|---|
+| the table of entities | walked whole | not read |
+| the filters | walked for what each is owed | walked for what each needs |
+
+What goes: the count of the entities of the listeners' kind and the reading of what a filter is owed (`listeners_owed`).
+A build without the feature judges no such bound and holds none of this, so no cell of the default profiles moves by it.
+Memory: none.
+
+## 17. An answer reads the kinds it was asked: DRX-16
+
+An Interest names the kinds of declaration it asks for. The walk that answers it read every row a peer may be told of, the key
+expressions and the four kinds of entities and the write filters, and what was handed a row then dropped one of a kind not asked. The
+walk is told the kinds now and goes past a table not asked without reading a row there. Each table keeps its place in the order, so
+an answer that stopped for want of room goes on from where it was, and the kinds reach the wire in the order they did.
+
+| an Interest for one kind | before | after |
+|---|---|---|
+| the tables of what a peer is told | each read to its end | the asked one read, each other passed by one test |
+| a row of a kind not asked | read, its key lent, dropped by the answer | not read |
+| a face that came up | every table read | the same: its walk asks nothing of the kinds |
+
+What goes: the answer's own test of the kind it was handed, the group's (`MemberAsk::names`) and the link's, and the group's test
+for key expressions. Memory: none.
+
+Not measured.
+
+## 18. A row taken in one body: DRX-17
+
+A row a peer's declaration takes is a slot of a chain table, which no handle names and whose cell its
+owner writes. It was taken by the body that takes a slot of a table with handles, so each take made a
+handle of the slot, a description of the cell and a place in it, and read none of them. Instructions of
+one row, counted along the path of a free slot in the `api` image of main `fa15374d30a`:
+
+| | before (M) | after (E) |
+|---|---:|---:|
+| `ChainSlots::take` | 24 | 28 |
+| `take_span_slot`, with the description | 36 | 0 |
+| `SpanCols::place` | 12 | 0 |
+| `RawSlots::take`, with the handle's word | 36 | 0 |
+| a row | 108 | 28 |
+
+The two steps the bodies share stay one each: a free slot off the list (`Core::take_free`), and a slot
+added after the last (`add_slot`), which the tables with handles wrap in theirs (`add_span_slot`).
+What goes: the cell's writer that writes nothing, and the stride a taker handed in, which the head
+already keeps. Memory: none.
+
+## 19. A declaration handed on in one frame: DRX-18
+
+- **The observer's entry.** An engine hands a Declare to the observer at one place, and the frame
+  between the two was a call, the registers it kept and the arguments again: about 50 of the 246 the
+  two bodies ran for a watcher's own key (E, counted there). It is written into its caller.
+- **A kept key's block.** The walk of the key arena asked each block of its kind and of its length. Both
+  lie in one word, one over the other, so one compare asks both: about 5 of the 22 a block (E).
+
+Not measured. A stack bound reads the two frames as one: what runs beside the observer in the caller,
+the lending of a token, now stands on both.
+
+## 20. A refusal said by the dispatch: DRX-19
+
+A build that writes a log tells of a declaration its peer's rows refused. The engine learnt it by reading the rows' count
+of refusals before the dispatch and again after it, finding the face, the kind and the table each time; the lending of a
+token read it twice more. The rows know as they refuse, so the dispatch now answers it, beside whether the declaration
+moved what the write filters read: two bits of one byte (`DeclareCame`), handed up the calls that handed up the one.
+
+| a declaration received | before (M, fa15374d30a) | after (E) |
+|---|---:|---:|
+| of a key, a subscriber or a queryable | 24 | 4 |
+| of a token | 106 | 16 |
+
+What goes: `dropped::refusals`, both readings of `DirectSink::declare` and both of `lend_token`. A build that writes no log
+read no count in the engine and holds what it held. Memory: none.
+
+## 21. A whole key answered, and a row bound, in one call: DRX-20
+
+Three calls that a received declaration made for an answer its caller held (instructions counted along the path in the
+`pdef` image of main `fa15374d30a`):
+
+| | before (M) | what it did | after (E) |
+|---|---:|---|---:|
+| `resolve_rows` of a key the frame holds whole | 30 | kept its registers to find the id 0 | 0 |
+| `bind_place` behind `bind_lent_place`, its one caller there | 17 | handed the same arguments on | 0 |
+| `walk_past` of a table whose rows are one run | 24 | found no row after the run | 0 |
+
+The first is a step of every declaration on a whole key, the other two of every row bound; an unbind of an id past the
+run saves the last. The whole key is answered at the seven places the resolver is written into, which each hold the test
+once. A table of rows whose ids do not follow one another walks as before.
+
+Not taken: the walk of the key arena beside a new key (`KeySpace::kept`), which two bodies call. Memory: none.
+
+## 22. A told row read once as it is written: DRX-24
+
+What each peer was told of a row lies in the row since the told slots went. Its writers mark a face in it and then let a
+second body read the row again, to learn whether any face is still told it: the slot found anew in its table, twice where no
+face is. The writer holds the row, so it says what its write left (`Left`), and only a row that went and is told to none any
+more is looked for again, to let its slot go.
+
+| in one declaration of the session's own | before (M, dbbe7bbae9b) | after (E) |
+|---|---:|---:|
+| `told_row` in a declaration that writes four told sets | 9 calls | 5 calls |
+| `told_moved` | 186 | 60 |
+
+Two more lookups of an answer the caller held:
+
+- **The id a key is named by.** A key of the dictionary is declared under the dictionary's own id for it. Its name on a link
+  was found by its text all the same, a search that compares whole keys. The entry of the id it is held under is looked at
+  first, and the text searched only where that entry is another key's. A search by text no longer asks the last key first,
+  which only the making of a dictionary gains by, nor whether a key ends where a character does.
+- **Whom a key is told to.** What asks, before a key is told, whether any face hears of it finds the key's row. A
+  session that holds no dictionary has no key every peer holds, so it is not asked there.
+
+What goes: the second lookup in `told_moved`, and the settling of a debt asked of every row told to no face. Memory: none.
+
+Not measured.
+
+## 23. An Interest no one reads, lent to no one: DRX-25
+
+A link whose session answers no peer's Interest (`interest-answer` off, the default) dropped each one it was handed. The walk
+had read it into its view, laid the view out in the place it is lent from, made the record and handed it to the sink, which
+matched its kind and let it go. zenoh-pico's unicast session reads one and drops it too
+(`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so its read is a cost both pay.
+
+The walk now asks its host before the read whether it does anything with an Interest (`EventSink::passes_interests`). One
+it passes is read by the same body and judged by the same hook, with the same refusals, and the walk goes on past it.
+
+| in the read of one Interest | before (M, the `pdef` image of tree 0f20eae3937b) | after (E) |
+|---|---:|---:|
+| the body's bytes past the read and before the frame's end | 631 | 0 |
+| instructions | 151 | 60 to 90 |
+
+Still handed: one of a group, one the session's ingress rules judge, one whose key interests the link keeps
+(`south-on-interest`), and one a build counts or strips a namespace of. What goes: the dispatch's drop of an Interest nobody
+reads, which is now met only behind those. Memory: none.
+
+Not measured.
+
+## 24. A token told its own planes alone: DRX-26
+
+A peer's token its engine takes ahead (`TakenAhead::tokens`) is bound, read and lent before the observer's dispatch. The
+dispatch then took it through the body of every other kind all the same: the two id spaces lent, the session's half of a
+matching verdict and the kind asked, to end at the listeners on tokens, of which the engine has none, and at the one bit
+that says the peer answers Interests. zenoh-pico's token reaches its liveliness subscribers and nothing beside them
+(`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_undeclare`).
+
+A token leaves at its own exit now. One small body (`SlotObserverOf::token_of_record`) tells the listeners on tokens, where
+any is installed, and the pending snapshots their caller left them, and reads the Interest the record names. The dispatch
+that takes no token ahead ends a token's planes by the same body, so the arm it had among the other kinds is gone.
+
+| in a token received (81988fb4501f, one thread) | before (M) | after (E) |
+|---|---:|---:|
+| `dispatch_declare_record` with a key's record in the same frame, declared | 196 instructions, 22 lines | |
+| the same, undeclared | 117 instructions, 13 lines | |
+| the token's own part, the key's taken off | 7 lines | 2 lines |
+
+What goes: the token's arm of `declarations_of_record`, and the id spaces lent to a record no plane resolves. Memory: none.
+
+Not measured.
+
+## 25. A token read where its news is written: DRX-27
+
+An engine that hands a token out itself asked three bodies for its news: the one that finds the face's tables and the room
+the news is written in, the one that reads the declaration or the retraction, and, through a table of calls, the one that
+writes what was found. The middle one stood apart for a second reader, the fan to the subscribers told at once, which a build
+that takes its tokens ahead never calls.
+
+| one token received (81988fb4501f, one thread) | before (M) declared, undeclared | after (E) |
+|---|---:|---:|
+| `lend_token` | 84 instructions, 11 lines; the same | |
+| `read_token_view` | 83 and 8; 69 and 9 | |
+| the two in one body | 167 and 19; 153 and 20 | 130 and 15; 115 and 15 |
+
+What goes: the call between them with its eight arguments, and the call through the table for the news. A build that tells its
+subscribers at once holds the same reading in that caller. Memory: none.
+
+Not measured.
+
+## 26. The rows pinned in the body that calls them: DRX-28
+
+Every producer that pins under its own hold (a Push, a put of the session's own, a token, a verdict) went through
+`pin_and_call`, a body between it and the hand-out that made the room of the calls, asked for the first pin, let the hold go
+and called `call_pinned`. The hand-out already pins again where a room was full, so it takes the first pin too: the producer
+hands it the hold.
+
+| one token handed out (81988fb4501f, one thread) | before (M) | after (E) |
+|---|---:|---:|
+| `pin_and_call` | 36 instructions, 3 lines | 0 |
+| `call_pinned` | | 14 more, 1 line more |
+
+Memory: the frame of `pin_and_call` no longer lies under a callback; its room of the calls lies in the producer's frame.
+A walk whose rows its caller pins says so and is handed out as before.
+
+Not measured.
+
+## 27. A key named by the dictionary's id keeps its name: DRX-30
+
+A link that names keys by the dictionary every node holds asked, for each entity it told, how the key goes on the wire.
+The key came with the dictionary's own id already, the key step having declared it under that id. `shared_wire_under`
+found the entry of the id, compared its text with the key's, weighed the id against the literal and answered an id, out of
+which the caller built the name again, comparing the text a second time.
+
+None of that can change the answer. A node declares no key but the dictionary's under an id of the dictionary
+(`OwnIds`), which the retraction already goes by, and an id takes at most three bytes, as many as the shortest literal.
+So `key_wire` asks whether the id is one of the dictionary's and the name the caller holds stands. An id with a rest after
+it names a prefix, and is still set against the longest entry by the text (`shared_wire`).
+
+| measured before the step (63f5c2993dd, one subscriber declared to a peer, two sessions, one thread) | instructions | L1 misses |
+|---|---:|---:|
+| `shared_wire_under` | 161 | 9.2 |
+
+Body deleted: `shared_wire_under`. No memory changes.
+
+The step itself is not measured.

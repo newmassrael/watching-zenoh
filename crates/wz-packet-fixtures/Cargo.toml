@@ -48,5 +48,8 @@ path = "src/lib.rs"
 
 [dependencies]
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

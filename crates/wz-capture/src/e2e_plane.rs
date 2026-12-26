@@ -65,13 +65,14 @@
 //! under, at the piece's instant.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 #[cfg(feature = "dissect")]
 use alloc::string::String;
 use alloc::sync::Arc;
 #[cfg(feature = "dissect")]
 use alloc::vec::Vec;
 
-use wz_session_core::sorted_chunks::SortedChunks;
+use crate::overlay_map::OverlayMap;
 
 use crate::e2e_profile::Profile;
 use crate::e2e_slots::{
@@ -359,10 +360,19 @@ pub struct E2eJudgements {
     /// Whether a profile rule binds any key. With none, every sample reads
     /// `none` and nothing is kept.
     judges_frames: bool,
-    kept: SortedChunks<RecordKey, Judged>,
+    ///
+    /// Its copies share what was written before them, as `begun`'s do: a judge
+    /// that keeps copies of itself from call to call
+    /// ([`crate::ordered_fold::Resumable`]) copies the recent writes.
+    kept: OverlayMap<RecordKey, Judged>,
     /// Where each transfer a kept judgement is of began, by its number.
     #[cfg(feature = "dissect")]
-    begun: SortedChunks<u64, Met>,
+    begun: OverlayMap<u64, Met>,
+    /// The oldest row held of each list that let go of rows while a copy still
+    /// shared the maps: what they keep of the rows before it goes when they are
+    /// next written whole ([`Self::write_whole`]).
+    #[cfg(feature = "dissect")]
+    held_from: alloc::collections::BTreeMap<usize, u64>,
     /// The ones among them whose first row has not been asked its number.
     #[cfg(feature = "dissect")]
     unnumbered: Vec<u64>,
@@ -420,9 +430,8 @@ impl E2eJudgements {
     #[cfg(feature = "dissect")]
     pub fn memory(&self) -> usize {
         use wz_session_core::heap_account::vec_bytes;
-        self.kept.allocated_bytes()
-            + self.kept.values().map(Judged::heap_bytes).sum::<usize>()
-            + self.begun.allocated_bytes()
+        self.kept.memory(Judged::heap_bytes)
+            + self.begun.memory(|_| 0)
             + vec_bytes(&self.unnumbered)
             + vec_bytes(&self.cut)
             + self.ending.len() * core::mem::size_of::<(usize, u64, u64)>()
@@ -469,7 +478,7 @@ impl E2eJudgements {
         let Some(transfer) = message.transfer.and_then(|number| ledger.get(number)) else {
             return;
         };
-        if self.begun.contains_key(&transfer.number) {
+        if self.begun.get(&transfer.number).is_some() {
             return;
         }
         let met = Met {
@@ -482,7 +491,7 @@ impl E2eJudgements {
             kept: true,
             last: 0,
         };
-        let _ = self.begun.insert(transfer.number, met);
+        self.begun.insert(transfer.number, met);
         self.unnumbered.push(transfer.number);
     }
 
@@ -507,7 +516,7 @@ impl E2eJudgements {
         {
             met.last = met.last.max(sample.produced);
         }
-        let _ = self.kept.insert(
+        self.kept.insert(
             RecordKey::new(sample.list, sample.produced, sample.record),
             judged,
         );
@@ -522,6 +531,8 @@ impl E2eJudgements {
             #[cfg(feature = "dissect")]
             begun,
             #[cfg(feature = "dissect")]
+            held_from,
+            #[cfg(feature = "dissect")]
                 unnumbered: _,
             #[cfg(feature = "dissect")]
             cut,
@@ -535,6 +546,10 @@ impl E2eJudgements {
             for list in cut {
                 *list = moves.list(*list);
             }
+            *held_from = core::mem::take(held_from)
+                .into_iter()
+                .map(|(list, first)| (moves.list(list), first))
+                .collect();
             *ending = core::mem::take(ending)
                 .into_iter()
                 .map(|(list, last, number)| (moves.list(list), last, number))
@@ -542,13 +557,35 @@ impl E2eJudgements {
         }
     }
 
+    /// Whether the recent writes of a map are due to be folded in.
+    #[cfg(feature = "dissect")]
+    fn due(&self) -> bool {
+        self.kept.due() || self.begun.due()
+    }
+
+    /// Write both maps whole, without what they keep of the rows let go of
+    /// since a copy shared them.
+    #[cfg(feature = "dissect")]
+    fn write_whole(&mut self) {
+        self.kept.write_whole();
+        self.begun.write_whole();
+        for (list, first_held) in core::mem::take(&mut self.held_from) {
+            self.forget_before(list, first_held);
+        }
+    }
+
     /// Let go of the judgements of the rows of the list at `list` older than
-    /// `first_held`, which no reader can ask for again.
+    /// `first_held`, which no reader can ask for again: now, at the cost of
+    /// what goes, or while a copy shares them when they are next written whole.
     #[cfg(feature = "dissect")]
     fn forget_before(&mut self, list: usize, first_held: u64) {
+        if !self.kept.holds_its_own() || !self.begun.holds_its_own() {
+            self.held_from.insert(list, first_held);
+            return;
+        }
         let from = RecordKey::new(list, 0, 0);
         let to = RecordKey::new(list, first_held, 0);
-        let _ = self.kept.remove_range(&from..&to);
+        self.kept.remove_range(&from..&to);
         // A transfer the ledger let go of, none of whose judgements is kept,
         // has nothing left to say where it began to.
         while let Some(&(at, last, number)) = self
@@ -557,7 +594,7 @@ impl E2eJudgements {
             .next()
         {
             let _ = self.ending.remove(&(at, last, number));
-            let _ = self.begun.remove(&number);
+            self.begun.remove(&number);
         }
     }
 }
@@ -618,6 +655,9 @@ pub(crate) struct E2eJudging {
     pieces: SegmentLedger,
     transfers: TransferLedger,
     kept: E2eTable,
+    /// The lists a ceiling took messages or payloads of before this judge read
+    /// them.
+    trimmed: BTreeSet<usize>,
 }
 
 impl E2eJudging {
@@ -630,8 +670,10 @@ impl E2eJudging {
             pieces,
             transfers,
             kept,
+            trimmed,
         } = self;
         frames.relist(moves);
+        *trimmed = trimmed.iter().map(|list| moves.list(*list)).collect();
         pieces.renumber_lists(|list| moves.list(list));
         transfers.relist(moves);
         Arc::make_mut(kept).relist(moves);
@@ -649,7 +691,13 @@ impl E2eJudging {
                 judges_frames,
                 ..E2eJudgements::default()
             }),
+            trimmed: BTreeSet::new(),
         }
+    }
+
+    /// A ceiling took messages of the list at `list` before this judge read them.
+    pub(crate) fn let_go(&mut self, list: usize) {
+        self.trimmed.insert(list);
     }
 
     /// What it made of every sample it met, by record.
@@ -662,6 +710,15 @@ impl E2eJudging {
     #[cfg(feature = "dissect")]
     pub(crate) fn transfers(&self) -> &TransferLedger {
         &self.transfers
+    }
+
+    /// Fold in what the judgements were written since they were last written
+    /// whole, once it is a fraction of them.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn settle(&mut self) {
+        if self.kept.due() {
+            Arc::make_mut(&mut self.kept).write_whole();
+        }
     }
 
     /// Let go of the judgements of the rows no list of `dissection` holds any
@@ -730,6 +787,7 @@ impl E2eJudging {
                     || self.rules.segment_for(SegmentKey::Resolved(key)).is_some()
             });
             return if covered {
+                self.let_go(sample.list);
                 Judged::UNDECIDED
             } else {
                 Judged::NONE
@@ -741,10 +799,11 @@ impl E2eJudging {
         let Some(keyexpr) = sample.keyexpr else {
             return Judged::UNDECIDED;
         };
-        let Some(message) = self.transfer(keyexpr, sample) else {
+        let Some(mut message) = self.transfer(keyexpr, sample) else {
             let payload = sample.slot.is_here().then_some(sample.payload);
             return self.frame(keyexpr, payload, sample);
         };
+        message.front_trimmed = message.misses_its_front() && self.trimmed.contains(&sample.list);
         let whole = message.whole.as_ref();
         let judged = match whole.and_then(|whole| Some((whole.key.as_ref().ok()?, &whole.bytes))) {
             Some((key, bytes)) => self.frame(key, Some(bytes), sample),
@@ -932,26 +991,23 @@ impl E2eMemory {
     ) -> Option<E2eTable> {
         if !map.judges_samples() {
             self.key = None;
-            self.fold = crate::ordered_fold::Resumable::default();
+            self.fold.begin_again();
             return Some(E2eTable::default());
         }
         if self.key.as_deref() != Some(text) {
             self.key = Some(String::from(text));
-            self.fold = crate::ordered_fold::Resumable::default();
+            self.fold.begin_again();
         }
-        let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes_across_trims(dissection));
-        self.fold.advance_across_trims(
-            dissection,
-            &grouping,
-            &mut self.stats,
-            progress,
-            || crate::payload::PayloadFold::judging_everything(dissection, &grouping, map),
-            None,
-        )?;
-        let fold = self.fold.fold_mut()?;
-        fold.number_transfers(ids);
-        fold.forget_judged_not_held(dissection);
-        fold.judgements().cloned()
+        let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes(dissection));
+        self.fold
+            .advance(dissection, &grouping, &mut self.stats, progress, || {
+                crate::payload::PayloadFold::judging_everything(dissection, &grouping, map)
+            })?;
+        for copy in self.fold.copies_mut() {
+            copy.number_transfers(ids);
+            copy.forget_judged_not_held(dissection);
+        }
+        self.fold.fold()?.judgements().cloned()
     }
 
     /// The number of the row the transfer `number` began on, asked when it

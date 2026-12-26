@@ -111,6 +111,7 @@ default = [
     "tx-fragment-credit",
     "tx-held-wait",
     "tx-kept-chain",
+    "told-rows",
     "multicast-locator-keys",
     "link-wire-reports",
     "tcp-mss-batch",
@@ -227,6 +228,8 @@ carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
 carries-handshake-regions = []
+# The Close a link keeps behind a frame its stream took part of, in a build of one record a link:
+# no policy's code, which every build has (`close-tells-peers`).
 carries-close-tells-peers = []
 carries-initial-final-every-peer-link = []
 carries-ext-body-rules = []
@@ -692,7 +695,7 @@ declaration-sync-lose-link = ["alloc"]
 # keys on each link as `key-wire-forms` does, which it turns on. The dictionary is held on the
 # heap and shared between a session's links. Without it an open is given no dictionary, so
 # `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
-shared-key-ids = ["key-wire-forms"]
+shared-key-ids = ["key-wire-forms", "dep:wz-own"]
 
 # `static-key-ids` compiles in the key ids the build is made with (`static_key_ids`): a table of
 # read-only data, placed at build time by `scripts/lib/wz_config.py --static-key-ids` from the list
@@ -1064,6 +1067,17 @@ link-times = ["link-settings"]
 # its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
 # the two are keys no link of the build reads, and no byte of the image names them.
 stream-socket-buffers = []
+# Where the socket of a link is bound and how its packets are marked (`iface`, `bind`, `dscp`) as
+# keys of an endpoint's `#config` the reading of a link takes (`locator_grammar::SOCKET_PLACE_KEYS`):
+# an engine that places its sockets by them turns it on (`wz-runtime-coop`'s `link-socket-place`).
+# Without it `bind` and `dscp` are a group's keys alone (`multicast-locator-keys`).
+link-socket-place = []
+# How a `quic/` endpoint's connections size and send their datagrams (`initial_mtu`,
+# `mtu_discovery_interval_secs`, `segmentation_offload`) as keys of its `#config` the reading of a
+# link takes (`locator_grammar::QUIC_TUNING_KEYS`): an engine with a `quic/` link turns it on
+# (`wz-runtime-coop`'s `quic`). Without it the three are keys no link of the build reads, and no
+# byte of the image names them.
+quic-tuning-keys = []
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the
@@ -1316,8 +1330,8 @@ session-unicast-accept = ["rx-push", "rx-response", "rx-control"]
 # (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`) and keeps what it negotiated in the
 # handshake's own frame. Without this feature every accept is held, as under
-# `handshake-cookie = fixed` or `unchecked`, `stateless` being held as `fixed`: the InitAck
-# carries the session's configured cookie, nothing is drawn or minted for it, the negotiated state
+# `handshake-cookie = drawn`, `fixed` or `unchecked`, `stateless` being held as `fixed`: the InitAck
+# carries what that value sends, nothing is minted for it, the negotiated state
 # stays in the accepting link's session until its OpenSyn, and the build links no cookie codec. It
 # means nothing without `session-unicast-accept` and does not bring it: on by default, and a crate
 # that takes this one without its defaults and accepts names it beside that role, as the pico
@@ -1373,9 +1387,9 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
 app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-own", "dep:wz-platform"]
 
-# app-link-lend (a stream's bytes received where the session reads them) — the storage of a stream
-# link is two places instead of a queue: one is lent to the program's stack to receive into while
-# the session parses the other where it lies. The stack's thread that gives a place back wakes the
+# app-link-lend (a stream's bytes received where the session reads them) — the free run behind what
+# a stream link's queue holds is lent to the program's stack to receive into while the session
+# parses what is held where it lies. The stack's thread that gives a place back wakes the
 # session by a counted waker, so a count is let go of beside the library's calls (`threads-let-go`).
 app-link-lend = ["app-link", "wz-own/threads-let-go"]
 
@@ -2088,6 +2102,19 @@ row-said-at = []
 # named by the engine whose watchers are told snapshots.
 told-link-facts = []
 
+# `told-rows`: the rows of the session's tables keep which faces their peers were told each
+# declaration, in bytes their other fields leave, and a row that went stays in its slot until every
+# one of them took its retraction (`session_tables::told::ToldRows`). An engine whose every send ends
+# in its call keeps nothing of it, so a build that takes the crate without its defaults leaves it
+# out unless its links may owe a change of the declarations: the cooperative engine's `threads` and
+# `reader-never-waits` name it. On by default.
+told-rows = []
+
+# `told-group-faces`: a row's told set has a place for each group a session's task cells hold beside
+# its links, where `told-rows` keeps one; without it for one group, the session's transport. Named by
+# the cooperative engine's `multicast-beside-unicast`.
+told-group-faces = []
+
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress
 # each event the engine notes shows (`SessionLinkActions::note_declare_finals_in`), the deadline it
@@ -2222,6 +2249,17 @@ wz-decl-build = { path = "../wz-decl-build" }
 name = "serde_numbers_cost"
 harness = false
 required-features = ["ext-pubsub-serde-codec"]
+
+[[bench]]
+name = "key_set_cost"
+harness = false
+required-features = [
+  "alloc",
+  "key-set-closed",
+  "keyexpr-dollar-star",
+  "keyexpr-wildcard-double",
+  "keyexpr-wildcard-single",
+]
 
 [dependencies]
 # Why a link went (`link::LinkCause`), the kinds a face's departure is told with and the one reading of
@@ -2386,6 +2424,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The host's mutex, which a build with the model checker (`model`) makes the checker's: a lock of
+# `std` is one no search sees.
+wz-host-sync = { path = "../wz-host-sync" }
 # The door a test's memory commits through, which records what it was asked
 # (`late_commit::recorded`), for the tests of the tables committed late.
 wz-heap = { path = "../wz-heap", default-features = false, features = ["test-doors"] }
@@ -2448,6 +2489,7 @@ zmij = "=1.0.23"
 # R2776 — TEST-ONLY oracle: the `Shake128` zenoh's `compute_sn` calls, against
 # which `src/initial_sn.rs` checks the sponge it spells over `keccak`.
 sha3 = { version = "0.10", default-features = false }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true
@@ -2455,9 +2497,13 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
+quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
+told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
+told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
@@ -2479,3 +2525,8 @@ says = "(the session lifecycle verbs) needs"
 [[test]]
 name = "wz_session_core_it"
 path = "tests/it/main.rs"
+
+# The tests whose subject is the host itself, as one executable named after the crate.
+[[test]]
+name = "wz_session_core_system"
+path = "tests/system/main.rs"

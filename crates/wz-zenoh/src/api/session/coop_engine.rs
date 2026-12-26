@@ -19,8 +19,7 @@
 // its own.
 
 //! The cooperative engine's session (`engine-coop`, docs/design/tokio-engine-exit.md, T7): opened
-//! from the configuration through the engine's factory of the open plan, as the tokio engine's is
-//! through its own, over the host's sockets and clock. On a POSIX host it is read by a task of the
+//! from the configuration through the engine's factory of the open plan, over the host's sockets and clock. On a POSIX host it is read by a task of the
 //! receive runtime and its keep-alives are sent by a task of the transmit runtime (the async driver
 //! of 2.3 and 2.5, `wz-driver-tokio`), as upstream's receive and transmit tasks run there; on
 //! Windows, where the reactor cannot wait on the stack's handles, by a read task and a keep-alive
@@ -31,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::scout::autoconnect::Connecting;
-use wz_capi_coop::scout::scouted::ScoutedPlan;
+use wz_capi_coop::scout::scouted::{NotStarted, ScoutedPlan};
 use wz_capi_coop::session_time::TimedLinks;
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
@@ -39,6 +38,8 @@ use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
 
+#[cfg(any(unix, feature = "program-driver"))]
+use wz_capi_port::{DrivenRun, DrivenSession};
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{
     EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
@@ -240,6 +241,50 @@ impl Drop for LeaseTurns {
     }
 }
 
+/// The turns of a session no other thread makes: its reader's in its seat and its keep-alives',
+/// each made with the thread told so, since a callback in one may not wait
+/// (`crate::api::handlers::InEngineTurn`).
+#[cfg(any(unix, feature = "program-driver"))]
+struct SeatTurns(wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>);
+
+#[cfg(any(unix, feature = "program-driver"))]
+impl DrivenSession for SeatTurns {
+    fn turn(
+        &self,
+        run: DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<wz_capi_port::DriveHandle>,
+    ) -> wz_capi_port::DrivenTurn {
+        let _turn = crate::api::handlers::InEngineTurn::enter();
+        self.0.turn(run, most_ms, waits)
+    }
+
+    fn lease_turn(&self) -> Option<u64> {
+        let _turn = crate::api::handlers::InEngineTurn::enter();
+        self.0.lease_turn()
+    }
+
+    fn pace_batches(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
+        self.0.pace_batches(wake)
+    }
+
+    fn batch_turn(&self) -> bool {
+        self.0.batch_turn()
+    }
+
+    fn end_paced_batches(&self) {
+        self.0.end_paced_batches();
+    }
+
+    fn watch_lease(&self, lease: std::task::Waker) {
+        self.0.watch_lease(lease);
+    }
+
+    fn end(&self, run: DrivenRun) {
+        self.0.end(run);
+    }
+}
+
 /// The keep-alives' turns on Windows: the engine's thread.
 #[cfg(not(unix))]
 type LeaseTurns = LeaseTask;
@@ -251,8 +296,12 @@ type LeaseTurns = LeaseTask;
 /// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). So as many callbacks run at once as the
 /// runtime has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
 /// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise), each on one of them,
-/// and any two links' callbacks may be the two. On Windows, where the reactor cannot wait on the
-/// stack's handles, the owners are the pool's threads, as many as its default width.
+/// and any two links' callbacks may be the two. A callback that blocks for what another link brings
+/// takes neither: its owner is marked, and its worker's place given to another thread
+/// (`api::handlers::callback`'s `wait_for`), until the wait would take the last owner of the pool,
+/// which is refused by name; a pool named one owner wide refuses every one. On Windows, where the
+/// reactor cannot wait on the stack's handles, the owners are the pool's threads, as many as its
+/// default width.
 #[cfg(unix)]
 fn team_on_the_receive_runtime() {
     static DRIVEN: std::sync::Once = std::sync::Once::new();
@@ -274,9 +323,12 @@ fn team_on_the_receive_runtime() {
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
 /// The session's faces go to the process's owners as each link is up (`read-team`), which turn
 /// them on tasks of the receive runtime (`team_on_the_receive_runtime`), so the callbacks of two
-/// links run at once on two of its workers as upstream's receive tasks do.
+/// links run at once on two of its workers as upstream's receive tasks do; one that blocks without
+/// saying so holds the other links for 20 ms at the most (`receive_watch`).
 #[cfg(unix)]
 fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTurns> {
+    crate::api::receive_watch::watch(&zenoh_runtime::ZRuntime::RX)
+        .map_err(|error| zerror!("the receive runtime's watch did not start: {error}"))?;
     team_on_the_receive_runtime();
     let run = drive
         .engine_ref()
@@ -286,13 +338,13 @@ fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTu
     // for that end itself.
     drop(
         zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::read_turns(
-            drive.engine_hold().clone(),
+            SeatTurns(drive.engine_hold().clone()),
             run,
             READ_WAIT_MS,
         )),
     );
     Ok(LeaseTurns(zenoh_runtime::ZRuntime::TX.spawn(
-        wz_driver_tokio::lease_turns(drive.engine_hold().clone()),
+        wz_driver_tokio::lease_turns(SeatTurns(drive.engine_hold().clone())),
     )))
 }
 
@@ -338,13 +390,13 @@ pub(super) const SESSION_REACH: SessionReach = SessionReach {
 /// run returns.
 #[cfg(feature = "program-driver")]
 pub(super) struct Driver {
-    engine: wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>,
-    run: wz_capi_port::DrivenRun,
+    engine: SeatTurns,
+    run: DrivenRun,
 }
 
 #[cfg(feature = "program-driver")]
 impl Driver {
-    pub(super) fn run(&self) -> wz_capi_port::DrivenRun {
+    pub(super) fn run(&self) -> DrivenRun {
         self.run
     }
 
@@ -352,43 +404,43 @@ impl Driver {
     /// thread, whatever runtime the thread drives (`InDriverTurn`).
     pub(super) fn turn(
         &self,
-        run: wz_capi_port::DrivenRun,
+        run: DrivenRun,
         most_ms: u32,
         waits: &mut Vec<wz_capi_port::DriveHandle>,
     ) -> wz_capi_port::DrivenTurn {
         let _turn = crate::api::handlers::InDriverTurn::enter();
-        wz_capi_port::DrivenSession::turn(&self.engine, run, most_ms, waits)
+        DrivenSession::turn(&self.engine, run, most_ms, waits)
     }
 
     pub(super) fn lease_turn(&self) -> Option<u64> {
-        wz_capi_port::DrivenSession::lease_turn(&self.engine)
+        DrivenSession::lease_turn(&self.engine)
     }
 
     pub(super) fn pace_batches(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
-        wz_capi_port::DrivenSession::pace_batches(&self.engine, wake)
+        DrivenSession::pace_batches(&self.engine, wake)
     }
 
     pub(super) fn batch_turn(&self) -> bool {
-        wz_capi_port::DrivenSession::batch_turn(&self.engine)
+        DrivenSession::batch_turn(&self.engine)
     }
 
     pub(super) fn end_paced_batches(&self) {
-        wz_capi_port::DrivenSession::end_paced_batches(&self.engine);
+        DrivenSession::end_paced_batches(&self.engine);
     }
 
     pub(super) fn watch_lease(&self, lease: std::task::Waker) {
-        wz_capi_port::DrivenSession::watch_lease(&self.engine, lease);
+        DrivenSession::watch_lease(&self.engine, lease);
     }
 
-    pub(super) fn end(&self, run: wz_capi_port::DrivenRun) {
-        wz_capi_port::DrivenSession::end(&self.engine, run);
+    pub(super) fn end(&self, run: DrivenRun) {
+        DrivenSession::end(&self.engine, run);
     }
 }
 
 #[cfg(feature = "program-driver")]
 impl Drop for Driver {
     fn drop(&mut self) {
-        wz_capi_port::DrivenSession::end(&self.engine, self.run);
+        DrivenSession::end(&self.engine, self.run);
     }
 }
 
@@ -482,6 +534,13 @@ impl CoopSession {
             listen: plan.listen.to_vec(),
             listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
         };
+        // What the open says it could not connect to where its connect phase is out of time.
+        let bounded = plan
+            .dial
+            .policy
+            .budget
+            .deadline()
+            .map(|_| open_document::peers_text(&expanded, mode));
         // The rows of its endpoints are the engine's from here.
         plan = wz_capi_coop::open_plan::tried_once_first(plan);
         // What the session's scouting reads of the plan once the session is open: the nodes it
@@ -497,8 +556,8 @@ impl CoopSession {
             // Upstream's wire, where zenoh and zenoh-pico write an act apart.
             wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
-            // its own liveliness gets with them, as the tokio engine's does.
-            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+            // its own liveliness gets with them.
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
             // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
@@ -667,7 +726,7 @@ impl CoopSession {
                 &policy,
                 drive.engine_hold(),
             )
-            .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?
+            .map_err(|refused| not_started(refused, bounded))?
         };
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
@@ -766,7 +825,7 @@ impl CoopSession {
             .arm_driven_reader()
             .map_err(|refused| zerror!("the session was not armed for its driver: {refused:?}"))?;
         Ok(Driver {
-            engine: self.drive.engine_hold().clone(),
+            engine: SeatTurns(self.drive.engine_hold().clone()),
             run,
         })
     }
@@ -858,7 +917,7 @@ impl CoopSession {
         peers
     }
 
-    /// Declare `keyexpr` on the session, as the tokio engine's session declares one: `None` once
+    /// Declare `keyexpr` on the session: `None` once
     /// the engine has no entity id left, which names the key whole.
     pub(super) fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
         match SessionApi::acquire_keyexpr_id(self.drive.engine_ref(), keyexpr) {
@@ -907,7 +966,7 @@ impl CoopSession {
     }
 
     /// Put or delete `publication` on every link and to the session's own subscribers its
-    /// destination allows, as the tokio engine's session does through the same port. A put whose
+    /// destination allows. A put whose
     /// payload is a buffer of shared memory, or one its promotion copies into the provider, is sent
     /// as the buffer: its descriptor to a peer that negotiated shared memory, its bytes to any
     /// other, and the buffer to a subscriber of the session.
@@ -997,8 +1056,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            retry: _,
-            atomic: _,
         } = publisher;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1177,7 +1234,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            peer: _,
         } = querier;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1351,8 +1407,7 @@ impl CoopSession {
         }
     }
 
-    /// The next timestamp off the node's clock, or `None` for a node that holds none, as the
-    /// tokio engine's session reads it through the port.
+    /// The next timestamp off the node's clock, or `None` for a node that holds none.
     pub(super) fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
         SessionApi::node_timestamp(self.drive.engine_ref())
             .as_ref()
@@ -1436,7 +1491,7 @@ impl CoopClock {
 /// and hands every answer on (`zenoh/src/api/scouting.rs` @
 /// `let scout = Runtime::scout(&sockets, what, &addr, move |hello| {`), run on a thread of its own
 /// where upstream runs a task. A Hello that names no role or an id of no length is left out, and so
-/// is a locator that does not parse, as the tokio engine's scout leaves them out.
+/// is a locator that does not parse.
 pub(super) fn start_scout(
     what: zenoh_protocol::core::WhatAmIMatcher,
     config: &Config,
@@ -1612,6 +1667,18 @@ fn node_refusal(ask: &str) -> zenoh_result::Error {
     zerror!("this configuration opens a node, whose router does not carry {ask} yet").into()
 }
 
+/// Why the start of a session's scouting and the hold of its open failed the open: in upstream's
+/// words where its connect phase, over the endpoints `bounded` names, was out of time
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `Unable to connect to any of {:?}. Timeout!`).
+fn not_started(refused: NotStarted, bounded: Option<String>) -> zenoh_result::Error {
+    match (refused, bounded) {
+        (NotStarted::ConnectTimedOut, Some(peers)) => {
+            zerror!("Unable to connect to any of {}. Timeout!", peers).into()
+        }
+        (refused, _) => zerror!("the session's scouting did not start: {refused}").into(),
+    }
+}
+
 /// What an open was to do, as far as its failure is said in upstream's words.
 struct OpenScope {
     /// What the session was to dial, when that was all it was to do.
@@ -1785,6 +1852,13 @@ mod tests {
     ))]
     mod router_rules;
     #[cfg(all(
+        feature = "unstable",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod routers;
+    #[cfg(all(
         feature = "shared-memory",
         feature = "app-transport",
         feature = "program-driver",
@@ -1797,6 +1871,12 @@ mod tests {
         feature = "time-base"
     ))]
     mod stamps;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod through_a_peer;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
@@ -1903,6 +1983,48 @@ mod tests {
                 panic!("{stated}: {refused}");
             }
         }
+    }
+
+    /// A document that states `routing/peer` opens, and is warned of as it is read, as upstream's is,
+    /// which gives the section no effect. CONTROL: a document without it is read with no such warning.
+    /// Turned red by a configuration that writes the section into the document the plan reads, whose
+    /// mode the engine then refuses the open by, or that reads the section and says nothing.
+    #[test]
+    fn a_document_that_states_the_deprecated_peer_routing_is_warned_of_and_opens() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        /// How many events said that a key they name is deprecated.
+        struct Deprecations(Arc<AtomicUsize>);
+        struct Said(bool);
+        impl tracing::field::Visit for Said {
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 |= format!("{value:?}").contains("deprecated and have no effect");
+            }
+        }
+        impl<S: tracing::Subscriber> Layer<S> for Deprecations {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                let mut said = Said(false);
+                event.record(&mut said);
+                self.0.fetch_add(usize::from(said.0), Ordering::Relaxed);
+            }
+        }
+
+        let warned = |stated: &str| {
+            let told = Arc::new(AtomicUsize::new(0));
+            let told_to = tracing_subscriber::registry().with(Deprecations(told.clone()));
+            let config = tracing::subscriber::with_default(told_to, || alone(stated));
+            if let Err(refused) = crate::open(config).wait() {
+                panic!("{stated}: {refused}");
+            }
+            told.load(Ordering::Relaxed) > 0
+        };
+        assert!(
+            !warned("routing: { interests: { timeout: 5000 } }"),
+            "CONTROL"
+        );
+        assert!(warned(r#"routing: { peer: { mode: "linkstate" } }"#));
     }
 
     /// A document that states a key this engine does not act on is refused by the key, where the same
@@ -2142,8 +2264,8 @@ mod tests {
     }
 
     /// A set of links stated on each entity and operation the engine carries is taken where the
-    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off,
-    /// as on the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// link sets, which refuses every set; and where it is off, by a set that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "link-restriction")]
@@ -2188,8 +2310,8 @@ mod tests {
     }
 
     /// A retry stated on a put and on a delete is taken where the build's
-    /// `publisher-admission-retry` is on and refused in the policy's words where it is off, as on
-    /// the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `publisher-admission-retry` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// retry, which refuses every one; and where it is off, by a retry that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "admission-retry")]
@@ -2212,8 +2334,8 @@ mod tests {
     }
 
     /// The all-or-none form stated on a put and on a delete is taken where the build's
-    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off, as on the
-    /// tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// `atomic-tx`, which refuses the form; and where it is off, by a form that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "atomic-publish")]
@@ -2235,7 +2357,7 @@ mod tests {
     }
 
     /// A get addressed to one node is taken where the build's `targeted-query` is on and refused
-    /// in the policy's words where it is off, as on the tokio engine. Turned red, where the policy
+    /// in the policy's words where it is off. Turned red, where the policy
     /// is on, by an engine built without its gets to a peer, which refuses every one; and where it
     /// is off, by a node that reaches the engine unjudged, which the engine refuses in its own
     /// words.
@@ -2271,7 +2393,7 @@ mod tests {
     }
 
     /// `qos/publication` on this engine: every case the surfaces of the key are held to (the C ABI
-    /// and the tokio engine run the same ones), through what a put writes over its own QoS before
+    /// runs the same ones), through what a put writes over its own QoS before
     /// it is handed to the engine. A setting the case leaves unset is the builder's own. Turned
     /// red by a session that gives a put nothing (`CoopSession::publisher_qos_overwrite`
     /// answering the default), or by an open that refuses the key.

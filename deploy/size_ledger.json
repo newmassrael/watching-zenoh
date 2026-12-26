@@ -25,16 +25,6 @@
       "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-12-08", "wz_text": 16921, "pico_text": 45498, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"}},
       "heap": {"ratio_at_most": 4.0507, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 6161, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
     },
-    "pico-client-coop-nostd-on-use": {
-      "sessions": {"ratio_at_most": 1.6464, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 45289, "pico_text": 27508, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "doors": {"ratio_at_most": 1.8283, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 34799, "pico_text": 19034, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "transport": {"ratio_at_most": 2.1632, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 30178, "pico_text": 13951, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
-      "driver": {"ratio_at_most": 1.1629, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-28", "wz_text": 18663, "pico_text": 16049, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"}},
-      "keyexpr": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-12-08", "wz_text": 9139, "pico_text": 13929, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"}},
-      "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-12-08", "wz_text": 30609, "pico_text": 35272, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"}},
-      "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-12-08", "wz_text": 12443, "pico_text": 45498, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"}},
-      "heap": {"ratio_at_most": 4.0106, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 6100, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
-    },
     "pico-peer-coop": {
       "sessions": {"ratio_at_most": 1.6025, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 48701, "pico_text": 30392, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
       "doors": {"ratio_at_most": 2.0913, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 41022, "pico_text": 19616, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
@@ -44,16 +34,6 @@
       "codec": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-12-08", "wz_text": 32780, "pico_text": 35376, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"}},
       "language": {"verdict": "win", "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-12-08", "wz_text": 26831, "pico_text": 47213, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"}},
       "heap": {"ratio_at_most": 5.0283, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 7648, "pico_text": 1521, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}}
-    },
-    "pico-peer-coop-on-use": {
-      "sessions": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "doors": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "transport": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "driver": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "keyexpr": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "codec": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "language": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null},
-      "heap": {"ratio_at_most": null, "debt": "debt-pico-host-size-ceiling", "reading": null}
     },
     "pico-api-coop-nostd": {
       "sessions": {"ratio_at_most": 3.0375, "debt": "debt-pico-host-size-ceiling", "reading": {"date": "2026-11-30", "wz_text": 167448, "pico_text": 55128, "pico_pin": "6a881c21dad1", "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"}},
@@ -81,25 +61,6 @@
       "libc/stdlib/realloc.c": "32734f454d79da45c1e1bac3b5499b9698488f6a8d520888aa105e5ba4369a38",
       "libc/stdlib/calloc.c": "d4898bf63640e8d2c764c01b3ea296d014c2d2b032fa4743a0df1a1fdfea7985",
       "libc/stdlib/mul_overflow.h": "443de890187528329d756c41c934e2700b7db0542778099eb155af47ef0bb596"
-    }
-  },
-  "transition": {
-    "about": "The boundary before the session core's multicast session was counted in transport with the rest of its layer (docs/design/l3-session-owners.md section 3): the group's member table and its rows, the machines of the group's session and of each member, the group's step, and the scope of each member's declarations, whose receive, send, JOIN and counters (multicast_rx, multicast_tx, multicast_join, multicast_stats) transport already counted, where zenoh-pico counts its multicast transport (src/transport/multicast). Each rule with the area it held; `rebased` restates each case's rows on the new boundary from one build read on both. Removed once a hosted run has read both.",
-    "wz": {
-      "wz_session_core::multicast_dispatch": "sessions",
-      "wz_session_core::multicast_peer_rows": "sessions",
-      "wz_session_core::group_step": "sessions",
-      "wz_session_core::multicast_peer": "sessions",
-      "wz_session_core::session_fsm_multicast": "sessions",
-      "wz_session_core::member_row": "sessions",
-      "wz_session_core::multicast_member_scope": "sessions"
-    },
-    "pico": {},
-    "rebased": {
-      "pico-client-coop-nostd": {"tip": "a73668e7553e79ab6d0aab3ca3e97fcd9c6db142", "areas": {"sessions": {"before": [49480, 27004], "after": [49480, 27004]}, "doors": {"before": [30697, 19034], "after": [30697, 19034]}, "transport": {"before": [24101, 13951], "after": [24101, 13951]}, "driver": {"before": [18933, 16049], "after": [18933, 16049]}, "keyexpr": {"before": [7890, 13423], "after": [7890, 13423]}, "codec": {"before": [33135, 35440], "after": [33135, 35440]}, "language": {"before": [15369, 45007], "after": [15369, 45007]}, "heap": {"before": [2932, 1521], "after": [2932, 1521]}}},
-      "pico-client-coop-nostd-on-use": {"tip": "a73668e7553e79ab6d0aab3ca3e97fcd9c6db142", "areas": {"sessions": {"before": [59336, 27004], "after": [59336, 27004]}, "doors": {"before": [31001, 19034], "after": [31001, 19034]}, "transport": {"before": [23930, 13951], "after": [23930, 13951]}, "driver": {"before": [18440, 16049], "after": [18440, 16049]}, "keyexpr": {"before": [7879, 13423], "after": [7879, 13423]}, "codec": {"before": [33130, 35440], "after": [33130, 35440]}, "language": {"before": [11819, 45007], "after": [11819, 45007]}, "heap": {"before": [3765, 1521], "after": [3765, 1521]}}},
-      "pico-peer-coop": {"tip": "a73668e7553e79ab6d0aab3ca3e97fcd9c6db142", "areas": {"sessions": {"before": [61343, 29888], "after": [61343, 29888]}, "doors": {"before": [33942, 19616], "after": [33942, 19616]}, "transport": {"before": [38750, 16863], "after": [38750, 16863]}, "driver": {"before": [28911, 16560], "after": [28911, 16560]}, "keyexpr": {"before": [7937, 13423], "after": [7937, 13423]}, "codec": {"before": [37248, 35547], "after": [37248, 35547]}, "language": {"before": [20219, 46653], "after": [20219, 46653]}, "heap": {"before": [3121, 1521], "after": [3121, 1521]}}},
-      "pico-api-coop-nostd": {"tip": "a73668e7553e79ab6d0aab3ca3e97fcd9c6db142", "areas": {"sessions": {"before": [155270, 55451], "after": [150015, 55451], "was": [172703, 55128]}, "doors": {"before": [106039, 74440], "after": [106039, 74440]}, "transport": {"before": [73907, 27662], "after": [79162, 27662], "was": [85934, 27246]}, "driver": {"before": [46827, 26086], "after": [46827, 26086]}, "keyexpr": {"before": [8431, 14302], "after": [8431, 14302]}, "codec": {"before": [60004, 36707], "after": [60004, 36707]}, "language": {"before": [32597, 64731], "after": [32597, 64731]}, "heap": {"before": [5917, 1521], "after": [5917, 1521]}}}
     }
   },
   "jobs": {
@@ -161,17 +122,17 @@
       {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|^sce_portable_bytes"},
       {"job": "session", "owner": "^wz_capi_pico::write_filter(::|$)", "name": "(^|::)write_filter::declare_filtered$", "places_in": ["pico-api-coop-nostd"]},
       {"job": "doors", "family": "admin", "owner": "^wz_capi_pico", "name": "admin_space", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico", "name": "(^|::)ze_(de)?serializ", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico", "name": "(^|::)ze_(de)?serializ", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "family": "advanced", "owner": "^wz_capi_pico::history_(storage|queryables)(::|$)"},
       {"job": "doors", "family": "connectivity", "owner": "^wz_capi_pico", "name": "z_info_(links|transports)|z_links?_|z_transports?_|z_closure_(link|transport)|connectivity|link_events|transport_events", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "doors", "family": "declare", "owner": "^wz_capi_pico", "name": "(^|::)door::|(^|::)write_filter::(declare_filtered|door_entity)|(^|::)matching::declare_on_filter|PlainPublisher>::declare$|declare_publisher_into|PublisherQos>::declared_by|^_?z_(liveliness_|publisher_)?(un)?declare_(?!keyexpr|quer|background_quer|\\w*(link|transport))", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "declare", "owner": "^wz_capi_pico", "name": "(^|::)door::|(^|::)write_filter::(declare_filtered|door_entity)|(^|::)matching::declare_on_filter|PlainPublisher>::declare$|declare_publisher_into|PublisherQos>::declared_by|^_?z_(liveliness_|publisher_)?(un)?declare_(?!keyexpr|quer|background_quer|\\w*(link|transport))", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "family": "liveliness", "owner": "^wz_capi_pico", "name": "liveliness|Liveliness|token|Token", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "doors", "family": "keyexpr", "owner": "^wz_capi_pico", "name": "keyexpr|Keyexpr|KeyExpr|KeyText|key_from|key_compose|extended_from|canoniz", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "keyexpr", "owner": "^wz_capi_pico", "name": "keyexpr|Keyexpr|KeyExpr|KeyText|key_from|key_compose|extended_from|canoniz", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "family": "query-get", "owner": "^wz_capi_pico", "name": "quer|Quer|repl|Repl|^_?z_get|get_door|GetLeg|Getter|getter", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico", "name": "publish|Publish|subscri|Subscri|^_?z_put|^_?z_delete|matching|Matching|sample|Sample|pubsub", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico", "name": "bytes|Bytes|slice|Slice|string|String|serde|serializ|Serializ|encoding|Encoding|fifo|Fifo|ring_|Ring|channel|Channel|handlers|writer|Writer|reader|Reader", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "session", "owner": "^wz_capi_pico", "name": "z_open|z_close|zp_|_config|config_|Config|session_place|SessionPlace|zid|Zid|z_id_", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico", "name": "closure|Closure|_drop|_take|_null|_check|_loan|_move|_clone|TypeFacts|abi", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico", "name": "publish|Publish|subscri|Subscri|^_?z_put|^_?z_delete|matching|Matching|sample|Sample|pubsub", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "payload", "owner": "^wz_capi_pico", "name": "bytes|Bytes|slice|Slice|string|String|serde|serializ|Serializ|encoding|Encoding|fifo|Fifo|ring_|Ring|channel|Channel|handlers|writer|Writer|reader|Reader", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "session", "owner": "^wz_capi_pico", "name": "z_open|z_close|zp_|_config|config_|Config|session_place|SessionPlace|zid|Zid|z_id_", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico", "name": "closure|Closure|_drop|_take|_null|_check|_loan|_move|_clone|TypeFacts|abi", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "family": "payload", "owner": "^wz_capi_pico::(bytes|serde|encoding|handlers|slice|string)(::|$)"},
       {"job": "doors", "family": "query-get", "owner": "^wz_capi_pico::(query|get|reply|queryable|querier)(::|$)"},
       {"job": "doors", "family": "pubsub", "owner": "^wz_capi_pico::pubsub(::|$)"},
@@ -186,8 +147,8 @@
     "pico": [
       {"job": "heap", "owner": "^allocator/"},
       {"job": "collections", "owner": "^toolchain/"},
-      {"job": "connectivity", "owner": "^src/api/api\\.c$", "name": "^_?z_(info|links?|transports?)_|^_?z_closure_(link|transport)", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "scouting", "owner": "^src/api/api\\.c$", "name": "^_?z_scout|hello", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "connectivity", "owner": "^src/api/api\\.c$", "name": "^_?z_(info|links?|transports?)_|^_?z_closure_(link|transport)", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "scouting", "owner": "^src/api/api\\.c$", "name": "^_?z_scout|hello", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "advanced", "owner": "advanced|time_range|seqnumber"},
       {"job": "connectivity", "owner": "api/connectivity"},
       {"job": "scouting", "owner": "scout"},
@@ -202,18 +163,18 @@
       {"job": "unicast", "owner": "transport/"},
       {"job": "collections", "owner": "collections|iobuf|utils/"},
       {"job": "doors", "family": "admin", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "admin_space", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "doors", "family": "payload", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?ze_(de)?serializ", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "declare", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?z_(liveliness_|publisher_)?(un)?declare_(?!keyexpr|quer|background_quer|\\w*(link|transport))", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "payload", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?ze_(de)?serializ", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "declare", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?z_(liveliness_|publisher_)?(un)?declare_(?!keyexpr|quer|background_quer|\\w*(link|transport))", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "family": "liveliness", "owner": "^src/api/liveliness\\.c$"},
       {"job": "doors", "family": "payload", "owner": "^src/api/(serialization|encoding)\\.c$|^include/zenoh-pico/api/serialization\\.h$"},
       {"job": "doors", "family": "liveliness", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "liveliness|token", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "doors", "family": "keyexpr", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "keyexpr", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "query-get", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "quer|repl|^_?z_get", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "pubsub", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "publisher|subscriber|^_?z_put|^_?z_delete|matching|sample", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "payload", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "bytes|slice|string|serializ|encoding|fifo|ring|channel|writer|reader", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "session", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?z_open|^_?z_close|^_?zp_|config|session|z_info_zid|^_?z_id_", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "session", "owner": "^src/net/session\\.c$|^src/session/utils\\.c$", "name": "^_z_open(_locators(_peer|_client)?)?$|^_z_session_init$", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
-      {"job": "doors", "family": "ownership", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "closure|_drop$|_take|_null$|_check$|_loan|_move$|_clone$", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-peer-coop-on-use", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "keyexpr", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "keyexpr", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "query-get", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "quer|repl|^_?z_get", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "pubsub", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "publisher|subscriber|^_?z_put|^_?z_delete|matching|sample", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "payload", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "bytes|slice|string|serializ|encoding|fifo|ring|channel|writer|reader", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "session", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "^_?z_open|^_?z_close|^_?zp_|config|session|z_info_zid|^_?z_id_", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "session", "owner": "^src/net/session\\.c$|^src/session/utils\\.c$", "name": "^_z_open(_locators(_peer|_client)?)?$|^_z_session_init$", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
+      {"job": "doors", "family": "ownership", "owner": "^src/api/|^include/zenoh-pico/api/", "name": "closure|_drop$|_take|_null$|_check$|_loan|_move$|_clone$", "places_in": ["pico-client-coop-nostd", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "owner": "src/api/|include/zenoh-pico/api/"},
       {"job": "session", "owner": "session/|net/"}
     ],

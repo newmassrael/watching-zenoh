@@ -306,7 +306,7 @@ where
     }
 }
 
-/// The members' fragments rejoined in each member's own buffers, one for each reliability, which
+/// The members' fragments rejoined in each member's own buffers, one for each channel, which
 /// lie in the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
 /// deadline.
@@ -315,7 +315,7 @@ impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
     GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     G: TableGrowth,
-    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<S::Chain>>,
+    W: MemberRow<Chains = crate::face_rejoin::PeerRejoin<S::Chain>>,
     S: crate::chain_staging::ReclaimsChains<SLOTS, CAP>,
 {
     type Resume = crate::multicast_rx::GroupResume;
@@ -400,7 +400,7 @@ impl<
     >
 where
     G: TableGrowth,
-    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<O::Chain>>,
+    W: MemberRow<Chains = crate::face_rejoin::PeerRejoin<O::Chain>>,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     O: crate::chain_staging::ReclaimsChains<OWN_SLOTS, OWN_CAP>,
@@ -674,15 +674,15 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.walk.ended.clone()
     }
 
-    /// Whether the step's walk may read another datagram ([`StepReads`]'s `FaceRx::holds_input`):
-    /// its begin did not end the session, its reads are below their bound, and none stopped inside
-    /// a datagram the socket keeps.
+    /// Whether the step may read another datagram of what the socket holds: its begin did not end
+    /// the session, its reads are below their bound, and none stopped inside a datagram the socket
+    /// keeps.
     pub fn holds_input(&self) -> bool {
         self.walk.reads_on()
     }
 
     /// Whether the step's walk goes on past the datagram it read last ([`StepReads`]'s
-    /// `FaceRx::takes_on`): as [`Self::holds_input`] for reads of what the socket holds,
+    /// `FaceRx::holds_input`): as [`Self::holds_input`] for reads of what the socket holds,
     /// and, for a run that waits, past the bound of the reads after a wait, to its next wait.
     pub fn holds_whole_unit(&self) -> bool {
         let walk = &self.walk;
@@ -843,6 +843,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         } else {
             StepRun::Held
         };
+    }
+
+    /// Have the step [`Self::reading`] began read none of the socket's datagrams, its reads ended on
+    /// their bound ([`Self::read_to_bound`]): the socket may hold more for the next step.
+    pub fn leaves_input(&mut self) {
+        self.walk.read = self.walk.most.get();
     }
 
     /// Begin the step [`Self::reading`] began, its time come, against `params`, over `parts`'
@@ -1322,8 +1328,8 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    // A member's Query is handed by the walk of its datagram (`AskPlace::under_walk`).
-    const LEAVES_QUERIES: bool = false;
+    // Bounded by the step's own reads (`input.most`), not by the walk's run.
+    const RUN: usize = usize::MAX;
 
     // The begin of a step whose session ended reads nothing after it. A run that waits judges the
     // members before its first wait, which may last to its deadline: a lapse due at the step's
@@ -1339,7 +1345,7 @@ where
         }
     }
 
-    // A datagram a take, bounded by the step's own reads (`Self::takes_on`).
+    // A datagram a take, bounded by the step's own reads (`Self::holds_input`).
     fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
         usize::from(self.take_run(sink))
     }
@@ -1359,11 +1365,6 @@ where
     }
 
     fn holds_input(&self) -> bool {
-        self.step.holds_input()
-    }
-
-    // Bounded by the step's own reads (`input.most`), not by the walk's run.
-    fn takes_on(&self, _run: usize) -> bool {
         self.step.holds_whole_unit()
     }
 
@@ -1938,6 +1939,44 @@ mod tests {
         read.taken()
     }
 
+    /// A step told to leave its input ([`GroupStep::leaves_input`]) makes its own sends and reads
+    /// nothing, and says the socket may hold more, which the next step reads. Turned red by a step
+    /// that reads all the same, or that answers as one that found the socket empty.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_step_that_leaves_its_input_sends_what_it_owes_and_reads_nothing() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let join = join_of([0x11, 0x22, 0x33, 0x44]);
+        wire.inbound = [(join, at(7447))].into_iter().collect();
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        for leaves in [true, false] {
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            };
+            step.reading(0, NonZeroUsize::MIN, &*parts.link, false);
+            if leaves {
+                step.leaves_input();
+            }
+            let taken = {
+                let mut reads = step.reads(&mine, &mut parts, &(), None);
+                let mut read = FaceRead::over(&mut reads);
+                read.walk(ReadInput::Due, 0, &mut |_: IterationEvent<'_, '_>| {});
+                read.taken()
+            };
+            assert_eq!(taken, usize::from(!leaves), "leaves its input: {leaves}");
+            assert!(step.read_to_bound(), "the socket may hold more");
+            assert_eq!(wire.inbound.len(), usize::from(leaves));
+            assert_eq!(wire.sent.len(), 1, "one beacon, sent at the first step");
+        }
+    }
+
     /// A step's reads go on past each wait in the socket's receive that kept a datagram, a bound of
     /// one after each, every datagram stamped with the reading after its wait, and the step is
     /// begun and settled once for the whole run: one beacon, each wait asked for what is left of the
@@ -1946,7 +1985,7 @@ mod tests {
     /// wait keeps its lease from there at a later step that judges the leases. Turned red by reads
     /// that go on unstamped (`StepReads::take_run` leaving the walk's reading), that stay at their
     /// bound (`read` not reset), by a wait asked for its whole time again, by a run that ends at
-    /// its first datagram (`StepReads::takes_on` as `holds_input`), or by a socket whose
+    /// its first datagram (`StepReads::holds_input` as the step's), or by a socket whose
     /// wait is not the link's (`GroupLink::await_input`).
     #[cfg(feature = "session-unicast")]
     #[test]

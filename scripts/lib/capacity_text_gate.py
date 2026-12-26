@@ -65,7 +65,6 @@ import collections
 import json
 import pathlib
 import re
-import subprocess
 import sys
 import tempfile
 from typing import Iterable, Mapping
@@ -74,6 +73,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import capability_cost_gate as cost  # noqa: E402
+import symbol_listing  # noqa: E402
 
 TABLE = ROOT / "deploy" / "capacity_text.json"
 KCONFIG_ROOT = ROOT / "deploy" / "Kconfig"
@@ -225,9 +225,7 @@ def build_text(case: cost.Case, env: Mapping[str, str], prefixes: object, vector
     plan = cost.case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target)
     cost.refuse_unshipped(plan)
     cost.run_held(list(plan.cmd), plan.env, None)
-    out = subprocess.run(["nm", "-S", "-C", "--defined-only", str(plan.lib)],
-                         capture_output=True, text=True, check=True).stdout
-    return text_by_key(out.splitlines())
+    return text_by_key(symbol_listing.defined(plan.lib, "-S").splitlines())
 
 
 def shard_case_ids(selection: cost.Selection) -> list[str]:

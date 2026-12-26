@@ -65,22 +65,21 @@ reads each message into a buffer of its own (`io/zenoh-transport/src/unicast/lin
 The seam already exists. A link's buffers come from its kind's source,
 `CountKind::Buffers: BufferSource` (`crates/wz-runtime-coop/src/link_cells.rs`,
 `crates/wz-runtime-coop/src/link_storage.rs`), which the open hands the stack once
-(`SessionLinks::lend_buffers`). Two sources exist:
+(`SessionLinks::lend_buffers`). One source exists beside the one this note adds:
 
 | source | kind | buffers |
 |---|---|---|
 | `LentBuffers` | `OnLent` | the arena's tables: a receive pool the links share and a ring of `LINK_TX_SLOTS` batches per link |
-| `HeapBuffers` | `OnHeap` | each link's own, one receive buffer and one ring, allocated as it opens (`tables-on-use`) |
 
-The third is upstream's pipeline shape:
+The other is upstream's pipeline shape:
 
 | source | kind | buffers |
 |---|---|---|
 | `PipelineBuffers` | `Piped` | before Established, each handshake message its own block; at Established, a lane of batches per priority (sizes, `init`/`lazy`) and a receive pool of `max(1, rx_buffer_size / batch)` buffers, every block the negotiated batch |
 
 The buffer source is an axis apart from the table policy (`TablePolicy` in
-`crates/wz-capi-coop/build.rs`). The table policy says where the session's tables lie (the region and
-the arena, or the allocator on use); the buffer policy says where a link's batches come from. A
+`crates/wz-capi-coop/build.rs`). The table policy says where the session's tables lie (the region or
+the arena); the buffer policy says where a link's batches come from. A
 `Piped` kind keeps every other part of the `OnLent` kind it wraps: the links' driver cells, ports
 and group buffers stay the arena's, and the cells' table still bounds the links a session holds
 (`TransportRows::links_from`). Only the link rows of the plan go: under the pipeline policy the plan

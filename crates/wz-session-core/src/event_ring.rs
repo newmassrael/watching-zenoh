@@ -69,7 +69,12 @@
 //! is more than half an hour for the first bound, and the second is larger for any ring of a
 //! hundred slots.
 
+#[cfg(not(feature = "model"))]
 use core::sync::atomic::{fence, AtomicU32, Ordering};
+
+// The words the model checker searches the accesses of.
+#[cfg(feature = "model")]
+use crate::atomic::{fence, AtomicU32, Ordering};
 
 /// What a full ring does with the record it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1053,78 +1058,61 @@ mod tests {
         }
     }
 
-    /// Real threads: a producer writes as fast as it can while three readers read, and every
-    /// record any reader returns is whole and in order.
-    #[test]
-    fn under_real_threads_every_record_a_reader_returns_is_whole_and_in_order() {
-        use std::sync::atomic::AtomicBool;
-        const TOTAL: u64 = 300_000;
-        let slots = [const { Slot::<2>::new() }; 8];
-        let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
-        let done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let (mut producer, _consumer, observer) = ring.split();
-            let readers: Vec<_> = (0..3)
-                .map(|_| {
-                    let done = &done;
-                    scope.spawn(move || {
-                        let mut reader = observer.reader();
-                        let (mut previous, mut seen, mut lost) = (None::<u64>, 0u64, 0u64);
-                        loop {
-                            // `done` is read BEFORE the poll. A reader that polled, found
-                            // nothing, and only then looked at `done` could be told the producer
-                            // had finished by a producer that had written a hundred thousand more
-                            // records since the poll, and stop with them unread. Read first, an
-                            // `Empty` after a `done` is the end: every write happened before the
-                            // flag, and the poll that follows sees them all.
-                            let finished = done.load(Ordering::Acquire);
-                            match reader.poll() {
-                                Read::Record(record) => {
-                                    check(&record);
-                                    if let Some(previous) = previous {
-                                        assert_eq!(
-                                            record.sequence,
-                                            previous + 1,
-                                            "a record that follows a record is the next one"
-                                        );
-                                    }
-                                    previous = Some(record.sequence);
-                                    seen += 1;
-                                }
-                                Read::Lost { missed } => {
-                                    lost += missed;
-                                    previous = None;
-                                }
-                                Read::Empty => {
-                                    if finished {
-                                        break;
-                                    }
-                                    std::hint::spin_loop();
-                                }
-                            }
+    /// A reader beside the producer, in every schedule and every store each load may read that the
+    /// model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::model;
+
+        /// A producer that laps a ring of two slots while a reader reads it: every record the
+        /// reader is given is whole and in order, a gap is exactly what was skipped, and a reader
+        /// that reads on once the producer is done ends at the last record with each one before it
+        /// seen or counted lost. The CONTROLs are that a search read a record beside the producer,
+        /// and lost some. Turned red by a slot's words stored before its generation says it is
+        /// being written, a copy taken without its generation read again, or either with no order.
+        #[test]
+        fn every_record_read_beside_its_producer_is_whole_and_in_order() {
+            const TOTAL: u64 = 3;
+            let counts = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&counts);
+            model::check(move || {
+                let slots = [const { Slot::<2>::new() }; 2];
+                let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
+                let (mut producer, _consumer, observer) = ring.split();
+                let mut reader = observer.reader();
+                let mut watch = Watch::default();
+                model::scope(|threads| {
+                    threads.spawn(move || {
+                        for sequence in 0..TOTAL {
+                            let (level, source, timestamp, args) = payload(sequence);
+                            producer.push(level, source, timestamp, &args);
                         }
-                        (seen, lost, reader.cursor())
-                    })
-                })
-                .collect();
-            for sequence in 0..TOTAL {
-                let (level, source, timestamp, args) = payload(sequence);
-                producer.push(level, source, timestamp, &args);
-            }
-            done.store(true, Ordering::Release);
-            for reader in readers {
-                let (seen, lost, cursor) = reader.join().expect("a reader thread");
-                assert!(seen > 0, "a reader read something");
-                assert!(
-                    seen + lost <= TOTAL,
-                    "a reader never counts more than was written"
-                );
-                assert_eq!(
-                    cursor,
-                    Some(TOTAL),
-                    "a reader that is told it is caught up is"
-                );
-            }
-        });
+                    });
+                    for _ in 0..2 {
+                        match watch.read(&mut reader) {
+                            Read::Record(_) => counted[0].fetch_add(1, Ordering::Relaxed),
+                            Read::Lost { .. } => counted[1].fetch_add(1, Ordering::Relaxed),
+                            Read::Empty => 0,
+                        };
+                    }
+                });
+                while watch.read(&mut reader) != Read::Empty {}
+                assert_eq!(reader.cursor(), Some(TOTAL), "caught up");
+                let start = watch.start.expect("the reader read");
+                assert_eq!(watch.seen + watch.lost, TOTAL - start);
+            });
+            let [read, lost] = &*counts;
+            assert!(
+                read.load(Ordering::Relaxed) > 0,
+                "CONTROL: a record read beside it"
+            );
+            assert!(
+                lost.load(Ordering::Relaxed) > 0,
+                "CONTROL: the reader was lapped"
+            );
+        }
     }
 }

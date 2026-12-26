@@ -130,6 +130,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
@@ -1249,11 +1250,14 @@ def check(root: Path) -> int:
     workflows = [w for w in HOSTED if w in names] + [w for w in names if w not in HOSTED]
     docs = {wf: commit_verdict.workflow_doc(show("", f"{commit_verdict.WORKFLOW_DIR}/{wf}")) for wf in workflows}
     d = declared(show, "", workflows, None)
-    found = check_declared(d, docs) + job_reads(root, d)
+    found = check_declared(d, docs)
+    started = time.monotonic()
+    found += job_reads(root, d)
+    read_in = time.monotonic() - started
     for line in found:
         print(line)
     print(f"verdict-ledger: {len(d.rows)} row(s) of {len(workflows)} workflow(s), lanes.toml and the legs table; "
-          f"{len(found)} finding(s)")
+          f"the jobs read in {read_in:.0f} s; {len(found)} finding(s)")
     return EXIT_RED if found else EXIT_PASS
 
 

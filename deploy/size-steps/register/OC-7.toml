@@ -1,0 +1,19 @@
+title = "a config's values are lists by their bucket, as zenoh-pico's are"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-insert-once-1226"
+change = "I3d89953d7d2b90b135bed47614df5ebf15dedecc"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# The images are those of OC-3a, OC-4, OC-5a and this step together, e04440d8fa3 over d3999379911, as
+# they landed in one; by symbol OC-4 is 188 of each (270 of ship) and this step about 125.
+# About 260 instructions of a second session's prepare: what OC-1's walk of a held key gave back.
+estimate = [-100, 60]
+measured = ["nostd=+176", "pdef=+224", "api=+304", "ship=+264"]
+deletes = [
+    "ConfigEntries::rows_to_last",
+    "ConfigEntries::may_hold_any",
+]
+adds = []

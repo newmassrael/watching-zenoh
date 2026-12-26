@@ -27,6 +27,8 @@
 //! the Err reply: the core features it needs are this target's `required-features`
 //! (`Cargo.toml` @ `name = "admin_reply_fits"`), which a `cfg` in this file could not name.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};

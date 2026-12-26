@@ -16,8 +16,9 @@
 
 use std::ffi::CString;
 
-use wz_app_frame::e2e_frame::{build, Values};
+use wz_app_frame::e2e_frame::{build, BuildError, Values};
 use wz_app_frame::e2e_profile::Profile;
+use wz_app_frame::e2e_stream_sender::SendError;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::e2e_verdict::*;
@@ -53,6 +54,18 @@ const PROFILE: &str = r#"{
   "judge": {"ident": "ident", "length": true},
   "cell": {"field": "cell", "kind": "kind", "sender": "sender"}
 }"#;
+
+/// What a call refused for `why` tells: the rule, by the sentence it has of its own, with the values
+/// of the call left out.
+fn rule(why: SendError) -> &'static str {
+    why.sentence().to_str().expect("a sentence is UTF-8")
+}
+
+/// What a value of the cell its part cannot take is refused by.
+fn cell_value(value: u64) -> &'static str {
+    let (part, max) = ("kind", 9);
+    rule(SendError::CellValueDoesNotFit { part, value, max })
+}
 
 const ADDRESS_A: u64 = 0x0C0A_1234;
 /// A second sender's address, which only the sender-slot test (a build with demux) reads.
@@ -399,10 +412,10 @@ fn frames_that_state_their_cell_share_the_streams_one_counter() {
         };
         let (rc, _, _, text) = protect_cell(&tx, 0, &sender_part, b"x", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("derived"), "{text}");
+        assert_eq!(text, rule(SendError::CellPartDerived { part: "sender" }));
         let (rc, _, _, text) = protect_cell(&tx, 0, &kind(16), b"x", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("does not fit"), "{text}");
+        assert_eq!(text, cell_value(16));
         // A null cell, a cell short of its struct, and a reserved byte set.
         assert_eq!(
             protect_cell(&tx, 0, std::ptr::null(), b"x", 64).0,
@@ -458,7 +471,7 @@ fn a_cell_value_above_its_part_s_max_is_refused_through_the_doors() {
         };
         let (rc, _, _, text) = protect_cell(&tx, 0, &kind(10), b"x", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("(largest 9)"), "{text}");
+        assert_eq!(text, cell_value(10));
         let (rc, frame, counter, text) = protect_cell(&tx, 0, &kind(9), b"answer", 64);
         assert_eq!(
             (rc, counter),
@@ -656,7 +669,14 @@ fn a_frame_outside_the_size_bounds_is_refused_and_failed_through_the_doors() {
             receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
         let (rc, _, _, text) = protect(&tx, 0, b"p", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("frame of 14 bytes"), "{text}");
+        assert_eq!(
+            text,
+            rule(SendError::Build(BuildError::FrameSize {
+                frame_bytes: 14,
+                min_bytes: Some(15),
+                max_bytes: Some(16),
+            }))
+        );
         let (rc, _, _, _) = protect(&tx, 0, b"pqrs", 64);
         assert_eq!(rc, Z_EINVAL);
         let (rc, inside, counter, text) = protect(&tx, 0, b"pq", 64);
@@ -720,7 +740,13 @@ fn a_header_after_an_offset_holds_through_the_doors() {
 
         let (rc, _, _, text) = protect(&tx, 0, b"p", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("before the header"), "{text}");
+        assert_eq!(
+            text,
+            rule(SendError::Build(BuildError::PayloadShorterThanOffset {
+                payload_bytes: 1,
+                header_offset: 2,
+            }))
+        );
         let (rc, _, counter, text) = protect(&tx, 0, b"pq", 64);
         assert_eq!(
             (rc, counter),
@@ -786,7 +812,13 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         // A stream the sender does not have.
         let (rc, _, _, text) = protect(&tx, 1, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert_eq!(text, "stream 1 is not one of the sender's 1 streams");
+        assert_eq!(
+            text,
+            rule(SendError::NoSuchStream {
+                stream: 1,
+                streams: 1,
+            })
+        );
         // A counter the two-byte field cannot hold.
         assert_eq!(
             zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
@@ -802,8 +834,10 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert_eq!(rc, Z_EINVAL);
         assert_eq!(
             text,
-            "stream 0 has sent its largest counter value, 65535, and this sender does not wrap: \
-             no frame is built"
+            rule(SendError::Spent {
+                stream: 0,
+                max: 0xFFFF,
+            })
         );
         assert!(!zext_e2e_sender_get_next(
             zext_e2e_sender_loan(&tx),

@@ -26,7 +26,8 @@ use zenoh_result::ZResult;
 
 use crate::api::{
     handlers::{
-        callback::{refuse_a_wait_in_a_callback, Callback},
+        callback::{wait_for, Callback},
+        fifo::RECEIVE,
         IntoHandler,
     },
     session::API_DATA_RECEPTION_CHANNEL_SIZE,
@@ -60,6 +61,13 @@ struct RingChannelInner<T> {
     not_empty: flume::Receiver<()>,
 }
 
+impl<T> RingChannelInner<T> {
+    /// The oldest element held, with no wait for one.
+    fn pull(&self) -> ZResult<Option<T>> {
+        Ok(self.ring.lock().map_err(|e| zerror!("{}", e))?.pull())
+    }
+}
+
 #[derive(Debug)]
 pub struct RingChannelHandler<T> {
     ring: Weak<RingChannelInner<T>>,
@@ -70,16 +78,19 @@ impl<T> RingChannelHandler<T> {
     ///
     /// If the ring channel is empty, this call will block until an element is available in the channel.
     pub fn recv(&self) -> ZResult<T> {
-        refuse_a_wait_in_a_callback("a blocking receive")?;
         let Some(channel) = self.ring.upgrade() else {
             bail!("The ringbuffer has been deleted.");
         };
-        loop {
-            if let Some(t) = channel.ring.lock().map_err(|e| zerror!("{}", e))?.pull() {
-                return Ok(t);
-            }
-            channel.not_empty.recv().map_err(|e| zerror!("{}", e))?;
-        }
+        wait_for(
+            RECEIVE,
+            || channel.pull().transpose(),
+            || loop {
+                if let Some(t) = channel.pull()? {
+                    return Ok(t);
+                }
+                channel.not_empty.recv().map_err(|e| zerror!("{}", e))?;
+            },
+        )?
     }
 
     /// Receive from the ring channel with a deadline.
@@ -87,21 +98,23 @@ impl<T> RingChannelHandler<T> {
     /// If the ring channel is empty, this call will block until an element is available in the channel,
     /// or return `None` if the deadline has passed.
     pub fn recv_deadline(&self, deadline: Instant) -> ZResult<Option<T>> {
-        refuse_a_wait_in_a_callback("a blocking receive")?;
         let Some(channel) = self.ring.upgrade() else {
             bail!("The ringbuffer has been deleted.");
         };
-
-        loop {
-            if let Some(t) = channel.ring.lock().map_err(|e| zerror!("{}", e))?.pull() {
-                return Ok(Some(t));
-            }
-            match channel.not_empty.recv_deadline(deadline) {
-                Ok(()) => {}
-                Err(flume::RecvTimeoutError::Timeout) => return Ok(None),
-                Err(err) => bail!("{}", err),
-            }
-        }
+        wait_for(
+            RECEIVE,
+            || channel.pull().map(|t| t.map(Some)).transpose(),
+            || loop {
+                if let Some(t) = channel.pull()? {
+                    return Ok(Some(t));
+                }
+                match channel.not_empty.recv_deadline(deadline) {
+                    Ok(()) => {}
+                    Err(flume::RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(err) => bail!("{}", err),
+                }
+            },
+        )?
     }
 
     /// Receive from the ring channel with a timeout.
@@ -109,21 +122,23 @@ impl<T> RingChannelHandler<T> {
     /// If the ring channel is empty, this call will block until an element is available in the channel,
     /// or return `None` if the deadline has expired.
     pub fn recv_timeout(&self, timeout: Duration) -> ZResult<Option<T>> {
-        refuse_a_wait_in_a_callback("a blocking receive")?;
         let Some(channel) = self.ring.upgrade() else {
             bail!("The ringbuffer has been deleted.");
         };
-
-        loop {
-            if let Some(t) = channel.ring.lock().map_err(|e| zerror!("{}", e))?.pull() {
-                return Ok(Some(t));
-            }
-            match channel.not_empty.recv_timeout(timeout) {
-                Ok(()) => {}
-                Err(flume::RecvTimeoutError::Timeout) => return Ok(None),
-                Err(err) => bail!("{}", err),
-            }
-        }
+        wait_for(
+            RECEIVE,
+            || channel.pull().map(|t| t.map(Some)).transpose(),
+            || loop {
+                if let Some(t) = channel.pull()? {
+                    return Ok(Some(t));
+                }
+                match channel.not_empty.recv_timeout(timeout) {
+                    Ok(()) => {}
+                    Err(flume::RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(err) => bail!("{}", err),
+                }
+            },
+        )?
     }
 
     /// Receive from the ring channel.

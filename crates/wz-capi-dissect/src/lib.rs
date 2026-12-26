@@ -67,6 +67,9 @@
 //! Freezing the shape would reintroduce exactly the coupling this design
 //! exists to avoid.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_int, c_uint};
 use std::ffi::CString;
 
@@ -539,6 +542,11 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // values asked for by questions that each name a key. The two documents
     // gain `whole_bytes` and `cut` on a value of those doors; the memory rule
     // does not move.
+    // 75, for `wz_dissect_proto_schema_open`, `_schema_close`,
+    // `wz_dissect_proto_plan_make`, `_plan_close` and `_plan_write`: a protobuf
+    // message built from a schema read once, around bytes the caller lends, into
+    // the caller's buffer. The memory rule moves: two more kinds of handle outlive
+    // their call, and a plan keeps the lent pointers until it is closed.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -556,7 +564,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 74;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 75;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -2329,6 +2337,266 @@ pub unsafe extern "C" fn wz_dissect_proto_encode(
         wz_capture::proto_encode_json::encode_document(root, &given, root_file, values),
         out,
     )
+}
+
+/// Some bytes and how many: what a caller lends to a plan.
+///
+/// The C name is `wz_dissect_bytes`. Two pointer-sized fields, fixed once shipped,
+/// as [`WzDissectProtoFile`] is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WzDissectBytes {
+    /// May be null only when `len` is zero.
+    pub bytes: *const u8,
+    /// How many bytes `bytes` points at.
+    pub len: usize,
+}
+
+/// A `.proto` schema that has been read: `wz_dissect_proto_schema`, opaque in C.
+#[derive(Debug)]
+pub struct WzDissectProtoSchema(wz_capture::proto_encode::EncodeSchema);
+
+/// One message ready to be written: `wz_dissect_proto_plan`, opaque in C.
+///
+/// The lent bytes are kept as the caller gave them and become a slice only while a
+/// write reads them: the caller may change them between two writes, which a slice
+/// kept here would forbid.
+#[derive(Debug)]
+pub struct WzDissectProtoPlan {
+    plan: wz_capture::proto_encode::Plan,
+    lent: Vec<WzDissectBytes>,
+}
+
+// SAFETY: nothing in a plan changes, and the lent bytes behind its pointers are
+// only read, by a caller contract that lets no thread change them during a write.
+unsafe impl Send for WzDissectProtoPlan {}
+// SAFETY: as for `Send` above.
+unsafe impl Sync for WzDissectProtoPlan {}
+
+/// The bytes of one entry a plan was lent.
+///
+/// # Safety
+/// `entry.bytes` must be readable for `entry.len` bytes, or `entry.len` zero, and
+/// changed by nobody while the slice lives.
+unsafe fn lent_bytes(entry: &WzDissectBytes) -> &[u8] {
+    if entry.len == 0 {
+        return &[];
+    }
+    // SAFETY: caller contract above.
+    unsafe { core::slice::from_raw_parts(entry.bytes, entry.len) }
+}
+
+/// What a door that makes a handle answers: the handle through `made`, or a null
+/// one and the refusal document through `refusal`.
+///
+/// # Safety
+/// `made` and `refusal` must be writable.
+unsafe fn write_made<T>(
+    outcome: Result<T, wz_capture::proto_encode::EncodeError>,
+    made: *mut *mut T,
+    refusal: *mut *mut c_char,
+) -> c_int {
+    let (handle, document) = match outcome {
+        Ok(value) => (Box::into_raw(Box::new(value)), None),
+        Err(error) => (
+            core::ptr::null_mut(),
+            Some(wz_capture::proto_encode_json::refusal_document(&error)),
+        ),
+    };
+    // SAFETY: caller contract above.
+    unsafe {
+        *made = handle;
+        *refusal = core::ptr::null_mut();
+    }
+    match document {
+        Some(document) => write_string(document, refusal),
+        None => WZ_DISSECT_OK,
+    }
+}
+
+/// Read a `.proto` schema once, to plan any number of messages from.
+///
+/// The files are those of [`wz_dissect_proto_encode`], and so is the refusal of a
+/// schema that is wrong. After [`WZ_DISSECT_OK`] exactly one of `*schema` and
+/// `*refusal` is not null. Nothing passed in is kept, and the schema never changes,
+/// so threads may share it; [`wz_dissect_proto_schema_close`] releases it.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`], with nothing written, for a null pointer, a
+/// count of zero, a root index outside the list, a name or text pointer that is
+/// null where it may not be, two files with one name, or a name that is not UTF-8.
+///
+/// # Safety
+/// `files` must point to `file_count` readable [`WzDissectProtoFile`] values, each
+/// `name` a NUL-terminated C string and each `text` readable for `text_len` bytes;
+/// `schema` and `refusal` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_proto_schema_open(
+    files: *const WzDissectProtoFile,
+    file_count: usize,
+    root_file: usize,
+    schema: *mut *mut WzDissectProtoSchema,
+    refusal: *mut *mut c_char,
+) -> c_int {
+    if files.is_null()
+        || schema.is_null()
+        || refusal.is_null()
+        || file_count == 0
+        || root_file >= file_count
+    {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let given = match unsafe { proto_files(files, file_count) } {
+        Ok(given) => given,
+        Err(rc) => return rc,
+    };
+    let read = wz_capture::proto_encode::EncodeSchema::read(&given, root_file)
+        .map(WzDissectProtoSchema)
+        .map_err(wz_capture::proto_encode::EncodeError::Schema);
+    // SAFETY: caller contract above.
+    unsafe { write_made(read, schema, refusal) }
+}
+
+/// Release a schema. Null is a no-op. A plan made from it lives on.
+///
+/// # Safety
+/// `schema` must come from [`wz_dissect_proto_schema_open`], be closed once, and be
+/// in no other call.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_proto_schema_close(schema: *mut WzDissectProtoSchema) {
+    if !schema.is_null() {
+        // SAFETY: caller contract above.
+        drop(unsafe { Box::from_raw(schema) });
+    }
+}
+
+/// Judge the values of one message and answer how many bytes it is.
+///
+/// `root_message` and `values_json` are those of [`wz_dissect_proto_encode`], with
+/// its order of problems and its refusal document, and one more value: where a value
+/// of a `bytes` field belongs, `{"@lent":N}` stands for `lent[N]`. Each entry must be
+/// named exactly once. After [`WZ_DISSECT_OK`] exactly one of `*plan` and `*refusal`
+/// is not null, and `*length` is the message's length, or zero.
+///
+/// The plan keeps the lent pointers and copies no lent byte. It never changes, so
+/// threads may share it; [`wz_dissect_proto_plan_close`] releases it.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`], with nothing written, for a null pointer (`lent`
+/// may be null when `lent_count` is zero), a lent entry that is null and not empty,
+/// or a root name or values text that is not UTF-8.
+///
+/// # Safety
+/// `schema` must be open; `root_message` and `values_json` must be NUL-terminated C
+/// strings; `lent` must point to `lent_count` readable entries, the bytes of each
+/// readable until the plan is closed; `plan`, `length` and `refusal` must be
+/// writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_proto_plan_make(
+    schema: *const WzDissectProtoSchema,
+    root_message: *const c_char,
+    values_json: *const c_char,
+    lent: *const WzDissectBytes,
+    lent_count: usize,
+    plan: *mut *mut WzDissectProtoPlan,
+    length: *mut usize,
+    refusal: *mut *mut c_char,
+) -> c_int {
+    if schema.is_null()
+        || root_message.is_null()
+        || values_json.is_null()
+        || (lent.is_null() && lent_count != 0)
+        || plan.is_null()
+        || length.is_null()
+        || refusal.is_null()
+    {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let (Ok(root), Ok(values)) = (
+        unsafe { std::ffi::CStr::from_ptr(root_message) }.to_str(),
+        unsafe { std::ffi::CStr::from_ptr(values_json) }.to_str(),
+    ) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let lent = if lent_count == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: caller contract above; non-null was checked just now.
+        unsafe { core::slice::from_raw_parts(lent, lent_count) }.to_vec()
+    };
+    if lent.iter().any(|run| run.bytes.is_null() && run.len != 0) {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    let lengths: Vec<usize> = lent.iter().map(|run| run.len).collect();
+    // SAFETY: caller contract above.
+    let planned = unsafe { &*schema }.0.plan(root, values, &lengths);
+    // SAFETY: caller contract above.
+    unsafe {
+        *length = planned.as_ref().map_or(0, |plan| plan.length());
+        write_made(
+            planned.map(|plan| WzDissectProtoPlan { plan, lent }),
+            plan,
+            refusal,
+        )
+    }
+}
+
+/// Release a plan. Null is a no-op.
+///
+/// # Safety
+/// `plan` must come from [`wz_dissect_proto_plan_make`], be closed once, and be in
+/// no other call.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_proto_plan_close(plan: *mut WzDissectProtoPlan) {
+    if !plan.is_null() {
+        // SAFETY: caller contract above.
+        drop(unsafe { Box::from_raw(plan) });
+    }
+}
+
+/// Copy a planned message into a buffer the caller owns, sized as
+/// [`wz_dissect_live_message_bytes`] is: `*needed` always receives the length, and
+/// a `cap` below it writes nothing and is still [`WZ_DISSECT_OK`].
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `plan` or `needed`, or a null `out`
+/// with a `cap` that is not zero.
+///
+/// # Safety
+/// `plan` must be open, every buffer lent to it readable and changed by no thread
+/// during the call; `out` must be writable for `cap` bytes and overlap no lent
+/// buffer; `needed` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_proto_plan_write(
+    plan: *const WzDissectProtoPlan,
+    out: *mut u8,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    if plan.is_null() || needed.is_null() || (out.is_null() && cap != 0) {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let WzDissectProtoPlan { plan, lent } = unsafe { &*plan };
+    // SAFETY: null-checked above.
+    unsafe { *needed = plan.length() };
+    if cap < plan.length() {
+        return WZ_DISSECT_OK;
+    }
+    let mut at = 0;
+    // SAFETY: caller contract above.
+    for piece in plan.pieces(|number| unsafe { lent_bytes(&lent[number]) }) {
+        // SAFETY: the pieces add up to the plan's length, which `cap` holds, and
+        // `out` overlaps neither the plan nor, by the caller contract, a lent buffer.
+        unsafe { core::ptr::copy_nonoverlapping(piece.as_ptr(), out.add(at), piece.len()) };
+        at += piece.len();
+    }
+    WZ_DISSECT_OK
 }
 
 /// The `declarations_from_proto` document for one outcome.
@@ -7964,6 +8232,10 @@ mod tests {
     // writes is held in `wz-capture`.
     mod from_proto_many;
 
+    // The doors that read a schema once and write a message into the caller's
+    // buffer: what the bytes are is held in `wz-capture`.
+    mod proto_plan;
+
     // The values and the row facts under a limit on each value, and the values
     // asked for by questions that name their keys.
     mod value_limit;
@@ -12106,7 +12378,7 @@ mod tests {
         // by `wz_dissect_string_free` and a buffer the caller owns, and a new
         // struct the first takes, `wz_dissect_value_question`, read during the
         // call.
-        assert_eq!(wz_dissect_abi_version(), 74);
+        assert_eq!(wz_dissect_abi_version(), 75);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -14542,6 +14814,53 @@ mod tests {
             .unwrap_or_else(|| panic!("no records array closing the document: {doc}"))
     }
 
+    /// A HANDLE AT ITS CEILING GOES ON: each call folds what arrived, and the
+    /// window says how many of its numbers are rows no longer held, a scouting
+    /// message's among them, the numbers of the flow's list and of the scouting
+    /// list lying among each other.
+    #[test]
+    fn the_values_window_of_a_full_handle_counts_the_rows_gone_and_folds_no_row_twice() {
+        let mut handle = live::LiveDissection::new(wz_capture::DissectionLimits {
+            frames_per_flow: Some(3),
+            ..wz_capture::DissectionLimits::default()
+        });
+        let any = wz_capture::filter::Filter::any();
+        let scout = scout_to_group([192, 168, 1, 5], 43210);
+        let mut stream = framed_init(&ZID_A);
+        let (mut seq, mut sent) = (1000u32, 0u64);
+        let mut cursor = 0;
+        for step in 0..12u64 {
+            for part in 0..2 {
+                let body = format!("{{\"temp\":{}}}", step * 2 + part);
+                stream.extend_from_slice(&declaring_put(5, body.as_bytes()));
+            }
+            handle.push(LINKTYPE_ETHERNET, sent, &tcp_packet(seq, &stream));
+            handle.push(LINKTYPE_ETHERNET, sent + 1, &scout);
+            seq += stream.len() as u32;
+            sent += 2;
+            stream.clear();
+            // Every third step only, so the cursor falls behind the front.
+            if step % 3 != 2 {
+                continue;
+            }
+            let doc = handle
+                .field_values_since("demo/sensor=json", "", &any, "$.temp", cursor)
+                .expect("a document");
+            let through = json_count(&doc, "through_seq") as u64;
+            // What the handle holds is the newest three of each list, and nine
+            // or ten rows were numbered since the last call.
+            assert_eq!(
+                json_count(&doc, "rows_trimmed") as u64,
+                through - cursor - 6,
+                "step {step}: {doc}"
+            );
+            assert_eq!(doc.matches("\"typed_value\":").count(), 3, "{doc}");
+            cursor = through;
+        }
+        assert_eq!(handle.values_work().restarts, 1);
+        assert!(handle.values_work().messages_folded <= cursor, "each once");
+    }
+
     /// (ABI 59) THE VALUES WINDOW WRITES EACH RECORD ONCE, A WINDOW AT A TIME,
     /// and hands back the cursor that starts the next.
     ///
@@ -14577,7 +14896,7 @@ mod tests {
                 .expect("the window answers");
             assert!(
                 doc.contains(&format!(
-                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{}}}",
+                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{},\"rows_trimmed\":0,",
                     after + 1
                 )),
                 "a window of one number ends one past its cursor: {doc}"
@@ -14598,7 +14917,7 @@ mod tests {
             .expect("a window past the end answers");
         assert!(
             past.contains(&format!(
-                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last}}}"
+                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last},\"rows_trimmed\":0,"
             )),
             "a window never passes the last number issued: {past}"
         );
@@ -25749,6 +26068,38 @@ mod tests {
             one_second > one_first,
             "with one memory the second round begins the planes again"
         );
+    }
+
+    /// Two readers of the values door, each its own paths and cursor: with a walk
+    /// for each the second round goes on, and with one it begins again and says so.
+    #[test]
+    fn two_selector_memories_stop_alternating_value_readers_from_beginning_again() {
+        let pcap = capture_declaring_many(&[
+            (5, br#"{"temp":1,"unit":"C"}"#.as_slice()),
+            (5, br#"{"temp":2,"unit":"C"}"#.as_slice()),
+        ]);
+        let rules = "demo/sensor=json";
+        for (n, went_on) in [(2, true), (1, false)] {
+            let h = replayed(&pcap);
+            assert_eq!(selector_memories_door(h, n), (WZ_DISSECT_OK, n));
+            let ask = |paths, after| call_field_values(h, rules, "", paths, after);
+            let first = ask("$.temp", 0);
+            assert!(first.contains("\"continued\":false}"), "{first}");
+            let last = json_count(&first, "through_seq") as u64;
+            // Ahead of the reader that follows, which is behind by one row.
+            let _ = ask("$.temp", last);
+            let behind = ask("$.unit", last - 1);
+            assert_eq!(values_records(&behind).matches("\"seq\":").count(), 1);
+            let _ = ask("$.temp", last);
+            let again = ask("$.unit", last - 1);
+            assert_eq!(
+                again.contains("\"continued\":true}"),
+                went_on,
+                "{n} walks: {again}"
+            );
+            assert_eq!(values_records(&again), values_records(&behind));
+            unsafe { wz_dissect_live_close(h) };
+        }
     }
 
     /// `wz_dissect_pcap_frame_bytes` the way C calls it. The buffer is filled

@@ -8,10 +8,18 @@ include!(concat!(env!("OUT_DIR"), "/gates.rs"));
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, FILES};
+    use super::{ALL, FILES, HAVE};
     use crate::gate::{Origin, Reads, COMMAND};
     use regex::Regex;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn a_change_of_one_gate_leaves_most_of_the_others_as_they_were() {
+        // Red when a file every gate has names them all: each change of a gate then makes what every
+        // gate said, and every count, be asked again (`code.rs`).
+        let few = HAVE.iter().filter(|have| **have * 10 < ALL.len()).count();
+        assert!(few * 2 > ALL.len(), "{few} of {} gates", ALL.len());
+    }
 
     #[test]
     fn every_gate_is_named_by_its_file_and_its_python_module() {
@@ -59,7 +67,7 @@ mod tests {
 
     /// A wired gate whose port declared nothing would leave what a lane captures of its run
     /// keyed by nothing it reads, run again by every plan; each declares, and its runs over this
-    /// repository are held to the declaration (`over_this_repository`).
+    /// repository are held to the declaration (`reads_only_what_it_declares`).
     #[test]
     fn every_wired_gate_declares_what_a_run_reads() {
         let undeclared: Vec<&str> = ALL
@@ -199,6 +207,7 @@ mod tests {
     fn every_declared_read_is_written_as_the_plan_reads_it() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gates");
         let mut declaring = 0;
+        let mut unread = Vec::new();
         for (gate, file) in ALL.iter().zip(FILES) {
             let path = dir.join(format!("{file}.rs"));
             #[expect(
@@ -221,16 +230,23 @@ mod tests {
             let held = gate.reads().map(as_declared);
             // Red if a port declares READS in a form the plan does not read, or returns another
             // value than its file declares: the plan would key a run by reads it does not have.
-            assert_eq!(read, held, "{file}: READS as the plan reads it");
+            if read != held {
+                unread.push(format!(
+                    "{file}: READS is {held:?}, the plan reads {read:?}"
+                ));
+            }
             declaring += usize::from(held.is_some());
             // Red if a port's selftest is held to another declaration than the plan reads for it:
             // SELFTEST_READS where the file declares it, else READS.
-            assert_eq!(
-                declared_as(&text, "SELFTEST_READS").or(read),
-                gate.selftest_reads().map(as_declared),
-                "{file}: SELFTEST_READS as the plan reads it"
-            );
+            let read = declared_as(&text, "SELFTEST_READS").or(read);
+            let held = gate.selftest_reads().map(as_declared);
+            if read != held {
+                unread.push(format!(
+                    "{file}: SELFTEST_READS is {held:?}, the plan reads {read:?}"
+                ));
+            }
         }
+        assert_eq!(unread, Vec::<String>::new());
         assert!(declaring > 0, "no gate declares what a run of it reads");
         let rustfmt = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[\n        \"a/b\",\n        \"c\",\n    ],\n    env: &[\"WZ_A\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
         let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();

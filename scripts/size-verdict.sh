@@ -28,7 +28,8 @@
 # taken with `bx --product size-<image> --at HEAD --source measured=<commit> --source
 # toolchain=<commit>` (bx docs/rfc/0105, 18; docs/rfc/0107, 4.5.4): HEAD is
 # the driver, whose declaration and program build every tree, and the measured tree is a source, so
-# a base older than the actions is built as a head is. bx keys a product by what the image is built
+# a base older than the actions is built as a head is. The commit named to bx is the projection of the one
+# measured on what an image is built from (scripts/lib/size_inputs.py). bx keys a product by what the image is built
 # from and by the system tools it is bound to, makes it once in the fleet and keeps it: the author
 # measuring its own tip, the landing judging that tip and every landing over one base spend one build
 # of each. No tree of this machine is moved: the caller's checkout is read for its objects alone.
@@ -129,6 +130,14 @@ else
     unset BX_TOOLCHAIN
 fi
 
+# projected <commit>: the commit the images are built from in its place, which holds of <commit> what an image
+# is built from (scripts/lib/size_inputs.py), so a commit that moved nothing of that is the product another was.
+declare -A PROJECTED=()
+projected() {
+    PROJECTED[$1]="$(python3 "$ROOT/scripts/lib/size_inputs.py" --commit "$1")" \
+        || die "what the images are built from of $(git rev-parse --short=10 "$1") could not be read"
+}
+
 # lay <image> <commit> <toolchain commit>: the receipt of <image> built from <commit> with
 # <toolchain commit>'s rust-toolchain.toml, taken from bx and kept under <commit>'s tree; its path in
 # $kept, and the image the product holds beside it in $laid (empty when it holds none). A product bx
@@ -139,10 +148,10 @@ lay() {
     local c="$1" rev="$2" tc="$3" into said rc=0 rec tree made img
     into="$(mktemp -d "$scratch/laid.XXXXXX")"
     said="$scratch/said"
-    "$BX" --product "${ACTION[$c]}" --at "$driver" --source "measured=$rev" --source "toolchain=$tc" \
+    "$BX" --product "${ACTION[$c]}" --at "$driver" --source "measured=${PROJECTED[$rev]}" --source "toolchain=$tc" \
         --into "$into" >"$said" 2>&1 || rc=$?
     if [ "$rc" -ne 0 ]; then
-        echo "size-verdict: $c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc):" >&2
+        echo "size-verdict: $c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc), built from its projection ${PROJECTED[$rev]} (scripts/lib/size_inputs.py):" >&2
         tail -n 8 "$said" >&2
         exit 2
     fi
@@ -220,6 +229,8 @@ mkdir -p "$RECEIPTS/diff"
 [ "$toolchain_moved" -eq 0 ] \
     || echo "size-verdict: the toolchain moves ($base_channel -> $head_channel): the base is judged built by $head_channel"
 echo "size-verdict: HEAD $(git rev-parse --short=10 "$head") against merge base $(git rev-parse --short=10 "$base"), every build bound to toolchain ${BX_TOOLCHAIN:-none}"
+projected "$base"
+projected "$head"
 for c in "${cases[@]}"; do
     lay "$c" "$base" "$head"
     base_sym="$kept"

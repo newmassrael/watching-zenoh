@@ -24,6 +24,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 use alloc::vec::Vec;

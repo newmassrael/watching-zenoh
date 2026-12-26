@@ -154,6 +154,14 @@ pub mod bytes {
                 value: *const core::ffi::c_char,
                 len: usize,
             ) -> crate::result::ZResult;
+            pub fn z_string_from_str(
+                string: *mut super::abi::z_owned_string_t,
+                value: *mut core::ffi::c_char,
+                deleter: Option<
+                    unsafe extern "C" fn(*mut core::ffi::c_void, *mut core::ffi::c_void),
+                >,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
             pub fn z_string_data(
                 string: *const super::abi::z_loaned_string_t,
             ) -> *const core::ffi::c_char;

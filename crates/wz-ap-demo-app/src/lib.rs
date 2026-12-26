@@ -26,6 +26,9 @@
 //! crate owns the multi-codec / multi-event demonstration; this crate owns the
 //! LIVE deploy wiring an external zenoh peer drives end to end.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The generated state machine carries a budget of `#![allow(...)]` inner
 // attributes the xtask strips for the mid-module `include!`; restore them here
 // as outer attributes on the wrapping module (mirrors wz-switchboard-example).

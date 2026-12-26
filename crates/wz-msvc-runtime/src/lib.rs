@@ -43,6 +43,9 @@
 #![no_builtins]
 
 #[cfg(test)]
+use wz_test_panics as _;
+
+#[cfg(test)]
 extern crate std;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

@@ -92,7 +92,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 

@@ -36,6 +36,8 @@
 //! (`ws,tls,quic,udp-reliable,quic-datagram,routing-peer`, and `unixsock` on a host that
 //! serves it). `routing-peer` is the data rows' subscriber.
 
+use wz_test_panics as _;
+
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

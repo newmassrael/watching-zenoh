@@ -59,6 +59,8 @@
 // free of the heap; boxing it would allocate.
 #![allow(clippy::result_large_err)]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -84,6 +86,7 @@ use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::link::LinkDropCause;
 use wz_session_core::locality::Locality;
 use wz_session_core::observer::ApplicationLayerObserver;
+use wz_session_core::policy::{HandshakeCookie, SessionPolicy};
 #[cfg(not(feature = "transport-fragmentation"))]
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
@@ -718,11 +721,16 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
             }
         }
     });
-    // An acceptor that mints a stateless cookie builds it on the heap profile's heap; one that
-    // answers with its configured cookie (a held `handshake-cookie`, zenoh-pico's own) mints
-    // none, and its handshake then costs the heap nothing on either profile.
+    // A cookie of any bytes is on the heap profile's heap: the one a stateless acceptor builds, and
+    // the InitAck's and the OpenSyn's, which each end keeps for the handshake (`SessionBytes`). A
+    // held accept that answers with the session's configured cookie, empty here, puts none on the
+    // wire, and its handshake costs the heap nothing on either profile.
     let what = "handshake, InitSyn to OpenAck, by executor passes";
-    if acceptor_actions.fixed_cookie() {
+    let drawn = matches!(
+        SessionPolicy::defaults().handshake_cookie(),
+        HandshakeCookie::Drawn
+    );
+    if acceptor_actions.fixed_cookie() && !drawn {
         costs.check_free(what, n);
     } else {
         costs.check(what, n);

@@ -21,6 +21,9 @@
 // resolve until then (docs/zenoh-api-on-the-engine.md, section 6).
 #![allow(rustdoc::broken_intra_doc_links)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The macros of `zenoh-core` (`zlock!`, `zconfigurable!`), which the handlers and the size of the
 // channel they read use, and those of `zenoh-result` (`bail!`, `zerror!`), which the configuration,
 // the handlers and the cancellation token of the `unstable` arm use; upstream takes them for the
@@ -73,14 +76,14 @@ pub const GIT_VERSION: &str = env!("WZ_ZENOH_GIT_VERSION");
 
 /// The features this build was compiled with, each as ` zenoh/<feature>`, as upstream's constant
 /// lists them (`zenoh/src/lib.rs` @ `pub const FEATURES`): upstream's that this crate declares, and
-/// the engine its sessions run on (`engine-tokio`, `engine-coop`; `build.rs` runs the tokio one
-/// where both are on). Hidden from the documentation, as upstream's is.
+/// the engine its sessions run on (`engine-coop`). Hidden from the documentation, as upstream's is.
 #[doc(hidden)]
 pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
     prefix = "zenoh",
     features = [
         "shared-memory",
         "transport_quic",
+        "transport_quic_datagram",
         "transport_serial",
         "transport_unixpipe",
         "transport_tcp",
@@ -90,7 +93,6 @@ pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
         "transport_ws",
         "transport_vsock",
         "unstable",
-        "engine-tokio",
         "engine-coop",
         "default"
     ]
@@ -482,9 +484,9 @@ pub mod internal {
     #[cfg(feature = "advanced-host")]
     pub mod advanced_host {
         pub use crate::api::session::advanced_host::{
-            encoding_hint, engine_congestion, engine_locality, engine_priority, entity_global_id,
-            hosted_subscriber, stamps_of, timestamp_hint, EngineHold, SampleReader, SessionHost,
-            WallClock,
+            declare_stamping, encoding_hint, engine_congestion, engine_locality, engine_priority,
+            entity_global_id, hosted_subscriber, stamps_of, timestamp_hint, EngineHold,
+            SampleReader, SessionHost, WallClock,
         };
     }
 
@@ -948,10 +950,9 @@ pub mod config {
 
 /// For tests alone (the feature `test-support`): the simulated world this crate's own tests open
 /// sessions in, to a crate above it. A session opened outside a [`World`](test_support::World) is
-/// the one a build without the feature opens, its random source the host's. The world is the
-/// cooperative engine's, so a build that runs the tokio engine has none.
+/// the one a build without the feature opens, its random source the host's.
 #[doc(hidden)]
-#[cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
+#[cfg(feature = "test-support")]
 pub mod test_support {
     pub use crate::api::sim_world::{Node, Wire, WireListener, World};
 }

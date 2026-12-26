@@ -28,7 +28,7 @@ use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
     KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, SessionTables, TakenRow,
+    RowCallbacks, RowWrite, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -245,6 +245,14 @@ pub struct KeyStated {
     /// Whether the session's closed key gate admits the key in the entity's role first
     /// ([`RowAsk::gated_kind`]).
     pub gated: bool,
+    /// Whether the declaration is refused while the session's links are lost and it refuses a
+    /// write to them, which the caller of [`SessionTables::declare`] judges under its take: for an
+    /// ABI whose declaration fails with its first send.
+    pub needs_link: bool,
+    /// What the loan of the entity's key names as its owner
+    /// ([`KeyLoan::own`](super::KeyLoan::own)), null for an ABI that writes the loan's words
+    /// itself or lends no key.
+    pub owner: *const (),
 }
 
 impl KeyStated {
@@ -261,6 +269,8 @@ impl KeyStated {
             retracts,
             announced: true,
             gated: false,
+            needs_link: false,
+            owner: core::ptr::null(),
         }
     }
 
@@ -389,6 +399,14 @@ pub trait DeclareSide {
     fn stands_on(&mut self, _key: &str, _origin: Option<Locality>) -> bool {
         false
     }
+
+    /// Whether a peer of the session declared a subscriber or a queryable whose key meets `key` or
+    /// one beneath it: what tells a write filter's key as the filter is declared, where the session
+    /// holds it back for a peer's match ([`SessionTables::holds_for_match`]). None where the
+    /// caller reads no peer.
+    fn peer_reaches(&self, _key: &str) -> bool {
+        false
+    }
 }
 
 impl<R: Fn() -> bool> DeclareSide for R {
@@ -499,7 +517,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// A write filter asks the faces its Interest as its rule says ([`Asking`]), whether a router
     /// is a peer read of `side` only where the rule asks it; its row keeps the id each group is
     /// asked by, asked or not. `side` says which entity an aggregate of its own stands for
-    /// ([`DeclareSide::stands_on`]).
+    /// ([`DeclareSide::stands_on`]), and whether a peer's declaration already names a write filter's
+    /// key, which is held back until one does where the session holds it for that
+    /// ([`Self::holds_for_match`]).
     // Out of line, every kind's declaration this one body.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
@@ -509,7 +529,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         stated: &KeyStated,
         links: Option<RowLinks>,
         longest: Quota,
-        entity: RowAsk<'k, '_, C>,
+        entity: &mut RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
@@ -519,6 +539,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let refused = |why| stated.refused(key, longest, why);
         let table = |why| RefusedAt::Entity(Unnamed::Table(why));
         let retract = entity.retract().map_err(refused)?;
+        let filters = matches!(entity, RowAsk::WriteFilter { .. });
         let cut = stated
             .cut(key, longest)
             .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
@@ -580,8 +601,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
         };
         let mut id = 0;
-        let written = match entity {
-            RowAsk::Listener(place) => match place.take() {
+        let written = match *entity {
+            RowAsk::Listener(ref mut place) => match place.take() {
                 None => Err(RefusedAt::Entity(Unnamed::NotBuilt)),
                 #[cfg_attr(not(feature = "declaration-aggregation"), allow(unused_mut))]
                 Some(mut ask) => {
@@ -594,7 +615,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         ask.make_untold();
                     }
                     let into = DeclaredTable::of_listener(ask.kind);
-                    self.write_listener(key, form, (ask.facts, links), make(ask.callback), left)
+                    let row = RowWrite::Listener(ask.facts, links, make(ask.callback), left);
+                    self.write_row(key, form, row)
                         .map(|declared| declared.entity_in(into))
                         .map_err(table)
                 }
@@ -628,9 +650,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let _ = node;
                 // The row keeps the entity's facts and its plain way as it is put, under this
                 // take: the way only where the entity's own declaration names its key, whose head
-                // a plain Put writes, and to no one node: a put planned off the row
-                // (`WriteFilterRow::planned_put`) reaches every face, which would send one node's
-                // put to all of them.
+                // a plain Put writes.
                 let filter = FilterAsk {
                     plane,
                     key,
@@ -643,7 +663,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "publish-statements")]
                     node,
                     #[cfg(feature = "alloc")]
-                    plain: (plain && node.is_none() && own.id != 0).then_some(own),
+                    plain: plain && own.id != 0,
                 };
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.
@@ -663,7 +683,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 } else {
                     super::FilterNumber::Names
                 };
-                self.put_entity_filter(filter, number, form, links)
+                let row = RowWrite::Filter(&filter, number, super::FilterOwner::Entity, links);
+                self.write_row(key, form, row)
+                    .map(|declared| declared.entity_in(DeclaredTable::Interests))
                     .map_err(table)
             }
         };
@@ -684,19 +706,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return Err(at);
             }
         };
+        entity.owned_by(stated.owner);
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone. Where each
-        // stood was read as it was found, so no row is looked for again but to move it.
+        // stood was read as it was found, so no row is looked for again but to move it. A write
+        // filter's Interest names its key whole as well, so its key is held back where the
+        // session holds one for a peer's match and none stands yet.
+        let untold =
+            || own_row.is_some_and(|(.., told)| !told) || given.is_some_and(|(_, told)| !told);
+        let held_back = filters && self.holds_for_match() && untold() && !side.peer_reaches(key);
         let own_told = own_row.and_then(|(own, _, told)| match told {
             true => made.then_some(own),
+            false if held_back => None,
             false => self.tell_keyexpr(own),
         });
         let own_row = own_row.map(|(handle, ..)| handle);
         let again = own_row
             .filter(|_| taken.is_some())
-            .filter(|_| own_told.is_none() && self.tells_again());
+            .filter(|_| own_told.is_none() && !held_back && self.tells_again());
         let given_told = given
-            .filter(|&(given, told)| !told && Some(given) != own_row)
+            .filter(|&(given, told)| !told && !held_back && Some(given) != own_row)
             .and_then(|(given, _)| self.tell_keyexpr(given));
         Ok(Made {
             entity,

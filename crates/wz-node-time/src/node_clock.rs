@@ -329,7 +329,8 @@ pub enum DataStamp {
 /// another's zid would be the same uniqueness break this module exists to remove.
 #[cfg(feature = "time-hlc")]
 struct NodeClock {
-    hlc: wz_session_core::hlc::Hlc<NodeEpoch>,
+    /// Asked by the library's calls alone, so in a build of one thread by one thread.
+    hlc: wz_session_core::hlc::Hlc<NodeEpoch, { wz_host_sync::ONE_THREAD }>,
     /// This node's zid, as `TimestampHint::zid` carries it on every stamp: held in the form a
     /// stamp carries, so every stamp the clock gives can be made.
     zid: wz_session_core::sample::TimestampZid,

@@ -19,6 +19,7 @@
 use std::ffi::{CStr, CString};
 use std::ops::{Deref, DerefMut};
 
+use wz_app_frame::message_payload::Refusal;
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::message_payload::*;
 #[cfg(feature = "proto-text")]
@@ -32,6 +33,12 @@ use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
     z_string_loan, z_string_move,
 };
+
+/// What a call refused for `why` tells: the rule, by the sentence it has of its own, with the path
+/// and the values of the call left out.
+fn rule(why: Refusal) -> &'static str {
+    why.sentence().to_str().expect("a sentence is UTF-8")
+}
 
 const CATALOG: &str = include_str!("../../../../wz-app-frame/catalog/synthetic.json5");
 /// The synthetic catalog's first message and its key.
@@ -395,7 +402,7 @@ fn encoded(p: &Owned) -> Vec<u8> {
             return Vec::new();
         }
         assert_eq!(rc, Z_ERR_OVERFLOW, "no room is too little: {why}");
-        assert!(why.contains("byte(s)"), "the sentence says the size: {why}");
+        assert!(!why.is_empty(), "a buffer too short leaves a sentence");
         let mut out = vec![0u8; size];
         let mut written = 0usize;
         assert_eq!(
@@ -497,10 +504,7 @@ fn a_schema_or_a_payload_that_cannot_be_made_is_refused_by_code() {
     assert_eq!(rc, Z_EINVAL, "a message the catalog has not");
     let (rc, why) = payload(&c, POSE, &s, "syn.door.Nope").expect_err("refused");
     assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-    assert!(
-        why.contains("syn.door.Nope"),
-        "the refusal names the type: {why}"
-    );
+    assert!(!why.is_empty(), "a type the schema has not leaves a reason");
     let (rc, _) = payload(&c, POSE, &s, "syn.door.Tone").expect_err("refused");
     assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE, "an enum is no message");
     let name = text("syn.door.Pose");
@@ -646,7 +650,8 @@ fn each_refusal_is_its_own_code_and_leaves_its_sentence() {
         zext_message_payload_set_int(loan_mut(&mut p), nosuch.as_ptr(), 1, refusal)
     });
     assert_eq!(rc, ZEXT_ERR_PAYLOAD_PATH);
-    assert!(why.contains("nosuch"), "the sentence names the path: {why}");
+    let (path, reason) = (String::new(), String::new());
+    assert_eq!(why, rule(Refusal::Path { path, reason }));
     assert_eq!(set_double(&mut p, "serial", 1.0), ZEXT_ERR_PAYLOAD_TYPE);
     assert_eq!(set_int(&mut p, "offset", 1 << 40), ZEXT_ERR_PAYLOAD_RANGE);
     assert_eq!(
@@ -700,10 +705,7 @@ fn each_refusal_is_its_own_code_and_leaves_its_sentence() {
         )
     });
     assert_eq!(rc, Z_ERR_OVERFLOW);
-    assert!(
-        why.contains("label") && why.contains("8 byte(s)"),
-        "the sentence names the path and the room it needs: {why}"
-    );
+    assert!(!why.is_empty(), "a buffer too short leaves a sentence");
     assert_eq!(len, 7);
     assert!(room.iter().all(|&b| b == 0x55));
     drop_payload(&mut p);

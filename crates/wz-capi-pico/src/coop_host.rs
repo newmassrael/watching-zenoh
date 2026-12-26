@@ -35,15 +35,13 @@ mod os_host {
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
     > as wz_capi_coop::ComposedLinks>::Drawing<super::SessionSource>;
-    /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
-    /// the parts of a link (`wz_capi_coop::LinkCount`).
-    type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
     /// The socket of the session's `udp/` links: none in a build without `link-udp`, whose links'
     /// waits are still the host socket's.
     #[cfg(feature = "link-udp")]
-    type Datagrams = wz_runtime_posix::host::UdpSocket;
+    pub(crate) type Datagrams = wz_runtime_posix::host::UdpSocket;
     #[cfg(not(feature = "link-udp"))]
-    type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<wz_runtime_posix::host::UdpSocket>;
+    pub(crate) type Datagrams =
+        wz_capi_coop::ip_links::NoDatagramOf<wz_runtime_posix::host::UdpSocket>;
     /// The host's monotonic clock: the kernel's, or the performance counter on Windows.
     pub(crate) type Clock = wz_runtime_posix::host::Clock;
     /// The host's random source: the kernel's, or the system's preferred generator on Windows.
@@ -61,15 +59,8 @@ mod os_host {
     #[cfg(not(feature = "link-tcp"))]
     const TCP_DIAL: TcpDial = wz_capi_coop::ip_links::NoDial;
 
-    /// Links bound on every IPv4 interface of the host, whose `tcp/` dial is the host's, under the
-    /// session's `policy`. A dial to an IPv6 locator binds the unspecified IPv6 address, so both
-    /// families are reached.
-    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
-            .binding_interfaces(policy.udp_interface_bind())
-            .counted_by::<wz_capi_coop::LinkCount>()
-            .drawing()
-    }
+    /// The network the host's datagram sockets are bound in, which is the process's.
+    pub(crate) fn net() -> super::NetOf<Datagrams> {}
 
     /// The host's `tcp/` dial, its sockets and ports kept alive as the session's `tcp-keepalive`
     /// states.
@@ -130,11 +121,11 @@ mod os_host {
     pub(crate) type QuicStream =
         wz_capi_coop::quic::QuicConnection<wz_runtime_posix::host::UdpSocket>;
 
-    /// `links`, and `quic/` links over the host's UDP sockets beside them, dialled and listened
-    /// on under `tls`.
+    /// `links`, and `quic/` links over the host's UDP sockets beside them, every one dialled and
+    /// listened on under `tls`: a `quic/` endpoint of this ABI states no material of its own.
     #[cfg(feature = "transport-link-quic")]
     pub(crate) fn with_quic<S>(links: S, tls: wz_capi_coop::quic::QuicTls) -> WithQuic<S> {
-        wz_capi_coop::quic::with_quic(links, (), tls)
+        wz_capi_coop::quic::with_quic(links, (), tls.into())
     }
 
     /// The host's datagram socket a `dtls/` link's session runs over.
@@ -250,19 +241,17 @@ mod zephyr_host {
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
     > as wz_capi_coop::ComposedLinks>::Drawing<super::SessionSource>;
-    /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
-    /// the parts of a link (`wz_capi_coop::LinkCount`).
-    type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
     /// The socket of the session's `udp/` links: none in a build without `link-udp`.
     #[cfg(feature = "link-udp")]
-    type Datagrams = wz_runtime_zephyr::net::ZephyrUdpSocket;
+    pub(crate) type Datagrams = wz_runtime_zephyr::net::ZephyrUdpSocket;
     #[cfg(not(feature = "link-udp"))]
-    type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<wz_runtime_zephyr::net::ZephyrUdpSocket>;
+    pub(crate) type Datagrams =
+        wz_capi_coop::ip_links::NoDatagramOf<wz_runtime_zephyr::net::ZephyrUdpSocket>;
     /// Zephyr's TCP connect as the session's `tcp/` dial: no stream dial without `link-tcp`.
     #[cfg(feature = "link-tcp")]
-    type TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial;
+    pub(crate) type TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial;
     #[cfg(not(feature = "link-tcp"))]
-    type TcpDial = wz_capi_coop::ip_links::NoDial;
+    pub(crate) type TcpDial = wz_capi_coop::ip_links::NoDial;
     #[cfg(feature = "link-tcp")]
     const TCP_DIAL: TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial::DEFAULT;
     #[cfg(not(feature = "link-tcp"))]
@@ -275,25 +264,18 @@ mod zephyr_host {
     /// The board's wall clock (`wzApplicationGetTimeSinceEpoch`).
     pub(crate) type Epoch = wz_runtime_zephyr::ZephyrEpoch;
 
-    /// Links bound on every interface of the node, as pico's Zephyr links bind (the stack picks
-    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket, its sockets
-    /// kept alive as the session's `policy` states `tcp-keepalive`.
-    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
-            .binding_interfaces(policy.udp_interface_bind())
-            .counted_by::<wz_capi_coop::LinkCount>()
-            .drawing()
-    }
+    /// The network Zephyr's datagram sockets are bound in, which is the node's.
+    pub(crate) fn net() -> super::NetOf<Datagrams> {}
 
     /// Zephyr's `tcp/` dial, its sockets kept alive as the session's `tcp-keepalive` states.
     #[cfg(feature = "link-tcp")]
-    fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+    pub(crate) fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
         TCP_DIAL.keeping_alive(policy.tcp_keepalive())
     }
 
     /// No stream dial in a build without `link-tcp`, and so nothing to keep alive.
     #[cfg(not(feature = "link-tcp"))]
-    fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+    pub(crate) fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
         TCP_DIAL
     }
 
@@ -346,21 +328,18 @@ mod lwip_host {
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
     > as wz_capi_coop::ComposedLinks>::Drawing<super::SessionSource>;
-    /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
-    /// the parts of a link (`wz_capi_coop::LinkCount`).
-    type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
     /// The socket of the session's `udp/` links: none in a build without `link-udp`.
     #[cfg(feature = "link-udp")]
-    type Datagrams = wz_link_lwip::datagram::LwipDatagram<&'static LwipLink>;
+    pub(crate) type Datagrams = wz_link_lwip::datagram::LwipDatagram<&'static LwipLink>;
     #[cfg(not(feature = "link-udp"))]
-    type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<
+    pub(crate) type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<
         wz_link_lwip::datagram::LwipDatagram<&'static LwipLink>,
     >;
     /// lwIP's TCP connect as the session's `tcp/` dial: no stream dial without `link-tcp`.
     #[cfg(feature = "link-tcp")]
-    type TcpDial = wz_link_lwip::stream::LwipTcpDial<&'static LwipLink, TCP_RX>;
+    pub(crate) type TcpDial = wz_link_lwip::stream::LwipTcpDial<&'static LwipLink, TCP_RX>;
     #[cfg(not(feature = "link-tcp"))]
-    type TcpDial = wz_capi_coop::ip_links::NoDial;
+    pub(crate) type TcpDial = wz_capi_coop::ip_links::NoDial;
     /// The kernel's tick count.
     pub(crate) type Clock = wz_runtime_freertos::FreertosClock<TICK_HZ>;
     /// The board's random source (`xApplicationGetRandomNumber`), which zenoh-pico's FreeRTOS
@@ -375,41 +354,26 @@ mod lwip_host {
         LwipLink::init_static()
     }
 
-    /// Links bound on every interface of the node, each socket's end named by the address lwIP
-    /// routes its peer from, whose `tcp/` dial is lwIP's stream, its connections kept alive as
-    /// the session's `policy` states `tcp-keepalive`.
-    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        made(tcp_dial(policy))
-            .binding_interfaces(policy.udp_interface_bind())
-            .counted_by::<wz_capi_coop::LinkCount>()
-            .drawing()
-    }
-
-    /// The links over `dial`, whose datagram sockets are bound in lwIP's one stack.
+    /// The network lwIP's datagram sockets are bound in, its one stack, each socket's end named by
+    /// the address lwIP routes its peer from.
     #[cfg(feature = "link-udp")]
-    fn made(dial: TcpDial) -> Made {
-        Made::in_net(
-            wz_link_lwip::links::LwipLinks::new(stack()),
-            core::net::Ipv4Addr::UNSPECIFIED,
-            dial,
-        )
+    pub(crate) fn net() -> super::NetOf<Datagrams> {
+        wz_link_lwip::links::LwipLinks::new(stack())
     }
 
-    /// The links over `dial`, with no datagram socket to bind.
+    /// None: a build that links no datagram link has no socket to bind.
     #[cfg(not(feature = "link-udp"))]
-    fn made(dial: TcpDial) -> Made {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
-    }
+    pub(crate) fn net() -> super::NetOf<Datagrams> {}
 
     /// lwIP's `tcp/` dial, its connections kept alive as the session's `tcp-keepalive` states.
     #[cfg(feature = "link-tcp")]
-    fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+    pub(crate) fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
         wz_link_lwip::stream::LwipTcpDial::new(stack()).keeping_alive(policy.tcp_keepalive())
     }
 
     /// No stream dial in a build without `link-tcp`, and so nothing to keep alive.
     #[cfg(not(feature = "link-tcp"))]
-    fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+    pub(crate) fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
         wz_capi_coop::ip_links::NoDial
     }
 
@@ -436,6 +400,32 @@ pub(crate) use os_host::*;
 #[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 pub(crate) use zephyr_host::*;
 
+/// The network the datagram sockets `U` are bound in.
+type NetOf<U> = <U as wz_capi_coop::ip_links::DatagramSocket>::Net;
+
+/// What the system's links are made of ([`Links`], `IpLinks::make_in`): bound on every interface of
+/// the node (a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
+/// reached), their `tcp/` dial the system's, kept alive as the session's `policy` states
+/// `tcp-keepalive`, joining groups by `groups`, their datagram links reading into `rx_capacity`
+/// bytes. Their owner waits for them with the session free: a link waiting in its own loop would
+/// hold the session through each tick of its wait, and a call that takes the session (a get takes
+/// it more than once) would wait behind the read task turn after turn.
+pub(crate) fn making<G>(
+    policy: &wz_session_core::policy::SessionPolicy,
+    groups: G,
+    rx_capacity: usize,
+) -> wz_capi_coop::ip_links::IpMaking<Datagrams, TcpDial, G> {
+    wz_capi_coop::ip_links::IpMaking {
+        net: net(),
+        local: core::net::Ipv4Addr::UNSPECIFIED.into(),
+        dial: tcp_dial(policy),
+        groups,
+        interface_bind: policy.udp_interface_bind(),
+        rx_capacity,
+        owner_waits: true,
+    }
+}
+
 /// What a session of this build draws its random bytes from, which its links state as their
 /// source's type: the source a config names or else the host's, where a program may supply one
 /// (`entropy-source`), and the host's alone elsewhere.
@@ -457,12 +447,12 @@ mod scouting {
     /// The group is asked from a socket of its family, IPv4 or IPv6, as the window binds it. The
     /// window is `budget_ms` of `clock`: the host's, or the time base the scout's config names.
     /// Each datagram is read into the bytes of `table`, the caller's, where the Hello it carries
-    /// is kept.
+    /// is kept. Whether the window had a socket to ask from.
     pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
         table: &mut HelloTable<'_>,
-    ) {
+    ) -> bool {
         wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(clock, ask, table)
     }
 }

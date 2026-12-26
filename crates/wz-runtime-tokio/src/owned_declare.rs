@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The owned DECLARE / UNDECLARE builders this engine still sends by: its sessions' declarations
-//! (Local and Nonlocal wireexpr arms), their retractions, the sequence terminator and a group's
+//! (the Local wireexpr arm), their retractions, the sequence terminator and a group's
 //! announcements and retractions. Every other sender writes its declarations by the session core's
 //! one writer (`wz_session_core::lent_control::LentDeclaration`); these stay with the engine that
 //! calls them until its exit removes them (docs/size/steps/one-declaration-writer.md, section 5).
@@ -15,7 +15,6 @@ use sce_forge_runtime::codec::CodecError;
 use wz_codecs::wire_const;
 use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
 use wz_codecs::wireexpr_local::WireexprLocalOwned;
-use wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned;
 use wz_session_core::declare_ext_qos::{declare_envelope_extensions, declare_envelope_header};
 use wz_session_core::policy::DeclareQosExt;
 #[cfg(feature = "declare-final")]
@@ -171,130 +170,6 @@ pub fn build_declare_token(
             id: token_id,
             keyexpr: WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
-                    id: keyexpr_mapping_id,
-                    suffix_len: suffix_len.into(),
-                    suffix: suffix_string.into(),
-                }),
-            },
-            extensions: Default::default(),
-        }),
-    })
-}
-
-/// The subscriber declaration of [`build_declare_subscriber`] on a key rooted in the PEER's table.
-/// Panics on `mapping_id == 0`.
-pub fn build_declare_subscriber_nonlocal(
-    form: DeclareQosExt,
-    subscriber_id: u64,
-    keyexpr_mapping_id: wz_session_core::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<DeclareOwned, CodecError> {
-    assert!(
-        keyexpr_mapping_id != 0,
-        "build_declare_subscriber_nonlocal requires a non-zero mapping id; \
-         id=0 is the literal-keyexpr sentinel, which is only representable \
-         in the Local arm — call build_declare_subscriber instead",
-    );
-    let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
-    let suffix_string = keyexpr_suffix
-        .map(wz_session_core::codec_owned::owned_string)
-        .transpose()?;
-    let n_flag = if keyexpr_suffix.is_some() {
-        0x20u8
-    } else {
-        0x00u8
-    };
-    Ok(DeclareOwned {
-        header: declare_envelope_header(form),
-        interest_id: Default::default(),
-        extensions: declare_envelope_extensions(form),
-        body: DeclareOwnedVariant::CodecZenohDeclSubscriber(DeclSubscriberOwned {
-            header: wire_const::D_MID_SUBSCRIBER | n_flag,
-            id: subscriber_id,
-            keyexpr: WireexprOwned {
-                body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
-                    id: keyexpr_mapping_id,
-                    suffix_len: suffix_len.into(),
-                    suffix: suffix_string.into(),
-                }),
-            },
-            extensions: Default::default(),
-        }),
-    })
-}
-
-/// The queryable declaration of [`build_declare_queryable`] on a key rooted in the PEER's table.
-/// Panics on `mapping_id == 0`.
-pub fn build_declare_queryable_nonlocal(
-    form: DeclareQosExt,
-    queryable_id: u64,
-    keyexpr_mapping_id: wz_session_core::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<DeclareOwned, CodecError> {
-    assert!(
-        keyexpr_mapping_id != 0,
-        "build_declare_queryable_nonlocal requires a non-zero mapping id; \
-         id=0 is the literal-keyexpr sentinel — call build_declare_queryable instead",
-    );
-    let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
-    let suffix_string = keyexpr_suffix
-        .map(wz_session_core::codec_owned::owned_string)
-        .transpose()?;
-    let n_flag = if keyexpr_suffix.is_some() {
-        0x20u8
-    } else {
-        0x00u8
-    };
-    Ok(DeclareOwned {
-        header: declare_envelope_header(form),
-        interest_id: Default::default(),
-        extensions: declare_envelope_extensions(form),
-        body: DeclareOwnedVariant::CodecZenohDeclQueryable(DeclQueryableOwned {
-            header: wire_const::D_MID_QUERYABLE | n_flag,
-            id: queryable_id,
-            keyexpr: WireexprOwned {
-                body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
-                    id: keyexpr_mapping_id,
-                    suffix_len: suffix_len.into(),
-                    suffix: suffix_string.into(),
-                }),
-            },
-            extensions: Default::default(),
-        }),
-    })
-}
-
-/// The token declaration of [`build_declare_token`] on a key rooted in the PEER's table. Panics on
-/// `mapping_id == 0`.
-pub fn build_declare_token_nonlocal(
-    form: DeclareQosExt,
-    token_id: u64,
-    keyexpr_mapping_id: wz_session_core::wire_id::ExprId,
-    keyexpr_suffix: Option<&str>,
-) -> Result<DeclareOwned, CodecError> {
-    assert!(
-        keyexpr_mapping_id != 0,
-        "build_declare_token_nonlocal requires a non-zero mapping id; \
-         id=0 is the literal-keyexpr sentinel — call build_declare_token instead",
-    );
-    let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
-    let suffix_string = keyexpr_suffix
-        .map(wz_session_core::codec_owned::owned_string)
-        .transpose()?;
-    let n_flag = if keyexpr_suffix.is_some() {
-        0x20u8
-    } else {
-        0x00u8
-    };
-    Ok(DeclareOwned {
-        header: declare_envelope_header(form),
-        interest_id: Default::default(),
-        extensions: declare_envelope_extensions(form),
-        body: DeclareOwnedVariant::CodecZenohDeclToken(DeclTokenOwned {
-            header: wire_const::D_MID_TOKEN | n_flag,
-            id: token_id,
-            keyexpr: WireexprOwned {
-                body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                     id: keyexpr_mapping_id,
                     suffix_len: suffix_len.into(),
                     suffix: suffix_string.into(),

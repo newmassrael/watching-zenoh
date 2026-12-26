@@ -62,6 +62,21 @@ pub(crate) fn leave(at: usize) {
     let _ = HELD.try_with(|held| held.borrow_mut().remove_last(at));
 }
 
+/// Whether the calling thread's marks name the lock at `at`: never once the thread's list is gone
+/// as it ends ([`HELD`]).
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+pub(crate) fn holds(at: usize) -> bool {
+    HELD.try_with(|held| {
+        let held = held.borrow();
+        let near = held.near.get(..held.near_len).unwrap_or(&[]);
+        near.contains(&at) || held.far.contains(&at)
+    })
+    .unwrap_or(false)
+}
+
 /// The locks the calling thread's marks name, in the order it took them.
 #[cfg(feature = "runtime")]
 pub(crate) fn held() -> Locks {

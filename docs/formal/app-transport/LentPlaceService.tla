@@ -3,7 +3,7 @@
 (* What a program whose stack receives into the session's own place may    *)
 (* rely on of one stream link, with no mechanism (SCE ADR 0115, D1): the   *)
 (* section "RECEIVING INTO THE SESSION'S PLACE" of                         *)
-(* crates/wz-capi-core/include/zext/transport.h.                           *)
+(* crates/wz-capi-port/include/zext/transport.h.                           *)
 (*                                                                         *)
 (* One place of the link is lent at a time, and a loan ends by its commit  *)
 (* alone: not by the link's end, nor by the session's letting it go. The   *)

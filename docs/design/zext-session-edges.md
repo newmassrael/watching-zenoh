@@ -178,7 +178,7 @@ the bytes waiting for those workers bounded, so that a fast sender cannot take a
 **Upstream.** A channel is bounded by a count of elements (`FifoChannel::new(capacity)`,
 `zenoh/src/api/handlers/fifo.rs` @ `pub fn new(capacity: usize) -> Self {`; the ring's,
 `zenoh/src/api/handlers/ring.rs` @ `pub struct RingChannel {`), never by bytes. wz's placed
-channels are bounded the same way (`crates/wz-capi-core/include/zext/memory.h` @
+channels are bounded the same way (`crates/wz-capi-port/include/zext/memory.h` @
 `size_t capacity;          /* elements held at once, at least 1; 256 */`). The link a sample
 arrived on is already readable (`zext_sample_get_link_peer`), so a callback can hand each sample
 to the channel of its link; what is missing is the bound in bytes.
@@ -214,7 +214,7 @@ feature, and never resets them. The advanced publisher's miss detection
 finds a loss at the receiver, after the fact, by sequence number. wz counts frames a link did not
 write (`crates/wz-session-core/src/transport_tx.rs` @ `pub fn lost_frames(&self) -> u64 {`), kept
 across a reconnect, read for unicast links only: a group's member reads
-`ZEXT_LINK_LOST_FRAMES_UNREAD` (`crates/wz-capi-core/include/zext/links.h` @
+`ZEXT_LINK_LOST_FRAMES_UNREAD` (`crates/wz-capi-port/include/zext/links.h` @
 `/* lost_frames of a link whose count the session could not read: a group's`).
 
 **The mechanism.** One member appended to `zext_link_facts_t` and six to
@@ -297,7 +297,7 @@ start that cannot get its memory fails before it touches the network.
 session and starts its links together, and zenoh-pico's `z_open` does the same. A subscriber
 declared after the open misses what its peer sent while the program was declaring it. wz's
 `zext_open` declares the entities of an array before any link opens
-(`crates/wz-capi-core/include/zext/session.h` @ `/* What zext_open adds to z_open, sized by the program:`),
+(`crates/wz-capi-port/include/zext/session.h` @ `/* What zext_open adds to z_open, sized by the program:`),
 but only the kinds that array names (subscribers, queryables, publishers, tokens): a link events
 listener, a liveliness subscriber or a matching listener cannot be armed before the links open.
 
@@ -324,7 +324,7 @@ the library's read task (`zp_start_read_task`) and the run of a task the program
 staying armed for its run after the start. The engine keeps this in the one byte that already
 says what a session's links wait for (`links_held`, `docs/design/link-activation.md`): the
 start takes it by compare and swap, so a second start and a reader asked meanwhile find it taken.
-Under `link-activation` `at-first-run` the start hands the links on to the task's first run
+Under `link-activation` `at-first-run` the start hands the links on to the session's first step
 instead of opening them. `zext_open_options_t` gains `start` and a reserved word after its three
 words, so a program compiled before them has the one step.
 

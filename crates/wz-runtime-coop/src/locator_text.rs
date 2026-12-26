@@ -19,7 +19,9 @@
 //! with the QoS metadata of a link (`session-extqos`) reads an endpoint's `prio` and `rel`,
 //! which its link offers in its handshake, and one with the buffers of a stream socket
 //! (`stream-socket-buffers`) a `tcp/` or `tls/` endpoint's `#config` of `so_sndbuf` and
-//! `so_rcvbuf`, which its dial or its listener applies. Both are
+//! `so_rcvbuf`, which its dial or its listener applies. One that places a link's socket
+//! (`link-socket-place`) reads `iface`, `bind` and `dscp` of the text of a `tcp/`, `tls/`, `udp/` or
+//! `quic/` link to open (`crate::socket_place`). All are
 //! permanent for the text. A build with serial links (`serial`) reads `serial/` too, with the
 //! `#config` that is that link's own (`wz_session_core::locator_grammar`); without it the scheme
 //! is one more this build does not carry; a build with unixpipe links (`unixpipe`) reads
@@ -51,9 +53,11 @@ use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "endpoint-metadata")]
 use wz_session_core::locator_grammar::pairs;
+#[cfg(feature = "quic")]
+use wz_session_core::locator_grammar::QUIC_TUNING_KEYS;
 use wz_session_core::locator_grammar::{
     config_extent, read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
-    PairRule, UnknownKey, BATCH_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
+    PairRule, UnknownKey, BATCH_KEYS, SOCKET_PLACE_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
 };
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{
@@ -510,9 +514,9 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
         // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
         // read here and the address behind them by the IP reader, which refuses any part left.
         #[cfg(feature = "quic")]
-        Scheme::Quic => return quic_reading(view, false),
+        Scheme::Quic => return quic_reading(view, false, opens),
         #[cfg(feature = "quic-datagram")]
-        Scheme::QuicDatagram => return quic_reading(view, true),
+        Scheme::QuicDatagram => return quic_reading(view, true, opens),
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
     match parts_view(view, link, opens) {
@@ -567,7 +571,7 @@ fn parts_view(
     if metadata {
         metadata_part(view.metadata, metadata_reader(link))?;
     }
-    if read.bad.is_some() {
+    if read.bad.is_some() || bad_mark(&read) {
         return Err(DialRefused::BadAddress);
     }
     // A metadata span no reader of this build takes is left beside a config part one does.
@@ -604,10 +608,10 @@ fn read_by_stop<'a>(
     }
     #[cfg(not(feature = "endpoint-metadata"))]
     let _ = link;
-    if read.bad.is_some() {
+    if read.bad.is_some() || bad_mark(&read) {
         return Err(DialRefused::BadAddress);
     }
-    if !opens && read.words.get(LinkKey::Iface).is_some() {
+    if !opens && (read.words.get(LinkKey::Iface).is_some() || states_a_place(&read)) {
         return Err(DialRefused::Unsupported);
     }
     Ok((
@@ -619,12 +623,107 @@ fn read_by_stop<'a>(
     ))
 }
 
+/// Whether `read` holds a `dscp` its links refuse as no mark, in a build that marks a link's packets
+/// (`link-socket-place`): the text names no link then, as a buffer its row refuses names none.
+fn bad_mark(read: &LinkConfigRead<'_>) -> bool {
+    cfg!(feature = "link-socket-place")
+        && read.words.get(LinkKey::Dscp).is_some_and(|written| {
+            wz_session_core::locator_grammar::parse_dscp_value(written).is_none()
+        })
+}
+
+/// Whether `read` holds a key that places a socket beside its NIC, in a build whose links read it
+/// (`link-socket-place`).
+fn states_a_place(read: &LinkConfigRead<'_>) -> bool {
+    cfg!(feature = "link-socket-place")
+        && (read.words.get(LinkKey::Bind).is_some() || read.words.get(LinkKey::Dscp).is_some())
+}
+
+/// What the text of a link to open says of the place of its socket (`crate::socket_place`), each
+/// value as written.
+#[cfg(feature = "link-socket-place")]
+pub(crate) struct PlaceWords<'a> {
+    pub(crate) scheme: Scheme,
+    pub(crate) iface: Option<&'a str>,
+    pub(crate) bind: Option<&'a str>,
+    pub(crate) dscp: Option<&'a str>,
+}
+
+#[cfg(feature = "link-socket-place")]
+impl PlaceWords<'_> {
+    /// Whether the text says anything of it.
+    pub(crate) fn any(&self) -> bool {
+        self.iface.is_some() || self.bind.is_some() || self.dscp.is_some()
+    }
+}
+
+/// The [`PlaceWords`] of `endpoint`, by the walk and the keys the reading of its text reads it by;
+/// none of a scheme whose link reads no such key.
+#[cfg(feature = "link-socket-place")]
+pub(crate) fn place_words(endpoint: &str) -> PlaceWords<'_> {
+    let view = read_endpoint(endpoint);
+    let keys = match view.scheme {
+        Scheme::Tcp | Scheme::Tls | Scheme::Udp => config_keys_of(view.scheme),
+        #[cfg(feature = "quic")]
+        Scheme::Quic => Some(quic_keys(true)),
+        #[cfg(feature = "quic-datagram")]
+        Scheme::QuicDatagram => Some(quic_keys(true)),
+        _ => None,
+    };
+    let read = read_link_config(
+        view.config,
+        keys.unwrap_or(LinkKeys::NONE),
+        PairRule::OF_THE_BUILD,
+    );
+    PlaceWords {
+        scheme: view.scheme,
+        iface: read.words.get(LinkKey::Iface),
+        bind: read.words.get(LinkKey::Bind),
+        dscp: read.words.get(LinkKey::Dscp),
+    }
+}
+
+/// The host and the port `written` names, `<host>:<port>` with a port of 0 the stack's to choose,
+/// for the resolver: an address a config value names, cut and bounded as an endpoint's own is
+/// ([`read_dial_host`]). `None` for a text the resolver would not read whole.
+#[cfg(feature = "link-socket-place")]
+pub(crate) fn address_host(written: &str) -> Option<NamedHost<'_>> {
+    let (host, port) = EndpointView {
+        locator: written,
+        scheme: Scheme::Tcp,
+        address: written,
+        metadata: "",
+        config: "",
+        tail: false,
+    }
+    .host_port()?;
+    (host.len() <= HOST_NAME_MAX && !host.bytes().any(|b| b == 0)).then_some(NamedHost {
+        host,
+        port,
+        link: NamedLink::Ip(LinkProto::Tcp),
+    })
+}
+
+/// The keys that place the socket of a link to open (`opens`), in a build whose links read them
+/// (`link-socket-place`). An address read alone holds none, and refuses them: under zenoh-pico's
+/// rule its reading takes them and then refuses ([`read_by_stop`]), where one that did not take
+/// them would end at the first and pass the rest over.
+fn place_keys(opens: bool) -> LinkKeys {
+    if cfg!(feature = "link-socket-place")
+        && (opens || PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop)
+    {
+        SOCKET_PLACE_KEYS
+    } else {
+        LinkKeys::NONE
+    }
+}
+
 /// The keys of a `#config` span this build reads on `link`: zenoh-pico's link timeout on a `tcp/`,
 /// a `udp/` or a `ws/` link, which both presets open with whatever its value
 /// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
 /// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them,
 /// with `link-settings` the batch of the endpoint's links and whether they batch at all on
-/// every link here but a QUIC one, whose reader takes its own (`quic_reads_config`). The batch
+/// every link here but a QUIC one, whose reader takes its own (`quic_keys`). The batch
 /// is judged by the open before a link reads its text, and read by the link's statement
 /// (`LinkSettings::read_endpoint_config`). Under zenoh-pico's
 /// rule the keys of pico's own links too, which its reading reads past to the keys after them: a
@@ -637,7 +736,9 @@ fn read_by_stop<'a>(
 /// zenoh's dial and listener do (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
 /// `let iface = config.get(BIND_INTERFACE);`), which the stack binds the socket by as the session's
 /// `udp-interface-bind` says (`crate::udp_link::dial_socket`, `crate::udp_link::listen_socket`);
-/// an address read alone refuses the key, as nothing binds a socket for it.
+/// an address read alone refuses the key, as nothing binds a socket for it. With
+/// `link-socket-place` such a text of a `tcp/` or a `tls/` link reads it too, and each of the three
+/// the address its socket is bound to and the mark of its packets ([`place_keys`]).
 fn link_keys(link: NamedLink, opens: bool) -> LinkKeys {
     let pico = PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
     let tout = LinkKeys::NONE.with(LinkKey::Tout);
@@ -649,18 +750,22 @@ fn link_keys(link: NamedLink, opens: bool) -> LinkKeys {
         LinkKeys::NONE
     };
     let batches = statement_keys();
+    let place = place_keys(opens);
     match link {
-        NamedLink::Ip(LinkProto::Tcp) => tout.and(buffers).and(batches),
-        NamedLink::Ip(LinkProto::Udp) if pico => {
-            tout.with(LinkKey::Iface).with(LinkKey::Join).and(batches)
-        }
-        NamedLink::Ip(LinkProto::Udp) if opens => tout.with(LinkKey::Iface).and(batches),
+        NamedLink::Ip(LinkProto::Tcp) => tout.and(buffers).and(batches).and(place),
+        NamedLink::Ip(LinkProto::Udp) if pico => tout
+            .with(LinkKey::Iface)
+            .with(LinkKey::Join)
+            .and(batches)
+            .and(place),
+        NamedLink::Ip(LinkProto::Udp) if opens => tout.with(LinkKey::Iface).and(batches).and(place),
         NamedLink::Ip(LinkProto::Udp) => tout.and(batches),
         NamedLink::Ip(LinkProto::Tls) if pico => buffers
             .and(batches)
             .and(TLS_MATERIAL_KEYS)
-            .and(TLS_PSK_KEYS),
-        NamedLink::Ip(LinkProto::Tls) => buffers.and(batches),
+            .and(TLS_PSK_KEYS)
+            .and(place),
+        NamedLink::Ip(LinkProto::Tls) => buffers.and(batches).and(place),
         #[cfg(feature = "ws")]
         NamedLink::Ws => tout.and(batches),
         #[cfg(feature = "quic")]
@@ -864,8 +969,8 @@ fn tail_past_metadata(view: &EndpointView<'_>) -> Result<bool, DialRefused> {
 /// The reading of a QUIC endpoint's text, `datagrams` where its scheme names the link of
 /// datagrams alone whatever its `rel` (`Scheme::QuicDatagram`).
 #[cfg(feature = "quic")]
-fn quic_reading(view: EndpointView<'_>, datagrams: bool) -> Reading<'_> {
-    match quic_carriage(&view, datagrams) {
+fn quic_reading(view: EndpointView<'_>, datagrams: bool, opens: bool) -> Reading<'_> {
+    match quic_carriage(&view, datagrams, opens) {
         Ok(carriage) => Reading::Ip(
             NamedLink::Quic(carriage),
             EndpointView {
@@ -933,15 +1038,28 @@ fn socket_addr<const IPV6: bool>(
 /// link offers in its handshake whatever the protocol, as on an IP link; a build without it
 /// refuses a span that states one, and a key no reader here knows is passed over, as on every
 /// scheme here ([`metadata_part`]). A `#config` span of any key but the link's own
-/// ([`quic_reads_config`]) is [`DialRefused::Unsupported`], its TLS material reaching the
+/// ([`quic_keys`]) is [`DialRefused::Unsupported`], its TLS material reaching the
 /// dial apart from the text, as is a link of datagrams in a build without them
 /// (`quic-datagram`), as upstream refuses `rel=0` without `transport_quic_datagram`. A value
 /// upstream refuses is [`DialRefused::BadAddress`], the text naming no link either reads.
 #[cfg(feature = "quic")]
-fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriage, DialRefused> {
+fn quic_carriage(
+    view: &EndpointView<'_>,
+    datagrams: bool,
+    opens: bool,
+) -> Result<QuicCarriage, DialRefused> {
     use wz_session_core::locator::config_span_value;
-    if !view.config.is_empty() && !quic_reads_config(view.config) {
-        return Err(DialRefused::Unsupported);
+    if !view.config.is_empty() {
+        let read = read_link_config(view.config, quic_keys(opens), PairRule::OF_THE_BUILD);
+        if read.left || read.malformed {
+            return Err(DialRefused::Unsupported);
+        }
+        if bad_mark(&read) {
+            return Err(DialRefused::BadAddress);
+        }
+        if !opens && (read.words.get(LinkKey::Iface).is_some() || states_a_place(&read)) {
+            return Err(DialRefused::Unsupported);
+        }
     }
     if !view.metadata.is_empty() {
         metadata_part(view.metadata, MetadataReader::Quic)?;
@@ -961,19 +1079,15 @@ fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriag
         .map_err(|_| DialRefused::BadAddress)
 }
 
-/// Whether this build reads a `quic/` text's `#config` span of these keys: with `link-settings`
-/// the batch of the endpoint's links and whether they batch at all, which the open judged and the
-/// link's statement reads (`LinkSettings::read_endpoint_config`), as on every other link here.
-/// No other key: the link's TLS material reaches the dial apart from the text.
+/// The keys of a `#config` span this build reads on a `quic/` text: those its link's statement
+/// reads, as on every other link here ([`statement_keys`]), those the host reads its connections'
+/// datagrams by ([`QUIC_TUNING_KEYS`]), and of a link to open those that place its socket
+/// ([`place_keys`]). No other key: the link's TLS material reaches the dial apart from the text.
 #[cfg(feature = "quic")]
-fn quic_reads_config(config: &str) -> bool {
-    let keys = if cfg!(feature = "link-settings") {
-        BATCH_KEYS
-    } else {
-        LinkKeys::NONE
-    };
-    let read = read_link_config(config, keys, PairRule::OF_THE_BUILD);
-    !(read.left || read.malformed)
+fn quic_keys(opens: bool) -> LinkKeys {
+    statement_keys()
+        .and(QUIC_TUNING_KEYS)
+        .and(place_keys(opens))
 }
 
 /// The carriage of a link of QUIC datagrams, in a build that carries one.
@@ -2035,7 +2149,7 @@ mod tests {
             Ok(Locator::tcp(SocketAddr::from(([0, 0, 0, 0], 0))))
         );
         for text in [
-            "tcp/127.0.0.1:7447#batch_size=2048;iface=eth0",
+            "tcp/127.0.0.1:7447#batch_size=2048;other=eth0",
             "tls/127.0.0.1:7447#batch_size=2048;tout=1",
             #[cfg(feature = "ws")]
             "ws/127.0.0.1:7447#batch_size=2048;path=x",
@@ -2095,7 +2209,7 @@ mod tests {
         std::assert!(read_dial_host("tcp/127.0.0.1:7447#tout=1000").is_ok());
         for (text, read) in [
             (
-                "tcp/127.0.0.1:7447#tout=1;iface=eth0",
+                "tcp/127.0.0.1:7447#tout=1;other=eth0",
                 past_what_it_reads(()),
             ),
             ("tls/127.0.0.1:7447#tout=1", past_what_it_reads(())),
@@ -2136,8 +2250,9 @@ mod tests {
     /// timeout, by every reader of a dial, as zenoh-pico's unicast UDP open reads it, and so does
     /// the reader of a port to listen on, as zenoh's listener reads it; an address read alone
     /// refuses the key, and a dial of a `tcp/` or `tls/` text answers it as a key past what its link
-    /// reads. Turned red by a dial's or a listener's reader that refuses `iface` on `udp/`, or the
-    /// reader of an address that takes it.
+    /// reads in a build that places no socket of theirs (`link-socket-place`). Turned red by a
+    /// dial's or a listener's reader that refuses `iface` on `udp/`, or the reader of an address
+    /// that takes it.
     #[test]
     fn a_udp_dial_reads_the_interface_its_socket_is_bound_to() {
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
@@ -2154,11 +2269,18 @@ mod tests {
             std::assert_eq!(parse_listen_locator(text), Ok(Locator::udp(at)), "{text}");
         }
         // A key past what the link reads is the build's rule's to answer.
-        for text in [
+        let past: &[&str] = &[
+            #[cfg(not(feature = "link-socket-place"))]
             "tcp/127.0.0.1:7447#iface=lo",
+            #[cfg(not(feature = "link-socket-place"))]
             "tls/127.0.0.1:7447#iface=lo",
+            #[cfg(not(feature = "link-socket-place"))]
+            "udp/127.0.0.1:7447#dscp=8",
+            #[cfg(not(feature = "link-socket-place"))]
+            "udp/127.0.0.1:7447#bind=127.0.0.1:0",
             "udp/127.0.0.1:7447#iface=lo;join=239.1.1.1",
-        ] {
+        ];
+        for text in past {
             std::assert_eq!(
                 read_dial_address(text).map(|_| ()),
                 past_what_it_reads(()),
@@ -2170,6 +2292,99 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The text of a link to open, a dial's or a port's, reads where its socket is bound and how its
+    /// packets are marked on each scheme whose upstream link does, alone and beside the scheme's
+    /// other keys; an address read alone refuses them, a `dscp` that is no mark names no link, and a
+    /// scheme whose link reads none answers each as a key past what it reads. Turned red by a scheme
+    /// left out of the three (`link_keys`, `quic_keys`), a reader of an address that takes them, or a
+    /// mark handed on unread.
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn a_link_to_open_reads_where_its_socket_is_placed() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let read = [
+            ("tcp", Locator::tcp(at)),
+            ("tls", Locator::tls(at)),
+            ("udp", Locator::udp(at)),
+            #[cfg(feature = "quic")]
+            (
+                "quic",
+                Locator::quic_carrying(at, QuicStreams::DEFAULT.into()),
+            ),
+            #[cfg(feature = "quic-datagram")]
+            (
+                "quic-datagram",
+                Locator::quic_carrying(at, QuicCarriage::Datagrams),
+            ),
+        ];
+        for (scheme, locator) in read {
+            for config in [
+                "iface=lo",
+                "bind=127.0.0.1:0",
+                "bind=host.example:7000",
+                "dscp=0x10|8",
+                "dscp=8;iface=lo",
+                #[cfg(feature = "link-settings")]
+                "batch_size=2048;dscp=8;bind=127.0.0.1:0",
+            ] {
+                let text = std::format!("{scheme}/127.0.0.1:7447#{config}");
+                std::assert_eq!(
+                    read_dial_address(&text),
+                    Ok(DialTarget::At(locator)),
+                    "{text}"
+                );
+                std::assert!(read_dial_host(&text).is_ok(), "{text}");
+                std::assert_eq!(parse_listen_locator(&text), Ok(locator), "{text}");
+                std::assert_eq!(
+                    parse_locator(&text),
+                    Err(DialRefused::Unsupported),
+                    "{text}"
+                );
+            }
+            for config in ["dscp=", "dscp=high", "dscp=8|", "iface=lo;dscp=0xg"] {
+                let text = std::format!("{scheme}/127.0.0.1:7447#{config}");
+                std::assert_eq!(
+                    read_dial_host(&text).map(|_| ()),
+                    Err(DialRefused::BadAddress),
+                    "{text}"
+                );
+                std::assert_eq!(
+                    parse_listen_locator(&text),
+                    Err(DialRefused::BadAddress),
+                    "{text}"
+                );
+            }
+        }
+        #[cfg(feature = "ws")]
+        for key in ["iface=lo", "bind=127.0.0.1:0", "dscp=8"] {
+            let text = std::format!("ws/127.0.0.1:7447#{key}");
+            std::assert_eq!(
+                read_dial_address(&text).map(|_| ()),
+                past_what_it_reads(()),
+                "{text}"
+            );
+        }
+    }
+
+    /// The host a `bind` names is cut and bounded as an endpoint's own: a name, an address in its
+    /// brackets and a port of 0, and nothing for a text with no port, no host, or a host past what the
+    /// resolver is handed. Turned red by a cut that keeps the brackets, or a bound left out.
+    #[cfg(feature = "link-socket-place")]
+    #[test]
+    fn the_host_a_config_value_names_is_cut_as_an_endpoints_is() {
+        let cut = |written: &str| {
+            address_host(written).map(|name| (std::string::String::from(name.host()), name.port()))
+        };
+        std::assert_eq!(cut("host.example:0"), Some(("host.example".into(), 0)));
+        std::assert_eq!(cut("[::1%lo]:9"), Some(("::1%lo".into(), 9)));
+        for none in ["host.example", ":7447", "host.example:x", "a\0b:1"] {
+            std::assert_eq!(cut(none), None, "{none}");
+        }
+        let long = "h".repeat(HOST_NAME_MAX);
+        std::assert!(cut(&std::format!("{long}:1")).is_some());
+        std::assert_eq!(cut(&std::format!("{long}h:1")), None);
     }
 
     /// A build with the buffers of a stream socket reads a `tcp/` or `tls/` endpoint's `#config`
@@ -2219,7 +2434,7 @@ mod tests {
             std::assert_eq!(read_dial_host(text).map(|_| ()), Err(why), "{text}");
         }
         for text in [
-            "tcp/127.0.0.1:7447#so_rcvbuf=1;iface=eth0",
+            "tcp/127.0.0.1:7447#so_rcvbuf=1;other=eth0",
             "udp/127.0.0.1:7447#so_rcvbuf=1",
             "tcp/127.0.0.1:7447#",
             #[cfg(feature = "ws")]
@@ -2272,7 +2487,7 @@ mod tests {
         // The pairs before a key the link does not read are its own under zenoh-pico's rule, and
         // the text opens no link under zenoh's.
         std::assert_eq!(
-            link_config("tcp/127.0.0.1:7447#so_rcvbuf=1;iface=eth0"),
+            link_config("tcp/127.0.0.1:7447#so_rcvbuf=1;other=eth0"),
             Ok(match PairRule::OF_THE_BUILD.unknown {
                 UnknownKey::Stop => receive(Some(1)),
                 UnknownKey::PassOver => LinkConfigRow::default(),
@@ -2323,7 +2538,7 @@ mod tests {
         };
         if PairRule::OF_THE_BUILD.unknown == UnknownKey::PassOver {
             for text in [
-                "tcp/127.0.0.1:7447#tout=5;iface=eth0",
+                "tcp/127.0.0.1:7447#tout=5;other=eth0",
                 "tcp/127.0.0.1:7447#tout",
                 "tcp/127.0.0.1:7447#",
             ] {
@@ -2337,21 +2552,21 @@ mod tests {
         }
         for (text, kept) in [
             (
-                "tcp/127.0.0.1:7447#tout=5;iface=eth0",
+                "tcp/127.0.0.1:7447#tout=5;other=eth0",
                 "tcp/127.0.0.1:7447#tout=5",
             ),
             ("tcp/127.0.0.1:7447#tout=5;", "tcp/127.0.0.1:7447#tout=5"),
-            ("tcp/127.0.0.1:7447#iface=eth0;tout=5", "tcp/127.0.0.1:7447"),
+            ("tcp/127.0.0.1:7447#other=eth0;tout=5", "tcp/127.0.0.1:7447"),
             ("tcp/127.0.0.1:7447#", "tcp/127.0.0.1:7447"),
             (
-                "tcp/127.0.0.1:7447?a=1#iface=eth0",
+                "tcp/127.0.0.1:7447?a=1#other=eth0",
                 "tcp/127.0.0.1:7447?a=1",
             ),
             (
                 "udp/127.0.0.1:7447#tout=5;join=1;iface=lo;ttl=1",
                 "udp/127.0.0.1:7447#tout=5;join=1;iface=lo",
             ),
-            ("tls/127.0.0.1:7447#enable_mtls=1;iface=lo", tls_kept),
+            ("tls/127.0.0.1:7447#enable_mtls=1;other=lo", tls_kept),
             #[cfg(feature = "serial")]
             (
                 "serial//dev/ttyS0#baudrate=9600;exclusive=false",
@@ -2397,8 +2612,8 @@ mod tests {
         }
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
         for (text, locator) in [
-            ("tcp/127.0.0.1:7447#tout=5;iface=eth0", Locator::tcp(at)),
-            ("tcp/127.0.0.1:7447#iface=eth0;tout", Locator::tcp(at)),
+            ("tcp/127.0.0.1:7447#tout=5;other=eth0", Locator::tcp(at)),
+            ("tcp/127.0.0.1:7447#other=eth0;tout", Locator::tcp(at)),
             ("tcp/127.0.0.1:7447#;so_rcvbuf=1", Locator::tcp(at)),
             ("tcp/127.0.0.1:7447#", Locator::tcp(at)),
             ("tcp/127.0.0.1:7447?", Locator::tcp(at)),
@@ -2407,7 +2622,7 @@ mod tests {
             #[cfg(not(feature = "endpoint-metadata"))]
             ("tcp/127.0.0.1:7447?a=1;junk", Locator::tcp(at)),
             #[cfg(not(feature = "endpoint-metadata"))]
-            ("tcp/127.0.0.1:7447?rel=1#iface=lo", Locator::tcp(at)),
+            ("tcp/127.0.0.1:7447?rel=1#other=lo", Locator::tcp(at)),
             #[cfg(not(feature = "endpoint-metadata"))]
             ("udp/127.0.0.1:7447?rel=1", Locator::udp(at)),
             ("udp/127.0.0.1:7447#join=1;tout=5", Locator::udp(at)),
@@ -2439,7 +2654,7 @@ mod tests {
                 ..LinkConfigRow::default()
             };
             std::assert_eq!(
-                link_config("tcp/127.0.0.1:7447#so_rcvbuf=9;iface=eth0;so_sndbuf=1"),
+                link_config("tcp/127.0.0.1:7447#so_rcvbuf=9;other=eth0;so_sndbuf=1"),
                 Ok(receive(9))
             );
             // Past the material where the build has a link made of it, else not past its first key.
@@ -2499,7 +2714,7 @@ mod tests {
             std::assert_eq!(parse_locator(text), Ok(Locator::tcp(at)), "{text}");
         }
         std::assert_eq!(
-            parse_locator("tcp/127.0.0.1:7447?prio=1#so_rcvbuf=1;iface=lo"),
+            parse_locator("tcp/127.0.0.1:7447?prio=1#so_rcvbuf=1;other=lo"),
             past_what_it_reads(Locator::tcp(at))
         );
         for (text, why) in [
@@ -2610,7 +2825,7 @@ mod tests {
     /// A `quic/` text whose config states the batch of its links or that they do not batch is read
     /// as the same text without it, those keys being the link's statement's, read apart; a TLS key
     /// beside them still refuses it. Turned red by a reader that refuses either key on a QUIC link
-    /// (`quic_reads_config`), or takes another key because one of them is there.
+    /// (`quic_keys`), or takes another key because one of them is there.
     #[cfg(all(feature = "quic", feature = "link-settings"))]
     #[test]
     fn a_quic_text_takes_the_keys_of_its_links_statement() {
@@ -2630,6 +2845,31 @@ mod tests {
         ] {
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
         }
+    }
+
+    /// A `quic/` text whose config sizes its connections' datagrams, or states the waits between
+    /// its dials where the build keeps a link's own, is read as the same text without it, those keys
+    /// being the host's and the link's statement's, whatever their value; a build that keeps no
+    /// link's waits refuses them. Turned red by either left out of `quic_keys`.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_text_takes_the_keys_its_host_and_its_statement_read() {
+        const BARE: &str = "quic/127.0.0.1:7447";
+        for key in [
+            "initial_mtu",
+            "mtu_discovery_interval_secs",
+            "segmentation_offload",
+        ] {
+            let stated = std::format!("{BARE}#{key}=x");
+            std::assert_eq!(parse_locator(&stated), parse_locator(BARE), "{stated}");
+        }
+        std::assert!(parse_locator(BARE).is_ok(), "CONTROL");
+        let waits = std::format!("{BARE}#initial_mtu=1400;retry_period_init_ms=10");
+        std::assert_eq!(
+            parse_locator(&waits).is_ok(),
+            cfg!(feature = "link-times"),
+            "{waits}"
+        );
     }
 
     /// A `dtls/` locator is read at a socket address, writes back a text that reads to it again,
@@ -3199,7 +3439,7 @@ mod tests {
             Some("router.example")
         );
         std::assert_eq!(
-            parse_locator("tcp/127.0.0.1:7447?meta=x#iface=eth0").map(|_| ()),
+            parse_locator("tcp/127.0.0.1:7447?meta=x#other=eth0").map(|_| ()),
             past_what_it_reads(())
         );
         for (text, why) in [

@@ -102,7 +102,9 @@ mod observer {
             endpoints(connect)
         ))
         .expect("a configuration zenoh reads");
-        up_zenoh::open(config).wait().map_err(|error| error.to_string())
+        up_zenoh::open(config)
+            .wait()
+            .map_err(|error| error.to_string())
     }
 
     /// The routers and peers this session sees, and its transports (id, role, qos, multicast), each
@@ -155,9 +157,10 @@ mod observer {
             .payload()
             .try_to_string()
             .map_or_else(|_| "(not text)".to_owned(), |s| s.to_string());
-        let attachment = sample
-            .attachment()
-            .map(|a| a.try_to_string().map_or_else(|_| "(not text)".to_owned(), |s| s.to_string()));
+        let attachment = sample.attachment().map(|a| {
+            a.try_to_string()
+                .map_or_else(|_| "(not text)".to_owned(), |s| s.to_string())
+        });
         let source = sample
             .source_info()
             .map(|i| (format!("{:?}", i.source_id()), i.source_sn()));
@@ -166,7 +169,11 @@ mod observer {
              reliability={:?} timestamp={timestamp:?} attachment={attachment:?} source={source:?}",
             sample.key_expr(),
             sample.kind(),
-            if payload <= 16 { text } else { format!("{}...", &text[..8.min(text.len())]) },
+            if payload <= 16 {
+                text
+            } else {
+                format!("{}...", &text[..8.min(text.len())])
+            },
             sample.encoding(),
             sample.priority(),
             sample.congestion_control(),
@@ -206,7 +213,11 @@ mod observer {
 
         /// Whether a probe of readiness was received.
         pub fn is_ready(&self) -> bool {
-            self.seen.lock().unwrap().iter().any(|line| line.starts_with("demo/ready "))
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.starts_with("demo/ready "))
         }
     }
 
@@ -235,9 +246,6 @@ mod observer {
         /// Every setting of a put and a delete, published as the other tests' subjects publish
         /// them: 13 publications that a subscriber of `demo/**` takes.
         pub fn publish_all(&self) -> usize {
-            use up_zenoh::internal::traits::{
-                EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-            };
             let session = &self.session;
             let mut sent = 0;
             let mut sent_one = |result: up_zenoh::Result<()>| {
@@ -269,7 +277,8 @@ mod observer {
                     .wait(),
             );
             let id = up_zenoh::time::TimestampId::try_from(&[0xab_u8, 0xcd][..]).expect("an id");
-            let at = up_zenoh::time::Timestamp::new(up_zenoh::time::NTP64(0x1234_5678_9abc_def0), id);
+            let at =
+                up_zenoh::time::Timestamp::new(up_zenoh::time::NTP64(0x1234_5678_9abc_def0), id);
             sent_one(session.put("demo/stamped", "v4").timestamp(at).wait());
             sent_one(
                 session
@@ -296,7 +305,10 @@ mod observer {
             sent_one(session.delete("demo/plain").attachment("gone").wait());
             // A key declared by the source goes on the wire as a declaration and its suffix, and is
             // kept until the end of the call, after which the samples have been seen by the test.
-            let declared = session.declare_keyexpr("demo/declared").wait().expect("declares");
+            let declared = session
+                .declare_keyexpr("demo/declared")
+                .wait()
+                .expect("declares");
             sent_one(session.put(&declared, "v9").wait());
             let longer = declared.join("leaf").expect("a key");
             sent_one(session.put(&longer, "v10").wait());
@@ -343,8 +355,8 @@ mod observer {
     pub fn asks(id: &str, port: u16) -> Result<Vec<String>, String> {
         use up_zenoh::{
             bytes::Encoding,
-            query::{QueryTarget, ReplyKeyExpr},
             qos::{CongestionControl, Priority},
+            query::{QueryTarget, ReplyKeyExpr},
         };
         let session = open(id, "peer", None, Some(port))?;
         let wait = Duration::from_secs(5);
@@ -359,7 +371,10 @@ mod observer {
                 .unwrap_or(false);
         }
         let mut out = vec![format!("queryable known: {ready}")];
-        out.extend(collect("plain", session.get("demo/q/plain?a=1;b=2").timeout(wait).wait()));
+        out.extend(collect(
+            "plain",
+            session.get("demo/q/plain?a=1;b=2").timeout(wait).wait(),
+        ));
         out.extend(collect(
             "with a body",
             session
@@ -372,11 +387,18 @@ mod observer {
         ));
         out.extend(collect(
             "every form of reply",
-            session.get("demo/q/forms/**").target(QueryTarget::All).timeout(wait).wait(),
+            session
+                .get("demo/q/forms/**")
+                .target(QueryTarget::All)
+                .timeout(wait)
+                .wait(),
         ));
         out.extend(collect(
             "disjoint reply refused",
-            session.get("demo/q/far").timeout(Duration::from_secs(2)).wait(),
+            session
+                .get("demo/q/far")
+                .timeout(Duration::from_secs(2))
+                .wait(),
         ));
         out.extend(collect(
             "disjoint reply accepted",
@@ -386,7 +408,10 @@ mod observer {
                 .timeout(wait)
                 .wait(),
         ));
-        out.extend(collect("answered late", session.get("demo/q/held").timeout(wait).wait()));
+        out.extend(collect(
+            "answered late",
+            session.get("demo/q/held").timeout(wait).wait(),
+        ));
         out.extend(collect(
             "with options",
             session
@@ -399,7 +424,10 @@ mod observer {
         ));
         out.extend(collect(
             "nobody to answer",
-            session.get("demo/elsewhere/none").timeout(Duration::from_secs(2)).wait(),
+            session
+                .get("demo/elsewhere/none")
+                .timeout(Duration::from_secs(2))
+                .wait(),
         ));
         Ok(out)
     }
@@ -414,9 +442,6 @@ mod observer {
 
     /// An upstream node that dials the node of `port` and answers the queries it is asked.
     pub fn answerer(id: &str, port: u16) -> Result<Answerer, String> {
-        use up_zenoh::internal::traits::{
-            EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-        };
         let session = open(id, "peer", None, Some(port))?;
         let saw = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let record = saw.clone();
@@ -428,11 +453,18 @@ mod observer {
             .callback(move |query| {
                 let key = query.key_expr().as_str().to_owned();
                 if key == "demo/g/ready" {
-                    query.reply("demo/g/ready", "ready").wait().expect("replies");
+                    query
+                        .reply("demo/g/ready", "ready")
+                        .wait()
+                        .expect("replies");
                     return;
                 }
                 let body_of = |bytes: Option<&up_zenoh::bytes::ZBytes>| {
-                    bytes.map(|b| b.try_to_string().map(|s| s.into_owned()).unwrap_or_default())
+                    bytes.map(|b| {
+                        b.try_to_string()
+                            .map(|s| s.into_owned())
+                            .unwrap_or_default()
+                    })
                 };
                 record.lock().unwrap().push(format!(
                     "saw {} | key {key} | parameters {} | payload {:?} | encoding {:?} | \
@@ -446,11 +478,14 @@ mod observer {
                     query.priority(),
                     query.congestion_control(),
                     query.express(),
-                    query.source_info().map(|i| (format!("{:?}", i.source_id()), i.source_sn())),
+                    query
+                        .source_info()
+                        .map(|i| (format!("{:?}", i.source_id()), i.source_sn())),
                     query.accepts_replies(),
                 ));
                 let at = |time: u64| {
-                    let id = up_zenoh::time::TimestampId::try_from(&[0xab_u8, 0xcd][..]).expect("an id");
+                    let id =
+                        up_zenoh::time::TimestampId::try_from(&[0xab_u8, 0xcd][..]).expect("an id");
                     up_zenoh::time::Timestamp::new(up_zenoh::time::NTP64(time), id)
                 };
                 match key.as_str() {
@@ -465,6 +500,9 @@ mod observer {
                             .wait()
                             .expect("replies");
                     }
+                    // The priority and the congestion control of a reply, which upstream keeps and
+                    // reads no more: a reply leaves by its query's.
+                    #[allow(deprecated)]
                     "demo/g/forms/**" => {
                         query
                             .reply("demo/g/forms/a", "pa")
@@ -475,7 +513,10 @@ mod observer {
                             .priority(up_zenoh::qos::Priority::DataHigh)
                             .congestion_control(up_zenoh::qos::CongestionControl::Drop)
                             .source_info(up_zenoh::sample::SourceInfo::new(
-                                up_zenoh::session::EntityGlobalId::new("c0ffee".parse().expect("an id"), 7),
+                                up_zenoh::session::EntityGlobalId::new(
+                                    "c0ffee".parse().expect("an id"),
+                                    7,
+                                ),
                                 41,
                             ))
                             .wait()
@@ -505,12 +546,24 @@ mod observer {
                     "demo/g/silent" => held.lock().unwrap().push(query),
                     // Two versions of one value, the newer first, and a third on another key.
                     "demo/g/dup" => {
-                        query.reply("demo/g/dup", "new").timestamp(at(2_000_000_000)).wait().expect("replies");
-                        query.reply("demo/g/dup", "old").timestamp(at(1_000_000_000)).wait().expect("replies");
+                        query
+                            .reply("demo/g/dup", "new")
+                            .timestamp(at(2_000_000_000))
+                            .wait()
+                            .expect("replies");
+                        query
+                            .reply("demo/g/dup", "old")
+                            .timestamp(at(1_000_000_000))
+                            .wait()
+                            .expect("replies");
                         query.reply("demo/g/dup", "bare").wait().expect("replies");
                     }
                     "demo/g/options" => {
-                        query.reply("demo/g/options", "o").express(false).wait().expect("replies");
+                        query
+                            .reply("demo/g/options", "o")
+                            .express(false)
+                            .wait()
+                            .expect("replies");
                     }
                     _ => {}
                 }
@@ -536,8 +589,10 @@ mod observer {
     /// to match them or not.
     pub struct Declarer {
         session: Session,
-        subscribers: std::sync::Mutex<std::collections::HashMap<String, up_zenoh::pubsub::Subscriber<()>>>,
-        queryables: std::sync::Mutex<std::collections::HashMap<String, up_zenoh::query::Queryable<()>>>,
+        subscribers:
+            std::sync::Mutex<std::collections::HashMap<String, up_zenoh::pubsub::Subscriber<()>>>,
+        queryables:
+            std::sync::Mutex<std::collections::HashMap<String, up_zenoh::query::Queryable<()>>>,
     }
 
     /// An upstream node that dials the node of `port` and declares what it is told to.
@@ -557,11 +612,19 @@ mod observer {
                 .callback(|_| {})
                 .wait()
                 .expect("declares");
-            self.subscribers.lock().unwrap().insert(label.to_owned(), subscriber);
+            self.subscribers
+                .lock()
+                .unwrap()
+                .insert(label.to_owned(), subscriber);
         }
 
         pub fn unsubscribe(&self, label: &str) {
-            let subscriber = self.subscribers.lock().unwrap().remove(label).expect("a subscriber");
+            let subscriber = self
+                .subscribers
+                .lock()
+                .unwrap()
+                .remove(label)
+                .expect("a subscriber");
             subscriber.undeclare().wait().expect("undeclares");
         }
 
@@ -573,11 +636,19 @@ mod observer {
                 .callback(|_| {})
                 .wait()
                 .expect("declares");
-            self.queryables.lock().unwrap().insert(label.to_owned(), queryable);
+            self.queryables
+                .lock()
+                .unwrap()
+                .insert(label.to_owned(), queryable);
         }
 
         pub fn unqueryable(&self, label: &str) {
-            let queryable = self.queryables.lock().unwrap().remove(label).expect("a queryable");
+            let queryable = self
+                .queryables
+                .lock()
+                .unwrap()
+                .remove(label)
+                .expect("a queryable");
             queryable.undeclare().wait().expect("undeclares");
         }
     }
@@ -586,7 +657,9 @@ mod observer {
     /// says, watches the tokens of the node it dials and asks it which are alive.
     pub struct Beacon {
         session: Session,
-        tokens: std::sync::Mutex<std::collections::HashMap<String, up_zenoh::liveliness::LivelinessToken>>,
+        tokens: std::sync::Mutex<
+            std::collections::HashMap<String, up_zenoh::liveliness::LivelinessToken>,
+        >,
         events: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         _watcher: std::sync::Mutex<Option<up_zenoh::pubsub::Subscriber<()>>>,
     }
@@ -626,10 +699,11 @@ mod observer {
                 .declare_subscriber(key)
                 .history(true)
                 .callback(move |sample| {
-                    events
-                        .lock()
-                        .unwrap()
-                        .push(format!("{} {:?}", sample.key_expr(), sample.kind()));
+                    events.lock().unwrap().push(format!(
+                        "{} {:?}",
+                        sample.key_expr(),
+                        sample.kind()
+                    ));
                 })
                 .wait()
                 .expect("declares");
@@ -676,12 +750,18 @@ mod observer {
                                              interface: "127.0.0.1" }} }} }}"#
         ))
         .expect("a configuration zenoh reads");
-        up_zenoh::open(config).wait().map_err(|error| error.to_string())
+        up_zenoh::open(config)
+            .wait()
+            .map_err(|error| error.to_string())
     }
 
     /// What an upstream scout for the roles of `what` hears on `group` of the loopback in
     /// `seconds`, as lines: each Hello is its id, its role and its sorted locators.
-    pub fn scouted(group: &str, what: up_zenoh::config::WhatAmIMatcher, seconds: f64) -> Vec<String> {
+    pub fn scouted(
+        group: &str,
+        what: up_zenoh::config::WhatAmIMatcher,
+        seconds: f64,
+    ) -> Vec<String> {
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let kept = heard.clone();
         let config = Config::from_json5(&format!(
@@ -693,9 +773,11 @@ mod observer {
                 let mut locators: Vec<String> =
                     hello.locators().iter().map(|l| l.to_string()).collect();
                 locators.sort();
-                kept.lock()
-                    .unwrap()
-                    .push(format!("{} {:?} {locators:?}", hello.zid(), hello.whatami()));
+                kept.lock().unwrap().push(format!(
+                    "{} {:?} {locators:?}",
+                    hello.zid(),
+                    hello.whatami()
+                ));
             })
             .wait()
             .expect("scouts");
@@ -716,9 +798,21 @@ mod observer {
         let point = |p: InterceptionPoint| stack.instrumentation().is_instrumented(p);
         let flags = format!(
             "{}{}{}",
-            if point(InterceptionPoint::Send) { "S" } else { "-" },
-            if point(InterceptionPoint::Route) { "R" } else { "-" },
-            if point(InterceptionPoint::Receive) { "E" } else { "-" },
+            if point(InterceptionPoint::Send) {
+                "S"
+            } else {
+                "-"
+            },
+            if point(InterceptionPoint::Route) {
+                "R"
+            } else {
+                "-"
+            },
+            if point(InterceptionPoint::Receive) {
+                "E"
+            } else {
+                "-"
+            },
         );
         let records: Vec<String> = stack
             .records()
@@ -728,7 +822,11 @@ mod observer {
                     format!("{:?}:uhlc:{}", record.point(), ts.get_id())
                 }
                 InstrumentationTimestamp::Custom(bytes) => {
-                    format!("{:?}:custom:{}", record.point(), String::from_utf8_lossy(bytes))
+                    format!(
+                        "{:?}:custom:{}",
+                        record.point(),
+                        String::from_utf8_lossy(bytes)
+                    )
                 }
             })
             .collect();
@@ -827,7 +925,6 @@ mod observer {
 
         /// A put on `key` whose messages are instrumented at `points` (`S`, `R`, `E`).
         pub fn put(&self, key: &str, points: &str) {
-            use up_zenoh::internal::traits::TimestampInstrumentationBuilderTrait;
             self.session
                 .put(key, "v")
                 .timestamp_instrumentation(Self::instrumentation(points))
@@ -844,7 +941,6 @@ mod observer {
         /// A get on `key` whose messages are instrumented at `points`: the key and the stack of
         /// each reply, or of each error, once the get is over.
         pub fn get(&self, key: &str, points: &str) -> Vec<String> {
-            use up_zenoh::internal::traits::TimestampInstrumentationBuilderTrait;
             let replies = self
                 .session
                 .get(key)
@@ -867,7 +963,6 @@ mod observer {
 
         /// A delete of `key` whose messages are instrumented at `points`.
         pub fn delete(&self, key: &str, points: &str) {
-            use up_zenoh::internal::traits::TimestampInstrumentationBuilderTrait;
             self.session
                 .delete(key)
                 .timestamp_instrumentation(Self::instrumentation(points))
@@ -1013,9 +1108,6 @@ macro_rules! session_cases {
             /// session, a payload larger than a batch, and the destinations that deliver nothing.
             /// `timestamping` turns on the node's clock, so that the publications carry its stamps.
             pub fn publications(timestamping: bool) -> Vec<String> {
-                use $z::internal::traits::{
-                    EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-                };
                 let mut out = vec![];
                 let port = free_port();
                 let subject = $z::open(config(&format!(
@@ -1034,10 +1126,18 @@ macro_rules! session_cases {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 out.push(format!("subscription known: {}", watcher.is_ready()));
-                let mut delivered = 0usize;
+                let delivered = std::cell::Cell::new(0usize);
+                let all_arrived = || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while watcher.lines().len() < delivered.get()
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                };
                 let mut record = |label: &str, result: Result<(), _>, arrives: bool| {
                     out.push(format!("{label}: {}", text(result)));
-                    delivered += usize::from(arrives);
+                    delivered.set(delivered.get() + usize::from(arrives));
                 };
                 record("plain put", subject.put("demo/plain", "v1").wait(), true);
                 record(
@@ -1135,14 +1235,14 @@ macro_rules! session_cases {
                     declarations.push(declared);
                     declarations.push(longer);
                 }
-                // A payload larger than a batch is sent in fragments and arrives whole.
+                // A payload larger than a batch is sent in fragments and arrives whole. A put is dropped
+                // when its link's queue has no batch free in time, and this one needs more than one, so
+                // it is sent once the samples before it have arrived.
+                all_arrived();
                 record("put of 70000 bytes", subject.put("demo/big", vec![7u8; 70_000]).wait(), true);
                 // Refusals made before anything is sent.
                 record("put on an invalid key", subject.put("demo//bad", "x").wait(), false);
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                while watcher.lines().len() < delivered && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                all_arrived();
                 // What may still be on its way, and should not be.
                 std::thread::sleep(Duration::from_millis(300));
                 drop(declarations);
@@ -1150,7 +1250,7 @@ macro_rules! session_cases {
                 // Samples of different priorities are carried by different queues, so their order
                 // is not the order they were sent in.
                 received.sort();
-                out.push(format!("received {} of {delivered}", received.len()));
+                out.push(format!("received {} of {}", received.len(), delivered.get()));
                 out.extend(received.into_iter().map(|line| format!("sample: {line}")));
                 subject.close().wait().expect("closes");
                 out.push(format!("put after close: {}", text(subject.put("demo/after", "x").wait())));
@@ -1163,7 +1263,6 @@ macro_rules! session_cases {
             /// is, what undeclaring it does, and what a closed session leaves of it. Everything a
             /// publisher writes is for the observer's subscription, which says what arrived.
             pub fn publishers() -> Vec<String> {
-                use $z::internal::traits::{EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait};
                 let mut out = vec![];
                 let port = free_port();
                 let subject = $z::open(config(&format!(
@@ -1296,9 +1395,6 @@ macro_rules! session_cases {
             /// queryable saw of each query, how each reply it made came out, and what the asker
             /// received of them.
             pub fn queryables() -> Vec<String> {
-                use $z::internal::traits::{
-                    EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
-                };
                 let port = free_port();
                 let subject = $z::open(config(&format!(
                     r#"{{ id: "5a0012", mode: "peer",
@@ -1452,7 +1548,6 @@ macro_rules! session_cases {
             /// each get received, and what the queryable saw of each query.
             pub fn gets() -> Vec<String> {
                 use $z::{
-                    internal::traits::{EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait},
                     query::{ConsolidationMode, QueryTarget, ReplyKeyExpr},
                 };
                 let port = free_port();
@@ -1552,7 +1647,6 @@ macro_rules! session_cases {
             /// the queryable saw of each query.
             pub fn queriers() -> Vec<String> {
                 use $z::{
-                    internal::traits::{EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait},
                     query::{ConsolidationMode, QueryTarget, ReplyKeyExpr},
                 };
                 let port = free_port();
@@ -2076,8 +2170,6 @@ macro_rules! session_cases {
             pub fn instrumentations() -> Vec<String> {
                 use std::sync::{Arc, Mutex};
 
-                use $z::internal::traits::TimestampInstrumentationBuilderTrait;
-
                 let mut out = vec![];
                 for (label, subject_text, upstream_text) in
                     [("clock", None, None), ("callback", Some("subject"), Some("upstream"))]
@@ -2150,8 +2242,6 @@ macro_rules! session_cases {
             /// reply that is an error.
             pub fn instrumented_queries() -> Vec<String> {
                 use std::sync::{Arc, Mutex};
-
-                use $z::internal::traits::TimestampInstrumentationBuilderTrait;
 
                 let mut out = vec![];
                 for (label, subject_text, upstream_text) in
@@ -2240,7 +2330,6 @@ macro_rules! session_cases {
                 };
 
                 use $z::{
-                    internal::traits::TimestampInstrumentationBuilderTrait,
                     query::ConsolidationMode,
                     timestamp_stack::{InstrumentationTimestamp, InterceptionPoint},
                 };
@@ -3264,7 +3353,11 @@ fn known_differences() -> Vec<(&'static str, &'static str, &'static str)> {
 }
 
 fn compare(group: &str, up: &[String], wz: &[String]) {
-    assert_eq!(up.len(), wz.len(), "{group}: the transcripts differ in length\nupstream: {up:#?}\nwz: {wz:#?}");
+    assert_eq!(
+        up.len(),
+        wz.len(),
+        "{group}: the transcripts differ in length\nupstream: {up:#?}\nwz: {wz:#?}"
+    );
     let known = known_differences();
     let mut unexpected = vec![];
     for (x, y) in up.iter().zip(wz) {
@@ -3297,15 +3390,24 @@ fn the_identity_of_a_session() {
 fn the_lifecycle_of_a_session() {
     let (u, w) = (up::lifecycle(), wz::lifecycle());
     assert!(u.iter().any(|l| l == "listening: true"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "listening after close: false"), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "listening after close: false"),
+        "{u:#?}"
+    );
     compare("lifecycle", &u, &w);
 }
 
 #[test]
 fn the_last_handle_dropped_closes_the_session() {
     let (u, w) = (up::last_handle(), wz::last_handle());
-    assert!(u.iter().any(|l| l == "listening with a handle left: true"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "listening with none left: false"), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "listening with a handle left: true"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "listening with none left: false"),
+        "{u:#?}"
+    );
     compare("last handle", &u, &w);
 }
 
@@ -3337,36 +3439,47 @@ fn the_configurations_that_cannot_be_opened() {
 fn upstream_nodes_see_each_other_in_the_roles_they_play() {
     let u = up::roles();
     assert!(
-        u.iter().any(|l| l.starts_with("router listening") && l.contains("routers [\"5a0001\"]")),
+        u.iter()
+            .any(|l| l.starts_with("router listening") && l.contains("routers [\"5a0001\"]")),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("peer listening") && l.contains("peers [\"5a0002\"]")),
+        u.iter()
+            .any(|l| l.starts_with("peer listening") && l.contains("peers [\"5a0002\"]")),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("client dials") && l.contains("5a0003 Client")),
+        u.iter()
+            .any(|l| l.starts_with("client dials") && l.contains("5a0003 Client")),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("peer dials") && l.contains("5a0004 Peer")),
+        u.iter()
+            .any(|l| l.starts_with("peer dials") && l.contains("5a0004 Peer")),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("router dials") && l.contains("5a0005 Router")),
+        u.iter()
+            .any(|l| l.starts_with("router dials") && l.contains("5a0005 Router")),
         "{u:#?}"
     );
     // And what each of them sees of the other through its own `info`.
     assert!(
-        u.iter().any(|l| l.starts_with("peer listening") && l.contains("sees routers [] peers [\"b00002\"]")),
+        u.iter()
+            .any(|l| l.starts_with("peer listening")
+                && l.contains("sees routers [] peers [\"b00002\"]")),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("client dials") && l.contains("sees routers [\"a00001\"] peers []")),
+        u.iter()
+            .any(|l| l.starts_with("client dials")
+                && l.contains("sees routers [\"a00001\"] peers []")),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("peer dials") && l.contains("sees routers [\"a00001\"] peers []")),
+        u.iter().any(
+            |l| l.starts_with("peer dials") && l.contains("sees routers [\"a00001\"] peers []")
+        ),
         "{u:#?}"
     );
 }
@@ -3377,22 +3490,45 @@ fn the_role_a_node_plays_is_what_upstream_nodes_see_of_it() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::roles(), wz::roles());
     assert!(
-        u.iter().any(|l| l.contains("Router") && l.starts_with("router listening")),
+        u.iter()
+            .any(|l| l.contains("Router") && l.starts_with("router listening")),
         "{u:#?}"
     );
-    assert!(u.iter().any(|l| l.starts_with("client dials") && l.contains("Client")), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("peer dials") && l.contains("Peer")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("client dials") && l.contains("Client")),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("peer dials") && l.contains("Peer")),
+        "{u:#?}"
+    );
     compare("roles", &u, &w);
 }
 
 #[test]
 fn the_declaration_of_a_key_on_a_session() {
     let (u, w) = (up::declarations(), wz::declarations());
-    assert!(u.iter().any(|l| l == "declare: Ok(\"demo/declared\")"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("declare invalid: Err(")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "declare: Ok(\"demo/declared\")"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l.starts_with("declare invalid: Err(")),
+        "{u:#?}"
+    );
     assert!(u.iter().any(|l| l == "undeclare: Ok(())"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("undeclare another session's key: Err(")), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("undeclare a plain key: Err(")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("undeclare another session's key: Err(")),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("undeclare a plain key: Err(")),
+        "{u:#?}"
+    );
     compare("declarations", &u, &w);
 }
 
@@ -3402,7 +3538,10 @@ fn what_a_session_publishes_is_what_an_upstream_subscriber_receives() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::publications(false), wz::publications(false));
     assert!(u.iter().any(|l| l == "subscription known: true"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("received 13 of 13")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.starts_with("received 13 of 13")),
+        "{u:#?}"
+    );
     assert!(
         u.iter().any(|l| l.starts_with("sample: demo/settings Put len=2 v2 encoding=text/plain priority=RealTime congestion=Block express=true")),
         "{u:#?}"
@@ -3414,7 +3553,8 @@ fn what_a_session_publishes_is_what_an_upstream_subscriber_receives() {
 fn what_a_session_with_a_clock_publishes_carries_its_stamps() {
     let (u, w) = (up::publications(true), wz::publications(true));
     assert!(
-        u.iter().any(|l| l.starts_with("sample: demo/plain Put") && l.contains("timestamp=Some(\"id 5a0010\")")),
+        u.iter().any(|l| l.starts_with("sample: demo/plain Put")
+            && l.contains("timestamp=Some(\"id 5a0010\")")),
         "{u:#?}"
     );
     compare("publications with a clock", &u, &w);
@@ -3441,10 +3581,24 @@ fn what_a_queryable_answers_is_what_an_upstream_node_receives() {
     let (u, w) = (up::queryables(), wz::queryables());
     assert!(u.iter().any(|l| l == "queryable known: true"), "{u:#?}");
     assert!(u.iter().any(|l| l == "plain: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "every form of reply: 3 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "disjoint reply accepted: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "disjoint reply refused: 0 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "answered late: 1 reply(ies)"), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "every form of reply: 3 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "disjoint reply accepted: 1 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "disjoint reply refused: 0 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "answered late: 1 reply(ies)"),
+        "{u:#?}"
+    );
     compare("queryables", &u, &w);
 }
 
@@ -3455,11 +3609,28 @@ fn what_a_get_asks_is_what_an_upstream_queryable_receives_and_answers() {
     let (u, w) = (up::gets(), wz::gets());
     assert!(u.iter().any(|l| l == "queryable known: true"), "{u:#?}");
     assert!(u.iter().any(|l| l == "plain: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "every form of reply: 3 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "disjoint reply accepted: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "disjoint reply refused: 0 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "answered late: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "never answered: 1 reply(ies)"), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "every form of reply: 3 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "disjoint reply accepted: 1 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "disjoint reply refused: 0 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "answered late: 1 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "never answered: 1 reply(ies)"),
+        "{u:#?}"
+    );
     compare("gets", &u, &w);
 }
 
@@ -3469,12 +3640,32 @@ fn what_a_querier_asks_is_what_an_upstream_queryable_receives_and_answers() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::queriers(), wz::queriers());
     assert!(u.iter().any(|l| l == "queryable known: true"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "plain, second: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "every form of reply: 3 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "disjoint reply accepted: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "disjoint reply refused: 0 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "on a declared key: 1 reply(ies)"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "never answered: 1 reply(ies)"), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "plain, second: 1 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "every form of reply: 3 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "disjoint reply accepted: 1 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "disjoint reply refused: 0 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "on a declared key: 1 reply(ies)"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "never answered: 1 reply(ies)"),
+        "{u:#?}"
+    );
     compare("queriers", &u, &w);
 }
 
@@ -3484,7 +3675,9 @@ fn what_matches_a_publisher_or_a_querier_is_what_upstream_says_matches_it() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::matchings(), wz::matchings());
     assert!(
-        u.iter().any(|l| l.starts_with("a remote subscriber that meets the key: publishers any=true remote=true local=false")),
+        u.iter().any(|l| l.starts_with(
+            "a remote subscriber that meets the key: publishers any=true remote=true local=false"
+        )),
         "{u:#?}"
     );
     compare("matchings", &u, &w);
@@ -3496,7 +3689,8 @@ fn what_liveliness_tells_is_what_upstream_nodes_tell_each_other() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::livelinesses(), wz::livelinesses());
     assert!(
-        u.iter().any(|l| l.starts_with("a token of the beacon: ") && l.contains("demo/lv/a Put")),
+        u.iter()
+            .any(|l| l.starts_with("a token of the beacon: ") && l.contains("demo/lv/a Put")),
         "{u:#?}"
     );
     compare("livelinesses", &u, &w);
@@ -3522,9 +3716,13 @@ fn what_a_query_and_its_replies_carry_in_their_timestamp_stack_is_what_upstream_
 
 #[test]
 fn a_reply_a_query_holds_back_is_received_when_it_arrives_as_upstream_receives_it() {
-    let (u, w) = (up::latest_instrumented_queries(), wz::latest_instrumented_queries());
+    let (u, w) = (
+        up::latest_instrumented_queries(),
+        wz::latest_instrumented_queries(),
+    );
     assert!(
-        u.iter().any(|l| l.starts_with("latest: 2 replies") && l.ends_with("sent: true")),
+        u.iter()
+            .any(|l| l.starts_with("latest: 2 replies") && l.ends_with("sent: true")),
         "{u:#?}"
     );
     compare("latest_instrumented_queries", &u, &w);
@@ -3533,7 +3731,10 @@ fn a_reply_a_query_holds_back_is_received_when_it_arrives_as_upstream_receives_i
 #[test]
 fn what_a_session_says_of_its_configuration_is_what_upstream_says() {
     let (u, w) = (up::configurations(), wz::configurations());
-    assert!(u.iter().any(|l| l == "version names the crate: true"), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l == "version names the crate: true"),
+        "{u:#?}"
+    );
     assert!(u.iter().any(|l| l.starts_with("get id: Ok(")), "{u:#?}");
     compare("configurations", &u, &w);
 }
@@ -3542,7 +3743,8 @@ fn what_a_session_says_of_its_configuration_is_what_upstream_says() {
 fn what_a_session_gives_as_a_new_timestamp_is_what_upstream_gives() {
     let (u, w) = (up::new_timestamps(), wz::new_timestamps());
     assert!(
-        u.iter().any(|l| l == "timestamping true: id true time of now true strictly increasing true"),
+        u.iter()
+            .any(|l| l == "timestamping true: id true time of now true strictly increasing true"),
         "{u:#?}"
     );
     compare("new_timestamps", &u, &w);
@@ -3558,16 +3760,30 @@ fn what_a_node_reports_of_its_transports_and_links_is_what_upstream_reports() {
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l == "the locators of a node that listens: [\"tcp/127.0.0.1:L\"]"),
+        u.iter()
+            .any(|l| l == "the locators of a node that listens: [\"tcp/127.0.0.1:L\"]"),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("the locators of a node that listens on port 0: [\"tcp/127.0.0.1:E\"]")),
+        u.iter().any(|l| l
+            .starts_with("the locators of a node that listens on port 0: [\"tcp/127.0.0.1:E\"]")),
         "{u:#?}"
     );
-    assert!(u.iter().any(|l| l == "the node closes: told [] transports 0 links 0"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("the events of its opening: transports [\"Put b00080 Peer")), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("the events of its closing: transports [\"Delete b00080")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l == "the node closes: told [] transports 0 links 0"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("the events of its opening: transports [\"Put b00080 Peer")),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("the events of its closing: transports [\"Delete b00080")),
+        "{u:#?}"
+    );
     compare("connectivities", &u, &w);
 }
 
@@ -3577,14 +3793,27 @@ fn what_a_scout_hears_is_what_an_upstream_scout_hears() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::scoutings(), wz::scoutings());
     assert!(
-        u.iter().any(|l| l.starts_with("a scout for peers hears [\"b00070 Peer [")),
+        u.iter()
+            .any(|l| l.starts_with("a scout for peers hears [\"b00070 Peer [")),
         "{u:#?}"
     );
-    assert!(u.iter().any(|l| l == "a scout for peers hears it again in the next window: true"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "a scout for routers hears []"), "{u:#?}");
-    assert!(u.iter().any(|l| l == "a scout for peers hears 0 after it is stopped"), "{u:#?}");
     assert!(
-        u.iter().any(|l| l.starts_with("an upstream scout for peers hears [\"5a0070 Peer [")),
+        u.iter()
+            .any(|l| l == "a scout for peers hears it again in the next window: true"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l == "a scout for routers hears []"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l == "a scout for peers hears 0 after it is stopped"),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("an upstream scout for peers hears [\"5a0070 Peer [")),
         "{u:#?}"
     );
     compare("scoutings", &u, &w);
@@ -3596,18 +3825,26 @@ fn what_an_upstream_publisher_sends_is_what_a_subscriber_receives() {
     up_zenoh::try_init_log_from_env();
     let (u, w) = (up::subscriptions(), wz::subscriptions());
     assert!(u.iter().any(|l| l == "subscription known: true"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("received 12 of 12")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.starts_with("received 12 of 12")),
+        "{u:#?}"
+    );
     assert!(
         u.iter().any(|l| l.starts_with("sample: demo/settings Put len=2 v2 encoding=text/plain priority=RealTime congestion=Block express=true")),
         "{u:#?}"
     );
-    assert!(u.iter().any(|l| l == "origins: local=1 remote=1 any=2"), "{u:#?}");
     assert!(
-        u.iter().any(|l| l.starts_with("callback on the remote path: remote: declare a key: Ok(())")),
+        u.iter().any(|l| l == "origins: local=1 remote=1 any=2"),
         "{u:#?}"
     );
     assert!(
-        u.iter().any(|l| l.starts_with("callback on the local path: local: declare a key: Ok(())")),
+        u.iter()
+            .any(|l| l.starts_with("callback on the remote path: remote: declare a key: Ok(())")),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("callback on the local path: local: declare a key: Ok(())")),
         "{u:#?}"
     );
     compare("subscriptions", &u, &w);

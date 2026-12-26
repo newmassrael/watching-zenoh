@@ -16,6 +16,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 mod change;
 mod message;
 pub mod owed;

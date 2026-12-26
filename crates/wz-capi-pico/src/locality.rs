@@ -15,7 +15,7 @@
 //! read through one method named as the field (`locality_option_field`), so a caller is the
 //! same in every arm.
 //!
-//! A field's value is read once, by [`locality_of`], which refuses one the enum does not name
+//! A field's value is read once, by `locality_of`, which refuses one the enum does not name
 //! (`Z_EINVAL`), so the door that reads it declares and sends nothing.
 //!
 //! With `locality-check` the two predicates zenoh-pico keeps inside its library are doors of

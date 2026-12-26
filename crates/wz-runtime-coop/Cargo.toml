@@ -156,7 +156,7 @@ held-sessions = ["alloc", "session-unicast"]
 # where its table is made.
 posted-reads = []
 # Input a stream holds in places of its own, which its link reads where it lies and lets go of
-# (`StreamSocket::HOLDS_INPUT`), its buffer taking only a batch cut between two places: what a stack
+# (`StreamSocket::holds_its_input`), its buffer taking only a batch that lies in no one run: what a stack
 # whose streams say so names. A build without it carries none of it.
 placed-reads = []
 # Writes a stream leaves standing on its stack once the stack has no room for them, posted from the
@@ -244,9 +244,8 @@ session-slot = ["session-unicast", "reassembly-slots", "wz-session-core/session-
 # carry no second kind of datagram link, and so does one that listens on `tcp/` alone (`listen`
 # does not bring it). The links it listens with are the session shell's
 # (`ip_stack`, `udp_link`), compiled with `session-unicast`, so it asks for that too. A port keeps
-# its peers and their datagrams in what the session gives the links' ports, of the kind the links
-# count by (`link_cells::CountKind::Ports`): the rows and the slots it lent, or the heap's memory
-# counted to what it stated; links given nothing open no port.
+# its peers and their datagrams in the rows and the slots the session lent the links' ports; links
+# lent nothing open no port.
 udp-listen = ["alloc", "session-unicast"]
 
 # A link's buffers as upstream's transmission pipeline and receive pool hold them
@@ -266,7 +265,9 @@ link-pipeline = ["alloc", "session-unicast", "wz-session-core/link-pipeline"]
 # without `session-slot`, the cfg `wz_room_promises` of build.rs): its permit shares the link's
 # count by reference, which the slot form, linking no heap, grants trivially. A promise's own
 # frame is lent through the session core's lend of promised room (its `room-promises`), and every
-# other lend, a KeepAlive's among them, is answered past the room promised.
+# other lend, a KeepAlive's among them, is answered past the room promised. A datagram link promises
+# what its socket says it takes now, and holds the promised send in the socket until it is taken;
+# one that keeps frames promises places of its ring as a stream does.
 room-promises = ["alloc", "session-unicast", "wz-session-core/room-promises"]
 
 # `dial-address-reader`: a dial reads the address its endpoint's text writes with this crate's own
@@ -370,11 +371,12 @@ link-expiry = ["session-unicast", "secure-stream"]
 # its links carry none of it.
 fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 
-# A datagram link over a group's send socket keeps the datagram that socket had no room for in its
-# ring, behind which every later frame waits, and offers it again once its session tells it a time
-# (`stream_link::paced`): the queue is the one a link that paces its fragments keeps them in, so
-# the feature brings `fragment-pacing`. Off by default: without it the socket holds its sender
-# until it takes the datagram, as zenoh-pico's does.
+# A datagram link keeps the datagram its socket had no room for in its ring, behind which every
+# later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
+# the queue is the one a link that paces its fragments keeps them in, so the feature brings
+# `fragment-pacing`. A group's link keeps one where its session asks it, and a unicast link over
+# the program's transport always (`app-link`, which names this). Off by default: without it the
+# socket holds its sender until it takes the datagram, as zenoh-pico's does.
 multicast-send-hold = ["fragment-pacing"]
 
 # A session whose close tells each link's peer with a Close, over stream links whose ring holds one
@@ -388,9 +390,17 @@ close-tells-peers = ["session-unicast"]
 # The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
 # `#config` states, as upstream's tcp and tls links read them: the reader takes the part where it
 # names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
-# states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
+# states one (`stream_link::refuse_stated_options`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
 stream-socket-buffers = ["session-unicast", "wz-session-core/stream-socket-buffers"]
+
+# Where the socket of a `tcp/`, `tls/`, `udp/` or `quic/` link is bound (`iface`, `bind`) and how its
+# packets are marked (`dscp`), as an endpoint's `#config` states and as upstream's links of those
+# schemes read it (`socket_place`): the reader takes the three keys of the text of a link to open,
+# and a stack, a dial or a listener that applies none refuses an endpoint that states one
+# (`stream_link::refuse_stated_options`). Without it `iface` is a `udp/` link's key alone and the
+# reader refuses the other two.
+link-socket-place = ["session-unicast", "wz-session-core/link-socket-place"]
 
 # DTLS links (`dtls/` locators): the locator of one, read at the socket address a UDP link is
 # reached at and written under its own scheme, and a datagram link whose socket seals each datagram
@@ -420,6 +430,7 @@ quic = [
     "secure-stream",
     "endpoint-metadata",
     "wz-session-core/link-wire-reports",
+    "wz-session-core/quic-tuning-keys",
 ]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
@@ -515,7 +526,7 @@ interest-answer = ["dep:wz-session-core", "wz-session-core/interest-future"]
 # drawn for the handshake, so a link is not accepted while the session's source is dry. Named
 # beside `session-unicast-accept` by a node whose acceptor mints its cookies (the facade's accepting
 # role, the cooperative engine's own build), and left out by the zenoh-pico preset's peer, whose
-# acceptor holds each accept and draws nothing for it.
+# acceptor holds each accept and mints nothing for it.
 accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
 # A handshake message longer than a stream link's buffer read through, the extensions the session
 # does not run passed over as their bytes arrive (`wz_session_core::handshake_sieve`), as zenoh's
@@ -656,11 +667,19 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # of this engine over the program's own network stack, and the session shell's links over them.
 # The transport object and its table are the session core's (`app-link`); the links are the heap
 # profile's, so it takes `alloc` and the unicast session. What the program does not take of a
-# frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
-app-link = ["session-unicast", "alloc", "keeps-rest", "wz-session-core/app-link"]
+# frame stays in the link's send ring (`keeps-rest`, a datagram's `multicast-send-hold`), the one
+# place it is kept.
+app-link = [
+    "session-unicast",
+    "alloc",
+    "keeps-rest",
+    "multicast-send-hold",
+    "placed-reads",
+    "wz-session-core/app-link",
+]
 # `app-link-lend`: a place of a stream's storage lent to the program's stack to receive into, which
-# the session's link reads where it lies (`placed-reads`).
-app-link-lend = ["app-link", "placed-reads", "wz-session-core/app-link-lend"]
+# the session's link reads where it lies.
+app-link-lend = ["app-link", "wz-session-core/app-link-lend"]
 # The program's time base (`wz-node-time`'s `time_base`) as the clock the bounded waits of the links
 # over the program's transport count on (`app_link::LinkClock`): a copy that holds none of it. Off,
 # no program moves the clock, the links' waits count on the wall clock and the type has no value.
@@ -837,6 +856,7 @@ wz-platform = { path = "../wz-platform" }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true
@@ -844,6 +864,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
 placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
 

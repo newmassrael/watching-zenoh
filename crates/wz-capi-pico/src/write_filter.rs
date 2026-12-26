@@ -57,7 +57,7 @@ use crate::entity_handle::{handle_at, BlockWord, EntityHandle};
 use crate::prelude::*;
 #[cfg(wz_publisher_record)]
 use crate::refusal::{refusal_code, Door};
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
+use crate::result::{ZResult, Z_ERR_SESSION_CLOSED};
 use crate::session::{EngineHold, PicoSessionHandle, RowAsk};
 
 /// This session's own role: pico's `zn->_mode`, kept in the handle at open
@@ -105,6 +105,15 @@ impl<'a> PicoSession<'a> {
     /// The engine the session's drive holds.
     pub(crate) fn engine(self) -> &'a EngineHold {
         crate::session::engine_held(self.handle)
+    }
+
+    /// What the parts of a composite of the session are declared on.
+    pub(crate) fn parts(self) -> crate::door::PartsOf<'a> {
+        crate::door::PartsOf {
+            engine: self.engine(),
+            keys: self.handle.ext.entity_keys(),
+            role: Some(self.mode()),
+        }
     }
 
     /// The session's role.
@@ -196,9 +205,8 @@ pub(crate) struct WriteFilter {
     /// facts of the entity beside it ([`FilterFacts::beside_loan`]): its id and the word of what it
     /// sends every write with, which a write reads whole with no lock and a change of a publisher's
     /// settings stores whole. A row stays where it was put while it stands under every storage
-    /// policy (`Storage::Rows`: a fixed or lent buffer, an on-use column taken whole at its first
-    /// row, a growable one's chunks only ever added), so the address holds while the filter does,
-    /// which is while its entity does.
+    /// policy (`Storage::Rows`: a fixed or lent buffer, a growable one's chunks only ever added),
+    /// so the address holds while the filter does, which is while its entity does.
     loan: NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
@@ -220,8 +228,8 @@ pub(crate) unsafe fn filtered_at<'a>(block: *const core::ffi::c_void) -> Option<
 
 /// `body` run on the write filter of the publisher or the querier whose block is `block`, on its
 /// session's engine held for the call: what a matching door reads the status of and declares a
-/// listener on. On `Z_ERR_NULL` for a null pointer or a null block, and `Z_ERR_SESSION_CLOSED` once
-/// its session is gone.
+/// listener on. On `Z_ERR_NULL` for a null pointer, `Z_EINVAL` for a null block, and
+/// `Z_ERR_SESSION_CLOSED` once its session is gone.
 ///
 /// # Safety
 /// As [`filtered_at`]'s, for the call.
@@ -231,7 +239,7 @@ pub(crate) unsafe fn with_filter<R>(
 ) -> R {
     // SAFETY: the caller's.
     let Some(handle) = (unsafe { filtered_at(block) }) else {
-        return body(Err(Z_ERR_NULL));
+        return body(Err(crate::abi::vacant_code(block, crate::result::Z_EINVAL)));
     };
     match handle.engine() {
         Some(engine) => body(Ok(handle.entity().filter_on(&engine))),
@@ -240,11 +248,10 @@ pub(crate) unsafe fn with_filter<R>(
 }
 
 impl FilterHandle {
-    /// The loan `z_publisher_keyexpr` and `z_querier_keyexpr` hand back ([`WriteFilter::lend`]);
-    /// null once the entity's session is gone.
+    /// The loan `z_publisher_keyexpr` and `z_querier_keyexpr` hand back ([`WriteFilter::lend`]),
+    /// the entity's as long as it stands: this block keeps the memory its row lies in.
     pub(crate) fn loaned_keyexpr(&self) -> *const z_loaned_keyexpr_t {
-        self.engine()
-            .map_or(core::ptr::null(), |engine| self.entity().lend(&engine))
+        self.entity().lend()
     }
 
     /// What `z_publisher_id` and `z_querier_id` report: the `eid` the filter's row keeps, with the
@@ -260,15 +267,8 @@ impl FilterHandle {
 
 impl WriteFilter {
     /// The write filter the session of `engine` declared as `row`, whose key is lent in `loan`
-    /// ([`crate::door::declare_by`]), the engine written as the owner of that loan.
-    pub(crate) fn declared(
-        engine: &EngineHold,
-        (row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>),
-    ) -> Self {
-        // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
-        // it, and no one reads them before the entity's handle is handed out; that handle holds a
-        // count of the engine the loan names while the loan is lent.
-        unsafe { crate::keyexpr::write_row_owner(loan, engine) };
+    /// (`crate::door::declare_by`).
+    pub(crate) fn declared((row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>)) -> Self {
         Self {
             row: BlockWord::new(row.bits()),
             loan,
@@ -296,12 +296,12 @@ impl WriteFilter {
     }
 
     /// The loan of the entity's key, in the words of the filter's row, written as it was
-    /// declared; null once its session on `engine` is closed. Read where the entity keeps
-    /// it, with no lock of the session taken.
-    pub(crate) fn lend(&self, engine: &EngineHold) -> *const z_loaned_keyexpr_t {
-        if engine.is_closed() {
-            return core::ptr::null();
-        }
+    /// declared, as zenoh-pico's publisher and querier keep their key in themselves
+    /// (`vendor/zenoh-pico/include/zenoh-pico/net/publish.h` @ `_z_declared_keyexpr_t _key;`): a
+    /// closed session's too, whose close leaves the filter its row, and one whose engine went.
+    /// The engine goes where it lies and writes over neither the row's words nor the key's text,
+    /// and nothing is taken of its memory after, which whoever holds the engine weakly keeps.
+    pub(crate) fn lend(&self) -> *const z_loaned_keyexpr_t {
         self.loan.as_ptr().cast_const().cast()
     }
 
@@ -614,7 +614,7 @@ mod tests {
         let keyexpr = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
         assert_eq!(keyexpr, "demo/filtered");
         // SAFETY: the loan is the filter's row's, as above.
-        let named = unsafe { crate::keyexpr::declared_of(filter.lend(pico.engine())) }
+        let named = unsafe { crate::keyexpr::declared_of(filter.lend()) }
             .expect("a key of the session's")
             .wire(EngineHold::as_ref(pico.engine()));
         assert_ne!(

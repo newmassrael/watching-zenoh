@@ -10,9 +10,9 @@
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
        sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="stream_batch">
-  <sce:import src="batch.scxml" kind="codec" as="batch"/>
+  <sce:import src="batch.scxml" kind="codec" as="Batch"/>
   <datamodel>
     <sce:field id="length" sce:type="uint16" sce:byte="0" sce:bit-size="16"/>
-    <sce:embed id="batch" type="batch" sce:byte="2" sce:length-from="length"/>
+    <sce:embed id="batch" type="Batch" sce:byte="2" sce:length-from="length"/>
   </datamodel>
 </scxml>

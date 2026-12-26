@@ -3282,6 +3282,7 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
 # -- what the lanes' own planners say -----------------------------------------------------------
 
 LEGS_GATE = "scripts/lib/nondefault-tests-gate.sh"
+CENSUS_GATE = "scripts/lib/nondefault-tests-census.sh"
 FEATURES_GATE = "scripts/lib/nondefault-features-gate.sh"
 
 
@@ -3301,10 +3302,6 @@ def legs_provider(tree: Tree, args: list, here: str) -> tuple[list, list]:
     unread: list[Unread] = []
     mode = args[0] if args else ""
     if mode in ("--list", "--list-legs", "--records", "--selftest"):
-        return calls, unread
-    if mode == "--census":
-        unread.append(Unread(here, f"{LEGS_GATE} --census lists every member's tests at its largest "
-                                   "feature sets, a build this reader does not derive"))
         return calls, unread
     try:
         rows = leg_rows(text)
@@ -3330,6 +3327,12 @@ def legs_provider(tree: Tree, args: list, here: str) -> tuple[list, list]:
             argv += ["--test", filt[len("--test-target="):]]
         calls.append(Call(f"{LEGS_GATE} LEGS row {n}", "crates", env, argv))
     return calls, unread
+
+
+def census_provider(_tree: Tree, _args: list, here: str) -> tuple[list, list]:
+    """`nondefault-tests-census.sh`, whose builds this reader does not derive."""
+    return [], [Unread(here, f"{CENSUS_GATE} lists every member's tests at its largest feature sets, "
+                             "a build this reader does not derive")]
 
 
 def clippy_calls(where: str, configs: list[tuple[str, str, list[str]]], zephyr: list[str]) -> list[Call]:
@@ -3914,7 +3917,7 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     hosted = runci_plan.hosted_runs(runci_plan.read_workflows())
     hosted_env = {lane: dict(h.env) for lane, h in hosted.items()}
     lap("workflows")
-    providers: dict[str, Provider] = {LEGS_GATE: legs_provider}
+    providers: dict[str, Provider] = {LEGS_GATE: legs_provider, CENSUS_GATE: census_provider}
     pins: dict[str, list] = {}
     try:
         ws = read_workspace(root)
@@ -3925,7 +3928,7 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     lap("workspace")
     queries = Queries(root, tree.commit)
     store = ReadingStore(plan_store.store(READINGS_STORE))
-    marks = {LEGS_GATE: "the tree"}
+    marks = {LEGS_GATE: "the tree", CENSUS_GATE: "the tree"}
     if FEATURES_GATE in providers:
         marks[FEATURES_GATE] = _mark(repr(ws))
     readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
@@ -4575,8 +4578,8 @@ def selftest() -> int:
     ] and unread == [], (calls, unread))
     calls, _ = legs_provider(legs_tree, [], "here")
     expect("with no argument, the hook rows", len(calls) == 1)
-    _, unread = legs_provider(legs_tree, ["--census"], "here")
-    expect("the census is said", len(unread) == 1)
+    calls, unread = census_provider(legs_tree, ["--census"], "here")
+    expect("the census is said", calls == [] and len(unread) == 1 and unread[0].where == "here", (calls, unread))
     # Red if the features gate is read as clippying a member's default or library configuration,
     # or a consumer shape, which only Layer C1bf plans.
     feats = features_provider(Workspace([("p", "all", ["--all-targets", "--all-features"]),

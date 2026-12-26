@@ -699,13 +699,14 @@ impl Link {
     }
 
     /// The group's registry partition as this link's transmit state holds it, lent to `f`
-    /// (`GroupTx::partition`).
+    /// (`GroupTx::partition`): `None` for a link that counts into none.
     #[cfg(feature = "transport-stats")]
     pub(crate) fn partition<U>(
         &self,
-        f: impl FnOnce(&mut wz_session_core::stats_registry::TransportMetrics) -> U,
+        f: impl FnOnce(Option<&mut wz_session_core::stats_registry::TransportMetrics>) -> U,
     ) -> U {
-        self.tx.partition(|metrics, _| f(metrics))
+        self.tx
+            .partition(|cells| f(cells.map(|(metrics, _)| metrics)))
     }
 
     /// Queue a transport message (a JOIN or a Close) on the Control lane, without asking for room:
@@ -880,8 +881,8 @@ impl Link {
         if pushed {
             self.tx.stats().network_message_sent(conduit, count);
         }
-        self.tx.partition(|metrics, slot| {
-            let Some(slot) = slot else {
+        self.tx.partition(|cells| {
+            let Some((metrics, slot)) = cells else {
                 return;
             };
             let mut cells = wz_session_core::stats_registry::GroupCells::new(metrics, slot);

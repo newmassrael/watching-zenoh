@@ -78,15 +78,21 @@ fn reaches(
     dialler: &QuicHost<host::UdpSocket>,
     listener: &QuicHost<host::UdpSocket>,
 ) -> Result<(), QuicError> {
+    reaches_for(dialler, DialPeer::NONE, listener, "")
+}
+
+/// [`reaches`], the dial made of `peer` and the listener for the text `endpoint`.
+fn reaches_for<D: QuicMaterial, L: QuicMaterial>(
+    dialler: &QuicHost<host::UdpSocket, D>,
+    peer: DialPeer<'_>,
+    listener: &QuicHost<host::UdpSocket, L>,
+    endpoint: &str,
+) -> Result<(), QuicError> {
     let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT.into())
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), endpoint)
         .expect("a listener");
     let mut dial = dialler
-        .dial(
-            listening.local(),
-            QuicStreams::DEFAULT.into(),
-            DialPeer::NONE,
-        )
+        .dial(listening.local(), QuicStreams::DEFAULT.into(), peer)
         .expect("a dial");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut taken = None;
@@ -115,6 +121,248 @@ fn a_configs_material_makes_the_quic_dial_and_listener_that_meet() {
     assert_eq!(reaches(&both, &both), Ok(()));
     let stranger = host(&config(Some(&theirs), None));
     assert!(reaches(&stranger, &both).is_err());
+}
+
+/// Each `quic/` endpoint with material of its own is dialled or listened on with it, and every
+/// other link with the session's: a dial in its own row verifies by the roots its text states where
+/// the session's do not vouch for the listener, the same text in another row and another text by the
+/// session's, and a listener on its own address presents its own chain. An endpoint of another
+/// scheme gives a `quic/` link nothing. Turned red by a dial or a listener made of the session's
+/// material whatever its endpoint states (`QuicMaterial for HostQuic`), an endpoint found by its text
+/// alone, or a `tls/` endpoint kept (`with_endpoints`).
+#[test]
+fn a_quic_endpoints_own_material_makes_its_own_link_and_no_other() {
+    const OWN: &str = "quic/127.0.0.1:0#root_ca_certificate_raw=x";
+    let ours = pem();
+    let theirs = pem();
+    let endpoint = |role, row, endpoint: &str, tls| EndpointTls {
+        role,
+        row,
+        endpoint: endpoint.into(),
+        tls,
+        dials: true,
+        handshake_timeout_ms: None,
+    };
+    let of = |session: CapiTlsConfig, endpoints| {
+        let tls = HostQuic::from_session(&SessionTls { session, endpoints }).expect("the TLS");
+        QuicHost::<host::UdpSocket, HostQuic>::new((), tls)
+    };
+    let dialler = of(
+        config(Some(&theirs), None),
+        std::vec![
+            endpoint(
+                TlsRole::Dial,
+                0,
+                "tls/127.0.0.1:0",
+                config(Some(&ours), None)
+            ),
+            endpoint(TlsRole::Dial, 1, OWN, config(Some(&ours), None)),
+        ],
+    );
+    let listener = host(&config(None, Some(&ours)));
+    let dialled = |row, text| reaches_for(&dialler, DialPeer::in_row(text, row), &listener, "");
+    assert_eq!(dialled(1, OWN), Ok(()));
+    assert!(dialled(0, OWN).is_err(), "the row is another endpoint's");
+    assert!(dialled(1, "quic/127.0.0.1:0").is_err());
+    assert!(
+        dialled(0, "tls/127.0.0.1:0").is_err(),
+        "another link's material"
+    );
+
+    let listeners = of(
+        config(None, Some(&theirs)),
+        std::vec![endpoint(
+            TlsRole::Listen,
+            0,
+            "quic/127.0.0.1:0",
+            config(None, Some(&ours)),
+        )],
+    );
+    let listened = |roots: &Pem| {
+        let dialler = host(&config(Some(roots), None));
+        reaches_for(&dialler, DialPeer::NONE, &listeners, "quic/127.0.0.1:0")
+    };
+    assert_eq!(
+        listened(&ours),
+        Ok(()),
+        "the listener presents its own chain"
+    );
+    assert!(
+        listened(&theirs).is_err(),
+        "the session's chain was presented"
+    );
+}
+
+/// An endpoint told to close its links at their peer's expiry gives its own link the wall clock it
+/// reads that expiry against, a dial's and a listener's alike, and the session's links none.
+/// Turned red by an endpoint's own TLS made without its config's switch (`own_dial`, `own_listen`).
+#[cfg(feature = "link-expiry")]
+#[test]
+fn an_endpoint_that_closes_at_expiry_gives_its_own_link_the_clock() {
+    let ours = pem();
+    let closing = |role, endpoint: &str| EndpointTls {
+        role,
+        row: 0,
+        endpoint: endpoint.into(),
+        tls: CapiTlsConfig {
+            close_link_on_expiration: true,
+            ..config(Some(&ours), Some(&ours))
+        },
+        dials: true,
+        handshake_timeout_ms: None,
+    };
+    let own = "quic/127.0.0.1:0";
+    let tls = HostQuic::from_session(&SessionTls {
+        session: config(Some(&ours), Some(&ours)),
+        endpoints: std::vec![closing(TlsRole::Dial, own), closing(TlsRole::Listen, own)],
+    })
+    .expect("the TLS");
+    let clocked = |tls: Option<&QuicTls>| tls.map(|tls| tls.expiry_clock().is_some());
+    let other = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
+    assert_eq!(clocked(tls.of_dial(DialPeer::in_row(own, 0))), Some(true));
+    assert_eq!(clocked(tls.of_dial(DialPeer::NONE)), Some(false));
+    assert_eq!(clocked(tls.of_listen(LOOPBACK, own)), Some(true));
+    assert_eq!(clocked(tls.of_listen(other, "")), Some(false));
+}
+
+/// The listeners of a session are refused by the first QUIC one whose text says its datagrams' size
+/// wrong, a text of another link's keys passed over (the CONTROL). Turned red by a listener not
+/// asked (`listeners_tuned`).
+#[test]
+fn a_quic_listener_whose_tuning_is_no_value_is_told() {
+    let listen = |endpoints: [&str; 2]| listeners_tuned(&endpoints.map(String::from));
+    let other = "tcp/127.0.0.1:0#initial_mtu=wide";
+    assert_eq!(
+        listen([other, "quic/127.0.0.1:0#initial_mtu=1400"]),
+        Ok(()),
+        "CONTROL"
+    );
+    for quic in ["quic", "quic-datagram"] {
+        let stated = std::format!("{quic}/127.0.0.1:0#initial_mtu=wide");
+        let said = "could not parse QUIC endpoint's initial_mtu value `wide`: \
+                    invalid digit found in string";
+        assert_eq!(listen([other, &stated]), Err(said.into()));
+    }
+}
+
+/// Made for links that read their material where each is made, an endpoint's dial its material
+/// cannot make, or one told its files were not read, is refused as it is dialled while the
+/// session's other dials are made; an endpoint's listener that cannot be made refuses the value and
+/// names its row, and the session's own names none. Turned red by an endpoint's dial that refuses
+/// the value or falls to the session's TLS, or a refusal that names another's listener.
+#[test]
+fn a_quic_endpoint_that_cannot_be_made_fails_alone_or_is_named() {
+    let ours = pem();
+    let broken = CapiTlsConfig {
+        root_ca_pem: Some(cut(&ours.root)),
+        ..CapiTlsConfig::default()
+    };
+    let dial = |row, tls, dials| EndpointTls {
+        role: TlsRole::Dial,
+        row,
+        endpoint: "quic/127.0.0.1:0".into(),
+        tls,
+        dials,
+        handshake_timeout_ms: None,
+    };
+    let tls = SessionTls {
+        session: config(Some(&ours), None),
+        endpoints: std::vec![
+            dial(0, broken, true),
+            dial(1, config(Some(&ours), None), false)
+        ],
+    };
+    assert!(matches!(
+        HostQuic::from_session(&tls),
+        Err(HostTlsError::Material(_))
+    ));
+    let made = HostQuic::from_session_at_link(&tls, true).expect("a dial fails alone");
+    let host = QuicHost::<host::UdpSocket, HostQuic>::new((), made);
+    let listening = self::host(&config(None, Some(&ours)))
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into(), "")
+        .expect("a listener");
+    let dialled = |row| {
+        let peer = DialPeer::in_row("quic/127.0.0.1:0", row);
+        host.dial(listening.local(), QuicStreams::DEFAULT.into(), peer)
+            .map(|_| ())
+    };
+    assert_eq!(dialled(0), Err(LinkOpenError::Unsupported));
+    assert_eq!(dialled(1), Err(LinkOpenError::Unsupported));
+    assert_eq!(dialled(2), Ok(()), "the session's own dial");
+
+    let broken = CapiTlsConfig {
+        listen_cert_pem: Some(cut(&ours.chain)),
+        ..config(None, Some(&ours))
+    };
+    let own = SessionTls {
+        session: config(None, Some(&ours)),
+        endpoints: std::vec![EndpointTls {
+            role: TlsRole::Listen,
+            row: 3,
+            endpoint: "quic/127.0.0.1:0".into(),
+            tls: broken.clone(),
+            dials: true,
+            handshake_timeout_ms: None,
+        }],
+    };
+    let refused = |tls: &SessionTls| {
+        HostQuic::from_session_at_link(tls, true)
+            .err()
+            .map(|refused| refused.listener)
+    };
+    assert_eq!(refused(&own), Some(Some(3)));
+    let sessions = SessionTls {
+        session: broken,
+        endpoints: Vec::new(),
+    };
+    assert_eq!(refused(&sessions), Some(None));
+}
+
+/// A `quic/` dial's socket and a listener's are placed as their endpoints state, read back from the
+/// kernel: the listener's on the device it names, the dial's at the address it binds by, each with
+/// its mark. A dial and a listener whose endpoint names a device and an address both open nothing.
+/// Turned red by a host that binds a QUIC socket without its endpoint's place.
+#[cfg(all(feature = "link-socket-place", target_os = "linux"))]
+#[test]
+fn a_quic_links_sockets_are_placed_as_their_endpoints_state() {
+    use wz_host_test_support::socket_place::{of, Place};
+    use wz_runtime_coop::session_drive::WaitOn;
+
+    let held = |on: Option<WaitOn>| -> Place {
+        let Some(WaitOn::Socket(fd)) = on else {
+            panic!("a socket names itself, not {on:?}");
+        };
+        of(fd.try_into().expect("a descriptor's number"))
+    };
+    let ours = pem();
+    let host = host(&config(Some(&ours), Some(&ours)));
+    let carriage = QuicStreams::DEFAULT;
+    let listening = host
+        .listen(
+            LOOPBACK,
+            carriage.into(),
+            "quic/127.0.0.1:0#iface=lo;dscp=0x28",
+        )
+        .expect("a placed listener");
+    let to = listening.local();
+    let placed = held(listening.input_wait());
+    assert_eq!((placed.device.as_str(), placed.class), ("lo", 0x28));
+    let dial = |config: &str| {
+        let endpoint = std::format!("quic/{to}#{config}");
+        host.dial(to, carriage.into(), DialPeer::of(&endpoint))
+    };
+    let near = dial("bind=127.0.0.2:0;dscp=0x50").expect("a dial from an address of its own");
+    let placed = held(near.input_wait());
+    assert_eq!((placed.device.as_str(), placed.class), ("", 0x50));
+    assert_eq!(*placed.local.ip(), Ipv4Addr::new(127, 0, 0, 2));
+
+    let both = "iface=lo;bind=127.0.0.2:0";
+    assert!(matches!(dial(both), Err(LinkOpenError::Unsupported)));
+    let endpoint = std::format!("quic/127.0.0.1:0#{both}");
+    assert!(matches!(
+        host.listen(LOOPBACK, carriage.into(), &endpoint),
+        Err(LinkOpenError::Unsupported)
+    ));
 }
 
 /// A dial's roots that hold no certificate are the public authorities alone, unless the config
@@ -176,7 +424,7 @@ fn a_role_the_config_gives_no_material_for_is_refused() {
     let ours = pem();
     let dial_only = host(&config(Some(&ours), None));
     assert!(matches!(
-        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into()),
+        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into(), ""),
         Err(LinkOpenError::Unsupported)
     ));
     let half = CapiTlsConfig {

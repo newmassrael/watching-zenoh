@@ -14,7 +14,7 @@
       <sce:flag name="has_schema" bit="0"/>
       <sce:flag name="id" bit="1" width="31"/>
     </sce:flags>
-    <sce:field id="schema_len" sce:type="uint8" sce:byte="1" sce:bit-size="vle" sce:present-if="packed_id.has_schema"/>
+    <sce:field id="schema_len" sce:type="uint16" sce:byte="1" sce:bit-size="vle" sce:present-if="packed_id.has_schema"/>
     <sce:field id="schema" sce:type="bytes" sce:byte="2" sce:bit-size="length-ref"
                sce:length-field="schema_len" sce:max-size="255" sce:present-if="packed_id.has_schema"/>
   </datamodel>

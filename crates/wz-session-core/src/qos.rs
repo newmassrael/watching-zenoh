@@ -278,53 +278,158 @@ pub struct QosLevels {
 /// The levels one write states of its own, over those its entity sends every write with, or none.
 /// A build whose writes state nothing beside their entity (`publish-statements` off) holds none:
 /// the type is empty there and [`Self::get`] a constant, so what sends an entity's writes keeps no
-/// code for one that states its own.
+/// code for one that states its own. Kept as the word an entity's levels are
+/// ([`QosLevels::to_bits`]), so a write that states one of them lays it over its entity's word and
+/// no level is read out of either on the way to the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnLevels {
+    /// The levels' bits with [`Self::STATED`] above them; zero for none.
     #[cfg(feature = "publish-statements")]
-    levels: Option<QosLevels>,
+    word: u32,
 }
 
 impl OwnLevels {
     /// A write that states none, which rides by its entity's.
     pub const NONE: Self = Self {
         #[cfg(feature = "publish-statements")]
-        levels: None,
+        word: 0,
     };
+
+    /// Set in the word of a write that states levels.
+    #[cfg(feature = "publish-statements")]
+    const STATED: u32 = 1 << QosLevels::BITS;
 
     /// A write that rides by `levels`, `None` for its entity's.
     #[cfg(feature = "publish-statements")]
     #[inline(always)]
-    pub const fn of(levels: Option<QosLevels>) -> Self {
-        Self { levels }
+    pub fn of(levels: Option<QosLevels>) -> Self {
+        levels.map_or(Self::NONE, |levels| Self::of_bits(levels.to_bits()))
     }
 
-    /// A write that rides by `levels` whatever its entity's come to be, `None` in a build whose
-    /// writes state none (`publish-statements`): its caller sends the write with options.
+    /// A write that rides by the levels the low bits of `bits` hold ([`QosLevels::to_bits`]).
+    #[cfg(feature = "publish-statements")]
     #[inline(always)]
-    pub const fn by(levels: QosLevels) -> Option<Self> {
+    pub const fn of_bits(bits: u32) -> Self {
+        Self {
+            word: bits & QosLevels::MASK | Self::STATED,
+        }
+    }
+
+    /// A write that rides by the levels of `bits` whatever its entity's come to be, `None` in a
+    /// build whose writes state none (`publish-statements`): its caller sends the write with options.
+    #[inline(always)]
+    pub const fn by(bits: u32) -> Option<Self> {
         #[cfg(feature = "publish-statements")]
         {
-            Some(Self::of(Some(levels)))
+            Some(Self::of_bits(bits))
         }
         #[cfg(not(feature = "publish-statements"))]
         {
-            let _ = levels;
+            let _ = bits;
+            None
+        }
+    }
+
+    /// The bits of the levels the write states, `None` for one that rides by its entity's.
+    #[inline(always)]
+    pub const fn bits(self) -> Option<u32> {
+        #[cfg(feature = "publish-statements")]
+        {
+            if self.word == 0 {
+                None
+            } else {
+                Some(self.word & QosLevels::MASK)
+            }
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
             None
         }
     }
 
     /// The levels the write states, `None` for one that rides by its entity's.
     #[inline(always)]
-    pub const fn get(self) -> Option<QosLevels> {
-        #[cfg(feature = "publish-statements")]
-        {
-            self.levels
+    pub fn get(self) -> Option<QosLevels> {
+        self.bits().map(QosLevels::of_bits)
+    }
+}
+
+/// Levels some of which are stated, as the bits those lie in and their values: what a write or a
+/// change of an entity's settings lays over the entity's own word, in one step whichever it states.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatedLevels {
+    /// The bits of a word of levels that the stated ones lie in.
+    says: u32,
+    /// Their values there, zero elsewhere.
+    bits: u32,
+}
+
+impl StatedLevels {
+    /// None stated.
+    pub const NONE: Self = Self { says: 0, bits: 0 };
+
+    /// These and the levels of `of` that lie in the bits `says`.
+    const fn and(self, says: u32, of: u32) -> Self {
+        Self {
+            says: self.says | says,
+            bits: self.bits & !says | of & says,
         }
-        #[cfg(not(feature = "publish-statements"))]
-        {
+    }
+
+    /// These and what a write does on a link with no room.
+    pub fn with_congestion(self, congestion: CongestionControl) -> Self {
+        self.and(
+            QosLevels::CONGESTION,
+            QosLevels::congestion_bits(congestion),
+        )
+    }
+
+    /// These and the priority.
+    pub const fn with_priority(self, priority: Priority) -> Self {
+        self.and(QosLevels::PRIORITY, priority.wire_byte() as u32)
+    }
+
+    /// These and whether a write drains the open batch.
+    pub const fn with_express(self, express: bool) -> Self {
+        self.and(
+            QosLevels::EXPRESS,
+            if express { QosLevels::EXPRESS } else { 0 },
+        )
+    }
+
+    /// These and the channel.
+    pub fn with_reliability(self, reliability: crate::reliability::Reliability) -> Self {
+        let reliable = reliability == crate::reliability::Reliability::Reliable;
+        self.and(
+            QosLevels::RELIABLE,
+            if reliable { QosLevels::RELIABLE } else { 0 },
+        )
+    }
+
+    /// Whether any is stated.
+    #[inline(always)]
+    pub const fn any(self) -> bool {
+        self.says != 0
+    }
+
+    /// The word `bits` with the stated levels laid over it, the others as they were.
+    #[inline(always)]
+    pub const fn over(self, bits: u32) -> u32 {
+        bits & !self.says | self.bits
+    }
+
+    /// The channel, where it is stated.
+    pub const fn reliable(self) -> Option<bool> {
+        if self.says & QosLevels::RELIABLE == 0 {
             None
+        } else {
+            Some(self.bits & QosLevels::RELIABLE != 0)
         }
+    }
+
+    /// Whether a level of the QoS byte is stated.
+    pub const fn says_qos(self) -> bool {
+        self.says & QosLevels::BYTE != 0
     }
 }
 
@@ -335,32 +440,68 @@ impl QosLevels {
     /// The low bits of a word the levels take.
     pub const MASK: u32 = (1 << Self::BITS) - 1;
 
-    /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
-    /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
-    /// (6) and the destination (7, 8).
+    /// The bits of the QoS byte, which lies in the word as it goes on the wire
+    /// ([`QosLevel::from_parts`](crate::sample::QosLevel::from_parts)).
+    pub const BYTE: u32 = Self::PRIORITY | Self::CONGESTION | Self::EXPRESS;
+    const PRIORITY: u32 = 0b111;
+    /// The no-drop flag and the block-first flag.
+    const CONGESTION: u32 = Self::NO_DROP | Self::BLOCK_FIRST;
+    const NO_DROP: u32 = 1 << 3;
+    const EXPRESS: u32 = 1 << 4;
+    const BLOCK_FIRST: u32 = 1 << 5;
+    /// Whether the levels are reliable.
+    pub const RELIABLE: u32 = 1 << 6;
+
+    const fn congestion_bits(congestion: CongestionControl) -> u32 {
+        match congestion {
+            CongestionControl::Drop => 0,
+            CongestionControl::Block => Self::NO_DROP,
+            CongestionControl::BlockFirst => Self::BLOCK_FIRST,
+        }
+    }
+
+    /// These as bits of one word, read back by [`Self::of_bits`]: the QoS byte as it goes on the
+    /// wire (bits 0 to 5, the priority, the no-drop flag, the express flag and the block-first
+    /// flag), whether reliable (6) and the destination (7, 8).
     pub fn to_bits(self) -> u32 {
-        u32::from(self.priority.wire_byte() & 0b111)
-            | u32::from(self.congestion_control.nodrop_flag()) << 3
-            | u32::from(self.congestion_control.block_first_flag()) << 4
-            | u32::from(self.is_express) << 5
-            | u32::from(self.reliability == crate::reliability::Reliability::Reliable) << 6
-            | u32::from(self.destination as u8 & 0b11) << 7
+        u32::from(self.priority.wire_byte()) & Self::PRIORITY
+            | Self::congestion_bits(self.congestion_control)
+            | if self.is_express { Self::EXPRESS } else { 0 }
+            | if self.reliability == crate::reliability::Reliability::Reliable {
+                Self::RELIABLE
+            } else {
+                0
+            }
+            | Self::destination_bits(self.destination)
+    }
+
+    fn destination_bits(destination: crate::locality::Locality) -> u32 {
+        u32::from(destination as u8 & 0b11) << 7
+    }
+
+    /// Where a write of the levels `bits` hold may go.
+    #[inline(always)]
+    pub(crate) fn destination_in(bits: u32) -> crate::locality::Locality {
+        match bits >> 7 & 0b11 {
+            1 => crate::locality::Locality::SessionLocal,
+            2 => crate::locality::Locality::Remote,
+            _ => crate::locality::Locality::Any,
+        }
     }
 
     /// The levels [`Self::to_bits`] wrote in the low bits of `bits`; the bits above are not read.
     pub fn of_bits(bits: u32) -> Self {
-        let bit = |at: u32| bits >> at & 1 == 1;
+        let set = |bit: u32| bits & bit != 0;
         Self {
-            congestion_control: CongestionControl::from_flags(bit(3), bit(4)),
+            congestion_control: CongestionControl::from_flags(
+                set(Self::NO_DROP),
+                set(Self::BLOCK_FIRST),
+            ),
             // Three bits, the mask's: the cast keeps them all.
-            priority: Priority::from_wire((bits & 0b111) as u8),
-            is_express: bit(5),
-            reliability: crate::reliability::Reliability::from_reliable_bool(bit(6)),
-            destination: match bits >> 7 & 0b11 {
-                1 => crate::locality::Locality::SessionLocal,
-                2 => crate::locality::Locality::Remote,
-                _ => crate::locality::Locality::Any,
-            },
+            priority: Priority::from_wire((bits & Self::PRIORITY) as u8),
+            is_express: set(Self::EXPRESS),
+            reliability: crate::reliability::Reliability::from_reliable_bool(set(Self::RELIABLE)),
+            destination: Self::destination_in(bits),
         }
     }
 
@@ -402,12 +543,55 @@ mod tests {
             reliability: crate::reliability::Reliability::BestEffort,
             destination: crate::locality::Locality::Remote,
         };
-        let stated = OwnLevels::by(levels).map(OwnLevels::get);
+        let stated = OwnLevels::by(levels.to_bits()).map(OwnLevels::get);
         assert_eq!(
             stated,
             cfg!(feature = "publish-statements").then_some(Some(levels))
         );
         assert_eq!(OwnLevels::NONE.get(), None);
+    }
+
+    /// Levels stated over a word are the stated ones with the word's others, for every word of
+    /// levels and each member alone, and none stated leaves the word. Turned red by a member laid
+    /// in bits another reads, or one stated whose value there before is kept.
+    #[test]
+    fn stated_levels_are_laid_over_a_word_member_by_member() {
+        use crate::reliability::Reliability;
+        for word in 0..=QosLevels::MASK {
+            let own = QosLevels::of_bits(word);
+            // Written by the levels alone: no word holds both congestion flags.
+            let word = own.to_bits();
+            assert_eq!(QosLevels::of_bits(word), own, "{own:?}");
+            assert_eq!(StatedLevels::NONE.over(word), word);
+            let laid = |stated: StatedLevels| {
+                assert!(stated.any());
+                QosLevels::of_bits(stated.over(word))
+            };
+            for congestion_control in [
+                CongestionControl::Drop,
+                CongestionControl::Block,
+                CongestionControl::BlockFirst,
+            ] {
+                let stated = StatedLevels::NONE.with_congestion(congestion_control);
+                let of_it = QosLevels {
+                    congestion_control,
+                    ..own
+                };
+                assert_eq!(laid(stated), of_it);
+            }
+            for priority in (0..8).map(Priority::from_wire) {
+                let stated = StatedLevels::NONE.with_priority(priority);
+                assert_eq!(laid(stated), QosLevels { priority, ..own });
+            }
+            for is_express in [false, true] {
+                let stated = StatedLevels::NONE.with_express(is_express);
+                assert_eq!(laid(stated), QosLevels { is_express, ..own });
+            }
+            for reliability in [Reliability::BestEffort, Reliability::Reliable] {
+                let stated = StatedLevels::NONE.with_reliability(reliability);
+                assert_eq!(laid(stated), QosLevels { reliability, ..own });
+            }
+        }
     }
 
     /// R121j-1h — Priority::wire_byte and CongestionControl::wire_bit

@@ -40,6 +40,21 @@ question = "Which locators does the lower tester listen on, or dial, for the tes
 answer = "text"
 max_bytes = 255
 
+# The group is the test link of a case both ends are members of, and nobody else is one. The locator
+# is handed to the upper tester (SESSION-OPEN, listen-on), so its metadata and configuration are the
+# implementation's; the lower tester's own interface is asked beside it.
+[[item]]
+id = "X-GROUP-LOCATOR"
+question = "Which locator of a multicast group of their own do the implementation and the lower tester join?"
+answer = "text"
+max_bytes = 255
+
+[[item]]
+id = "X-LT-GROUP-INTERFACE"
+question = "On which of its interfaces does the lower tester join the multicast group: one of the interface's addresses for an IPv4 group, the interface's index for an IPv6 group?"
+answer = "text"
+max_bytes = 64
+
 [[item]]
 id = "X-TEST-LINK-INTERFACE"
 question = "Which network interface carries the test link, on the implementation's side?"
@@ -69,7 +84,7 @@ distinct_from = "X-TEST-LINK-INTERFACE"
 
 [[item]]
 id = "X-IUT-BATCH-UNICAST"
-question = "Which batch size, in bytes, is the implementation configured to state in its Init?"
+question = "Which batch size, in bytes, does the implementation state in its Init on the test link, configured as it is in this environment?"
 answer = "integer"
 unit = "byte"
 

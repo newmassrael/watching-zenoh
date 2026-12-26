@@ -323,11 +323,12 @@ fn a_filters_ask_of_the_groups_is_read_off_its_interests_key() {
     .is_none());
 }
 
-/// A retraction is told as it is made, and the end of a transfer is the links' alone. The CONTROL
-/// is a declaration, which is no retraction. Turned red by `is_retraction` missing a kind of
-/// retraction or naming a declaration, and by `tells_groups` telling a group a Final.
+/// A retraction is told as it is made, and an entity the tables name no more is the links' alone.
+/// The CONTROL is a declaration, which is no retraction. Turned red by `is_retraction` missing a
+/// kind of retraction or naming a declaration, and by `tells_groups` telling a group a change that
+/// has no message.
 #[test]
-fn a_retraction_is_named_and_a_final_is_the_links_alone() {
+fn a_retraction_is_named_and_an_unnamed_entity_is_the_links_alone() {
     assert!(!Sent::Keyexpr(1, "demo").is_retraction(), "CONTROL");
     assert!(Sent::KeyexprGone(1).is_retraction());
     assert!(Sent::InterestEnds {
@@ -338,9 +339,9 @@ fn a_retraction_is_named_and_a_final_is_the_links_alone() {
         groups: None,
     }
     .is_retraction());
-    assert!(!Sent::Final(0).is_retraction());
+    assert!(!Sent::Unnamed.is_retraction());
     #[cfg(feature = "group")]
-    assert!(!Sent::Final(0).tells_groups());
+    assert!(!Sent::Unnamed.tells_groups());
 }
 
 /// A retraction names the declaration it ends: the entity of the same kind and id, the key

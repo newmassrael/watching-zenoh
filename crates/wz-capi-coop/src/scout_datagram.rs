@@ -115,7 +115,7 @@ pub fn run_scout<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource>(
     table: &mut HelloTable<'_>,
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    scout_window::<U, C>(clock, ask, table);
+    let _ = scout_window::<U, C>(clock, ask, table);
     table.deliver_in_upstream_order(on_hello)
 }
 
@@ -129,13 +129,13 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 /// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
 /// clears and reads each datagram into, to the end of its budget, as zenoh-pico's scout runs `_z_scout_inner`, the socket held
 /// on this call's frame and read by the one stepped scout (`crate::scout_port`). A socket that
-/// cannot be bound is a window nobody answers. The window opens its own socket by the host's calls,
+/// cannot be bound is a window nobody answers. Whether it was bound. The window opens its own socket by the host's calls,
 /// so `U` is a socket of a host whose network is no value (`()`).
 pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     table: &mut HelloTable<'_>,
-) {
+) -> bool {
     table.clear();
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
     // session's policies ask.
@@ -147,7 +147,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
-    crate::scout_port::scout_once::<LookSocket<U>>(clock, &ask, &sockets, table);
+    crate::scout_port::scout_once::<LookSocket<U>>(clock, &ask, &sockets, table)
 }
 
 #[cfg(test)]

@@ -403,6 +403,9 @@ def line_starts_of(text: str) -> list[int]:
     return starts
 
 
+_BRACKET_RE = re.compile(r"[\[\]]")
+
+
 def attribute_spans(code: str) -> dict[int, int]:
     """`#[...]` attributes as {first line index: last line index}, read from CODE.
 
@@ -414,15 +417,11 @@ def attribute_spans(code: str) -> dict[int, int]:
     """
     starts = line_starts_of(code)
     spans: dict[int, int] = {}
-    n = len(code)
     for m in re.finditer(r"#\[", code):
         i, depth = m.end(), 1
-        while i < n and depth:
-            if code[i] == "[":
-                depth += 1
-            elif code[i] == "]":
-                depth -= 1
-            i += 1
+        while depth and (bracket := _BRACKET_RE.search(code, i)):
+            depth += 1 if bracket[0] == "[" else -1
+            i = bracket.end()
         if depth:
             continue
         first = bisect.bisect_right(starts, m.start()) - 1
@@ -437,9 +436,18 @@ def ignore_reason_at(raw: str, starts: list[int], idx: int) -> str | None:
     return unescape_rust_string(m.group("reason")) if m else None
 
 
-# A raw string's opening, matched in place: a match of the text's rest, sliced off at every
-# character, copies that rest each time and makes the scan quadratic in the file.
-RAW_STRING_START_RE = re.compile(r'(?:b?r)(#*)"')
+#: Where a Rust source stops being code: a line comment, whole; the opening of a block comment or of a
+#: raw string, whose end is looked up; a string, whole; a char literal, whole. A lone quote is a
+#: lifetime's, and code.
+_NOT_CODE_RE = re.compile(r"""
+    //[^\n]*
+  | /\*
+  | (?<!\w)b?r(?P<hashes>\#*)"
+  | "[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?\Z)
+  | '(?:\\[\s\S]|[^\\])'
+""", re.X)
+_BLOCK_EDGE_RE = re.compile(r"/\*|\*/")
+_LINE_TEXT_RE = re.compile(r"[^\n]+")
 
 
 def strip_code(src: str) -> str:
@@ -459,74 +467,27 @@ def strip_code(src: str) -> str:
         have let the integrity invariant (A4-3) be defeated by the very artifact it
         exists to constrain.
     """
+    def blanked(text: str) -> str:
+        return _LINE_TEXT_RE.sub(lambda m: " " * len(m[0]), text) if "\n" in text else " " * len(text)
+
     out: list[str] = []
-    i, n = 0, len(src)
-
-    def keep(ch: str) -> None:
-        out.append("\n" if ch == "\n" else " ")
-
-    while i < n:
-        c = src[i]
-        # line comment
-        if c == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
-                keep(src[i])
-                i += 1
-            continue
-        # block comment -- Rust allows nesting
-        if c == "/" and i + 1 < n and src[i + 1] == "*":
-            depth = 0
-            while i < n:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
-                    depth += 1
-                    keep(src[i]); keep(src[i + 1]); i += 2
-                    continue
-                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    depth -= 1
-                    keep(src[i]); keep(src[i + 1]); i += 2
-                    if depth == 0:
-                        break
-                    continue
-                keep(src[i]); i += 1
-            continue
-        # raw string: r"..." / r#"..."# / br##"..."##
-        m = RAW_STRING_START_RE.match(src, i)
-        if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            hashes = m.group(1)
-            close = '"' + hashes
-            end = src.find(close, m.end())
-            end = n if end == -1 else end + len(close)
-            while i < end:
-                keep(src[i]); i += 1
-            continue
-        # normal string
-        if c == '"':
-            keep(c); i += 1
-            while i < n:
-                if src[i] == "\\":
-                    keep(src[i]); i += 1
-                    if i < n:
-                        keep(src[i]); i += 1
-                    continue
-                if src[i] == '"':
-                    keep(src[i]); i += 1
-                    break
-                keep(src[i]); i += 1
-            continue
-        # char literal -- but NOT a lifetime (`&'a str`, `<'a>`)
-        if c == "'" and not re.match(r"'[A-Za-z_][A-Za-z0-9_]*[^']", src[i:i + 3] or "'"):
-            j = i + 1
-            if j < n and src[j] == "\\":
-                j += 2
-            else:
-                j += 1
-            if j < n and src[j] == "'":
-                while i <= j:
-                    keep(src[i]); i += 1
-                continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+    at = 0
+    while m := _NOT_CODE_RE.search(src, at):
+        end = m.end()
+        if m[0] == "/*":
+            depth = 1
+            while depth and (edge := _BLOCK_EDGE_RE.search(src, end)):
+                depth += 1 if edge[0] == "/*" else -1
+                end = edge.end()
+            if depth:
+                end = len(src)
+        elif m["hashes"] is not None:
+            close = '"' + m["hashes"]
+            found = src.find(close, end)
+            end = len(src) if found < 0 else found + len(close)
+        out += [src[at:m.start()], blanked(src[m.start():end])]
+        at = end
+    return "".join(out) + src[at:]
 
 
 # A constant of the harness module, its name and what it is made of. A helper reaches a root through
@@ -1164,10 +1125,47 @@ def impl_methods(code: str, type_name: str) -> set[str]:
     return names
 
 
+def _declared_elsewhere(parent: Path, module: str) -> Path | None:
+    """The file `#[path = ".."] mod <module>;` names in `parent`, the `mod.rs` or `main.rs`
+    that declares it, or None where `parent` states no path for the module. Read from the RAW
+    text, as [`strip_code`] blanks the string the path is; an attribute in a comment is none.
+
+    A stated path whose file is missing is a FAILURE: the compiler reads no other file for it.
+    """
+    if not parent.is_file():
+        return None
+    declared = re.search(
+        r'^[ \t]*#\[path\s*=\s*"([^"]+)"\s*\]\s*(?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*'
+        r'(?:pub(?:\([^)]*\))?\s+)?mod\s+' + re.escape(module) + r'\s*;',
+        parent.read_text(), re.MULTILINE)
+    if declared is None:
+        return None
+    target = parent.parent / declared.group(1)
+    if not target.is_file():
+        raise RuntimeError(
+            "crossimpl_corpus: %s declares `mod %s;` at %s, and no file is there."
+            % (parent, module, declared.group(1)))
+    return target.resolve()
+
+
+def _module_in(directory: Path, module: str) -> Path | None:
+    """The file of `module`, a child of the module whose `mod.rs` or `main.rs` `directory`
+    holds: where its declaration there says by `#[path]`, or beside that file."""
+    for parent in (directory / "mod.rs", directory / "main.rs"):
+        declared = _declared_elsewhere(parent, module)
+        if declared is not None:
+            return declared
+    for candidate in (directory / (module + ".rs"), directory / module / "mod.rs"):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def _sibling_path(path: Path, anchor: str, module: str) -> Path:
     """The file `use super::<module>` names from `path`, which a module of its own is, or
     the file `use crate::<module>` names: a module of the test target's root, the nearest
-    directory above `path` that holds a `main.rs`, below the `tests` directory.
+    directory above `path` that holds a `main.rs`, below the `tests` directory. Either is
+    where its parent's `#[path]` puts it, if that states one.
 
     Unresolved is a FAILURE, not an empty answer: an import this cannot follow is a
     route to a foreign implementation it cannot see, which is the defect this exists
@@ -1176,9 +1174,9 @@ def _sibling_path(path: Path, anchor: str, module: str) -> Path:
     if anchor == "crate":
         for root in path.parents:
             if (root / "main.rs").is_file():
-                for candidate in (root / (module + ".rs"), root / module / "mod.rs"):
-                    if candidate.is_file():
-                        return candidate.resolve()
+                found = _module_in(root, module)
+                if found is not None:
+                    return found
                 break
             if root.name == "tests":
                 break
@@ -1186,12 +1184,12 @@ def _sibling_path(path: Path, anchor: str, module: str) -> Path:
             "crossimpl_corpus: %s imports `crate::%s`, which is neither %s.rs nor %s/mod.rs"
             " beside the main.rs of its test target. Teach _sibling_path the module layout"
             " it uses -- do not let the import go unread." % (path, module, module, module))
-    for candidate in (path.parent / (module + ".rs"), path.parent / module / "mod.rs"):
-        if candidate.is_file():
-            return candidate.resolve()
+    found = _module_in(path.parent, module)
+    if found is not None:
+        return found
     raise RuntimeError(
         "crossimpl_corpus: %s imports `super::%s`, which is neither %s.rs nor %s/mod.rs"
-        " beside it. Teach _sibling_path the module layout it uses -- do not let the"
+        " beside it, nor at a `#[path]` its parent states. Teach _sibling_path the module layout it uses -- do not let the"
         " import go unread." % (path, module, module, module))
 
 
@@ -1429,6 +1427,21 @@ def selftest() -> bool:
 
     by_helper, pkgs_by_helper = helper_classes()
     ok = True
+    # Red when a literal or a comment ends where Rust does not end it, or a code character is lost.
+    for source, want in (
+            ("a // b\nc", "a     \nc"),
+            ("a/* x /* y */\nz */b", "a            \n    b"),
+            ("a /* open", "a        "),
+            ('f(r#"a "b" // c"#, 1)', "f(" + " " * 15 + ", 1)"),
+            ('br"a\\"b"', " " * 6 + "b "),
+            ('for"x"', "for   "),
+            ('g("a\\"/*b")h', "g(        )h"),
+            ('g("a\nb', "g(  \n "),
+            ("m('\"', '\\'', 'a')", "m(   ,     ,    )"),
+            ("fn f<'a>(x: &'a str)", "fn f<'a>(x: &'a str)")):
+        if strip_code(source) != want:
+            ok = False
+            print("SELFTEST strip_code(%r) is %r, expected %r" % (source, strip_code(source), want), file=sys.stderr)
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "reason_reader_fixture.rs"
         path.write_text(_SELFTEST_FIXTURE)
@@ -1482,6 +1495,42 @@ def selftest() -> bool:
             print("SELFTEST CONTROL sibling imports: the importing file reaches %s by "
                   "itself, so the fixture no longer covers the defect"
                   % sorted(alone.classes), file=sys.stderr)
+
+    # Red if a module its parent puts elsewhere by `#[path]` is not followed there, whichever of
+    # `mod.rs` and `main.rs` declares it, if a commented-out attribute is read as one, or if a
+    # path with no file behind it is passed over for the file beside it.
+    with tempfile.TemporaryDirectory() as td:
+        files = Path(td) / "files"
+        elsewhere = Path(td) / "elsewhere" / "sib.rs"
+        files.mkdir()
+        elsewhere.parent.mkdir()
+        elsewhere.write_text(_SELFTEST_SIBLING)
+        user = files / "user.rs"
+        user.write_text(_SELFTEST_IMPORTER)
+        stated = '#[path = "../elsewhere/sib.rs"]\n#[allow(dead_code)]\npub(crate) mod sib;\n'
+        for parent in ("mod.rs", "main.rs"):
+            declares = files / parent
+            declares.write_text("mod user;\n" + stated)
+            got = {t.name: sorted(t.classes)
+                   for t in scan_files([user], by_helper, pkgs_by_helper)[0].tests}
+            if got != want:
+                ok = False
+                print("SELFTEST a module at a path %s states: %s; expected %s"
+                      % (parent, got, want), file=sys.stderr)
+            declares.unlink()
+        beside = files / "sib.rs"
+        beside.write_text("pub fn nothing_here() {}\n")
+        for what, text, refused in (
+                ("a commented-out path", "// " + stated.replace("\n", "\n// "), False),
+                ("a path with no file", stated.replace("elsewhere/", "gone/"), True)):
+            (files / "mod.rs").write_text(text)
+            try:
+                read = _sibling_path(user, "super", "sib")
+            except RuntimeError as e:
+                read = str(e)
+            if (read != beside.resolve()) if not refused else ("no file is there" not in str(read)):
+                ok = False
+                print("SELFTEST %s: read as %s" % (what, read), file=sys.stderr)
 
     # Red if the crate imported under another name is not read as the crate, or if a local of
     # that name is read as a call of it.

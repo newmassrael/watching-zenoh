@@ -275,6 +275,7 @@ fn a_key_pattern_is_declared_by_the_first_pair_that_can_declare_it() {
     assert!(map.field_name("demo/other", "4").is_some());
 }
 
+#[cfg(feature = "filter-wildcards")]
 #[test]
 fn of_two_patterns_that_overlap_the_first_in_the_list_reads_the_key() {
     let wide = ("demo/**", "app.Speed");

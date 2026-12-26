@@ -20,7 +20,7 @@
  *     that this library would call. A callback is a piece of your control
  *     flow executing inside this library, on a stack it owns, and that is
  *     what this ABI declines to admit;
- *   - ONE KIND OF HANDLE OUTLIVES ITS CALL: the opaque wz_dissect_live made
+ *   - ONE KIND OF HANDLE OUTLIVES ITS CALL (ABI 75 adds two, below): the opaque wz_dissect_live made
  *     by wz_dissect_live_open and released, exactly once, by
  *     wz_dissect_live_close. It is not thread-safe. Use one handle from one
  *     thread at a time, and open a handle per tap rather than sharing one.
@@ -46,6 +46,13 @@
  * The lifetime that refused a borrowed view into a handle (valid "until the
  * next push", which nothing on your side can check) is not this one: a static
  * word lives exactly as long as the functions you call to get it.
+ *
+ * ABI 75 ADDS TWO KINDS OF HANDLE, and this paragraph is that revision.
+ * wz_dissect_proto_schema and wz_dissect_proto_plan outlive the calls that make
+ * them, as wz_dissect_live does, each released exactly once by its _close. Unlike
+ * wz_dissect_live neither changes once it is made, so threads may share one. A plan
+ * keeps the POINTERS of the bytes you lent it, not the bytes: they stay yours, and
+ * must live until the plan is closed.
  *
  * WHY IT COULD NOT STAY: a live tap is a dissection kept alive between
  * packets. A function that could not keep one would re-read the whole link on
@@ -2477,7 +2484,7 @@ extern "C" {
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 74
+#define WZ_DISSECT_ABI_REVISION 75
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -6693,6 +6700,155 @@ int wz_dissect_proto_encode(const char *root_message,
                             size_t file_count, size_t root_file,
                             const char *values_json, char **out);
 
+/* (ABI 75) -- A PROTOBUF MESSAGE BUILT IN STEPS: the schema read once, the values
+ * judged once, the bytes written where you want them.
+ *
+ * wz_dissect_proto_encode reads the schema and the values and answers in hex, on
+ * every call. These five do the same work with the same writer and the same
+ * refusals, for a program that sends many messages of one schema or large ones:
+ *
+ *     wz_dissect_proto_schema *schema = NULL;
+ *     wz_dissect_proto_plan *plan = NULL;
+ *     char *refusal = NULL;
+ *     size_t length = 0;
+ *     int rc = wz_dissect_proto_schema_open(files, file_count, 0, &schema,
+ *                                           &refusal);
+ *     if (rc == WZ_DISSECT_OK && schema != NULL) {
+ *         wz_dissect_bytes image = { pixels, pixels_len };
+ *         rc = wz_dissect_proto_plan_make(schema, "cam.Frame",
+ *                                         "{\"id\":7,\"image\":{\"@lent\":0}}",
+ *                                         &image, 1, &plan, &length, &refusal);
+ *     }
+ *     if (rc == WZ_DISSECT_OK && plan != NULL) {
+ *         unsigned char *out = malloc(length);
+ *         wz_dissect_proto_plan_write(plan, out, length, &length);
+ *         ...                                  // send out[0..length]
+ *         free(out);
+ *     }
+ *     if (refusal != NULL) { ... }             // the document, for a person
+ *     wz_dissect_string_free(refusal);         // null is a no-op, as in
+ *     wz_dissect_proto_plan_close(plan);       // each of these three
+ *     wz_dissect_proto_schema_close(schema);
+ *
+ * RETURN CODES. Two and no others: WZ_DISSECT_OK, and WZ_DISSECT_ERR_INVALID_ARG
+ * for the caller's own bug (each function says which). On
+ * WZ_DISSECT_ERR_INVALID_ARG nothing is written through any pointer.
+ *
+ * A REFUSAL IS WZ_DISSECT_OK, as it is for wz_dissect_proto_encode: text a person
+ * typed was read and an answer was found. _open and _make then write NULL for the
+ * handle and, in `*refusal`, the document wz_dissect_proto_encode gives with
+ * "ok":false, the same keys and the same words, which you release with
+ * wz_dissect_string_free. When they succeed the handle is set and `*refusal` is
+ * NULL. So after WZ_DISSECT_OK exactly one of the two is not NULL. The document's
+ * envelope is that function's too, "proto_encode" at its revision, so a reader of
+ * the one reads the other. Nothing is refused after _make: a plan that exists can
+ * be written.
+ *
+ * WHO OWNS WHAT. The two handles are this library's, each released exactly once
+ * by its _close. The output buffer is yours. The lent
+ * bytes stay yours: they are not copied by _make, and are read where they lie.
+ * Everything else you pass in (the files, the names, the values text, the array of
+ * lent bytes itself) is only read during the call and may be freed after it.
+ *
+ * THREADS. Neither handle changes once it is made, so any number of threads may
+ * use one schema, or one plan, at the same time. A _close must come after every
+ * other use of its handle. A plan does not need its schema: the schema may be
+ * closed first. */
+
+/* A .proto schema that has been read. */
+typedef struct wz_dissect_proto_schema wz_dissect_proto_schema;
+
+/* One message whose values have been judged and whose length is known. */
+typedef struct wz_dissect_proto_plan wz_dissect_proto_plan;
+
+/* Some bytes and how many: what you lend to a plan. 16 bytes on a
+ * 64-bit target, 8-aligned. `bytes` may be NULL only when `len` is zero. */
+typedef struct wz_dissect_bytes {
+    const unsigned char *bytes;
+    size_t len;
+} wz_dissect_bytes;
+
+/* Read a schema: `files`, `file_count` and `root_file` are those of
+ * wz_dissect_proto_encode. A schema that function would refuse is refused here,
+ * by the same document.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a null pointer, a file_count of zero, a root_file
+ * outside the list, a file whose name or text is null where it may not be, two
+ * files with one name, or a name that is not UTF-8. */
+int wz_dissect_proto_schema_open(const wz_dissect_proto_file *files,
+                                 size_t file_count, size_t root_file,
+                                 wz_dissect_proto_schema **schema,
+                                 char **refusal);
+
+/* Release a schema. Null is a no-op. */
+void wz_dissect_proto_schema_close(wz_dissect_proto_schema *schema);
+
+/* Judge the values of one message. `root_message` and `values_json` are those of
+ * wz_dissect_proto_encode, and so are the order problems are found in (the root
+ * message, the text, then the values from the top down).
+ *
+ * THE BOUNDS ARE TWO. What the values text gives, everything that is not lent, may
+ * come to at most 4194304 bytes, the bound of wz_dissect_proto_encode; the message
+ * with its lent bytes to at most 71303168 (68 MiB). The refusal says which was
+ * passed and its number.
+ *
+ * On success `*plan` is the plan and `*length` the exact number of bytes it
+ * writes. On a refusal `*plan` is NULL and `*length` is 0.
+ *
+ * LENT BYTES. Where a value of a `bytes` field belongs, an element of a repeated
+ * one and a map's value among them, the values may hold {"@lent":N} in place of
+ * base64: the bytes are then `lent[N]`, N from 0. Both forms may stand in one
+ * message. These are refused, with `values_path` at the place:
+ *
+ *   - {"@lent":N} for a field that is not `bytes`, with another key beside it, or
+ *     with an N that is not an integer from 0 to lent_count - 1;
+ *   - an N given a second time, at the second place;
+ *   - an entry of `lent` that no value names, with `values_path` "" (the whole
+ *     text), after every value has been judged.
+ *
+ * An entry of length zero is an empty value and counts as named.
+ *
+ * WHERE THE PLACE STANDS DECIDES, AND NOT THE KEY'S NAME: {"@lent":N} is read as
+ * lent bytes only where a value of a `bytes` field belongs. A map whose KEY is
+ * "@lent" is a map with that key, and its key is no `bytes` value.
+ *
+ * YOU MUST KEEP EVERY LENT BUFFER ALIVE UNTIL THE PLAN IS CLOSED: _write reads it
+ * through the pointer given here. If you change its bytes before then, the length
+ * stays what it was and a write takes what the buffer holds at that moment.
+ * Changing them while another thread writes the plan is undefined.
+ *
+ * `lent` may be null only when `lent_count` is zero.
+ * WZ_DISSECT_ERR_INVALID_ARG for any other null pointer, for an entry of `lent`
+ * whose `bytes` is null and whose `len` is not zero, or for a root name or values
+ * text that is not UTF-8. */
+int wz_dissect_proto_plan_make(const wz_dissect_proto_schema *schema,
+                               const char *root_message,
+                               const char *values_json,
+                               const wz_dissect_bytes *lent, size_t lent_count,
+                               wz_dissect_proto_plan **plan, size_t *length,
+                               char **refusal);
+
+/* Release a plan. Null is a no-op. */
+void wz_dissect_proto_plan_close(wz_dissect_proto_plan *plan);
+
+/* Write the message into `out`, a buffer of `cap` bytes that is yours. It is a
+ * copy, of the plan's bytes and of the lent ones where they stand, and nothing
+ * else.
+ *
+ * SIZING is wz_dissect_live_message_bytes's: `*needed` always receives the whole
+ * length. When `cap` is at least that, `out` holds the message; when it is less,
+ * NOTHING is written, and the return is still WZ_DISSECT_OK. A plan may be written
+ * any number of times. `out` must not overlap a lent buffer.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a null `plan` or `needed`, or a null `out` with a
+ * `cap` that is not zero.
+ *
+ * @bound cap buffer-capacity -- the size of YOUR array: below the length nothing
+ * is written, and `needed` says how much there is. */
+int wz_dissect_proto_plan_write(const wz_dissect_proto_plan *plan,
+                                unsigned char *out, size_t cap,
+                                size_t *needed);
+
 /* (ABI 26) -- A PROTECTED FRAME BUILT AND OPENED UNDER A PROFILE YOU DESCRIBE:
  * the mechanism of an end-to-end protection header, with none of anyone's
  * constants in it.
@@ -8145,7 +8301,7 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * fragments' bytes, and is a copy of its own only once the row of one of its
  * fragments is gone.
  *
- * PAST IT THE OLDEST BODIES GO, AND NOTHING ELSE. "Oldest" is by the packet that
+ * PAST IT THE OLDEST BODIES GO FIRST. "Oldest" is by the packet that
  * brought it, whichever flow or list has it, and within one packet a fixed order.
  * The message keeps its record, its rows and everything already said of it: its
  * names, keys, sizes and headers read on, its verdicts stand, and what a census
@@ -8168,15 +8324,28 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  *   census           what it folded before stands; a payload first read
  *                    afterwards is counted under `retired` in the payload plane.
  *
+ * WHAT STAYS OF A MESSAGE COUNTS TOO: its headers and keys, and a declaration
+ * whole, which has no body to let go of. That may come to half the ceiling. Past
+ * it the oldest messages that hold any go whole, with their records and rows, and
+ * are counted in `dropped_by_limits.frames` as those a message ceiling takes are.
+ * A key id such a message declared goes on naming its key for what follows.
+ * (Before retention-document revision 10 those bytes were held under no ceiling
+ * and were in no figure.)
+ *
  * WHAT ARRIVES IS READABLE FIRST. The newest bodies go last, so when what arrived
- * between two of your calls comes to less than the ceiling, every one of those
- * bodies is there for the second call, however much the handle had held before.
- * When MORE than the ceiling arrives between two calls, the oldest of it has gone
- * before you could ask: those rows are issued, numbered and written like any
- * other, with the answers above, and `dropped_by_limits.bodies` moves by as many.
- * A message larger than the whole ceiling is one of those: it is decoded and has
- * its record and rows, and its body is gone as it completes. Set the ceiling
- * above what arrives between two of your calls, or call more often.
+ * between two of your calls comes to less than HALF the ceiling, every one of
+ * those bodies is there for the second call, however much the handle had held
+ * before; the other half may be what older messages left. When more than that
+ * arrives between two calls, the oldest of it may have gone before you could ask:
+ * those rows are issued, numbered and written like any other, with the answers
+ * above, and `dropped_by_limits.bodies` moves by as many. A message larger than
+ * the whole ceiling is one of those: it is decoded and has its record and rows,
+ * and its body is gone as it completes. Only where what stays of the messages that
+ * arrived is itself past half does a message go before it is issued, and
+ * `dropped_by_limits.frames` moves by it. Set the ceiling above twice what arrives
+ * between two of your calls, or call more often. (Before retention-document
+ * revision 10 the promise was for the whole ceiling: a caller that sized it by
+ * that keeps what it had by doubling the figure.)
  *
  * Each body it takes is counted in `dropped_by_limits.bodies` and its bytes in
  * `body_bytes`, and the ceiling is echoed as
@@ -9246,10 +9415,10 @@ int wz_dissect_pcap_local_options_of_link_type(
  *
  * WHAT IT COUNTS ONCE A CEILING HAS TRIMMED (census revision 25). Every
  * message the planes have folded since they began, the trimmed ones included,
- * as this handle's field documents and end-to-end judge read them: a record
- * whose declaration a ceiling took keeps its key, where a census of what is
- * held would call it unresolved for a reason that is the ceiling's and not the
- * traffic's. The document is the one a container function writes over a capture
+ * as this handle's field documents and end-to-end judge read them. A record
+ * whose declaration a ceiling took keeps its key, here and in every document of
+ * what is held: what a message a ceiling takes declared of the key ids is kept
+ * when the message goes, whether a call had read it or not. The document is the one a container function writes over a capture
  * that kept every one of those messages; until a list is trimmed it is the
  * container function's for the same packets. Its "observed" object says what it
  * covers:
@@ -9326,9 +9495,10 @@ int wz_dissect_pcap_local_options_of_link_type(
  * What no longer folds again. A flow that appears in front of others, as every
  * TCP connection does in front of the UDP flows, and a session named on it
  * number the ones behind them again; the planes keep what they folded of those
- * under the new numbers. Each scouting list is read once as it grows, and
- * again only when the ceiling trims its front; what it named is applied to the
- * census at every call. Each exchange still open is judged once, when the walk
+ * under the new numbers. Each scouting list is read once as it grows, and what
+ * it named is applied to the census at every call; a node only a scouting message
+ * named stays named when a ceiling takes that message, as one a handshake named
+ * does. Each exchange still open is judged once, when the walk
  * that took it ends, and keeps its verdict until a response to it arrives, so a
  * capture whose queries never close pays for each of them once; a call still
  * passes over the exchanges open to count them, without judging them again.
@@ -9852,8 +10022,9 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * writes them (`1`, `4.1`, `$.x`), at most 64. `after_seq` is the cursor, as
  * for wz_dissect_live_fields_since.
  *
- *     {"document":{"name":"field_values","revision":8},
- *      "window":{"after_seq":0,"through_seq":2},"paths":["1"],
+ *     {"document":{"name":"field_values","revision":10},
+ *      "window":{"after_seq":0,"through_seq":2,"rows_trimmed":0,
+ *                "continued":false},"paths":["1"],
  *      "records":[{"seq":1,"record":0,"time_ns":1000000,"keyexpr":"demo/pose",
  *                  "keyexpr_source":"wire","segment":null,
  *                  "transfer_message":null,
@@ -9878,6 +10049,13 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * reached it. It carries nothing more, its `seq`, `time_ns` and `keyexpr` read as
  * ever, and asking again will not bring values. A payload that arrived since the
  * last call is not one, unless more than the ceiling arrived with it.
+ *
+ * WHAT A CEILING TOOK, at values-document revision 9. A handle that keeps so many
+ * messages lets the oldest go as others arrive, and a cursor that has fallen
+ * behind may not have reached them. `window.rows_trimmed` is how many of the
+ * numbers in the window are rows the handle no longer holds: no record of them is
+ * written, and asking again will not bring one. 0 says the window lost nothing;
+ * `null` is a reader that cannot say what it holds, which no live handle is.
  *
  * HOW ITS FORMAT WAS CHOSEN, at values-document revision 5. A `decoded` and a
  * `refused` record close, after their other keys, on the field document's
@@ -9911,14 +10089,18 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  *
  *     "segment":{"profile":"split-a","transfer":N,"whole_bytes":N,
  *                "place":"first","unjoined":null,"missing_ranges":[[from,to]],
+ *                "front_trimmed":false,
  *                "ended_transfers":[{"transfer":N,"whole_bytes":N,
  *                                    "received_bytes":N,"evicted":false}]}
  *
  * with the field document's words: `place` where the piece sits (`first`,
  * `continuing`, `closing`, `whole`, `after_closing`), or `unjoined` why it
  * joins none (`crc_mismatch`, `total_disagrees`, ...); `missing_ranges` what
- * of the message is still missing below the furthest byte received; and
- * `ended_transfers` the messages of its stream it ended before they were whole,
+ * of the message is still missing below the furthest byte received;
+ * `front_trimmed` (since values-document revision 9) whether the first byte is
+ * missing on a flow a ceiling took rows or payloads of before the walk read them,
+ * so that the front may have been in one of those and the message is not one the
+ * wire lost; and `ended_transfers` the messages of its stream it ended before they were whole,
  * which are never read. A piece is written when a rule covers the message's
  * key, the condition a whole message is written on; a piece whose key is
  * unknown is written as an unknown key is (`keyexpr_unresolved` on the piece
@@ -9945,11 +10127,12 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  *
  *     "transfer_message":{"protocol":"handover-a","id":N,"fault":null,
  *                         "place":"closing","missing_ranges":[[from,to]],
- *                         "ended_transfers":[...],
+ *                         "front_trimmed":false,"ended_transfers":[...],
  *                         "joined":{"target":257,"target_keyexpr":"demo/pose",
  *                                   "target_cause":null,"whole_bytes":N}}
  *
- * in the words of the field document's block of that name. The piece that
+ * in the words of the field document's block of that name, and `front_trimmed` as
+ * in `segment`, for a `fault` of `first_piece_missing` too. The piece that
  * completed its message is written with the MESSAGE's reading, by the rules of
  * `joined.target_keyexpr`, the key it was announced by; `keyexpr` stays the
  * key the piece came on, and it is that key the selector reads, so a plot of
@@ -9981,12 +10164,31 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * @carries field_values place passenger
  * @carries field_values unjoined passenger
  *
- * WHAT A CALL COSTS. The walk is kept between calls for the selector, so a caller
- * that asks again from the `through_seq` it was given pays for what arrived
- * since. The handle keeps the payloads the selector picked past the cursor until
- * a cursor passes them, so another declaration text or path list reads them
- * without walking again; another selector, a lower cursor, or a `row` term
- * whose rows moved walks from the first message.
+ * WHAT A CALL COSTS. The walk is kept between calls, so a caller that asks again
+ * from the `through_seq` it was given pays for what arrived since. The handle
+ * keeps the payloads the selector picked past the cursor until a cursor passes
+ * them. A ceiling taking the oldest messages does not begin the walk again: what
+ * it read of them it knows, so a key id declared in one still names its key, for
+ * another selector too, and a message whose first pieces went is still joined.
+ *
+ * TWO CALLERS OF ONE HANDLE, each with its own cursor, each need a walk of their
+ * own, because a walk holds the payloads past ONE cursor. A walk is kept for a
+ * declaration text, a selector and the paths (or questions) asked, all three
+ * compared as given, and the handle keeps ONE unless
+ * wz_dissect_live_set_selector_memories says more: say there, before the first
+ * call, how many callers ask in turn. With fewer, the one asked longest ago is
+ * given up, and its next call walks every message held.
+ *
+ * `window.continued` (values-document revision 10) says which it was: true when
+ * the call went on with a walk an earlier one left, false when it walked from the
+ * oldest message held. It is false on a first call, after a walk was given up, for
+ * a cursor below the one last asked at, and for a `row` term whose rows moved. A
+ * walk that begins is given the key ids another walk of the handle knew; the first
+ * pieces of a split message that a ceiling took it did not read, and says so
+ * (`front_trimmed`). A caller whose text, selector or paths are new costs no walk
+ * where a walk kept can answer it: the same selector and segment rules, and a
+ * cursor not past its own. It is then given a copy, and `continued` is true.
+ * Records are the same either way.
  *
  * WZ_DISSECT_ERR_INVALID_ARG for a null pointer, text that is not UTF-8, or a
  * path list that names no path, more than 64, or a line with a control character
@@ -10923,9 +11125,12 @@ int wz_dissect_live_selected_packets(wz_dissect_live *h, const char *selector,
                                      wz_dissect_selected_packets *summary);
 
 /* (ABI 40) -- HOW MANY SELECTORS THE HANDLE KEEPS A MEMORY FOR AT ONCE, for
- * wz_dissect_live_census and wz_dissect_live_selection_since.
+ * wz_dissect_live_census and wz_dissect_live_selection_since, and how many
+ * callers' walks for wz_dissect_live_field_values_since and its two siblings
+ * (from values-document revision 10 on), which keep one by the declarations, the
+ * selector and the paths together. The three sets are apart and each holds `n`.
  *
- * WHAT IT IS FOR. Both functions continue where their last call stopped, and that
+ * WHAT IT IS FOR. These functions continue where their last call stopped, and that
  * memory is for ONE selector, because a fold is a fact about the selector it
  * judged under. A caller that alternates between two selectors found the memory
  * empty on every call and paid for the whole walk each time. With `n` memories
@@ -10939,8 +11144,8 @@ int wz_dissect_live_selected_packets(wz_dissect_live *h, const char *selector,
  *     wz_dissect_live_census(h, "key == demo/a", &a);   // continues a
  *
  * THE DEFAULT IS ONE, which is what a handle did before this function existed. The
- * documents are byte for byte the same at any `n`: a memory decides how much of
- * the walk is done again, not what it says.
+ * documents are the same at any `n` but for the `window.continued` of the two that
+ * write it: a memory decides how much of the walk is done again, not what it says.
  *
  * WHAT `n` COSTS. A memory is the folded tables of one selector, not a copy of
  * the capture: tables that grow with the distinct key expressions,
@@ -10950,7 +11155,11 @@ int wz_dissect_live_selected_packets(wz_dissect_live *h, const char *selector,
  * what the lists hold. Memory therefore grows with `n` times one selector's
  * tables, and the per-row part is reported, summed over every selector, as the
  * memory document's `census` group (wz_dissect_live_memory). The node census
- * is one for every selector, since no selector narrows it.
+ * is one for every selector, since no selector narrows it. A walk of the values
+ * functions holds the payloads its caller has not passed, up to the limit it asked
+ * them under, and nothing for a message it has: the `values` of the memory
+ * document is their sum. One that is no longer asked grows no more, and holds what
+ * it held until `n` others were asked after it.
  *
  * `n` is held to 1..=64 and the number in effect is written to `*out`, so a
  * caller that asked for 0 or 1000 reads what it got. Lowering it gives up the
@@ -11014,7 +11223,8 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *   - held.body_bytes (retention revision 9) is every byte held that a message is
  *     read from, held.stream_bytes among them: the streams, the plaintext of what
  *     this handle opened, the datagrams it was pushed and what it keeps of the
- *     messages a stream has let go of. The figure to read against
+ *     messages a stream has let go of; from revision 10 also what a message leaves
+ *     when its body goes. The figure to read against
  *     caps.stream_bytes_total, and one that ceiling never lets past itself, but
  *     for the bytes a held TLS record still covers.
  *   - held.serial_frames is the part of held.frames that is a serial line. No
@@ -11124,11 +11334,10 @@ int wz_dissect_live_retention(const wz_dissect_live *h, char **out);
  *     that has not arrived (see wz_dissect_live_add_keylog): at most 4096 a
  *     direction of a flow, and none for a flow whose application data opened.
  *   - (revision 3) values is what wz_dissect_live_field_values_since and
- *     wz_dissect_live_field_values_since_window keep between calls: the
- *     payloads the selector picked past the cursor (their bytes, key and
+ *     wz_dissect_live_field_values_since_window keep between calls, over every
+ *     walk kept (wz_dissect_live_set_selector_memories): the payloads the selector picked past the cursor (their bytes, key and
  *     declared schema, and for a piece of a split message its verdict and the
- *     message it completed), kept until a cursor passes them, and the verdict
- *     of every record the walk judged. A consumer that keeps its cursor behind
+ *     message it completed), kept until a cursor passes them. A consumer that keeps its cursor behind
  *     on a busy capture sees it grow, and a cursor moved past the payloads
  *     lets their bytes go. The joining state of split messages is not counted
  *     (a B-tree), so with pieces the figure is a lower bound.

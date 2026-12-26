@@ -58,6 +58,9 @@
 //! the vectors are never a copy that could lag the declaration, and reproduces each through
 //! [`of_build`], from the same features and environment a build script would see.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -645,7 +648,7 @@ mod tests {
     /// in for where its domain holds it, as its sessions open at it: zenoh-c's
     /// `handshake-cookie` in every zenoh-c build, one that keeps only its defaults among them
     /// (`WZ_POLICY_DOMAINS=defaults`) too, since the ABI's build keeps its original's value beside
-    /// the defaults; and the declared default, zenoh-pico's, in every pico build and in a zenoh-c
+    /// the defaults; and the declared default in every pico build and in a zenoh-c
     /// build whose allowance leaves the value out. A statement of either value is read as stated.
     /// Turned red by a statement that ignores the original, drops its value from a build that
     /// keeps only its defaults, or states it outside the build's domain.
@@ -663,7 +666,7 @@ mod tests {
             .find(|(of, _, _, _)| *of == id)
             .map(|(_, _, _, default)| *default)
             .expect("declared");
-        assert_eq!(declared, "unchecked");
+        assert_eq!(declared, "drawn");
         let selecting = |name: &str| name == "os-host" || name == "config-policy";
         assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), own);
         assert_eq!(
@@ -982,13 +985,15 @@ mod generator_agreement {
 
     /// The statement vectors as `wz_config.py --emit statement-vectors` prints them for the
     /// declaration of the tree under test. Python reads the declaration with the ABI crates' roots
-    /// (their `rides_on_any` cfgs), so those are this test's reads too.
+    /// (their `rides_on_any` cfgs), zenoh's default configuration and its own memory budget, so
+    /// those are this test's reads too. The modules it imports follow from naming the program.
     fn stated_vectors() -> serde_json::Value {
-        use wz_codegen_build::{data, data_dir};
+        use wz_codegen_build::data;
 
         let generator = data("scripts/lib/wz_config.py");
-        let _imports = data_dir("scripts/lib");
         let _declaration = data("deploy/wz-config.toml");
+        let _defaults = data("crates/wz-zenoh/DEFAULT_CONFIG.json5");
+        let _budgets = data("scripts/lib/tool_budgets.toml");
         let _abi_roots = [
             data("crates/wz-capi-core/src/lib.rs"),
             data("crates/wz-capi-pico/src/lib.rs"),

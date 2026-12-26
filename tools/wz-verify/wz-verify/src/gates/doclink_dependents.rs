@@ -104,7 +104,7 @@ fn read_ignoring(bytes: &[u8]) -> String {
 fn read_files(corpus: &Corpus, dir: &str) -> Vec<(String, String)> {
     let prefix = format!("{dir}/");
     let mut out = Vec::new();
-    for path in corpus.entries().keys() {
+    for (path, _) in corpus.entries_in(&[format!("{prefix}**/*.rs")]) {
         let Some(rel) = path.strip_prefix(&prefix) else {
             continue;
         };
@@ -240,8 +240,8 @@ pub fn macro_bodies(text: &str) -> Vec<(String, String)> {
 pub fn blind_spot_findings(corpus: &Corpus, dir: &str) -> Vec<String> {
     let prefix = format!("{dir}/");
     let crate_modules: BTreeSet<String> = corpus
-        .entries()
-        .keys()
+        .entries_in(&[format!("{prefix}*/Cargo.toml")])
+        .map(|(path, _)| path)
         .filter_map(|p| {
             let rest = p.strip_prefix(&prefix)?;
             let (name, file) = rest.split_once('/')?;

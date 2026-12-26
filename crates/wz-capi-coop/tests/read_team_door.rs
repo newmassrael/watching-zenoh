@@ -9,6 +9,8 @@
 
 #![cfg(all(feature = "read-team", wz_owners))]
 
+use wz_test_panics as _;
+
 use core::num::NonZeroUsize;
 
 use wz_capi_coop::{name_read_team, read_team_width, ReadTeamRefused};

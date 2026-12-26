@@ -321,7 +321,7 @@ def changes(root: Path, parent: str, landing: str) -> list[str]:
 
 def landed_rows(root: Path, rev: str) -> list[tuple[str, str]]:
     """The (step, change) rows of the register's landed file at `rev`; none where it has no file."""
-    from wz_config import read_decl_toml  # noqa: E402
+    from decl_toml import read_decl_toml  # noqa: E402
     import size_register_gate  # noqa: E402
 
     text = git(root, "show", f"{rev}:{size_register_gate.LANDED.as_posix()}", check=False)

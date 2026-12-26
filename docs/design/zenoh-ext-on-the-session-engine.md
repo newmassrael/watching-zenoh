@@ -71,6 +71,10 @@ A hidden module, `zenoh::internal::advanced_host`, under `internal` and a new fe
   the port's engine (`SharedSession::as_engine`, `RouterState::as_engine`) with the clock they keep,
   as the zenoh-c ABI hosts its advanced entities on either. A peer that listens runs on the node
   outside the crate's own unit tests, so the crate's integration tests run on it.
+- `declare_stamping(PublisherBuilder) -> ZResult<Publisher>`: declares a publisher that stamps what
+  it writes, which an advanced publisher's plain one is. A session whose `entity-timestamp-opt-in`
+  policy is on takes a time from the writes of no other publisher. Said once, by the declaration;
+  the publisher keeps whether its writes may state a time, so a write asks no policy.
 - `stamps_of`, `encoding_hint`, `engine_priority`, `engine_congestion`: the readings between the
   crate's types and the engine's that a hosted put and a cache's configuration need, the ones
   `port_glue` makes for the session's own publications.
@@ -206,8 +210,9 @@ crate's own, the heartbeat's and the history age's:
   as upstream's builder replaces the publisher's stamp with it
   (`zenoh-ext/src/advanced_publisher.rs` @ `builder = builder.timestamp(hlc.new_timestamp());`);
   the host hands it to the block (`AdvancedPutOptions::with_timestamp`, `PublisherBlock::delete_at`),
-  and a zenoh-pico host hands none, as `ze_advanced_publisher_put` overwrites the caller's
-  (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.put_options.timestamp = &timestamp;`). A
+  and the zenoh-pico host too, where zenoh-pico writes its own over the caller's
+  (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.put_options.timestamp = &timestamp;`), a
+  defect of the cell `ze_advanced_publisher_put 0 scene-timestamp`. A
   timestamp set to none sends the
   sample unstamped, as upstream's, and the cache, whose every sample is stamped, keeps it with the
   publisher's stamp, where upstream's keeps it unstamped.

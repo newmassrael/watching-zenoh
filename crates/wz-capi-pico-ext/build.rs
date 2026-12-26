@@ -21,6 +21,11 @@
 //! which is how a workspace build compiles this crate: an ELF shared object may leave them, and an
 //! Apple one is told to (`-undefined dynamic_lookup`).
 
+// `wz_script_alone` is no build's: `scripts/lib/leg_forms.py` compiles this script with it, by rustc
+// and without the build dependencies, to ask which cfgs a form sets. Only what needs a build
+// dependency, and states no cfg, stands under its absence.
+#![allow(unexpected_cfgs)]
+
 fn main() {
     // This crate is the library of the additional doors, which the split form compiles with
     // `wz_additional_apart` as it compiles every crate of the target: what of a shared file only a
@@ -31,9 +36,10 @@ fn main() {
     println!("cargo:rustc-cfg=wz_additional_library");
     // The core's features the binding's tests run under (`transfer_endpoint/binding.rs`), over the
     // core's simulated world: the doors' tests are the core crate's to run, so this library offers
-    // none of them, and names them here so the shared file's `cfg` reads as off.
+    // none of them, and names them here so the shared file's `cfg` reads as off. So with the
+    // segment sender, a door of the core's own that `refusal_slot.rs` names.
     println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\"))"
+        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\", \"segment-sender\"))"
     );
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.
@@ -47,6 +53,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_reads_sized)");
     println!("cargo:rustc-check-cfg=cfg(wz_additional_reads_sized)");
     println!("cargo:rustc-cfg=wz_reads_sized");
+    #[cfg(not(wz_script_alone))]
+    library();
+}
+
+/// What the library's link is told.
+#[cfg(not(wz_script_alone))]
+fn library() {
     let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.

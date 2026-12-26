@@ -26,6 +26,8 @@ use wz_capi_port::{EntityRow, PeerLists, SubscriberSink, WireKey};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing, SessionPolicy};
+use wz_session_core::policy_binding::OutsideDomain;
+use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -44,8 +46,9 @@ pub(super) const INTERVAL_MS: u64 = 10;
 /// where pacing is on.
 ///
 /// The crate's test build keeps every value of a policy and of a limit a session may be opened
-/// under (`policy-selection`, `limit-selection`); `WZ_POLICY_DOMAINS=defaults` narrows it, and
-/// that build fails here by name rather than pass a test it did not run.
+/// under (`policy-selection`, `limit-selection`). A build whose environment narrows a domain to
+/// leave out what is asked fails here by name rather than pass a test it did not run: a test that
+/// such a build runs too asks [`ReplayPacing::REACHABLE`] first and judges the refusal.
 pub(super) fn snapshots(
     value: DeclarationSyncPacing,
     final_in_burst: DeclarationSyncFinalInBurst,
@@ -175,7 +178,23 @@ fn an_unpaced_link_is_told_every_declaration_then_the_final_at_once() {
 /// and nothing between two turns; the Final once, after the last declaration: in that
 /// declaration's turn where `final_in_burst` is off, and alone in the turn after it where it is on.
 /// What the peer has read is asserted just before and at each turn's due time.
+///
+/// A build whose domain of the pacing leaves `on` out, as the C library's does, opens no such
+/// session: there the policy refuses `on` and stays as it was, and every link is told in one lap
+/// ([`an_unpaced_link_is_told_every_declaration_then_the_final_at_once`]).
 fn paced(final_in_burst: DeclarationSyncFinalInBurst) {
+    if !ReplayPacing::REACHABLE {
+        let mut policy = SessionPolicy::defaults();
+        assert_eq!(
+            policy.select_declaration_sync_pacing(DeclarationSyncPacing::On),
+            Err(OutsideDomain {
+                value: DeclarationSyncPacing::On
+            }),
+            "a build that reaches no pace states one"
+        );
+        assert_eq!(policy, SessionPolicy::defaults());
+        return;
+    }
     let (policy, limits) = snapshots(DeclarationSyncPacing::On, final_in_burst);
     // The turn that sends the Final: the last declaration's, or the one after it.
     let final_turn = match final_in_burst {
@@ -508,5 +527,90 @@ fn an_entity_that_went_is_not_told_ahead() {
             engine.tell_entity_ahead(rows[0]),
             Err(RedeclareRefusal::Closed)
         );
+    });
+}
+
+/// A token asked for again and again is read anew once its link moves: told on the first link and
+/// asked twice, it stands nowhere the moment that link is lost, it is owed on the link dialled again
+/// until its own turn of the paced replay, however often it is asked meanwhile, and stands told there
+/// after it. The CONTROL is that its row kept the answer the first link gave. Turned red by an answer
+/// a token's row keeps past the going or the coming of a link (`StandsNote::kept`), or one kept
+/// while a link owes the token.
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_token_asked_again_is_read_anew_once_its_link_moves() {
+    use wz_capi_port::TokenState;
+
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_under(
+            sim.config()
+                .with(|config| CoopConfig {
+                    redial_ms: NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..config
+                })
+                .under(limits),
+            policy,
+        );
+        let rows = KEYS.map(|key| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("a session with ids left declares")
+                .id
+        });
+        // The last of the replay's turns is this token's.
+        let last = rows[KEYS.len() - 1];
+        let state = || engine.token_state(last).expect("the token stands");
+        let stands = |state: TokenState| state.told != 0 && !state.owed;
+        sim.steps_with_time(
+            &engine,
+            INTERVAL_MS as u32,
+            "the first link to be told",
+            || stands(state()),
+        );
+        let told = state();
+        assert_eq!(state(), told, "seed {seed:#x}: asked again");
+        // Kept where the faces' set is one word, which is all the room of a row holds.
+        #[cfg(all(not(wz_told_at_once), target_pointer_width = "64"))]
+        assert_eq!(
+            engine.token_note(last),
+            (crate::arena::FACE_SLOT_WORDS == 1).then_some(told.told),
+            "seed {seed:#x}: CONTROL: the row keeps the answer"
+        );
+
+        first.send(Command::Close);
+        drop(first);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        for _ in 0..2 {
+            assert_eq!(state(), TokenState::default(), "seed {seed:#x}: no link");
+        }
+
+        let _second = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 1, "the link to be dialled again", || {
+            !engine.peer_identities().is_empty()
+        });
+        sim.rest(&engine);
+        for _ in 0..2 {
+            let owed = state();
+            assert_eq!(
+                (owed.told, owed.owed),
+                (0, true),
+                "seed {seed:#x}: the new link was told one token, and not this one"
+            );
+        }
+        sim.steps_with_time(&engine, INTERVAL_MS as u32, "the token's own turn", || {
+            stands(state())
+        });
+        assert_eq!(state(), told, "seed {seed:#x}: the same slot, told again");
     });
 }

@@ -45,7 +45,7 @@ that did would run again after each landing that files one. `--check` (`check_ta
 row of a leg that is gone. It holds no new leg to a row: the time of a leg is known once the leg has
 run, which is after the commit that adds it has landed.
 
-## The run (`run`)
+## The run (`leg_run.py run`)
 
 A shard process takes a TARGET SLOT, one directory per cargo that may build beside another on one
 checkout: slot 0 is the gate's target (a hosted runner, one shard per machine, keeps the cache it
@@ -59,18 +59,19 @@ At most `WZ_LEGS_AHEAD` (default 2) keys wait built and not run, because every t
 every feature set held at once took 90 GB of a build machine. After a key's last leg its test units
 are given back with `artifact_reap.evict`, by the builder between two builds, when no cargo of this
 slot holds a lock; `WZ_KEEP_TEST_EXECUTABLES=1` keeps them. The slot is this process's alone, so
-the run lock `run-tests` holds against another runner's eviction is not taken between the two
+the run lock `run_tests.py` holds against another runner's eviction is not taken between the two
 threads; a key whose `@env` words may rebuild a unit in place is built only once every key before it
 has run, and the key after it waits for it the same way.
 
 A leg is run by its own `cargo test` (`leg_argv`, the cargo driver), which finds every unit of its key
 current and runs. A key whose build fails does not fail its legs by itself: each leg then runs its
-own `cargo test` through `artifact_reap.py run-tests`, as before this module, so a leg whose own target
+own `cargo test` through `run_tests.py`, as before this module, so a leg whose own target
 builds is judged as it was. A leg is judged by the names its harness lists (`scripts/lib/test_legs.py`,
 `judge`): each command it runs is run once listing (`--list`) and once running, both with
 `--format pretty`, and it passes when every test listed ran and passed, nothing ran that was not
 listed, and at least one test is listed and passed. A non-zero exit is a FAIL, and a leg that never
-ran because the run stopped is a FAIL too.
+ran because the run stopped is a FAIL too. So is one whose tests hang: they are ended here
+(`run_watch.py`), and the leg says which had not ended.
 
 ## Two drivers
 
@@ -114,7 +115,7 @@ prints the forms as the units of bx.toml's `[checks.land-forms]`, whose plan is 
 units it is handed, printed back). `leg_forms.py` says what is asked, what answers it and where a
 landing's forms are compiled.
 
-## What `plan` refuses
+## What `leg_run.py plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
 builds, or when a key's targets miss a leg's target: each would run a leg on a build that is not
@@ -150,10 +151,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
-import leg_forms  # noqa: E402  (a sibling: the forms of the table a change asks for)
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
+import run_watch  # noqa: E402  (a sibling: a run that hangs is ended by who started it)
+# lane-digest: builds in . -- a leg is a package of the workspace of the tree itself
+
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv")}
 
 #: The fields of a record, as `emit_leg_records` writes them.
 FIELDS = ("idx", "key", "scope", "pkg", "env", "features", "filter", "skips", "label")
@@ -167,6 +172,10 @@ HOST = "host"
 SLOT_LOCK = ".wz-ndt-slot"
 SLOTS = 64
 DRIVERS = ("cargo", "exec", "both")
+#: How long the tests of a leg may print nothing though they work, in seconds, and the exit such a one is given, which is
+#: `timeout`'s. The harness prints each test as it ends, the longest leg of the table takes 451 s, and bx ends a run that is
+#: silent for half an hour.
+SILENT_SECS, HUNG = 1500.0, 124
 #: The crate types of a library cargo runs doc tests for (cargo's `Target::doctestable`).
 DOCTESTABLE = ("lib", "rlib", "proc-macro")
 #: What `scripts/build-rocksdb-engine.sh` prints for a build to link the engine.
@@ -359,6 +368,31 @@ class Reading:
     output: str
     findings: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+
+
+#: What the harness prints, as a line, of a test that runs long and, of a test that ended, before its result; with one thread it
+#: prints a test's name as the test begins.
+_RUNS_LONG = re.compile(r"^test (.+) has been running for over \d+ seconds$")
+_TEST_LINE = re.compile(r"^test (.+?)(?: - should panic(?: with .*)?)? \.\.\. ?(.*)$")
+
+
+def hung_in(output: str) -> list[str]:
+    """The tests a run that was ended had begun and not ended, as far as its harness said so."""
+    begun: dict[str, None] = {}
+    for line in output.splitlines():
+        if (long := _RUNS_LONG.match(line)) is not None:
+            begun[long.group(1)] = None
+        elif (one := _TEST_LINE.match(line)) is not None:
+            if one.group(2):
+                begun.pop(one.group(1), None)
+            else:
+                begun[one.group(1)] = None
+    return list(begun)
+
+
+def hung_told(output: str, why: str, waits: str) -> tuple[int, str]:
+    """The exit and the words of tests that were ended for `why` while their processes waited in `waits`."""
+    return HUNG, f"FAIL: ended, having {why}, in {', '.join(hung_in(output)) or 'no test its harness named'}; it waits in: {waits}\n{output}"
 
 
 #: What `test_legs.judge` says of one command that lists or passes nothing, which a leg of several
@@ -662,6 +696,16 @@ def parts(table_text: str) -> list[str]:
     return out
 
 
+def weights_of(part: str | None, weights_file: Path, build_file: Path
+               ) -> tuple[dict[str, int], dict[str, tuple[int, str | None]]]:
+    """The run and build weights a plan deals by. A run of one part is one leg on no shard, so nothing
+    is dealt and neither table is opened: `lane_digest.LEG_WEIGHTS` leaves both out of its key."""
+    if part is not None:
+        return {}, {}
+    return (census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
+            read_build_weights(build_file.read_text(encoding="utf-8")))
+
+
 def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
             notes: list[str], cache: Path | None, part: str | None = None
             ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int], Weighing]:
@@ -671,9 +715,8 @@ def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
     problems = check_plan(legs, keys, resolve)
     if problems:
         raise ValueError("the plan is refused: " + "; ".join(problems))
-    weights, weighing = key_weights(
-        keys, census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
-        read_build_weights(build_file.read_text(encoding="utf-8")), notes)
+    leg_rows, build_rows = weights_of(part, weights_file, build_file)
+    weights, weighing = key_weights(keys, leg_rows, build_rows, notes if part is None else [])
     return legs, keys, weights, deal(keys, weights, shards), weighing
 
 
@@ -957,7 +1000,6 @@ class Slot:
 
     def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
                  driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None):
-        self.here = repo / "scripts" / "lib"
         self.crates = repo / "crates"
         self.target = target
         self.profile = target / "debug"
@@ -1106,12 +1148,26 @@ class Slot:
             if leg_target(leg) is not None:
                 continue
             argv = ["cargo", *doc_argv(leg)]
-            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing), cwd=self.crates,
-                                           env=self.env_with(leg.env), stdout=subprocess.PIPE,
-                                           stderr=subprocess.STDOUT, text=True, errors="replace",
-                                           check=False, pass_fds=self.pass_fds)
-                            for listing in (False, True))
-            built.docs[leg.idx] = (exit_status(done.returncode), done.stdout, listed.stdout, argv)
+            env = self.env_with(leg.env)
+            status, output = self.told(test_legs.leg_argv(argv, False), self.crates, env)
+            built.docs[leg.idx] = (status, output, self.listed(test_legs.leg_argv(argv, True), self.crates, env), argv)
+
+    def listed(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
+        """What the harness of a leg lists, by `argv`."""
+        return subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                              check=False, pass_fds=self.pass_fds).stdout
+
+    def told(self, argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
+        """How the tests `argv` runs ended, and what they printed. Tests that hang are ended here, and the first line says
+        which: bx keeps one line of a red leg. One that waits for cargo's lock of the target hangs only once the builder
+        that holds it stands still too."""
+        lines: list[str] = []
+        try:
+            status = run_watch.call_watching(argv, env, lines.append, run_watch.IDLE_SECS, run_watch.LOOK_SECS, lambda _spent: None,
+                                             cwd=cwd, pass_fds=self.pass_fds, silent=SILENT_SECS, beside=True)
+        except run_watch.Hung as err:
+            return hung_told("".join(lines), err.why, str(err))
+        return exit_status(status), "".join(lines)
 
     def cargo_leg(self, leg: Leg, built: Built) -> Reading:
         argv = ["cargo", *leg_argv(leg)]
@@ -1120,13 +1176,11 @@ class Slot:
             # The key's build failed: the leg builds what it selects, as it did alone, its units
             # recorded with the key's so that they are given back with them. The listing after it
             # finds them built.
-            run = ["python3", str(self.here / "artifact_reap.py"), "run-tests", "--profile",
+            run = ["python3", str(self.crates.parent / "scripts" / "lib" / "run_tests.py"), "--profile",
                    str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
-        done, listed = (subprocess.run(words, cwd=self.crates, env=self.env_with(leg.env),
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                       errors="replace", check=False, pass_fds=self.pass_fds)
-                        for words in (run, listing))
-        return read_leg([(exit_status(done.returncode), done.stdout, listed.stdout, argv)])
+        env = self.env_with(leg.env)
+        status, output = self.told(run, self.crates, env)
+        return read_leg([(status, output, self.listed(listing, self.crates, env), argv)])
 
     def exec_leg(self, leg: Leg, built: Built, manifest) -> Reading:
         exes, out_dirs, linked = manifest
@@ -1140,15 +1194,10 @@ class Slot:
         base = self.env_with(leg.env)
         for exe in selected(leg, exes, pkg["id"]):
             argv = exec_argv(leg, exe)
-            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing),
-                                           cwd=Path(pkg["manifest_path"]).parent,
-                                           env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
-                                                        self.facts.cargo),
-                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                           errors="replace", check=False, pass_fds=self.pass_fds)
-                            for listing in (False, True))
-            parts.append((exit_status(done.returncode), done.stdout, listed.stdout, argv))
-            if done.returncode != 0:
+            at, env = Path(pkg["manifest_path"]).parent, exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib, self.facts.cargo)
+            status, output = self.told(test_legs.leg_argv(argv, False), at, env)
+            parts.append((status, output, self.listed(test_legs.leg_argv(argv, True), at, env), argv))
+            if status != 0:
                 return read_leg(parts)
         if leg.idx in built.docs:
             parts.append(built.docs[leg.idx])
@@ -1286,6 +1335,9 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: P
 
 
 def selftest() -> int:
+    # What this module's own imports loaded, before a case below loads the mode `forms`.
+    loaded = {"leg_forms", "lane_digest", "runci_plan"} & set(sys.modules)
+
     def rec(idx, key, pkg, feats, filt="", env="", skips="", scope="hook"):
         return "\t".join((str(idx), key, scope, pkg, env, feats, filt, skips, f"label {key}"))
 
@@ -1302,6 +1354,13 @@ def selftest() -> int:
     # Red if a part runs another leg than its own, every leg, or nothing without saying so.
     assert [leg.key for leg in only_part(legs, row_table.leg_part("a:m:::2"))] == ["a:m:::2"], legs
     assert only_part(legs, None) == legs
+    # Red if a run of one part opens a table of weights, which its key does not hold.
+    no_file = Path("no-such-table.tsv")
+    assert weights_of("a.1", no_file, no_file) == ({}, {})
+    try:
+        raise AssertionError(weights_of(None, no_file, no_file))
+    except FileNotFoundError:
+        pass
     try:
         only_part(legs, row_table.leg_part("c:*:9"))
         raise AssertionError("a part no leg is was planned")
@@ -1478,6 +1537,17 @@ def selftest() -> int:
         assert log_times(times.read_text(encoding="utf-8").splitlines()) == (
             {"a:*:1": (7, "label a:*:1")}, {"a:*:1": (41, "a:0000000b")}), times.read_text()
         assert [p.name for p in Path(kept).iterdir()] == ["shard-0.log"]
+    # Red if a leg whose tests hang says no more than that its build passed, names a test that had ended for the one that had
+    # not, or is no failure.
+    long = "test {} has been running for over 60 seconds\n"
+    for said, want in ((f"running 3 tests\ntest a::x ... ok\n{long.format('a::y')}{long.format('a::z')}test a::y ... ok\n", ["a::z"]),
+                       ("test a::x ... ok\ntest a::y ... ", ["a::y"]), ("test a::x - should panic ... ok\ntest a::y - should panic ... ", ["a::y"]),
+                       ("test src/lib.rs - f (line 3) ... ok\ntest src/lib.rs - g (line 9) ... ", ["src/lib.rs - g (line 9)"]), ("running 1 test\n", [])):
+        assert hung_in(said) == want, (said, hung_in(said))
+    hung = hung_told("test a::y ... ", "stood still for 300 s", "a-1 --format pretty")
+    assert hung == (HUNG, "FAIL: ended, having stood still for 300 s, in a::y; it waits in: a-1 --format pretty\ntest a::y ... "), hung
+    passed, _, err = judge(legs[0], read_leg([(*hung, "a::y: test\n", ["x"])]), 300)
+    assert not passed and err.splitlines()[1] == hung[1].splitlines()[0], err
     # Red if a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run given no
     # tier says one, or the record a landing writes of it does not read back.
     import test_sets  # noqa: PLC0415 -- the record's reader, which a run does not need
@@ -1656,6 +1726,24 @@ def selftest() -> int:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
             os.environ[REACH_ENV] = held
+    # Red if this module loads the planner of every lane at its import: each leg's key would hold what
+    # that reads. And if leg_run.py answers a mode that is not its own, or loses one of the three.
+    assert loaded == set(), loaded
+    import leg_run  # noqa: PLC0415 -- the program that answers `legs_mode`, for its selftest alone
+
+    given = ("--records", "r", "--weights", "w", "--build-weights", "b", "--shard", "3")
+    for mode in ("plan", "shard", "run"):
+        more = ("--repo", ".", "--target", "t", "--slots", "s") if mode == "run" else ()
+        read = leg_run.arguments().parse_args([mode, *given, *more])
+        assert (read.mode, read.shard, read.shards) == (mode, 3, 1), read
+    assert [is_shard(*x) for x in ((0, 1), (3, 4), (3, 1), (1, 1), (-1, 2), (0, 0))] == [
+        True, True, False, False, False, False]
+    for words in ([], ["forms"], ["parts", "--table", "x"], ["shard", *given[2:]]):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                raise AssertionError(leg_run.arguments().parse_args(words))
+            except SystemExit as err:
+                assert err.code == 2, words
     # The mode `forms` hands what it was given to the one that answers (`leg_forms.main`, which
     # refuses neither a range nor a file, and both).
     asked: list[tuple] = []
@@ -1781,6 +1869,8 @@ def forms_mode(args: argparse.Namespace, ask: Callable[..., int]) -> int:
 def form_units_mode(words: list[str]) -> int:
     """The plan of bx.toml's `[checks.land-forms]`: the units its caller hands it, one JSON line each
     (`leg_forms.plan_units`)."""
+    import leg_forms  # noqa: PLC0415 -- the planner of every lane, which no run of a leg loads
+
     try:
         units = leg_forms.plan_units(words)
     except ValueError as err:
@@ -1791,12 +1881,8 @@ def form_units_mode(words: list[str]) -> int:
     return 0
 
 
-def arguments() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--selftest", action="store_true")
-    parser.add_argument("--check", action="store_true",
-                        help="hold the weight tables to the table of legs (`check_tables`)")
-    sub = parser.add_subparsers(dest="mode")
+def run_arguments(sub) -> None:
+    """The modes `legs_mode` answers, on the subparsers `sub` (`leg_run.py`)."""
     for mode in ("plan", "shard", "run"):
         p = sub.add_parser(mode)
         p.add_argument("--records", type=Path, required=True)
@@ -1815,6 +1901,14 @@ def arguments() -> argparse.ArgumentParser:
                            help="write each build's and each passed leg's time line here too")
             p.add_argument("--timed-tier", metavar="TIER", default=None,
                            help="say each passed leg's time as measured on this tier of host, for the times record")
+
+
+def arguments() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--check", action="store_true",
+                        help="hold the weight tables to the table of legs (`check_tables`)")
+    sub = parser.add_subparsers(dest="mode")
     lister = sub.add_parser("parts", help="print the parts of a lane that runs a table of legs, one a leg")
     lister.add_argument("--table", type=Path, required=True)
     refresh = sub.add_parser("weights-from-log")
@@ -1854,6 +1948,7 @@ def main(argv: list[str]) -> int:
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "forms":
+        import leg_forms  # noqa: PLC0415 -- as `form_units_mode`
         import tool_memory
 
         rc = forms_mode(args, leg_forms.main)
@@ -1871,9 +1966,17 @@ def main(argv: list[str]) -> int:
             return 1
         print("\n".join(names))
         return 0
-    if args.mode == "weights-from-log":
-        return refresh(args.logs, args.weights, args.build_weights)
-    if args.shards < 1 or not 0 <= args.shard < args.shards:
+    return refresh(args.logs, args.weights, args.build_weights)
+
+
+def is_shard(shard: int, shards: int) -> bool:
+    """Whether `shard` is one of a positive count of `shards`."""
+    return 0 <= shard < shards
+
+
+def legs_mode(args: argparse.Namespace) -> int:
+    """The mode `plan`, `shard` or `run` of `run_arguments`."""
+    if not is_shard(args.shard, args.shards):
         print("nondefault-tests: FAIL -- the shard is not one of a positive count", file=sys.stderr)
         return 2
     notes: list[str] = []

@@ -148,14 +148,13 @@ consumer (a tokio task woken by `Notify`) are in `crates/wz-runtime-tokio/src/se
 module, behind `alloc`), its waking a seam the host gives. `wz-capi-c`'s door runs one consumer
 thread per offloaded subscriber, parked on a condition variable, started at the declaration and
 joined after the row is retracted, on either engine: the door's contract is that a slow callback
-holds up its own lane and nothing else, so one thread for all of them would break it. The tokio
-crate's own `declare_subscriber_offloaded` keeps its task over the moved lane. `block` stays
+holds up its own lane and nothing else, so one thread for all of them would break it. `block` stays
 refused (`Z_EUNAVAILABLE`), for the reason `offload.rs` states. The feature becomes
 `rx-callback-offload = ["wz-capi-core?/rx-callback-offload"]`.
 
 **Tests.** The door's existing tests on `os-host`; and on the cooperative engine a callback that
 blocks does not hold the read task: a second subscription's sample and the session's keep-alives
-go on while it blocks (the shape of `coop_engine.rs`'s `blocked_callback` tests); `keep-latest`
+go on while it blocks (the shape of `wz-capi-coop`'s `tests::lease_turn`); `keep-latest`
 takes out the queued samples behind the head; undeclaring stops the lane and joins its thread.
 
 **Asked.** Whether the lane's move out of `wz-runtime-tokio` is this row's or waits for that

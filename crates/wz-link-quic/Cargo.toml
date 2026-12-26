@@ -25,6 +25,7 @@ wz-host-sync = { path = "../wz-host-sync" }
 
 [dev-dependencies]
 rcgen = "0.13"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

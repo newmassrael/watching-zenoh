@@ -43,6 +43,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
 
 use super::keep_alive_judge::OnLease;
+use super::own_msg::OwnMsg;
 use super::replay::SendTo;
 use super::{CoopLinks, DynSink, EndedGets, FaceWires, LinkActions, Session, Timing};
 
@@ -90,7 +91,7 @@ enum PacedStep<'w> {
 
 /// A turn of the paced windows, as the operation's own message: the step and the faces whose
 /// window held something owed.
-struct OnPaced<'w> {
+pub(super) struct OnPaced<'w> {
     step: PacedStep<'w>,
     flushed: Cell<usize>,
 }
@@ -121,7 +122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn lease_turn(&self) -> Result<LeaseTurn, LeaseTurnRefused> {
         let lease = OnLease::new();
         let decided = self
-            .planned_with(Some(&lease), |core, legs| {
+            .planned_with(Some(&OwnMsg::Lease(&lease)), |core, legs| {
                 let config = &core.engine.config;
                 if config.lease_beside_read.is_none() {
                     return Err(LeaseTurnRefused::InRead);
@@ -203,7 +204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             step: PacedStep::Pace(&wake),
             flushed: Cell::new(0),
         };
-        self.planned_with(Some(&paced), |core, legs| {
+        self.planned_with(Some(&OwnMsg::Paced(&paced)), |core, legs| {
             let config = &core.engine.config;
             if config.lease_beside_read.is_none() {
                 return Err(LeaseTurnRefused::InRead);
@@ -243,7 +244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             step,
             flushed: Cell::new(0),
         };
-        self.planned_with(Some(&paced), |core, legs| {
+        self.planned_with(Some(&OwnMsg::Paced(&paced)), |core, legs| {
             if matches!(step, PacedStep::End) {
                 core.engine.paced_wake = None;
             }

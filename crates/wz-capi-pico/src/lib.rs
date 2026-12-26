@@ -96,6 +96,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 /// What `std`'s prelude gave every module and `alloc` does not: brought in by the modules that
@@ -307,6 +310,16 @@ compile_error!(
      single-threaded arm with `--no-default-features`)"
 );
 
+// The single-threaded arm's program steps the engine itself, and an engine that runs a read task is
+// built without the steps it would make. Any crate of the graph turns that engine on (the zenoh
+// crate on the cooperative engine does), so the engine's own build says which it is.
+#[cfg(all(wz_engine_threads, not(feature = "multi-thread")))]
+compile_error!(
+    "wz-capi-pico: the cooperative engine of this build runs a read task (`wz-capi-coop`'s \
+     `threads`, which another crate of the graph may turn on), and this library is the \
+     single-threaded arm, whose program steps the engine itself: build it with `multi-thread`"
+);
+
 // A library is for one system: `os-host` a POSIX host's or Windows', `os-zephyr` a Zephyr
 // image's, `os-lwip` a FreeRTOS image's over lwIP.
 #[cfg(any(
@@ -439,6 +452,8 @@ mod owned_rule;
 // The registry of the doors of every owned type, which the test of the one rule after a move walks.
 #[cfg(test)]
 mod owned_rows;
+#[cfg(test)]
+mod zext_headers;
 // The doors of the additional features (end-to-end protection, instance keys, the replay cache, the
 // message catalog) are a layer over this core that names it only through its C
 // ABI and the extension interface (`ext_interface`). The default build links them into this library.
@@ -533,6 +548,13 @@ pub mod version_info;
 pub mod cancellation;
 pub mod codec;
 pub mod config;
+// What the doors beside the numbered keys state in tables of a config's own.
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
+mod config_beside;
 // The policies a config states for its session, from code and from a zenoh document: wz doors
 // (`zext.h`) in a build with `config-policy`, which the zenoh-pico preset leaves out; without
 // them the open runs a session under the build's policies and limits.
@@ -1347,6 +1369,10 @@ mod layout_pins {
             "z_owned_closure_query_t" => size_of::<crate::query::z_owned_closure_query_t>(),
             "z_owned_queryable_t" => size_of::<crate::query::z_owned_queryable_t>(),
             "z_owned_querier_t" => size_of::<crate::querier::z_owned_querier_t>(),
+            #[cfg(feature = "advanced")]
+            "ze_owned_advanced_publisher_t" => size_of::<crate::advanced::AdvPubBlock>(),
+            #[cfg(feature = "advanced")]
+            "ze_owned_advanced_subscriber_t" => size_of::<crate::advanced::AdvBlock<()>>(),
             _ => return None,
         })
     }
@@ -1362,14 +1388,32 @@ mod layout_pins {
     #[test]
     fn every_pinned_count_is_the_rust_declarations_size_in_words() {
         let mut checked = 0;
+        let mut unnamed = Vec::new();
         for (name, words) in pins("WZ_PIN_WORDS(") {
             let words: usize = words.trim().parse().expect("a pin states a count of words");
-            let bytes = rust_bytes(name.trim()).unwrap_or_else(|| panic!("{name} names no type"));
+            let Some(bytes) = rust_bytes(name.trim()) else {
+                unnamed.push(name.trim());
+                continue;
+            };
             assert_eq!(bytes % WORD, 0, "{name} is a whole number of words");
             assert_eq!(bytes / WORD, words, "{name}");
             checked += 1;
         }
-        assert_eq!(checked, 11, "every pin of the file was read");
+        let advanced = [
+            "ze_owned_advanced_publisher_t",
+            "ze_owned_advanced_subscriber_t",
+        ];
+        let absent: &[&str] = if cfg!(feature = "advanced") {
+            &[]
+        } else {
+            &advanced
+        };
+        assert_eq!(unnamed, absent, "the types this build does not declare");
+        assert_eq!(
+            checked + unnamed.len(),
+            13,
+            "every pin of the file was read"
+        );
     }
 
     #[test]

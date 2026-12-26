@@ -31,12 +31,19 @@ path = "src/lib.rs"
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-features = false, features = ["std"] }
 # The lower tester's system adapter a live run is over.
 wz-conformance-lt = { path = "../wz-conformance-lt" }
+# The octets of a test case's messages, written and read as SCE's own codecs do.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", features = ["alloc"] }
+# The documents of the test cases, which are XML.
+roxmltree = "0.20"
 # The purposes, configurations and proformas a case is selected and checked by.
 wz-conformance-suite = { path = "../wz-conformance-suite" }
 
 [dev-dependencies]
+# What the tests read of the checkout as they run: the verdicts expected of the test cases.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # The one wait of a test whose subject is the host, and an address that refuses a dial.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests that run a test case and reach nothing of the host, and those whose subject is the host
 # itself, each as one executable named after the crate: a run of several packages prints a test by

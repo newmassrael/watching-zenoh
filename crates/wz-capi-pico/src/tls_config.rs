@@ -354,14 +354,12 @@ struct Keys<'a> {
     feature = "tls-mbedtls"
 ))]
 impl<'a> Keys<'a> {
-    /// The twelve keys' numbers, which follow one another.
-    const NUMBERS: core::ops::RangeInclusive<u8> =
-        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY..=Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY;
-
-    /// `cfg` where it states a key of the twelve, asked once: most sessions state none, and each
-    /// of their keys was looked for on its own.
+    /// `cfg` where it may state a key of the twelve, whose numbers follow one another, asked once:
+    /// most sessions state none.
     fn stating(cfg: &'a crate::config::ConfigState) -> Option<&'a crate::config::ConfigState> {
-        cfg.entries.holds_any(Self::NUMBERS).then_some(cfg)
+        const FIRST: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+        const LAST: u8 = Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY;
+        cfg.entries.holds_any::<FIRST, LAST>().then_some(cfg)
     }
 
     /// The session's keys alone.
@@ -887,8 +885,8 @@ mod tests {
     }
 
     /// A session's config is read for the twelve keys where it states any one of them, and for none
-    /// where it states none. Turned red by [`Keys::NUMBERS`] leaving out a key, or by
-    /// [`Keys::stating`] answering the config whatever it states.
+    /// where it states none. Turned red by [`Keys::stating`] leaving out a key of its
+    /// run, or answering the config whatever it states.
     #[test]
     fn a_config_is_read_for_the_keys_where_it_states_one() {
         let none = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")]);

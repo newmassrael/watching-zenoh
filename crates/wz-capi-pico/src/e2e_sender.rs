@@ -23,6 +23,7 @@ use crate::e2e::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
+use crate::refusal_slot::tell_refusal;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
@@ -406,7 +407,7 @@ unsafe fn protect_door(
             Z_OK
         }
         Err(why) => {
-            write_refusal(refusal, &sentence![why]);
+            tell_refusal(refusal, why.sentence());
             Z_EINVAL
         }
     }

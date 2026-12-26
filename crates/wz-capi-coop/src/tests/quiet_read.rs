@@ -185,7 +185,7 @@ fn turns_and_takes(session: &IpEngine) -> [usize; 2] {
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is each put
 /// heard by the rest after it, and the takes, one a put at least. Turned red by a pass that steps
-/// no face with no look where a second face does not rest (`Session::turn_rows`), or a wait that
+/// no face with no look where a second face does not rest (`Session::pump`), or a wait that
 /// leaves a face's link out (`put_face_entries`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {

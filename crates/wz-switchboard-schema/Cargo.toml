@@ -47,6 +47,7 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 # is selected by the consumer, not pinned here). serde_json is the
 # lightest already-in-tree backend for a structural round-trip test.
 serde_json = "1"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

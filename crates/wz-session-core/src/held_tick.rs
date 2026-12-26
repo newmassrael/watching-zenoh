@@ -42,10 +42,6 @@ struct HeldState<J> {
     stopped: bool,
     /// Whether the job has been let go of, its drop run.
     gone: bool,
-    /// The stops waiting now for a run on another thread to end, which a test reads to know one
-    /// is held there.
-    #[cfg(test)]
-    waiting: usize,
 }
 
 impl<J: PeriodicJob> HeldTick<J> {
@@ -85,8 +81,6 @@ impl<J: PeriodicJob> HeldTick<J> {
                     runner: NO_RUNNER,
                     stopped: false,
                     gone: false,
-                    #[cfg(test)]
-                    waiting: 0,
                 })
             });
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).let_go)));
@@ -149,16 +143,8 @@ impl<J: PeriodicJob> HeldTick<J> {
             } else if state.runner == os::current_word() || delivers_here {
                 return;
             } else {
-                #[cfg(test)]
-                {
-                    state.waiting = state.waiting.saturating_add(1);
-                }
                 while !state.gone {
                     state = self.let_go.wait(state);
-                }
-                #[cfg(test)]
-                {
-                    state.waiting = state.waiting.saturating_sub(1);
                 }
                 return;
             }
@@ -171,12 +157,6 @@ impl<J: PeriodicJob> HeldTick<J> {
     /// Whether the job has been let go of.
     pub fn is_let_go(&self) -> bool {
         self.state.lock().gone
-    }
-
-    /// The stops waiting now for a run on another thread to end.
-    #[cfg(test)]
-    fn stops_waiting(&self) -> usize {
-        self.state.lock().waiting
     }
 
     /// The job has been let go of: its runner's word is cleared and every stop waiting is told.
@@ -199,13 +179,10 @@ mod tests {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    /// What a test's job is told and tells, read through atomics from any thread: how often it
-    /// ran, whether it is running now, whether it may end its run, and whether it was dropped. A
-    /// job that stops itself reaches its holder through `held`, written before its first run.
+    /// What a test's job tells: how often it ran and whether it was dropped. A job that stops itself
+    /// reaches its holder through `held`, written before its first run.
     struct Seen {
         runs: AtomicUsize,
-        running: AtomicBool,
-        release: AtomicBool,
         dropped: AtomicBool,
         held: std::sync::OnceLock<Arc<HeldTick<SeenJob>>>,
         stops_itself: bool,
@@ -215,8 +192,6 @@ mod tests {
         const fn new(stops_itself: bool) -> Self {
             Self {
                 runs: AtomicUsize::new(0),
-                running: AtomicBool::new(false),
-                release: AtomicBool::new(true),
                 dropped: AtomicBool::new(false),
                 held: std::sync::OnceLock::new(),
                 stops_itself,
@@ -231,14 +206,9 @@ mod tests {
         fn call(&self) -> bool {
             let seen = self.0;
             seen.runs.fetch_add(1, Ordering::SeqCst);
-            seen.running.store(true, Ordering::SeqCst);
-            while !seen.release.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
             if seen.stops_itself {
                 seen.held.get().expect("held before its run").stop(false);
             }
-            seen.running.store(false, Ordering::SeqCst);
             true
         }
     }
@@ -256,22 +226,6 @@ mod tests {
         held
     }
 
-    /// `held` run on a thread of its own, once `seen` has entered the run.
-    fn running(
-        seen: &'static Seen,
-        held: &Arc<HeldTick<SeenJob>>,
-    ) -> std::thread::JoinHandle<bool> {
-        seen.release.store(false, Ordering::SeqCst);
-        let runner = {
-            let held = Arc::clone(held);
-            std::thread::spawn(move || held.run())
-        };
-        while !seen.running.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        runner
-    }
-
     /// A job waiting for its run is let go of by the stop itself, and runs no more. Turned red by
     /// a stop that leaves the job held, or a run after it.
     #[test]
@@ -284,37 +238,6 @@ mod tests {
         assert!(held.is_let_go());
         assert!(!held.run(), "no run after the stop");
         assert_eq!(SEEN.runs.load(Ordering::SeqCst), 1);
-    }
-
-    /// A stop made on another thread while the job runs returns only once the run has ended and
-    /// the job has been let go of: the stop is seen waiting, not finished, with the job held, and
-    /// returns once the run is let end. Turned red by a stop that returns while the run is in
-    /// flight.
-    #[test]
-    fn a_stop_on_another_thread_waits_for_the_run_in_flight() {
-        static SEEN: Seen = Seen::new(false);
-        let held = held_over(&SEEN);
-        let runner = running(&SEEN, &held);
-        let stopper = {
-            let held = Arc::clone(&held);
-            std::thread::spawn(move || held.stop(false))
-        };
-        while held.stops_waiting() == 0 && !stopper.is_finished() {
-            std::thread::yield_now();
-        }
-        assert!(!stopper.is_finished(), "the stop waits for the run");
-        assert_eq!(held.stops_waiting(), 1, "one stop waits for the run");
-        assert!(!SEEN.dropped.load(Ordering::SeqCst));
-        SEEN.release.store(true, Ordering::SeqCst);
-        stopper.join().expect("the stopper");
-        assert!(
-            SEEN.dropped.load(Ordering::SeqCst),
-            "the job was let go of before the stop returned"
-        );
-        assert!(
-            !runner.join().expect("the runner"),
-            "a stopped run goes no further"
-        );
     }
 
     /// A stop made from inside the job's own run returns at once, and the run's end lets the job
@@ -331,21 +254,114 @@ mod tests {
         assert!(held.is_let_go());
     }
 
-    /// A stop made inside a delivery of the session does not wait for a run on another thread,
-    /// which may be waiting for that delivery's call; the run's end lets the job go. Turned red by
-    /// a stop that waits there.
-    #[test]
-    fn a_stop_inside_a_delivery_returns_at_once() {
-        static SEEN: Seen = Seen::new(false);
-        let held = held_over(&SEEN);
-        let runner = running(&SEEN, &held);
-        held.stop(true);
-        assert!(!held.is_let_go(), "the run still holds the job");
-        SEEN.release.store(true, Ordering::SeqCst);
-        assert!(!runner.join().expect("the runner"));
-        assert!(
-            SEEN.dropped.load(Ordering::SeqCst),
-            "the run's end let it go"
-        );
+    /// A stop beside a run on another thread, in every schedule the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use wz_host_sync::model::{check, scope, switch_point};
+        use wz_host_sync::Mutex;
+
+        /// What a job run beside a stop tells: whether it is inside its run, how often it ran and
+        /// whether it was dropped. Its run takes `delivery`, as one whose call waits for the
+        /// session's delivery does.
+        #[derive(Default)]
+        struct Told {
+            running: AtomicBool,
+            runs: AtomicUsize,
+            dropped: AtomicBool,
+        }
+
+        struct Job<'a> {
+            told: &'a Told,
+            delivery: &'a Mutex<()>,
+        }
+
+        impl PeriodicJob for Job<'_> {
+            fn call(&self) -> bool {
+                self.told.running.store(true, Ordering::SeqCst);
+                self.told.runs.fetch_add(1, Ordering::SeqCst);
+                switch_point();
+                drop(self.delivery.lock());
+                self.told.running.store(false, Ordering::SeqCst);
+                true
+            }
+        }
+
+        impl Drop for Job<'_> {
+            fn drop(&mut self) {
+                self.told.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        /// A stop made on another thread while the job runs returns only once the run has ended and
+        /// the job has been let go of, and none runs after it. The CONTROL is that a search made a
+        /// stop inside a run, and one outside any. Turned red by a stop that returns while the run
+        /// is in flight.
+        #[test]
+        fn a_stop_on_another_thread_waits_for_the_run_in_flight() {
+            let stops = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+            let counted = Arc::clone(&stops);
+            check(move || {
+                let (told, delivery) = (Told::default(), Mutex::new(()));
+                let held = HeldTick::in_arc(Job {
+                    told: &told,
+                    delivery: &delivery,
+                });
+                scope(|threads| {
+                    let runner = threads.spawn(|| held.run());
+                    let in_flight = told.running.load(Ordering::SeqCst);
+                    counted[usize::from(in_flight)].fetch_add(1, Ordering::SeqCst);
+                    held.stop(false);
+                    assert!(!told.running.load(Ordering::SeqCst), "the run has ended");
+                    assert!(
+                        told.dropped.load(Ordering::SeqCst),
+                        "the job was let go of before the stop returned"
+                    );
+                    let ran = told.runs.load(Ordering::SeqCst);
+                    let went_on = runner.join();
+                    assert!(!in_flight || !went_on, "a stopped run goes no further");
+                    assert!(!held.run(), "no run after the stop");
+                    assert_eq!(told.runs.load(Ordering::SeqCst), ran);
+                });
+            });
+            assert!(
+                stops.iter().all(|seen| seen.load(Ordering::SeqCst) > 0),
+                "CONTROL: {stops:?}"
+            );
+        }
+
+        /// A stop made inside a delivery of the session does not wait for a run on another thread,
+        /// which may be waiting for that delivery's call: here the run waits for what the
+        /// delivery holds, so a stop that waited would never return. The run's end lets the job
+        /// go. The CONTROL is that a stop returned with the run still holding the job. Turned red
+        /// by a stop that waits there, which the search finds as a deadlock.
+        #[test]
+        fn a_stop_inside_a_delivery_returns_at_once() {
+            let left = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&left);
+            check(move || {
+                let (told, delivery) = (Told::default(), Mutex::new(()));
+                let held = HeldTick::in_arc(Job {
+                    told: &told,
+                    delivery: &delivery,
+                });
+                scope(|threads| {
+                    let inside = delivery.lock();
+                    let runner = threads.spawn(|| held.run());
+                    held.stop(true);
+                    if !held.is_let_go() {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                    }
+                    drop(inside);
+                    assert!(!runner.join(), "a stopped run goes no further");
+                });
+                assert!(held.is_let_go());
+                assert!(
+                    told.dropped.load(Ordering::SeqCst),
+                    "the run's end let it go"
+                );
+            });
+            assert!(left.load(Ordering::SeqCst) > 0, "CONTROL: a run in flight");
+        }
     }
 }

@@ -208,6 +208,10 @@ pub(crate) struct StatedGroups {
 }
 
 impl StatedGroups {
+    /// No row.
+    #[cfg(feature = "config-document")]
+    pub(crate) const NONE: Self = Self { rows: Vec::new() };
+
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
     /// held. `Z_ERR_CONFIG_FAILED_INSERT` when it replaces none and the rows are full or the heap
     /// has no room, the rows as they were.
@@ -234,7 +238,7 @@ impl StatedGroups {
     }
 
     /// Whether no row is held: what the document door asks of the rows a document states.
-    #[cfg(any(test, feature = "config-document"))]
+    #[cfg(feature = "config-document")]
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -310,17 +314,21 @@ pub unsafe extern "C" fn zext_config_group(
             Err(code) => return code,
         };
         let state = &mut *((*config).handle as *mut ConfigState);
-        match state.groups.state(row) {
+        match state.beside_mut().groups.state(row) {
             Ok(()) => Z_OK,
             Err(code) => code,
         }
     })
 }
 
+/// The rows the door added to `cfg`.
+fn door_rows(cfg: &ConfigState) -> &[GroupRow] {
+    cfg.beside().map_or(&[], |beside| beside.groups.rows())
+}
+
 /// The locators of every group row `cfg` states, the door's and the document's.
 pub(crate) fn row_endpoints(cfg: &ConfigState) -> impl Iterator<Item = &str> + '_ {
-    cfg.groups
-        .rows()
+    door_rows(cfg)
         .iter()
         .chain(cfg.policies.document_groups())
         .chain(cfg.policies.document_listened_groups())
@@ -370,7 +378,7 @@ fn composed<'c>(
     cfg: &'c ConfigState,
     listened: Option<&'c str>,
 ) -> impl Iterator<Item = &'c GroupRow> + 'c {
-    let door = cfg.groups.rows();
+    let door = door_rows(cfg);
     let document = cfg.policies.document_groups();
     let named_in = |rows: &'c [GroupRow], id: Option<LinkName>| {
         id.and_then(|id| rows.iter().find(|held| held.id == Some(id)))
@@ -397,6 +405,7 @@ fn composed<'c>(
 /// twice, and a batch past the session's multicast batch; `ZEXT_ERR_UNSUPPORTED` for a loopback
 /// stated for a group that rides the program's transport (`rides_program`), whose sockets are the
 /// program's; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy.
+#[inline(never)]
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     listened: Option<&str>,
@@ -526,8 +535,7 @@ mod tests {
 
     /// The locators of the rows the door holds, in their order.
     fn rows(cfg: &ConfigState) -> Vec<&str> {
-        cfg.groups
-            .rows()
+        door_rows(cfg)
             .iter()
             .map(|row| row.endpoint.as_str())
             .collect()
@@ -564,7 +572,7 @@ mod tests {
             // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
             let code =
                 unsafe { zext_config_group(&mut config, core::ptr::null(), locator.as_ptr(), at) };
-            assert_eq!(cfg.groups.is_empty(), code != Z_OK);
+            assert_eq!(door_rows(&cfg).is_empty(), code != Z_OK);
             code
         });
         let mut cfg = ConfigState::default();
@@ -578,7 +586,7 @@ mod tests {
             Z_OK
         );
         assert_eq!(group(&mut cfg, None, &group_at(2), None), Z_OK);
-        for row in cfg.groups.rows() {
+        for row in door_rows(&cfg) {
             assert_eq!(
                 row.options,
                 GroupOptions::default(),
@@ -599,7 +607,7 @@ mod tests {
         assert_eq!(group(&mut cfg, Some(c"cell"), &first, Some(&stated)), Z_OK);
         assert_eq!(group(&mut cfg, None, &second, None), Z_OK);
         assert_eq!(
-            cfg.groups.rows().first().map(|row| row.options),
+            door_rows(&cfg).first().map(|row| row.options),
             Some(GroupOptions {
                 loopback: Some(MulticastLoopback::Off),
                 members: Some(3),
@@ -613,8 +621,7 @@ mod tests {
             "the row of the id keeps its place"
         );
         assert_eq!(
-            cfg.groups
-                .rows()
+            door_rows(&cfg)
                 .first()
                 .map(|row| (row.id.map(|id| String::from(id.as_str())), row.options)),
             Some((Some(String::from("cell")), GroupOptions::default())),
@@ -634,10 +641,7 @@ mod tests {
                 Z_OK
             );
             assert_eq!(
-                cfg.groups
-                    .rows()
-                    .first()
-                    .and_then(|row| row.options.loopback),
+                door_rows(&cfg).first().and_then(|row| row.options.loopback),
                 loopback
             );
         }
@@ -652,7 +656,7 @@ mod tests {
         let mut cfg = ConfigState::default();
         let held = group_at(1);
         assert_eq!(group(&mut cfg, Some(c"held"), &held, None), Z_OK);
-        let kept = cfg.groups.clone();
+        let kept = door_rows(&cfg).to_vec();
         let good = zext_group_options_t::DEFAULT;
         let locator = group_at(2);
         // SAFETY: each pointer is null, or live and whole.
@@ -722,7 +726,8 @@ mod tests {
                 "{id:?} {locator:?} {raw:?}"
             );
             assert_eq!(
-                cfg.groups, kept,
+                door_rows(&cfg),
+                kept,
                 "a refused {id:?} {locator:?} {raw:?} leaves the rows"
             );
         }
@@ -735,7 +740,7 @@ mod tests {
                 group(&mut cfg, None, &locator, Some(&reserved_size_set)),
                 Z_EINVAL
             );
-            assert_eq!(cfg.groups, kept);
+            assert_eq!(door_rows(&cfg), kept);
         }
         // The edges of each range are taken.
         let most = u16::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).unwrap_or(u16::MAX);
@@ -783,9 +788,9 @@ mod tests {
         );
         let last = GROUP_ROWS - 1;
         assert_eq!(group(&mut cfg, Some(&ids[last]), &past, None), Z_OK);
-        assert_eq!(cfg.groups.rows().len(), GROUP_ROWS);
+        assert_eq!(door_rows(&cfg).len(), GROUP_ROWS);
         assert_eq!(
-            cfg.groups.rows().get(last).map(|row| row.endpoint.as_str()),
+            door_rows(&cfg).get(last).map(|row| row.endpoint.as_str()),
             past.to_str().ok()
         );
     }

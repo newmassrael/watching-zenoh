@@ -495,10 +495,91 @@ impl PushDeadline {
     }
 }
 
+/// The deadline a push is handed: made already, or made where it is first asked. A message that
+/// joins the frame open for it waits for nothing, so a push that ends there asks for none.
+pub trait SenderDeadline {
+    /// Whether the message may be dropped when its link has no room
+    /// ([`PushDeadline::droppable`]), which is asked of every message.
+    fn droppable(&self) -> bool;
+
+    /// The deadline, which the waits of the push spend where it lies.
+    fn made(&mut self) -> &mut PushDeadline;
+}
+
+impl SenderDeadline for PushDeadline {
+    #[inline(always)]
+    fn droppable(&self) -> bool {
+        Self::droppable(self)
+    }
+
+    #[inline(always)]
+    fn made(&mut self) -> &mut PushDeadline {
+        self
+    }
+}
+
+/// The deadline of a message whose sender reads it off its session, the lease of the link among
+/// it, once and only where the push has something to wait for ([`SenderDeadline`]).
+///
+/// It lies in its sender's frame (`made`) and not in this, so a push that hands it to its link
+/// lends out that alone, and what `make` reads stays in registers.
+#[derive(Debug)]
+pub struct LateDeadline<'d, F> {
+    droppable: bool,
+    make: F,
+    made: &'d mut Option<PushDeadline>,
+}
+
+impl<'d, F: Fn() -> PushDeadline> LateDeadline<'d, F> {
+    /// The deadline `make` makes in `made`, of a message that may be dropped where `droppable`.
+    #[inline(always)]
+    pub const fn new(droppable: bool, make: F, made: &'d mut Option<PushDeadline>) -> Self {
+        Self {
+            droppable,
+            make,
+            made,
+        }
+    }
+}
+
+impl<F: Fn() -> PushDeadline> SenderDeadline for LateDeadline<'_, F> {
+    #[inline(always)]
+    fn droppable(&self) -> bool {
+        self.droppable
+    }
+
+    #[inline(always)]
+    fn made(&mut self) -> &mut PushDeadline {
+        self.made.get_or_insert_with(&self.make)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session_init_params::WAIT_BEFORE_CLOSE_US;
+
+    /// A deadline made late is made once, at the first ask, and keeps what a wait spends of it;
+    /// whether its message may be dropped is told with none made. Turned red by a
+    /// `LateDeadline::made` that makes another at each ask, or a `new` that makes one.
+    #[test]
+    fn a_late_deadline_is_made_once_where_it_is_first_asked() {
+        let conf = blocking_conf(None);
+        let makes = core::cell::Cell::new(0);
+        let mut made = None;
+        let make = || {
+            makes.set(makes.get() + 1);
+            PushDeadline::new(true, &conf)
+        };
+        let mut late = LateDeadline::new(true, make, &mut made);
+        assert!(late.droppable());
+        assert_eq!(makes.get(), 0, "nothing asked it");
+        let whole = late.made().left_us();
+        assert!(whole > 1, "CONTROL: a wait to spend");
+        late.made().spend(1);
+        assert_eq!(late.made().left_us(), whole - 1);
+        assert_eq!(makes.get(), 1);
+    }
 
     /// A chain is kept for a probe that names its sender, blocking or droppable, and stays one
     /// past each fragment, so each next fragment asks for room without a wait; a probe that names

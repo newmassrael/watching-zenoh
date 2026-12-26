@@ -64,6 +64,9 @@
 #![no_std]
 #![allow(clippy::all)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 

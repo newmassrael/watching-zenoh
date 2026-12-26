@@ -110,6 +110,27 @@ impl<E, M> From<E> for HostTlsError<E, M> {
     }
 }
 
+/// Why the secure links of a session that read their material where each is made could not be made:
+/// `refused`, and whose material it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkRefused<R> {
+    /// The row, among the endpoints the session listens on, of the one whose own material makes no
+    /// listener; `None` for the session's own.
+    pub listener: Option<usize>,
+    /// Why.
+    pub refused: R,
+}
+
+impl<R> LinkRefused<R> {
+    /// The refusal of the session's own material.
+    pub(crate) const fn session(refused: R) -> Self {
+        Self {
+            listener: None,
+            refused,
+        }
+    }
+}
+
 /// What the channel `H` refuses its material or its start with.
 type ChannelError<H> = HostTlsError<<H as HostChannel>::Error, <H as HostChannel>::Material>;
 
@@ -210,7 +231,7 @@ pub struct HostTls<D, C, H: HostChannel = DefaultChannel> {
     listen_roots: Option<&'static H::Roots>,
     /// The dial of each endpoint that stated material of its own, by the endpoint's row and its
     /// text as the engine is handed it.
-    own_dials: Vec<EndpointDial<D, H>>,
+    own_dials: Vec<EndpointDial<OwnDial<D, H>>>,
     /// The listener of each endpoint that stated material of its own, by the address or the host it
     /// names: `None` when that material has no certificate chain and key.
     own_listens: Vec<AddressListen<D, C, H>>,
@@ -243,31 +264,32 @@ type OwnDial<D, H> = (RoleDial<D, H>, Option<RootsOf<H>>);
 /// The dial a config states and the roots it verifies against, each `None` without roots.
 type DialHalf<D, H> = (Option<RoleDial<D, H>>, Option<RootsOf<H>>);
 
-/// The dial of one endpoint of the session's own that stated material of its own.
-struct EndpointDial<D, H: HostChannel> {
+/// What one endpoint of the session's own that stated material of its own is dialled with: how a
+/// `tls/` or a `quic/` link finds what its endpoint stated for it alone.
+#[derive(Clone)]
+pub(crate) struct EndpointDial<T> {
     /// The endpoint's row among those the session dials.
     row: usize,
     /// The endpoint's text as the engine is handed it.
     endpoint: String,
-    /// The dial its material makes: `None` when that material has neither roots nor a pre-shared
-    /// key, so the dial is refused as the session's is.
-    dial: Option<OwnDial<D, H>>,
+    /// What its material makes: `None` when that material makes no dial, so the dial is refused as
+    /// it is made and never falls to the session's.
+    pub(crate) dial: Option<T>,
 }
 
-impl<D: Clone, H: HostChannel> Clone for EndpointDial<D, H> {
-    fn clone(&self) -> Self {
+impl<T> EndpointDial<T> {
+    /// The dial of the endpoint `own`, made as `dial`.
+    pub(crate) fn of(own: &EndpointTls, dial: Option<T>) -> Self {
         Self {
-            row: self.row,
-            endpoint: self.endpoint.clone(),
-            dial: self.dial.clone(),
+            row: own.row,
+            endpoint: own.endpoint.clone(),
+            dial,
         }
     }
-}
 
-impl<D, H: HostChannel> EndpointDial<D, H> {
     /// Whether this is the dial of `peer`: the session's own endpoint in its row, by the text the
     /// row holds. A dial no row holds is no endpoint's of these.
-    fn is_of(&self, peer: DialPeer<'_>) -> bool {
+    pub(crate) fn is_of(&self, peer: DialPeer<'_>) -> bool {
         peer.row() == Some(self.row) && peer.endpoint() == self.endpoint
     }
 }
@@ -284,7 +306,7 @@ type AddressListen<D, C, H> = (ListenedAt, Option<OwnListen<D, C, H>>);
 
 /// What an endpoint to listen on names its port at, by which its listener is found again.
 #[derive(Clone)]
-enum ListenedAt {
+pub(crate) enum ListenedAt {
     /// The address it names.
     Address(SocketAddr),
     /// The host it names, by the endpoint's whole text: which of the host's addresses it is bound
@@ -295,9 +317,15 @@ enum ListenedAt {
 
 impl ListenedAt {
     /// What the text `endpoint` names, `None` for one no listener reads.
-    fn of(endpoint: &str) -> Option<Self> {
+    pub(crate) fn of(endpoint: &str) -> Option<Self> {
         match parse_listen_locator(endpoint) {
-            Ok(locator) => locator.as_ip().map(|ip| Self::Address(ip.at)),
+            Ok(locator) => {
+                #[cfg(feature = "quic")]
+                if let Some(quic) = locator.as_quic() {
+                    return Some(Self::Address(quic.at));
+                }
+                locator.as_ip().map(|ip| Self::Address(ip.at))
+            }
             // Read as over a network that resolves: over one that does not, the listener refuses a
             // host before it asks for its material.
             #[cfg(feature = "listen-host-names")]
@@ -310,7 +338,7 @@ impl ListenedAt {
     }
 
     /// Whether a port bound at `at` for the text `endpoint` is this one.
-    fn names(&self, at: SocketAddr, endpoint: &str) -> bool {
+    pub(crate) fn names(&self, at: SocketAddr, endpoint: &str) -> bool {
         #[cfg(not(feature = "listen-host-names"))]
         let _ = endpoint;
         match self {
@@ -463,7 +491,7 @@ where
             // SAFETY: written whole above, reached through nothing else, and read by nothing
             // after.
             unsafe { place.assume_init_drop() };
-            return Err(refused);
+            return Err(refused.refused);
         }
         Ok(())
     }
@@ -471,21 +499,18 @@ where
     /// [`Self::from_session`] for links that read their material where each is made: the
     /// session's as [`Self::from_config_at_link`] makes it, told `dials`, and an endpoint's dial
     /// whose half its material cannot make left unmade, refused as it is made, as zenoh's link
-    /// fails alone; a listener's half that cannot be made refuses the value.
+    /// fails alone; a listener's half that cannot be made refuses the value, the refusal naming the
+    /// endpoint whose own material it is.
     pub fn from_session_at_link(
         inner: D,
         tls: &SessionTls,
         accept_timeout_ms: u64,
         clock: &C,
         dials: bool,
-    ) -> Result<Self, ChannelError<H>> {
-        let mut made = Self::from_config_at_link(
-            inner.clone(),
-            &tls.session,
-            accept_timeout_ms,
-            clock,
-            dials,
-        )?;
+    ) -> Result<Self, LinkRefused<ChannelError<H>>> {
+        let mut made =
+            Self::from_config_at_link(inner.clone(), &tls.session, accept_timeout_ms, clock, dials)
+                .map_err(LinkRefused::session)?;
         made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, true)?;
         Ok(made)
     }
@@ -499,16 +524,17 @@ where
         accept_timeout_ms: u64,
         clock: &C,
         at_link: bool,
-    ) -> Result<(), ChannelError<H>> {
+    ) -> Result<(), LinkRefused<ChannelError<H>>> {
         for own in endpoints {
-            // A `dtls/` endpoint's key is its own link's (`dtls::HostDtls`): no `tls/` dial or
-            // listener takes it, as none of another scheme's address would.
-            #[cfg(feature = "link-dtls")]
-            if dtls::is_dtls(&own.endpoint) {
+            // The material of an endpoint of another scheme is its own link's (`dtls::HostDtls`,
+            // `crate::quic::HostQuic`): no `tls/` dial or listener takes it, as none of another
+            // scheme's address would.
+            #[cfg(any(feature = "link-dtls", feature = "quic"))]
+            if !own.endpoint.starts_with("tls/") {
                 continue;
             }
             if has_material(&own.tls) {
-                ensure_started::<H>()?;
+                ensure_started::<H>().map_err(LinkRefused::session)?;
             }
             match own.role {
                 TlsRole::Dial => {
@@ -520,24 +546,24 @@ where
                     } else if at_link {
                         Self::dial_of(inner.clone(), &own.tls).unwrap_or_default()
                     } else {
-                        Self::dial_of(inner.clone(), &own.tls)?
+                        Self::dial_of(inner.clone(), &own.tls).map_err(LinkRefused::session)?
                     };
                     let dial = match made {
                         (Some(dial), roots) => Some((dial, roots)),
                         (None, _) => None,
                     };
-                    self.own_dials.push(EndpointDial {
-                        row: own.row,
-                        endpoint: own.endpoint.clone(),
-                        dial,
-                    });
+                    self.own_dials.push(EndpointDial::of(own, dial));
                 }
                 TlsRole::Listen => {
                     let Some(at) = ListenedAt::of(&own.endpoint) else {
                         continue;
                     };
                     let timeout_ms = own.handshake_timeout_ms.unwrap_or(accept_timeout_ms);
-                    let listen = Self::listen_of(inner.clone(), &own.tls, timeout_ms, clock)?;
+                    let listen = Self::listen_of(inner.clone(), &own.tls, timeout_ms, clock)
+                        .map_err(|refused| LinkRefused {
+                            listener: Some(own.row),
+                            refused,
+                        })?;
                     self.own_listens.push((at, listen));
                 }
             }
@@ -805,7 +831,7 @@ mod tests {
     #[test]
     fn an_endpoints_own_dial_is_found_by_its_row_and_its_text() {
         const AT: &str = "tls/127.0.0.1:7447";
-        let own = EndpointDial::<(), DefaultChannel> {
+        let own = EndpointDial::<()> {
             row: 1,
             endpoint: String::from(AT),
             dial: None,

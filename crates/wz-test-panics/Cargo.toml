@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# What a panic on a thread that is no test's does to a test process: it ends it. A crate of its own,
-# with no dependency outside its tests, so that a test binary of any crate links it and nothing with
-# it.
+# What a panic on a thread that is no test's does to a test process: it ends it. A crate of its own
+# with no dependency, so that a test binary of any crate links it and nothing with it. Its tests have
+# none either: cargo opens every manifest this one leads to wherever a program is built from a crate
+# whose tests link it, the generators of the landing among them (bx.toml, regen-codegen). So the tests
+# that need another crate, which run a child process, are wz-host-test-support's.
 
 [package]
 name = "wz-test-panics"
@@ -18,17 +20,6 @@ publish = false
 [lib]
 name = "wz_test_panics"
 path = "src/lib.rs"
-
-# The child runs whose end the tests of `tests/system` read.
-[dev-dependencies]
-wz-host-test-support = { path = "../wz-host-test-support" }
-
-# The tests whose subject is the host itself, the end of a process, as one executable named after the
-# crate: a run of several packages prints a test by its executable's name alone
-# (`scripts/lib/test_sets.py`).
-[[test]]
-name = "wz_test_panics_system"
-path = "tests/system/main.rs"
 
 [lints]
 workspace = true

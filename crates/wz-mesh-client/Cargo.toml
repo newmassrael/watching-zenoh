@@ -36,6 +36,7 @@ wz-host-sync = { path = "../wz-host-sync", features = ["std-thread"] }
 [dev-dependencies]
 # The port picker every test of the workspace takes its loopback numbers from.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

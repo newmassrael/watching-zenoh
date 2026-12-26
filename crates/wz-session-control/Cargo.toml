@@ -42,5 +42,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "declare-subscriber",
 ] }
 
+[dev-dependencies]
+# The tests tell the faces of tables that keep what each was told.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "told-rows",
+] }
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

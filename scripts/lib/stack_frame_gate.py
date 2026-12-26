@@ -199,7 +199,17 @@ IMAGES = (
         # fewer: `dispatch_control_in_place` (80) is off it, `StreamFlow::receive` is 176 -> 144,
         # `dispatch_datagram` 192 -> 176 and `control_unit` 120 -> 112. The fall is main's, since
         # the figure above; the commits that moved it were not separated.
-        peak=5572,
+        #
+        # 2026-12-25 -- 4,920 bytes over 15 frames (-652), read by Layer Q on hosted run 51561790474
+        # (main's 404df62b5f), 2 calls through a register on the path not followed (3 before). The
+        # check of the accept cookie (`decode_accept_cookie` 616, `signing_key::keyed` 256 and
+        # SHA-256's two frames) is no longer on the worst chain, and the task's own frame is 2,888
+        # (3,200). The worst is now the read of an OAM's extensions: `wz_task`, `PumpRx::take_held`
+        # 152, `StreamFlow::receive` 88, the call of a unit 296, `control_unit` 136,
+        # `read_control_in_place` 176, `read_control` 528, the OAM's view 64, the walk of its chain
+        # 224, `judge_entry_body` 176 and the reads beneath it. The commits that moved it were not
+        # separated.
+        peak=4920,
     ),
     Image(
         key="frt2",

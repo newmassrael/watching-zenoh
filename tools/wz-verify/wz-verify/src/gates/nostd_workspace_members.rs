@@ -50,7 +50,6 @@
 //!    `TypeError`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use serde_json::Value;
@@ -87,7 +86,7 @@ const EXCLUSIVE: [(&str, &str); 2] = [(TARGET, FEATURE_NODE), (LENT_TARGET, LENT
 static LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(\d+)(.*)$", pyre::NONE));
 
 /// Whether one member's inverted tree has the feature node `node`.
-pub(super) fn enables_node(tree: &str, node: &str) -> bool {
+fn enables_node(tree: &str, node: &str) -> bool {
     py::splitlines(tree)
         .iter()
         .filter_map(|raw| LINE.match_(raw))
@@ -95,7 +94,7 @@ pub(super) fn enables_node(tree: &str, node: &str) -> bool {
 }
 
 /// `str(subprocess.CalledProcessError)` of a cargo run that failed.
-pub(super) fn called_process_error(args: &[&str], code: Option<i32>) -> String {
+fn called_process_error(args: &[&str], code: Option<i32>) -> String {
     let words: Vec<String> = args.iter().map(|a| py::py_repr_str(a)).collect();
     let command = format!("[{}]", words.join(", "));
     match code {
@@ -248,8 +247,9 @@ fn asked(member: &str, target: &str, reach: &Reach) -> bool {
 
 /// `member`'s own build inverted at `target`; empty when it does not depend on it at all.
 fn member_tree(corpus: &Corpus, member: &str, target: &str) -> Result<String, String> {
+    // Locked, so an answer is one the machine keeps while no manifest moves.
     let args = [
-        "-p", member, "-e", "features", "-i", target, "--prefix", "depth",
+        "--locked", "-p", member, "-e", "features", "-i", target, "--prefix", "depth",
     ];
     let run = corpus
         .cargo_tree(WORKSPACE, &args)
@@ -302,18 +302,10 @@ fn found_side_by_side(
         })
         .filter(|(m, target)| asked(m, target, reach))
         .collect();
-    let at_once = wz_corpus::jobs::jobs().min(MOST_AT_ONCE).min(wanted.len());
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..at_once {
-            scope.spawn(|| {
-                while let Some((member, target)) = wanted.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    // Its answer, or its failure, is the corpus's, read below in order.
-                    let _ = member_tree(corpus, member, target);
-                }
-            });
-        }
+    let at_once = wz_corpus::jobs::jobs().min(MOST_AT_ONCE);
+    wz_corpus::jobs::par_map_in(at_once, &wanted, |(member, target)| {
+        // Its answer, or its failure, is the corpus's, read below in order.
+        let _ = member_tree(corpus, member, target);
     });
     found_members(members, &|m, target| member_tree(corpus, m, target), reach)
 }

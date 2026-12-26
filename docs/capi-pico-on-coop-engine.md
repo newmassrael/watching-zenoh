@@ -502,7 +502,7 @@ it behaves as pico behaves in both of pico's threading arms.
   `declarations_synced`. Five tests over the router stand-in: a burst a turn and an interval
   between, a declaration made during the replay told once, a retraction sent only if the peer was
   told, a replay cut short by a lost link begun again on the next, and the unpaced single turn.
-  Not on this engine: `wait_declarations_stable` and a synced query, which need a reader of the
+  Not on this engine: a synced query, which needs a reader of the
   peer's finals that the heap host's bookkeeping does not give an engine with no owned frames.
 - 2026-10-25: the advanced plane, surveyed (`docs/advanced-pubsub-on-a-neutral-core.md`). The
   publisher and subscriber exist once, in the tokio crate (13,314 lines across five files, 8,486 of
@@ -1017,7 +1017,7 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     (`engine-tokio` on is the tokio engine, as `engine-coop` beside it always was), so the choice
     is not a `compile_error!`: that was tried, and it broke `--all-features` and the gates built on
     it. What proves it: `tests/tls_provider.rs` (8, the provider against itself, among them that a
-    dial states the time, which fails when the call is removed) and `tests/tls_coop_roundtrip.rs`
+    dial states the time, which fails when the call is removed) and `tests/system/files/tls_coop_roundtrip.rs`
     (2, through the exported `z_*` symbols: a put each way over `tls/`, and a dial that trusts
     another certificate does not open; both fail when the stack is built without the link).
   - T4, the real programs (Layer E: upstream's `z_pub_tls` and `z_sub_tls` against the
@@ -1150,11 +1150,11 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     the typed listener (`TlsDial::listen_counted`) and, in a build with `event-ring`, writes one
     library event per drop: source `ZEXT_EVENT_SOURCE_TLS_HANDSHAKE_DROPPED` (0xFF01), level
     255, two integers: why (`ZEXT_EVENT_TLS_DROP_STALLED`, `_NO_ROOM` or `_OTHER`) and the
-    channel's own code. `tests/tls_handshake_drop_event.rs` (lane `C1co tls handshake drop
+    channel's own code. `tests/system/tls_handshake_drop_event.rs` (lane `C1co tls handshake drop
     event`, 2 passed guarded) holds two of the three words through the ABI and reads the event
     back through `zext_event_read`: a connection that is not TLS is `OTHER` with the channel's
     code, and a connection that is made and says nothing is `STALLED` with the code 0 once the
-    accept budget (`PICO_ACCEPT_TIMEOUT_MS`, 1000 ms) passes; the pair runs in 1.0 s. With the
+    accept budget (`PICO_ACCEPT_TIMEOUT_MS`, 1000 ms) passes on the time the test moves. With the
     telling switched off the first fails for want of the event, and with the stalled word made
     another the second fails (`left: 2, right: 0`), both measured. `NO_ROOM` is held by the
     channel's tests (`arena_exhaustion`), not by an ABI one: the provider's arena is 4 MiB, and

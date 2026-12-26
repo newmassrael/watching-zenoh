@@ -298,7 +298,7 @@ fn default_class_keys(corpus: &Corpus, src: &str, fixture: &str) -> Result<Class
 /// Every test fn under `crates/` that reads a key set, in path order.
 fn dependent_tests(corpus: &Corpus) -> Result<Vec<Dependent>, String> {
     let mut rows = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{CRATES}**/*.rs")]) {
         let path = file.path();
         if !path.starts_with(CRATES) || !path.ends_with(".rs") {
             continue;
@@ -481,6 +481,7 @@ fn unproven(corpus: &Corpus) -> Result<Tally, String> {
             "give the key's row in {EFFECT_TABLE} a `{PROVEN_VERDICT}` witness, a run beside the \
              upstream that shows its effect"
         ),
+        ..Tally::default()
     })
 }
 

@@ -139,7 +139,12 @@ pub fn grade(
     let files = cited(reasons);
     let locations = rootless_locations(pin);
     let (counts, findings) = scan(&files, Some(pin), Some(&locations));
-    (counts, findings, tallies(&files, own_dirs))
+    // An atom is one reason, and its text moves to no other.
+    let unanchored = tallies(&files, own_dirs).into_iter().map(|(name, tally)| {
+        let summed = false;
+        (name, Tally { summed, ..tally })
+    });
+    (counts, findings, unanchored.collect())
 }
 
 /// The reasons as the anchor gate's scanner reads files, each under its atom's name.
@@ -641,7 +646,7 @@ fn verdict_of(findings: &[&str]) -> Report {
     };
     let line = Tally {
         held: BTreeMap::from([("an-atom.txt".to_string(), 1)]),
-        repair: String::new(),
+        ..Tally::default()
     };
     let findings: Vec<String> = findings.iter().map(|f| f.to_string()).collect();
     let unanchored = Tallies::from([("line-form".to_string(), line)]);

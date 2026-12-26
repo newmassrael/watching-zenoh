@@ -521,9 +521,7 @@ fn gated_reply_del_attachment(
 /// a reply's source_info ext is byte-identical to a pubsub Put's (a Reply
 /// body IS a Put push-body, zenoh-pico `_z_reply_encode` ->
 /// `_z_push_body_encode`, message.c:517 -> :291-293 emits ext 0x01 exactly
-/// like a normal Put). Returns `None` for a `SourceInfo` whose
-/// `zid_prefix()` is empty (the `Default::default()` sentinel — no source
-/// to identify), mirroring `build_body_extensions`. The per-entry Z
+/// like a normal Put). The per-entry Z
 /// chain-continuation bit is NOT pre-set — the caller's
 /// `apply_chain_z_bits` normalises it once the full body chain is known.
 /// Fallible (the owned ext-zbuf copy), so it runs in `build`'s `Result`.
@@ -533,16 +531,12 @@ fn gated_reply_source_info(
 ) -> Result<Option<ExtEntryOwned>, CodecError> {
     #[cfg(feature = "reply-source-info")]
     {
-        if let Some(si) = source_info {
-            let prefix = si.zid_prefix();
-            if !prefix.is_empty() {
-                // The full-entry source_info SSOT (header ENC_ZBUF|0x01 +
-                // ExtZbuf wrap); Z chain-continuation applied by the caller's
-                // apply_chain_z_bits. The empty-prefix skip stays here.
-                return Ok(Some(encode_source_info_ext_entry(prefix, si.eid, si.sn)?));
-            }
-        }
-        Ok(None)
+        // The full-entry source_info SSOT (header ENC_ZBUF|0x01 +
+        // ExtZbuf wrap); Z chain-continuation applied by the caller's
+        // apply_chain_z_bits.
+        source_info
+            .map(|si| encode_source_info_ext_entry(si.zid(), si.eid(), si.sn()))
+            .transpose()
     }
     #[cfg(not(feature = "reply-source-info"))]
     {

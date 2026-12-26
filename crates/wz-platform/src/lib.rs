@@ -40,6 +40,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 pub mod caller_span;

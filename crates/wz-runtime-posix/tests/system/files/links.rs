@@ -94,7 +94,7 @@ fn a_datagram_the_kernel_has_no_room_for_is_lost_alone_and_the_dialled_link_stan
     use wz_session_core::link::{LinkDropCause, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
 
-    use super::{option, raw, Socket};
+    use super::named::{option, raw, Socket};
 
     fn set(socket: Socket, level: c_int, name: c_int, value: c_int) {
         // SAFETY: `value` is a live `c_int` and the length passed is its size.

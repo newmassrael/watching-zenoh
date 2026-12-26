@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
-    read_captured, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
+    read_captured, wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard,
     PortReservation,
 };
 
@@ -48,7 +48,7 @@ use wz_integration_tests::common::{
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); Layer E runs via --ignored"]
 fn switchboard_value_path_against_zenoh_pico_z_put() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     let z_put = zenoh_pico_cli_binary("z_put");
     let port_res = PortReservation::pick();
     let port = port_res.port();

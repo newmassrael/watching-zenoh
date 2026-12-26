@@ -137,6 +137,26 @@ int main(int argc, char **argv) {
     }
 
     z_sleep_ms(500);
+
+    /* A CONSTANT, moved straight into the put, as its header offers it. */
+    z_bytes_copy_from_str(&payload, "the-constant");
+    z_put_options_default(&opts);
+    opts.encoding = z_encoding_move((z_owned_encoding_t *)&ZP_ENCODING_APPLICATION_JSON);
+    if (z_put(z_loan(s), z_loan(vke), z_move(payload), &opts) < 0) {
+        printf("driver: put of the constant failed\n");
+    }
+
+    z_sleep_ms(500);
+
+    /* THE SPENT ENCODING, moved again: a put leaves it its id. */
+    z_bytes_copy_from_str(&payload, "the-spent");
+    z_put_options_default(&opts);
+    opts.encoding = z_move(encoding);
+    if (z_put(z_loan(s), z_loan(vke), z_move(payload), &opts) < 0) {
+        printf("driver: put of the spent encoding failed\n");
+    }
+
+    z_sleep_ms(500);
     z_drop(z_move(s));
     return 0;
 }
@@ -219,26 +239,38 @@ fn run_arm(driver: &Path, keyexpr: &str, arm: &str) -> String {
     );
 
     // Both the PUT and the DELETE must have landed before the observer's log is
-    // read; the driver's own sleeps cover the send side, this covers the
-    // receive side.
-    let _ = wait_for_substring(&mut stdout, "with encoding", Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(800));
-    read_all(&stdout)
+    // read, and neither says it was the last. Two plain puts follow the driver's
+    // end on the same key: the observer reads every link that has something each
+    // time round, so what the driver sent is read by the time the first of them is,
+    // and printed by the time the second is. The log is what came before the first.
+    let mut said = String::new();
+    for later in LATER_VALUES {
+        let put = Command::new(zenoh_pico_cli_binary("z_put"))
+            .args(["-k", keyexpr, "-v", later, "-e", &listen, "-m", "client"])
+            .output_bounded()
+            .unwrap_or_else(|e| panic!("{arm}: failed to run z_put: {e}"));
+        assert!(
+            put.status.success(),
+            "{arm}: z_put exited {:?}\n--- its stdout ---\n{}",
+            put.status,
+            String::from_utf8_lossy(&put.stdout)
+        );
+        said = wait_for_substring(&mut stdout, later, Duration::from_secs(20)).unwrap_or_else(
+            |said| panic!("{arm}: the observer never heard the later put {later}:\n{said}"),
+        );
+    }
+    let first_later = said
+        .lines()
+        .position(|line| line.contains(LATER_VALUES[0]))
+        .expect("the later put is in the log");
+    said.lines()
+        .take(first_later)
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
-/// Read a tempfile from the start.
-fn read_all(file: &std::fs::File) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = file.try_clone().expect("clone file handle");
-    f.seek(SeekFrom::Start(0)).expect("rewind");
-    let mut raw = Vec::new();
-    f.read_to_end(&mut raw).expect("read observer log");
-    // LOSSY, deliberately: an attachment that fails to decode leaves raw bytes
-    // in the observer's output, and the harness must survive that to REPORT it
-    // rather than dying on it. Both arms are read the same way, so a decode
-    // failure still shows up as a difference when only one arm has it.
-    String::from_utf8_lossy(&raw).into_owned()
-}
+/// The values of the puts that follow the driver's, which end its part of the observer's log.
+const LATER_VALUES: [&str; 2] = ["later-first", "later-second"];
 
 /// Drop the lines whose content cannot agree between two runs.
 ///
@@ -273,6 +305,8 @@ fn normalise(log: &str) -> Vec<String> {
 /// - Making `session_put_options` drop the `encoding` reds exactly the
 ///   `with encoding:` line — `text/plain` becomes `zenoh/bytes` on the wz arm
 ///   while every other line still matches.
+/// - Making a put null the encoding it was moved faults the wz driver at the constant, which lies in
+///   read-only data, and sends the spent one as `zenoh/bytes`.
 /// - Making `z_delete` return early without publishing reds the wz arm at the
 ///   missing second sample: the reference arm shows
 ///   `Received ('demo/y559/opts': '')` + `with kind: 1` and wz shows neither.
@@ -304,13 +338,15 @@ fn put_options_and_delete_match_the_real_pico_on_the_wire() {
 
     // ASSERT THE REFERENCE ARM'S CONTENT FIRST. Two empty logs are equal, and
     // an equality between them proves nothing — the R311y546 rule.
-    assert!(
-        reference_lines
-            .iter()
-            .any(|l| l.contains("with encoding: text/plain")),
-        "the REFERENCE arm did not carry the encoding, so this leg is \
-         measuring the harness rather than wz:\n{reference}"
-    );
+    for (encoding, puts) in [("text/plain", 2), ("application/json", 1)] {
+        let said = format!("with encoding: {encoding}");
+        assert_eq!(
+            reference_lines.iter().filter(|l| l.contains(&said)).count(),
+            puts,
+            "the REFERENCE arm did not carry the encodings, so this leg is \
+             measuring the harness rather than wz:\n{reference}"
+        );
+    }
     assert!(
         reference_lines
             .iter()
@@ -322,9 +358,9 @@ fn put_options_and_delete_match_the_real_pico_on_the_wire() {
             .iter()
             .filter(|l| l.starts_with(">> [Subscriber] Received"))
             .count(),
-        2,
-        "the REFERENCE arm should show the PUT and the DELETE as two samples; \
-         without both, the delete half of this leg is vacuous:\n{reference}"
+        4,
+        "the REFERENCE arm should show the three PUTs and the DELETE as four samples; \
+         without them, the legs of this program are vacuous:\n{reference}"
     );
 
     assert_eq!(

@@ -476,7 +476,7 @@ pub struct NodeCensus {
     /// [`Self::space_of`].
     ///
     /// On the census for [`Self::anchors`]' reason, and taken as an argument
-    /// for `crate::interest::InterestCensus::observe_flow`'s: without it, two
+    /// for `crate::interest::InterestCensus::observe_frame`'s: without it, two
     /// directions of two different stream lists are one number, and a node seen
     /// on both would have its anchor pair silently extended across a boundary
     /// the pair cannot cross.
@@ -550,7 +550,7 @@ impl NodeCensus {
     fn take_the_lists_facts(&mut self, dissection: &crate::Dissection) {
         self.words = dissection.list_zenoh_words();
         self.interfaces = dissection.list_interfaces();
-        self.interface_names = crate::filter::InterfaceNames::of(dissection.interface_names());
+        self.interface_names = crate::filter::InterfaceNames::of(dissection.described_interfaces());
         self.round_trips_ns = dissection.list_round_trips_ns();
     }
 
@@ -917,7 +917,7 @@ impl NodeCensus {
 
     /// R2456 (open-debt item 701) — the space token an observation is in.
     ///
-    /// `crate::agg::ThroughputTable::observe_flow_where`'s composition, spelled
+    /// `crate::agg::ThroughputTable::observe_frame_where`'s composition, spelled
     /// the same way for the same reason: every
     /// [`crate::AnchorSpace::PacketIndex`] list shares one token because a
     /// packet index is global to the capture, while a byte offset is absolute
@@ -997,7 +997,7 @@ impl NodeCensus {
         };
         let node = &mut self.nodes[idx];
         // R2456 (open-debt item 701) — the pair belongs to the space that
-        // OPENED it, which is `crate::agg::ThroughputTable::observe_flow_where`'s
+        // OPENED it, which is `crate::agg::ThroughputTable::observe_frame_where`'s
         // rule and is here for the reason `ObservedNode::anchors_exact` states.
         // An observation from another space cannot extend an interval it is not
         // in; what it does instead is make the interval partial, which the node
@@ -1083,17 +1083,18 @@ impl ScoutingFold {
     }
 
     /// Whether this fold may go on with `scouting`, the list of `flow` now: the
-    /// same flow, nothing trimmed from its front since, nothing fewer produced.
+    /// same flow, no message older than the oldest taken, nothing fewer produced.
     fn continues(&self, flow: &FlowKey, scouting: &crate::Scoutings<'_>) -> bool {
         self.flow == *flow
-            && self.first_produced == first_produced(scouting)
+            && self.first_produced <= first_produced(scouting)
             && self.produced <= scouting.produced()
     }
 
     /// Take the messages of `scouting` this fold has not taken, and return how
     /// many were read.
     fn take_new(&mut self, scouting: crate::Scoutings<'_>) -> u64 {
-        let from = usize::try_from(self.produced - first_produced(&scouting)).unwrap_or(usize::MAX);
+        let from = self.produced.saturating_sub(first_produced(&scouting));
+        let from = usize::try_from(from).unwrap_or(usize::MAX);
         let mut read = 0;
         // By position and not by skipping an iterator: each message is decoded
         // when it is reached, and a skipped one would be decoded too.
@@ -1318,7 +1319,7 @@ pub struct NodeStats {
     /// Calls that continued from where the last one stopped.
     pub resumes: u64,
     /// Scouting messages read, over every datagram flow: each once as its list
-    /// grows, and again only when its list was trimmed at its front.
+    /// grows.
     pub scouting_folded: u64,
 }
 
@@ -1398,7 +1399,6 @@ struct NodeSaved {
     lists: Vec<crate::ListMark>,
     /// Messages folded since the census began: more than the lists hold says
     /// it went on across a front trim and holds history.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     folded: u64,
 }
 
@@ -1407,10 +1407,11 @@ struct NodeSaved {
 ///
 /// # When it continues
 ///
-/// When the capture it stopped in is still a PREFIX of the capture now (the same
-/// lists, nothing trimmed from a list's front: see
-/// `Dissection::capture_order_since`). A message that names a node is folded
-/// like any other: each list is kept apart (`ListPart`) and the lists are
+/// When the lists are the ones it stopped in
+/// (`Dissection::capture_order_since`). A list trimmed at its front is: the
+/// census goes on as the HISTORY of the messages it took, so it still names a node
+/// whose handshake a ceiling has since taken, and a call after a trim folds the
+/// messages that arrived. A message that names a node is folded like any other: each list is kept apart (`ListPart`) and the lists are
 /// joined at every call, so the bytes a direction carried before its handshake
 /// are credited to the node it names, and a node a late handshake names on an
 /// earlier list is numbered before the nodes later lists named, without folding
@@ -1420,12 +1421,10 @@ struct NodeSaved {
 /// Each datagram flow's scouting list is folded once, as it grows, into what it
 /// named, and that is applied to a copy of the census at every call: a node first
 /// named by a HELLO is interned after every node the transport named, an order a
-/// fold of the scouting lists into the saved census could not keep. A list
-/// trimmed at its front is folded again over what it holds, as the census of what
-/// is held reads it.
+/// fold of the scouting lists into the saved census could not keep.
 ///
-/// The result is the census [`nodes`] builds for the same capture, and a test
-/// holds the two equal at every step of a growing one.
+/// The result is the census [`nodes`] builds for a capture that kept every
+/// message taken, and a test holds the two equal at every step of a growing one.
 #[derive(Debug, Default)]
 pub struct NodeMemory {
     saved: Option<NodeSaved>,
@@ -1446,9 +1445,8 @@ impl NodeMemory {
     }
 
     /// Let go of what was folded, so the next call begins again over what the
-    /// lists hold: what a census over its history asks when its planes began
-    /// again there, so the node plane covers the same messages they do.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    /// lists hold: what a census asks when its planes began again there, so the
+    /// node plane covers the same messages they do.
     pub(crate) fn begin_again(&mut self) {
         self.saved = None;
     }
@@ -1456,46 +1454,31 @@ impl NodeMemory {
     /// Whether every message this census has folded is still held by the lists
     /// of `dissection`: then it is the census of what is held, and beginning it
     /// again over them would fold the same messages to the same census.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn covers_only_what_is_held(&self, dissection: &crate::Dissection) -> bool {
         let held: u64 = dissection
             .message_lists_with_origin()
             .map(|(_, _, frames)| frames.len() as u64)
             .sum();
+        let scouting_held = || {
+            self.scouting
+                .iter()
+                .zip(dissection.datagram_flows().iter())
+                .all(|(fold, flow)| fold.first_produced >= first_produced(&flow.scouting()))
+        };
         match &self.saved {
-            Some(saved) => saved.folded <= held,
+            Some(saved) => saved.folded <= held && scouting_held(),
             None => true,
         }
     }
 
     /// The node census of `dissection`, continuing the last one when it may.
     pub fn nodes(&mut self, dissection: &crate::Dissection) -> NodeCensus {
-        self.nodes_with(dissection, crate::TrimPolicy::Restart)
-    }
-
-    /// [`Self::nodes`] for a reader that keeps the HISTORY of what it has folded:
-    /// the census goes on across a front trim instead of beginning again, so it
-    /// still names a node whose handshake a ceiling has since taken, and a call
-    /// after a trim folds the messages that arrived and not the whole capture. It
-    /// differs from the census of the messages held NOW in whatever the trimmed
-    /// ones contributed (a node only they named, the bytes only they carried);
-    /// see [`crate::TrimPolicy`] for who may ask for it.
-    #[cfg(feature = "dissect")]
-    pub(crate) fn nodes_across_trims(&mut self, dissection: &crate::Dissection) -> NodeCensus {
-        self.nodes_with(dissection, crate::TrimPolicy::Continue)
-    }
-
-    fn nodes_with(
-        &mut self,
-        dissection: &crate::Dissection,
-        trims: crate::TrimPolicy,
-    ) -> NodeCensus {
         let current: Vec<(
             FlowKey,
             crate::MessageListOrigin,
             wz_session_core::passive_messages::Messages<'_>,
         )> = dissection.message_lists_with_origin().collect();
-        if !self.resume(&current, trims) {
+        if !self.resume(&current) {
             self.restart(&current);
         }
         let mut census = NodeCensus::new();
@@ -1513,8 +1496,7 @@ impl NodeMemory {
     }
 
     /// Bring the scouting folds up to `dissection`'s datagram flows: each goes on
-    /// with the messages its list produced since the last call, and is folded
-    /// again over what the list holds when the list was trimmed at its front.
+    /// with the messages its list produced since the last call and still holds.
     fn fold_scouting(&mut self, dissection: &crate::Dissection) {
         let flows = dissection.datagram_flows();
         self.scouting.truncate(flows.len());
@@ -1546,6 +1528,9 @@ impl NodeMemory {
             wz_session_core::passive_messages::Messages<'_>,
         )],
     ) {
+        // The scouting lists are read again with the others, so the census covers
+        // what is held of both.
+        self.scouting.clear();
         let mut parts = Vec::with_capacity(current.len());
         let mut lists = Vec::with_capacity(current.len());
         for (list, (flow, origin, frames)) in current.iter().enumerate() {
@@ -1558,13 +1543,13 @@ impl NodeMemory {
                 first_produced: frames.produced() - frames.len() as u64,
                 produced: frames.produced(),
                 last_packet: 0,
+                also: Vec::new(),
             });
             parts.push(part);
         }
         self.saved = Some(NodeSaved {
             parts,
             lists,
-            #[cfg(all(feature = "dissect", feature = "network-codecs"))]
             folded: current
                 .iter()
                 .map(|(_, _, frames)| frames.len() as u64)
@@ -1583,7 +1568,6 @@ impl NodeMemory {
             crate::MessageListOrigin,
             wz_session_core::passive_messages::Messages<'_>,
         )],
-        trims: crate::TrimPolicy,
     ) -> bool {
         let Some(saved) = self.saved.as_mut() else {
             return false;
@@ -1598,11 +1582,10 @@ impl NodeMemory {
             let mark = &saved.lists[at];
             let first = frames.produced() - frames.len() as u64;
             // An EARLIER first message than the mark saw is another list standing
-            // where the mark's was, whatever the policy says of a trim.
+            // where the mark's was.
             if mark.flow != *flow
                 || mark.origin != *origin
                 || first < mark.first_produced
-                || (trims == crate::TrimPolicy::Restart && mark.first_produced != first)
                 || mark.produced > frames.produced()
             {
                 return false;
@@ -1632,10 +1615,7 @@ impl NodeMemory {
             if start < frames.len() {
                 part.take(*frames, start);
                 self.stats.messages_folded += (frames.len() - start) as u64;
-                #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-                {
-                    saved.folded += (frames.len() - start) as u64;
-                }
+                saved.folded += (frames.len() - start) as u64;
             }
             lists.push(crate::ListMark {
                 flow: *flow,
@@ -1643,6 +1623,7 @@ impl NodeMemory {
                 first_produced: frames.produced() - frames.len() as u64,
                 produced: frames.produced(),
                 last_packet: 0,
+                also: Vec::new(),
             });
             parts.push(part);
         }
@@ -2129,114 +2110,13 @@ pub fn stream_list_indices(dissection: &crate::Dissection) -> alloc::vec::Vec<us
 /// `DatagramDissection::frame_lists_with_origin`, so the k-th such list is the
 /// k-th row of that table.
 ///
-/// ⚠ This names the flow's FIRST list, not its only one. A caller that wants
-/// the flow's whole id space has to fold over
-/// `DatagramDissection::frame_lists`: the QUIC sub-lists carry declarations
-/// too, and open-debt item 705 is the three production walks that do not.
+/// ⚠ This names the flow's FIRST list, not its only one: the QUIC sub-lists carry
+/// declarations too. A walk that reads keys takes every list's
+/// (`crate::agg::absorb_every_declaration`).
 pub fn datagram_list_indices(dissection: &crate::Dissection) -> alloc::vec::Vec<usize> {
     list_indices(dissection, |origin| {
         matches!(origin, crate::MessageListOrigin::Datagram)
     })
-}
-
-/// R2460 (open-debt item 705) — the `Dissection::message_lists` index of EVERY
-/// list a datagram flow holds, one row per `Dissection::datagram_flows` entry
-/// and in `DatagramDissection::frame_lists_with_origin` order.
-///
-/// # Why the flow's whole span and not only its first list
-///
-/// [`datagram_list_indices`] names the CLEARTEXT list, which is the one the two
-/// field documents render. The declarations are not all there: a QUIC sub-list
-/// carries `DeclKexpr` too, and the three production walks that absorbed
-/// `flow.frames` alone left those out of every per-flow table. The census
-/// planes never had the defect because they walk
-/// `Dissection::message_lists` — every list, one `KeyexprSpaces` — so the two
-/// renderings of one capture disagreed about whether an id resolves.
-///
-/// # Why an index per list rather than the flow's one owner reused
-///
-/// [`SessionGrouping`] is keyed by LIST — see [`ObservedLink::list`], and
-/// `by_list` above — because a link is recorded only where both ends sent an
-/// INIT on that list. A QUIC sub-list whose stream carried the handshake gets
-/// the SAME `agg::SpaceOwner::Session` token as its flow's cleartext list, and
-/// one that did not gets the `agg::SpaceOwner::Flow` fallback. Reusing the
-/// cleartext owner for every sub-list would resolve references the census
-/// leaves unresolved — more generous than the plane this is supposed to agree
-/// with, which is the same class of defect pointing the other way.
-///
-/// DERIVED, not counted: the enumeration emits a flow's lists contiguously and
-/// `MessageListOrigin::Datagram` is the first of each run, so a row opens at
-/// that origin and the QUIC origins join the row already open. `flows.len() + i`
-/// is what this replaces, and it is right only for a capture holding no QUIC
-/// flow.
-pub fn datagram_flow_list_indices(
-    dissection: &crate::Dissection,
-) -> alloc::vec::Vec<alloc::vec::Vec<usize>> {
-    let mut rows: alloc::vec::Vec<alloc::vec::Vec<usize>> = alloc::vec::Vec::new();
-    for (list, (_, origin, _)) in dissection.message_lists_with_origin().enumerate() {
-        match origin {
-            crate::MessageListOrigin::Datagram => rows.push(alloc::vec![list]),
-            crate::MessageListOrigin::QuicStream(_) | crate::MessageListOrigin::QuicDatagram => {
-                // Cannot precede its own `Datagram` — the enumeration emits the
-                // cleartext list first for every flow. Skipped rather than
-                // panicking if that ever stops holding, because a renderer is
-                // the wrong place to learn it: the zip below is what would then
-                // be short, and it is checked there.
-                if let Some(row) = rows.last_mut() {
-                    row.push(list);
-                }
-            }
-            crate::MessageListOrigin::Stream | crate::MessageListOrigin::Serial => {}
-        }
-    }
-    rows
-}
-
-/// R2460 (open-debt item 705) — fold a datagram flow's NON-cleartext lists into
-/// `spaces`, each under its own owners.
-///
-/// # The division of labour, and why the cleartext list is not here
-///
-/// The cleartext list is folded by the caller, one frame at a time, INTERLEAVED
-/// with rendering that list's rows: an id has to resolve through the binding
-/// that was live when the record travelled, or a replay re-publishes a payload
-/// under a name the sender never used. The sub-lists are folded whole, which is
-/// the generous form, and `wz-analyze`'s stream half states the reason for the
-/// identical decision about its own sink rows: a recovered row does not travel
-/// with the frame that produced it, so there is no point in the sequence to
-/// fold up to.
-///
-/// # The order is the census's, which is the whole point
-///
-/// `DatagramDissection::frame_lists_with_origin` runs Datagram → QuicStream* →
-/// QuicDatagram, and `agg::aggregate_grouped` sees those same lists in that
-/// same order because both project `Dissection::message_lists`. Folding here,
-/// after the caller's cleartext pass and before the next flow, puts this walk
-/// on the census's schedule — so the two renderings of one capture answer the
-/// same way about whether an id resolves, which is the disagreement item 705
-/// names.
-///
-/// Ends by re-entering the cleartext list's owners, so a caller that renders
-/// more of this flow afterwards is in the state it was in. The only effect on
-/// such a caller is the absorption.
-pub fn absorb_datagram_sublists(
-    flow: &crate::DatagramDissection,
-    lists: &[usize],
-    grouping: &SessionGrouping,
-    spaces: &mut crate::agg::KeyexprSpaces,
-) {
-    let mut pairs = flow.frame_lists_with_origin().zip(lists.iter());
-    // The cleartext list, dropped: see the division of labour above.
-    let _ = pairs.next();
-    for ((_, messages), &list) in pairs {
-        spaces.enter_flow(grouping.owners(list));
-        for frame in messages {
-            spaces.absorb_frame(&frame);
-        }
-    }
-    if let Some(&cleartext) = lists.first() {
-        spaces.enter_flow(grouping.owners(cleartext));
-    }
 }
 
 /// The one walk both doors above project, so a producer added to
@@ -3440,12 +3320,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// A SCOUTING LIST TRIMMED AT ITS FRONT IS READ AGAIN OVER WHAT IT HOLDS: the
-    /// census of what is held names only the scouts the ceiling kept, and the
-    /// memory's says the same at every step instead of naming a scout the list
-    /// gave up.
+    /// A SCOUTING LIST TRIMMED AT ITS FRONT IS GONE ON WITH: each scout is read
+    /// once, and the census still names the ones the ceiling took, as it does the
+    /// nodes of a trimmed message list, where a census of what is held names only
+    /// the ones it kept.
     #[test]
-    fn a_trimmed_scouting_list_is_read_again_and_still_equals() {
+    fn a_trimmed_scouting_list_is_read_once_and_its_nodes_stay_named() {
         let limits = crate::DissectionLimits {
             frames_per_flow: Some(2),
             ..crate::DissectionLimits::default()
@@ -3460,17 +3340,16 @@ pub(crate) mod tests {
                 usize::from(i),
                 &udp_packet(host, 43210, SCOUT_GROUP, 7446, &wire),
             );
-            let (kept, fresh) = (memory.nodes(&d), nodes(&d));
-            assert_eq!(kept.nodes(), fresh.nodes(), "nodes after scout {i}");
-            assert_eq!(kept.ends(), fresh.ends(), "ends after scout {i}");
+            let kept = memory.nodes(&d);
+            assert_eq!(kept.nodes().len(), usize::from(i) + 1, "after scout {i}");
         }
-        let census = memory.nodes(&d);
-        assert_eq!(census.nodes().len(), 2, "{:?}", census.nodes());
-        assert!(
-            memory.stats().scouting_folded > 5,
-            "a trimmed list is read again: {:?}",
-            memory.stats()
-        );
+        assert_eq!(nodes(&d).nodes().len(), 2, "the ceiling kept two");
+        assert_eq!(memory.stats().scouting_folded, 5, "{:?}", memory.stats());
+        assert!(!memory.covers_only_what_is_held(&d));
+        // Begun again, it is the census of what is held.
+        memory.begin_again();
+        assert_eq!(memory.nodes(&d), nodes(&d));
+        assert!(memory.covers_only_what_is_held(&d));
     }
 
     /// A multicast JOIN names its sender, so its sender is seated; the group it

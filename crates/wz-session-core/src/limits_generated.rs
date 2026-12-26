@@ -329,9 +329,9 @@ impl LimitSpec for LinkNotedRequests {
     const LIMIT: &'static str = "LINK_NOTED_REQUESTS";
     const DRIVEN: Option<Driven> = None;
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = None;
+    const CAPACITY: Option<usize> = Some(caps::LINK_NOTED_REQUESTS);
     const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(1, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+        LimitDomain::of_parameter(1, 1024, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: usize = caps::LINK_NOTED_REQUESTS;
 }
 

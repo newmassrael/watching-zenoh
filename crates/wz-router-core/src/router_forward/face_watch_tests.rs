@@ -113,7 +113,11 @@ fn a_watch_asked_for_during_a_write_is_made_after_it_and_reads_the_face_it_broug
             let (actions, _sink) = client(zid(0xC0));
             let made = AtomicBool::new(false);
             let mut held = fwd.on_tables_mut();
-            held.register(FaceId(0), &TestFace::new(Arc::clone(&actions)));
+            held.register(
+                FaceId(0),
+                &TestFace::new(Arc::clone(&actions)),
+                taken_over::Coming::New,
+            );
             let (listed, told_late) = scope(|threads| {
                 let watcher = threads.spawn(|| {
                     let (sink, told) = recording();

@@ -241,7 +241,7 @@ fn answered_through_a_loss(case: &Answers) {
                 let payload = vec![0x5a; if n == 0 { lens.0 } else { lens.1 }];
                 let answer = if errs {
                     let err = ErrParts::new(None, None, &payload);
-                    engine.reply_query(row, query.keyexpr, &err.into(), ReplyFrom::default())
+                    engine.reply_query(row, query.keyexpr, &(&err).into(), ReplyFrom::default())
                 } else {
                     reply_own(engine, query, row, &payload)
                 };
@@ -369,7 +369,7 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
         let late = client.reply_query(
             row,
             key,
-            &AnswerParts::keyed(key, b"late").into(),
+            &(&AnswerParts::keyed(key, b"late")).into(),
             ReplyFrom::default(),
         );
         made.lock().unwrap().push(late);

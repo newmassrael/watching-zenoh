@@ -1,0 +1,15 @@
+title = "a program's stream is read where its queue holds it, step 2: one ring for what is handed in and what is lent"
+design = "docs/size/steps/receive-hand.md"
+section = "8.4"
+status = "branch"
+branch = "rxs-ring-1226"
+change = "I5e8a3c4202ec6a0e2d9a678bae20f170f9f7236e"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement receive-hand, R2-2 of the design's section 8.
+# Read on the board at fa15374d30a, one thread: a batch handed in passes 309 instructions and 28.0 lines of L1 on
+# receive-gathered-segments-ts, 22.7 lines on receive-gathered-keys-4, once a batch. After, estimated: 175 and 14 to 16.
+# No image has a program's transport, so none is to move.
+deletes = ["app_link_table/places.rs", "Link::push_placed", "Link::admit_placed", "Link::half_of", "Link::has_room_again", "Link::take_stream", "Link::at", "Link::admit and Link::push on a stream's way"]
+after = ["rxs-R2"]

@@ -347,17 +347,41 @@ fn the_plan_lends_each_declaration_table_its_limit() {
 #[test]
 fn a_listener_widens_no_row_of_the_one_table() {
     use wz_session_core::row_callback::Listener;
+    use wz_session_core::session_tables::told::NoteOf;
     use wz_session_core::session_tables::{ListenerCallback, Presence, RowCallbacks};
     type Rows = crate::engine::CoopRows<wz_capi_port::PortCallbacks>;
     type Without = Listener<
         <Rows as RowCallbacks>::Subscriber,
         <Rows as RowCallbacks>::LivelinessSubscriber,
-        <<Rows as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
+        <<Rows as RowCallbacks>::LivelinessPresence as Presence>::Uncalled<NoteOf<Rows>>,
         <Rows as RowCallbacks>::Queryable,
+        core::convert::Infallible,
+        <<Rows as RowCallbacks>::Told as wz_session_core::session_tables::told::ToldState>::Outlived,
     >;
     assert_eq!(
         core::mem::size_of::<ListenerCallback<Rows>>(),
         core::mem::size_of::<Without>()
+    );
+}
+
+/// What a token's row keeps of where it stands widens no row of the one table: it lies in the room of
+/// a callback, which a token has none of. Turned red by a note wider than the widest callback, or by
+/// one kept where a pointer is too narrow for its room.
+#[cfg(feature = "liveliness")]
+#[test]
+fn what_a_token_keeps_of_where_it_stands_widens_no_row() {
+    use wz_session_core::row_callback::Listener;
+    use wz_session_core::session_tables::{ListenerCallback, RowCallbacks};
+    type Rows = crate::engine::CoopRows<wz_capi_port::PortCallbacks>;
+    type Bare = Listener<
+        <Rows as RowCallbacks>::Subscriber,
+        <Rows as RowCallbacks>::LivelinessSubscriber,
+        (),
+        <Rows as RowCallbacks>::Queryable,
+    >;
+    assert_eq!(
+        core::mem::size_of::<ListenerCallback<Rows>>(),
+        core::mem::size_of::<Bare>()
     );
 }
 
@@ -1000,7 +1024,15 @@ fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {
             engine.history_queryables().map(|state| state.declared),
             Some(kept)
         );
-        assert_eq!(engine.share_history_queryables(0), Ok(()));
+        let none = match kept {
+            0 => Err(crate::HistoryShareRefused::PastKept { reserved: 0 }),
+            _ => Ok(()),
+        };
+        assert_eq!(
+            engine.share_history_queryables(0),
+            none,
+            "no share is stated where no row is kept"
+        );
         assert_eq!(
             engine.history_queryables().map(|state| state.share),
             Some(0)
@@ -2065,6 +2097,46 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
         sim.reads_until(&engine, "the asking filter's Final", || {
             router.seen(|s| s.interests) == asked + 2
         });
+    });
+}
+
+/// A write filter that asks nothing keeps no slot once it is undeclared: more of them than the
+/// table has rows are declared and undeclared one after another over one link, each taking the row
+/// the last gave back. The CONTROL is as many that ask. Turned red, in a build with groups, whose
+/// quiet filter asks its groups by its row, by a face held as told a filter that told it nothing,
+/// whose slot then waits for a retraction no one owes (`SessionTables::told_links`).
+#[test]
+fn a_filter_that_asks_nothing_leaves_its_slot_free_once_it_goes() {
+    let cycles = wz_session_core::session_tables::FILTER_ROWS + 1;
+    each_seed(|seed| {
+        for asks in [true, false] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
+            let engine = open_under(&sim, limits);
+            sim.rest(&engine);
+            for cycle in 0..cycles {
+                let filter = if asks {
+                    filter(&engine, FilterPlane::Subscribers, "demo/again")
+                } else {
+                    engine
+                        .declare_write_filter(
+                            FilterPlane::Subscribers,
+                            "demo/again",
+                            &WireKey::literal(),
+                            None,
+                            Locality::Remote,
+                            None,
+                        )
+                        .map(|declared| declared.id)
+                };
+                let filter = filter.unwrap_or_else(|refused| {
+                    panic!("cycle {cycle} of {cycles}, asks {asks}: {refused:?} (seed {seed:#x})")
+                });
+                engine.undeclare_write_filter(filter);
+                sim.rest(&engine);
+            }
+        }
     });
 }
 

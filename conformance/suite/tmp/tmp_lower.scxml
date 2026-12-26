@@ -16,9 +16,9 @@
        sce:codec-format="2"
        sce:encode-may-fail="true"
        name="tmp_lower">
-  <sce:import kind="union" src="tmp_lower_message.scxml" as="TmpLowerMessage"/>
+  <sce:import kind="union" src="tmp_lower_pdu.scxml" as="TmpLowerPdu"/>
   <datamodel>
     <data id="raw" sce:type="bytes" sce:direction="in"/>
-    <data id="pdu" sce:type="union:TmpLowerMessage" sce:key="0" sce:direction="out"/>
+    <data id="pdu" sce:type="union:TmpLowerPdu" sce:key="0" sce:direction="out"/>
   </datamodel>
 </scxml>

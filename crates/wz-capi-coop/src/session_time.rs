@@ -15,15 +15,17 @@
 //! by nothing outside the engine, whose scouting starts on it (`scout::scouted::start_on_session_clock`).
 
 use core::marker::PhantomData;
-use core::mem::{ManuallyDrop, MaybeUninit};
+use core::mem::MaybeUninit;
 
 use crate::arena::{OpenStorage, RegionSet};
 use crate::open_source::OpenInput;
-use crate::{ClockSource, CoopLinks, EngineHold, LinksAt, OpenError, OpenKeyIds, Session};
+use crate::{
+    ClockSource, CoopLinks, EngineHold, LinksAt, OpenError, OpenKeyIds, Prepared, Session,
+};
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::session_drive::LinksShape;
 use wz_runtime_coop::session_runtime::LinksEntropy;
-use wz_session_core::placed::ValueWritten;
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::policy::SessionPolicy;
 
 /// The clock a session whose host's clock is `H` runs on: the time base the program supplies where
@@ -70,8 +72,10 @@ pub unsafe trait MakeLinks<C> {
     /// there, and `Err` with nothing written.
     fn parts(self, clock: &C, place: &mut MaybeUninit<Self::Parts>) -> Result<(), Self::Refused>;
 
-    /// Write the links of `parts` at `place`, their timers reading `clock`.
-    fn links(parts: Self::Parts, clock: &C, place: &mut MaybeUninit<Self::Links>);
+    /// Write the links of `parts` at `place`, their timers reading `clock`. The parts are read
+    /// where they lie, so what goes from them to the links goes there in one copy, and the ones no
+    /// link takes are let go of here.
+    fn links(parts: ValueWritten<'_, Self::Parts>, clock: &C, place: &mut MaybeUninit<Self::Links>);
 }
 
 /// What an open's plan reads of the links a maker's parts make before they are made
@@ -92,8 +96,7 @@ impl<L: CoopLinks> LinksOf<L> for L {
 /// with the maker `M`: handed on as a reference, so no frame holds a copy of them, and let go of
 /// where they lie if no links are made of them.
 struct PartsAt<'p, C, M: MakeLinks<C>> {
-    /// Whole parts, which nothing else reads or drops while this value lives.
-    at: &'p mut MaybeUninit<M::Parts>,
+    at: ValueWritten<'p, M::Parts>,
     maker: PhantomData<fn(&C) -> M>,
 }
 
@@ -102,19 +105,7 @@ impl<C, M: MakeLinks<C>> PartsAt<'_, C, M> {
     /// go of by nothing here.
     #[inline(always)]
     fn into_links(self, clock: &C, place: &mut MaybeUninit<M::Links>) {
-        let this = ManuallyDrop::new(self);
-        // SAFETY: the parts are whole at their place and owned by this value, which is not
-        // dropped, so they are read out once.
-        let parts = unsafe { this.at.assume_init_read() };
-        M::links(parts, clock, place);
-    }
-}
-
-impl<C, M: MakeLinks<C>> Drop for PartsAt<'_, C, M> {
-    fn drop(&mut self) {
-        // SAFETY: the parts are whole at their place, owned by this value alone, and no links
-        // were made of them (`Self::into_links` does not drop it).
-        unsafe { self.at.assume_init_drop() }
+        M::links(self.at, clock, place);
     }
 }
 
@@ -125,8 +116,7 @@ where
     M::Parts: LinksOf<M::Links>,
 {
     fn shape(&self) -> LinksShape {
-        // SAFETY: the parts are whole at their place while this value lives.
-        unsafe { self.at.assume_init_ref() }.shape()
+        self.at.shape()
     }
 
     // Inlined into the lend, its one caller, so the links are written at their place.
@@ -186,6 +176,36 @@ pub struct Clocked<'p, 't, H, M: MakeLinks<SessionClock<H>>> {
     parts: PartsAt<'p, SessionClock<H>, M>,
 }
 
+impl<'p, 't, H, M: MakeLinks<SessionClock<H>>> Clocked<'p, 't, H, M>
+where
+    M::Parts: LinksOf<M::Links>,
+{
+    /// What the engine makes the links of, and their clock. The word goes with the links, whose
+    /// clock reads it, rather than into the input's config: setting a field of the input here would
+    /// move it into a frame of its own. A build without `time-base` has none to give.
+    #[inline(always)]
+    fn handed(
+        self,
+    ) -> (
+        impl LinksAt<M::Links, SessionClock<H>> + use<'p, 't, H, M>,
+        SessionClock<H>,
+    ) {
+        let Clocked {
+            time_base,
+            clock,
+            parts,
+        } = self;
+        #[cfg(feature = "time-base")]
+        let parts = TimedParts {
+            parts,
+            word: time_base,
+        };
+        #[cfg(not(feature = "time-base"))]
+        let _ = time_base;
+        (parts, clock)
+    }
+}
+
 /// The clock of a session handed `time_base`, or `host` where it was handed none: the one place a
 /// clock on a program's time base is made.
 ///
@@ -243,7 +263,8 @@ where
             time_base,
             clock,
             parts: PartsAt {
-                at: parts,
+                // SAFETY: `MakeLinks::parts` answered `Ok`, so the parts lie whole at their place.
+                at: unsafe { ValuePlace::new(parts).write_with(|_| {}) },
                 maker: PhantomData,
             },
         })
@@ -271,9 +292,9 @@ where
 {
     /// [`Self::assemble_at`] on the session's `clocked` time: the links made of their parts where
     /// the engine keeps them, and the time base's word handed beside the input, which the open's
-    /// frames hand on where it lies. The one way a session of any C ABI is assembled; the answer is
-    /// the engine's own.
-    // Inlined into its one caller per ABI: a body of its own would only hand its arguments on.
+    /// frames hand on where it lies. The answer is the engine's own.
+    // Inlined into its one caller per ABI, as `Self::prepare_timed` is: a body of its own would only
+    // hand its arguments on.
     #[inline(always)]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
         clocked: Clocked<'_, '_, H, M>,
@@ -287,22 +308,27 @@ where
         M: MakeLinks<SessionClock<H>, Links = L>,
         M::Parts: LinksOf<L>,
     {
-        let Clocked {
-            time_base,
-            clock,
-            parts,
-        } = clocked;
-        // The word goes with the links, whose clock reads it, rather than into the input's
-        // config: setting a field of the input here would move it into a frame of its own. A
-        // build without `time-base` has none to give.
-        #[cfg(feature = "time-base")]
-        let parts = TimedParts {
-            parts,
-            word: time_base,
-        };
-        #[cfg(not(feature = "time-base"))]
-        let _ = time_base;
+        let (parts, clock) = clocked.handed();
         Self::assemble_at(parts, clock, entropy, input, policy, key_ids, storage)
+    }
+
+    /// [`Self::prepare_at`] on the session's `clocked` time, for an ABI that keeps the session it
+    /// prepared where the program holds it, and builds it there.
+    #[inline(always)]
+    pub fn prepare_timed<M, S: RegionSet + ?Sized>(
+        clocked: Clocked<'_, '_, H, M>,
+        entropy: <L as LinksEntropy>::Source,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
+        key_ids: OpenKeyIds,
+        storage: OpenStorage<S>,
+    ) -> Result<Prepared<L, SessionClock<H>, Abi>, OpenError>
+    where
+        M: MakeLinks<SessionClock<H>, Links = L>,
+        M::Parts: LinksOf<L>,
+    {
+        let (parts, clock) = clocked.handed();
+        Self::prepare_at(parts, clock, entropy, input, policy, key_ids, storage)
     }
 }
 
@@ -342,7 +368,7 @@ mod tests {
             Ok(())
         }
 
-        fn links(parts: Self, clock: &C, _place: &mut MaybeUninit<()>) {
+        fn links(parts: ValueWritten<'_, Self>, clock: &C, _place: &mut MaybeUninit<()>) {
             parts.read.set(Some(clock.now_us()));
         }
     }
@@ -370,8 +396,8 @@ mod tests {
             Ok(())
         }
 
-        fn links(parts: Self, _clock: &C, _place: &mut MaybeUninit<()>) {
-            core::mem::forget(parts);
+        fn links(parts: ValueWritten<'_, Self>, _clock: &C, _place: &mut MaybeUninit<()>) {
+            parts.keep();
         }
     }
 
@@ -384,7 +410,7 @@ mod tests {
 
     /// The parts a timed assembly hands the engine answer the word of the time base their clock
     /// reads, a hold of its own, and parts on the host's clock none: the engine makes the
-    /// session's watch of it (`Session::assemble_unpublished`), as the config the ABI built holds
+    /// session's watch of it (`Session::prepare_over`), as the config the ABI built holds
     /// none. Turned red by `TimedParts::word` answering none, or by the parts handed no word.
     #[cfg(feature = "time-base")]
     #[test]

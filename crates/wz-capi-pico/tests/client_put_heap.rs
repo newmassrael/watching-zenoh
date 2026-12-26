@@ -20,6 +20,8 @@
 #![cfg(feature = "link-tcp")]
 #![cfg(all(target_os = "linux", target_env = "gnu", not(wz_sanitized)))]
 
+use wz_test_panics as _;
+
 use std::backtrace::Backtrace;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void, CStr, CString};
@@ -244,12 +246,10 @@ unsafe fn put(session: &z_owned_session_t, key: &z_view_keyexpr_t) {
 
 /// A client dials a listening session whose subscriber is on its key, and puts there: once the
 /// subscriber heard it and the warm-up is made, its puts allocate nothing, on the calling thread
-/// or on either session's read task. The count starts after the warm-up and not at the open, as a
-/// build whose tables take their memory on use (no `WZ_LIMIT_*` stated) takes it at their first
-/// use after the open, which is that build's contract. The CONTROLS are a block the test takes
-/// itself in a counted window, which is counted, and the subscriber's count, which every counted
-/// put reached, so the rounds went through the client's send and the listener's delivery.
-/// Turned red by a block a client's put takes from the heap on each round.
+/// or on either session's read task. The count starts after the warm-up. The CONTROLS are a block
+/// the test takes itself in a counted window, which is counted, and the subscriber's count, which
+/// every counted put reached, so the rounds went through the client's send and the listener's
+/// delivery. Turned red by a block a client's put takes from the heap on each round.
 #[test]
 fn a_clients_put_to_the_peer_it_dials_allocates_nothing() {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("no NUL");

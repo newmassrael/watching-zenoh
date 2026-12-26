@@ -34,6 +34,28 @@ fn a_client_that_trusts_the_peers_certificate_reaches_it_over_tls() {
     a_put_crosses(&dialled(&at, &own.trusted()), &peer, "wz/links/tls", 7);
 }
 
+/// The sockets under a `tls/` link are placed as their endpoints state, read back from the kernel: the
+/// peer's port on the device it names, the client's socket at the address it binds by, each with its
+/// mark, and a put crosses the channel between them. Turned red by a stack that places the sockets of
+/// its `tcp/` links alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sockets_under_a_tls_link_are_placed_as_their_endpoints_state() {
+    use wz_host_test_support::socket_place::{of_dial_to, of_listener};
+
+    let own = Identity::of(localhost_cert_key_pem());
+    let peer = listening("tls/127.0.0.1:0#iface=lo;dscp=0x28", &own.presented());
+    let port = port_of(&peer);
+    let held = of_listener(port);
+    assert_eq!((held.device.as_str(), held.class), ("lo", 0x28));
+    let at = format!("tls/localhost:{port}#bind=127.0.0.2:0;dscp=0x50");
+    let client = dialled(&at, &own.trusted());
+    let held = of_dial_to(port);
+    assert_eq!((held.device.as_str(), held.class), ("", 0x50));
+    assert_eq!(held.local.ip().octets(), [127, 0, 0, 2]);
+    a_put_crosses(&client, &peer, "wz/links/tls-placed", 9);
+}
+
 /// A client that trusts another certificate than the one the peer presents reaches nothing, and so
 /// does one that names no roots, which checks the peer's against the public ones: the handshake
 /// refuses the chain, and the open answers zenoh-c's code for a session that could not be

@@ -55,6 +55,7 @@ rustls = { workspace = true, features = ["ring", "std"] }
 # IPv4 is present-and-wrong rather than absent, so every capture the end-to-end
 # test built read as corrupt on both axes.
 wz-packet-fixtures = { path = "../wz-packet-fixtures" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [features]
 # R311y698 (§1.2a) — the QUIC packet BUILDERS, for a consumer that must make a

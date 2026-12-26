@@ -44,7 +44,7 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_void, CStr};
 use core::mem::{align_of, size_of, ManuallyDrop};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -74,6 +74,7 @@ use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_queryable_t, z_query_keyexpr, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
+use crate::refusal_slot::tell_refusal;
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
@@ -432,14 +433,14 @@ fn shape_of(shape: &zext_replay_shape_t) -> Shape {
 }
 
 /// The text of a refusal to make a cache.
-fn create_text(refusal: CreateRefused) -> &'static str {
+fn create_text(refusal: CreateRefused) -> &'static CStr {
     match refusal {
-        CreateRefused::DepthOutOfRange => "depth: 1 to the session's REPLAY_DEPTH_MAX",
-        CreateRefused::NoInstance => "instances: at least 1",
-        CreateRefused::FrameMaxOutOfRange => "frame_max: at least 1 and below 2^32 - 1",
-        CreateRefused::TooLarge => "the shape's storage does not fit the address space",
+        CreateRefused::DepthOutOfRange => c"depth: 1 to the session's REPLAY_DEPTH_MAX",
+        CreateRefused::NoInstance => c"instances: at least 1",
+        CreateRefused::FrameMaxOutOfRange => c"frame_max: at least 1 and below 2^32 - 1",
+        CreateRefused::TooLarge => c"the shape's storage does not fit the address space",
         CreateRefused::StorageShort => {
-            "storage: shorter than zext_replay_publisher_storage_size gives"
+            c"storage: shorter than zext_replay_publisher_storage_size gives"
         }
     }
 }
@@ -796,7 +797,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         let (cache, answer, release) = match made {
             Ok(made) => made,
             Err(why) => {
-                write_refusal(refusal, create_text(why));
+                tell_refusal(refusal, create_text(why));
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };

@@ -28,6 +28,9 @@
 //! role of `zenoh-runtime`'s pool the caller names, and with `tracing-instrument` every spawn carries
 //! the caller's tracing span onto the runtime that polls it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::{future::Future, time::Duration};
 
 use tokio::task::JoinHandle;

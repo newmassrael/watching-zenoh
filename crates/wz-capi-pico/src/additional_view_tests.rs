@@ -351,6 +351,7 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(bytes::z_string_move(_));
     same_fn!(bytes::z_string_drop(_));
     same_fn!(bytes::z_string_copy_from_substr(_, _, _));
+    same_fn!(bytes::z_string_from_str(_, _, _, _));
     same_fn!(bytes::z_string_data(_));
     same_fn!(bytes::z_string_len(_));
     same_fn!(keyexpr::z_keyexpr_as_view_string(_, _));

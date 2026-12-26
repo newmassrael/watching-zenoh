@@ -11,8 +11,8 @@
 //! keeps none of them past the call: a queryable that answers one query with more replies than
 //! the rows (a publisher's cache answering a history query) would be refused the rest.
 //!
-//! A pass refuses a reply only by its length ([`ReplyError::PayloadTooLarge`], counted), and
-//! never as full.
+//! A pass refuses a reply of its own only by its length ([`ReplyError::PayloadTooLarge`],
+//! counted), and never as full.
 
 use crate::bounded::Profile;
 use crate::query_sink::ReplyError;
@@ -21,9 +21,28 @@ use crate::response_sink::ResponseSink;
 use crate::sample::QosLevel;
 use crate::wire_id::RequestId;
 
+/// What became of a reply handed to a [`ReplyPass`]'s `pass`: taken, for one that says nothing, or
+/// refused to its queryable.
+pub trait Passed {
+    /// The answer the queryable is given.
+    fn passed(self) -> Result<(), ReplyError>;
+}
+
+impl Passed for () {
+    fn passed(self) -> Result<(), ReplyError> {
+        Ok(())
+    }
+}
+
+impl Passed for Result<(), ReplyError> {
+    fn passed(self) -> Result<(), ReplyError> {
+        self
+    }
+}
+
 /// Where a responder's replies go when each is to leave as it is made: `pass` is handed every
 /// reply the bounds admit, borrowed, at the call that made it, and keeps nothing of it past the
-/// call unless it copies it.
+/// call unless it copies it. What it answers is the queryable's answer ([`Passed`]).
 pub struct ReplyPass<F> {
     /// The payload bound the session's creator stated (`MAX_REPLY_PAYLOAD_BYTES`).
     bounds: ReplyBounds,
@@ -31,7 +50,7 @@ pub struct ReplyPass<F> {
     pass: F,
 }
 
-impl<F: FnMut(&ReplyParts<'_>)> ReplyPass<F> {
+impl<F: FnMut(&ReplyParts<'_>) -> R, R: Passed> ReplyPass<F> {
     /// A pass that hands each reply within `bounds` to `pass`.
     pub fn new(bounds: ReplyBounds, pass: F) -> Self {
         Self {
@@ -48,7 +67,7 @@ impl<F: FnMut(&ReplyParts<'_>)> ReplyPass<F> {
     }
 }
 
-impl<F: FnMut(&ReplyParts<'_>)> StagesReplies for ReplyPass<F> {
+impl<F: FnMut(&ReplyParts<'_>) -> R, R: Passed> StagesReplies for ReplyPass<F> {
     fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         // Held as this build's profile holds a reply, so a reply is refused by its length alike
         // on every runtime of the build.
@@ -56,8 +75,7 @@ impl<F: FnMut(&ReplyParts<'_>)> StagesReplies for ReplyPass<F> {
             self.refusals.payload_too_large = self.refusals.payload_too_large.saturating_add(1);
             return Err(refused);
         }
-        (self.pass)(parts);
-        Ok(())
+        (self.pass)(parts).passed()
     }
 }
 
@@ -262,6 +280,22 @@ mod tests {
         };
         assert_eq!(refusals, ReplyRefusals::default());
         assert_eq!(handed, many, "every reply was handed on");
+    }
+
+    /// What the pass answers of a reply is the responder's answer: one it could not write is
+    /// refused, and not counted as one of the bounds. Turned red by a pass whose answer is let go.
+    #[test]
+    fn a_pass_that_refuses_a_reply_refuses_it_to_its_responder() {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
+            if parts.rid == 1 {
+                Ok(())
+            } else {
+                Err(ReplyError::Unwritable)
+            }
+        });
+        assert_eq!(pass.stage_reply(&put(1, b"x")), Ok(()));
+        assert_eq!(pass.stage_reply(&put(2, b"x")), Err(ReplyError::Unwritable));
+        assert_eq!(pass.refusals(), ReplyRefusals::default());
     }
 
     /// The payload bound holds a pass as it holds a stage: stated as two, a reply of three is

@@ -1011,7 +1011,8 @@ pub enum LentDeclaration<'a> {
     /// The undeclaration of the keyexpr declared as `mapping_id`.
     #[cfg(any(
         all(feature = "declare-keyexpr", feature = "declare-undeclare"),
-        all(feature = "session-multicast", feature = "alloc")
+        all(feature = "session-multicast", feature = "alloc"),
+        feature = "declare-relay"
     ))]
     UndeclareKeyexpr {
         /// The id the keyexpr was declared as.
@@ -1402,7 +1403,8 @@ impl LentDeclaration<'_> {
             }
             #[cfg(any(
                 all(feature = "declare-keyexpr", feature = "declare-undeclare"),
-                all(feature = "session-multicast", feature = "alloc")
+                all(feature = "session-multicast", feature = "alloc"),
+                feature = "declare-relay"
             ))]
             Self::UndeclareKeyexpr { mapping_id } => DeclarationFields {
                 id: Some(u64::from(mapping_id)),

@@ -12,7 +12,6 @@
 //! count of references on the chunk's slot, which is what a descriptor that left must have
 //! raised and a frame that did not leave must not leave raised.
 
-use super::tests::{make_request_query, query_frame_outcome};
 use super::*;
 use crate::observer::ApplicationLayerObserver;
 use crate::runtime_impl::TokioTime;
@@ -35,6 +34,41 @@ fn session(peer_offered: bool) -> (TokioSession, Arc<RecordingLinkDriver>) {
     let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
     let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
     (session, driver)
+}
+
+/// The peer's query of `keyexpr_literal`.
+fn make_request_query(
+    rid: wz_session_core::wire_id::RequestId,
+    keyexpr_literal: &str,
+) -> wz_session_core::wire::RequestOwned {
+    use wz_codecs::lent::{
+        Query, Request, RequestVariant, Wireexpr, WireexprLocal, WireexprVariant,
+    };
+    let keyexpr = Wireexpr {
+        body: WireexprVariant::WireexprLocal(WireexprLocal {
+            id: 0,
+            suffix_len: Some(keyexpr_literal.len() as u64).into(),
+            suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
+        }),
+    };
+    Request {
+        header: 0x1c,
+        rid,
+        keyexpr,
+        extensions: Default::default(),
+        body: RequestVariant::CodecZenohQuery(Query::default()),
+    }
+    .try_into_owned_in::<wz_session_core::wire::WireStorage>()
+    .unwrap()
+}
+
+/// The frame that carries `request` alone.
+fn query_frame_outcome(
+    request: wz_session_core::wire::RequestOwned,
+) -> Vec<wz_session_core::network_message::NetworkMessage> {
+    vec![wz_session_core::network_message::NetworkMessage::Request(
+        Box::new(request),
+    )]
 }
 
 fn chunk() -> Arc<IssuedBuffer> {
@@ -139,7 +173,7 @@ fn a_reply_that_is_a_chunk_reaches_a_requester_of_the_same_session_as_the_chunk(
     let (session, _driver) = session(false);
     let chunk = chunk();
     let _queryable = answer_with(&session, &chunk);
-    let shared_memory = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let shared_memory = Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
     let seen = shared_memory.clone();
 
     session

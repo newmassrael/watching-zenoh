@@ -80,7 +80,7 @@ use zeroize::Zeroizing;
 use crate::session_fsm_unicast::SessionFsmUnicastMachine;
 use wz_session_core::session_timeouts::HandshakeDeadlineTracker;
 // Re-exported: `drive_session_until_terminal` takes `&SessionTimeouts`, so
-// consumers that drive a session (wz-e2e-harness, wz-ap-demo) reach the
+// consumers that drive a session (wz-ap-demo) reach the
 // type through this crate's session API without a direct wz-session-core dep.
 pub use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -166,43 +166,6 @@ pub fn signing_key_from_os_entropy() -> Result<SigningKey, getrandom::Error> {
     // infallible here. std::mem::take leaves the source wrapper zeroed.
     Ok(SigningKey::new(std::mem::take(&mut *buf))
         .expect("32-byte entropy buffer always satisfies the >= 32 length contract"))
-}
-
-/// R3b — draw a fresh per-handshake nonce from OS-backed cryptographic
-/// entropy. The wz mirror of zenoh drawing `prng.gen::<u64>()` per accepted
-/// handshake (its `PseudoRng` is OS-entropy seeded at transport-manager build).
-/// Pulls 8 bytes from `getrandom` (the same source as
-/// `signing_key_from_os_entropy`) and little-endian-decodes them to a `u64`.
-///
-/// The no_std session core cannot draw entropy (`getrandom` has no bare-metal
-/// backend), so the AP layer draws here and supplies the value to whichever
-/// core-side slot needs it. It consumed two, for the same replay reason on two
-/// different secrets:
-///
-/// - the usrpwd / pubkey responder challenge, where a reused nonce lets a
-///   captured OpenSyn `{user, hmac}` replay against the responder. Since R2779
-///   the session draws those itself, one per method at every InitAck, through
-///   the installed [`OsEntropy`] port — the seam's single draw was one value
-///   shared by every method (open-debt item 803).
-/// - `SessionLinkActions::refresh_cookie_nonce` — the anti-amplification cookie
-///   (R311y813). A reused nonce lets a captured OpenSyn cookie echo replay.
-///
-/// **Ungated as of R311y813** (it was `session-extauth`-only). The cookie
-/// consumer is not behind any feature — every acceptor mints a cookie — and
-/// `new_session_actions` calls this in every build, so widening the gate adds
-/// no dead code to any subset.
-///
-/// The fallible surface returns `getrandom::Error` for the same
-/// sandbox-without-entropy reason as the signing-key draw.
-///
-/// R2783 — the last in-tree caller, the multilink accept seam's one draw per
-/// bundle, is gone: the session draws that challenge at InitAck through the
-/// installed [`OsEntropy`] port too. This stays as the public one-shot draw a
-/// host can still call; nothing in this tree does.
-pub fn nonce_from_os_entropy() -> Result<u64, getrandom::Error> {
-    let mut buf = [0u8; 8];
-    getrandom::getrandom(&mut buf)?;
-    Ok(u64::from_le_bytes(buf))
 }
 
 // The AP profile's entropy source is defined beside the profile's `SessionRuntime` binding,
@@ -625,10 +588,9 @@ pub use wz_session_core::push_build::{
 // methods and the crate::session_glue::* paths keep the bare names.
 #[cfg(feature = "codec-declare")]
 pub use crate::owned_declare::{
-    build_declare_kexpr, build_declare_queryable, build_declare_queryable_nonlocal,
-    build_declare_subscriber, build_declare_subscriber_nonlocal, build_declare_token,
-    build_declare_token_nonlocal, build_undeclare_kexpr, build_undeclare_queryable,
-    build_undeclare_subscriber, build_undeclare_token,
+    build_declare_kexpr, build_declare_queryable, build_declare_subscriber, build_declare_token,
+    build_undeclare_kexpr, build_undeclare_queryable, build_undeclare_subscriber,
+    build_undeclare_token,
 };
 // R2702 — `build_declare_final` carries its OWN gate upstream of here
 // (`owned_declare.rs` @ `#[cfg(feature = "declare-final")]`) and was being
@@ -1563,93 +1525,32 @@ fn records_of(event: &IterationEvent<'_, '_>) -> usize {
 }
 
 /// Hand `messages`, the records of a reliable frame at SN 0 a test wrote owned, to `on_event` as
-/// the receive hands a frame (`deliver_frame_at_for_test`). Built where a test that hands
-/// frames is: the gate is the union of its callers' gates (a Push delivered, a subscriber's or a
-/// queryable's declaration or interest, a query answered, a liveliness token, a reconnect's
-/// interest), so that no feature set builds it without a caller, nor a caller without it.
+/// the receive hands a frame: encoded, and each record lent where the frame lies
+/// (`driver_loop::lend_batch`). The gate is the union of its callers' gates (the reconnect tests
+/// and the shared-memory reply tests), so that no feature set builds it without a caller.
 #[cfg(all(
     test,
     any(
-        all(feature = "codec-push", feature = "pubsub-put"),
-        feature = "declare-subscriber",
-        all(feature = "query-queryable", feature = "codec-response-final"),
-        all(feature = "liveliness-subscriber", feature = "liveliness-token"),
         all(
-            feature = "query-queryable",
+            feature = "session-reconnect",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
             feature = "declare-queryable",
-            feature = "declare-final",
-            feature = "liveliness-token"
-        ),
-        all(
-            feature = "session-matching",
-            feature = "query-queryable",
-            feature = "declare-queryable"
-        ),
-        all(feature = "session-reconnect", feature = "declare-interest"),
-        all(
-            feature = "transport-multicast",
-            feature = "codec-push",
+            feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token"
+            feature = "declare-undeclare",
+            feature = "codec-push"
         ),
         all(
-            feature = "transport-multicast",
-            feature = "transport-unicast",
-            feature = "codec-push",
+            feature = "session-extshm",
             feature = "query-get",
+            feature = "query-queryable",
             feature = "codec-response-final"
         )
     )
 ))]
 pub(crate) fn deliver_frame_for_test(
     messages: &[NetworkMessage],
-    on_event: impl FnMut(IterationEvent<'_, '_>),
-) {
-    deliver_frame_at_for_test(messages, true, 0, on_event);
-}
-
-/// Hand `messages`, the records of a frame a test wrote owned, `reliable` and at `sn`, to
-/// `on_event` as the receive hands a frame: encoded, and each record lent where the frame lies
-/// (`driver_loop::lend_batch`). Gated as `deliver_frame_for_test`, which calls it; every test
-/// that names a reliability or an SN is under that gate too.
-#[cfg(all(
-    test,
-    any(
-        all(feature = "codec-push", feature = "pubsub-put"),
-        feature = "declare-subscriber",
-        all(feature = "query-queryable", feature = "codec-response-final"),
-        all(feature = "liveliness-subscriber", feature = "liveliness-token"),
-        all(
-            feature = "query-queryable",
-            feature = "declare-queryable",
-            feature = "declare-final",
-            feature = "liveliness-token"
-        ),
-        all(
-            feature = "session-matching",
-            feature = "query-queryable",
-            feature = "declare-queryable"
-        ),
-        all(feature = "session-reconnect", feature = "declare-interest"),
-        all(
-            feature = "transport-multicast",
-            feature = "codec-push",
-            feature = "declare-interest",
-            feature = "liveliness-token"
-        ),
-        all(
-            feature = "transport-multicast",
-            feature = "transport-unicast",
-            feature = "codec-push",
-            feature = "query-get",
-            feature = "codec-response-final"
-        )
-    )
-))]
-pub(crate) fn deliver_frame_at_for_test(
-    messages: &[NetworkMessage],
-    reliable: bool,
-    sn: u64,
     mut on_event: impl FnMut(IterationEvent<'_, '_>),
 ) {
     let batch: Vec<u8> = messages
@@ -1663,8 +1564,8 @@ pub(crate) fn deliver_frame_at_for_test(
     wz_session_core::driver_loop::lend_batch(
         wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
-        reliable,
-        sn,
+        true,
+        0,
         wz_session_core::qos::Priority::DEFAULT,
         &mut |event: IterationEvent<'_, '_>| on_event(event),
     )
@@ -3822,8 +3723,9 @@ mod tests {
         // PushMetadata, build_push_literal_with_meta, and
         // encode_frame_with_push.
         let (actions, driver) = crate::test_fixtures::recording_actions();
+        let source = SourceInfo::new(&[0xCA, 0xFE], 5, 7);
         let meta = PushMetadata {
-            source_info: Some(SourceInfo::new(&[0xCA, 0xFE], 5, 7)),
+            source_info: Some(&source),
             qos: Some(QosLevel::from_raw(0x10)),
             ..Default::default()
         };
@@ -5291,77 +5193,12 @@ mod rx_sn_gate_tests {
         );
     }
 
-    /// The receive in place that reassembles ends the chain of a channel whose `Frame` or
-    /// `Fragment` the SN gate drops, where the gate drops it, and reports each drop once.
+    /// The receive in place that reassembles leaves the chain under way where the SN gate drops a
+    /// `Frame` or a `Fragment` of its channel, and reports each drop once. Turned red by a receive
+    /// that ends the chain of a dropped head (`drive::fragment_in_place`, `drive::dispatch_unit`).
     #[cfg(feature = "reassembly")]
     #[test]
-    fn the_reassembling_receive_in_place_ends_the_chain_of_a_dropped_head() {
-        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
-        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-        use wz_session_core::policy::StaleSnChain;
-        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-
-        let mut read = 0;
-        for (value, expected) in [
-            (StaleSnChain::End, [1usize, 0, 1, 0]),
-            (StaleSnChain::Keep, [1, 1, 1, 1]),
-        ] {
-            let mut params = fixture_session_init_params();
-            if params.policy.select_stale_sn_chain(value).is_err() {
-                continue;
-            }
-            read += 1;
-            let (actions, _driver) = crate::test_fixtures::recording_actions_with_params(params);
-            actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-            let mut engine = super::new_session_engine(&actions);
-            engine.initialize().unwrap_or_else(|never| match never {});
-            wz_runtime_tokio_test_support::drive_to_established(&mut engine);
-            let mut reasm: ReassemblyDispatcher<4, 4096> =
-                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-            let mut reader = DatagramReader::new();
-            // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
-            // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
-            let fragment = |sn: u8| vec![0x66, sn, 0x01];
-            let frame = |sn: u8| vec![0x25, sn];
-            let mut rejected = 0usize;
-            let mut chains = Vec::new();
-            for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
-                let mut sink = |e: IterationEvent<'_, '_>| {
-                    if matches!(
-                        e,
-                        IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
-                    ) {
-                        rejected += 1;
-                    }
-                };
-                dispatch_datagram_reassembling(
-                    &unit,
-                    wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
-                    &mut engine,
-                    &mut reader,
-                    &mut reasm,
-                    0,
-                    &mut sink,
-                );
-                chains.push(reasm.active_chains());
-            }
-            // Under `end`: a chain begun, ended by the dropped Frame, begun again, ended by the
-            // dropped Fragment. Under `keep`: one chain, which neither drop ends.
-            assert_eq!(chains, expected, "{value:?}");
-            assert_eq!(rejected, 2, "{value:?}: each drop reported once");
-        }
-        assert!(
-            read >= 1,
-            "the build's domain holds a value of stale-sn-chain"
-        );
-    }
-
-    /// The clear a dropped head makes is its own channel's: a best-effort `Frame` the SN gate drops
-    /// leaves the reliable chain staged. CONTROL: the best-effort frame was dropped. Turned red by
-    /// a clear that ends every chain of the session (`drive::abort_rejected_channel`).
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn a_dropped_best_effort_head_leaves_the_reliable_chain_staged() {
+    fn the_reassembling_receive_in_place_leaves_the_chain_of_a_dropped_head() {
         use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
         use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
@@ -5375,13 +5212,19 @@ mod rx_sn_gate_tests {
         let mut reasm: ReassemblyDispatcher<4, 4096> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut reader = DatagramReader::new();
-        // A reliable Fragment with more to come (`0x06 | R | M`), then a best-effort Frame with no
-        // record (`0x05`) twice at one SN: the second is stale on its own channel.
-        let mut rejected = Vec::new();
-        for unit in [vec![0x66u8, 10, 0x01], vec![0x05, 9], vec![0x05, 9]] {
+        // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
+        // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
+        let fragment = |sn: u8| vec![0x66, sn, 0x01];
+        let frame = |sn: u8| vec![0x25, sn];
+        let mut rejected = 0usize;
+        let mut chains = Vec::new();
+        for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
             let mut sink = |e: IterationEvent<'_, '_>| {
-                if let IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { reliable, .. }) = e {
-                    rejected.push(*reliable);
+                if matches!(
+                    e,
+                    IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
+                ) {
+                    rejected += 1;
                 }
             };
             dispatch_datagram_reassembling(
@@ -5393,17 +5236,10 @@ mod rx_sn_gate_tests {
                 0,
                 &mut sink,
             );
+            chains.push(reasm.active_chains());
         }
-        assert_eq!(
-            rejected,
-            [false],
-            "CONTROL: the best-effort frame was dropped"
-        );
-        assert_eq!(
-            reasm.active_chains(),
-            1,
-            "the reliable chain is still staged"
-        );
+        assert_eq!(chains, [1, 1, 1, 1], "one chain, which neither drop ends");
+        assert_eq!(rejected, 2, "each drop reported once");
     }
 
     /// The reassembling receive raises the chain an ingest evicted, beside the fragment's own
@@ -7178,6 +7014,8 @@ mod link_congestion_tests {
         let actions =
             super::new_session_actions(link, params, crate::runtime_impl::TokioTime::new())
                 .expect("the heap has room");
+        actions
+            .fact_negotiated_patch(|level| *level = Some(wz_session_core::extpatch::CURRENT_PATCH));
         actions.enter_established();
         actions
     }
@@ -8742,24 +8580,6 @@ mod reconnect_tx_tests {
         );
         deliver(&actions, &final_outcome(Some(14)));
         assert!(actions.declarations_synced());
-    }
-
-    /// The generation moves with the set of declarations, which is what makes a wait for a stable
-    /// state restart when a declaration is made or withdrawn.
-    #[test]
-    fn the_declaration_generation_moves_when_a_declaration_is_made_or_withdrawn() {
-        let (actions, _driver) = crate::test_fixtures::recording_actions();
-        let start = actions.declaration_generation();
-        actions
-            .send_declare_subscriber(
-                10,
-                wz_session_core::named_key::NamedKey::literal("home/sub").expect("a key"),
-            )
-            .expect("declare subscriber");
-        let made = actions.declaration_generation();
-        assert_ne!(made, start);
-        let _ = actions.send_undeclare_subscriber(10);
-        assert_ne!(actions.declaration_generation(), made);
     }
 
     /// A turn sends at most the burst and nothing else is sent between turns.

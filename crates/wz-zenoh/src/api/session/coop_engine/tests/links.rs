@@ -120,12 +120,13 @@ fn an_endpoints_connection_keys_open_and_a_key_its_links_drop_refuses_the_open()
     world.turns_to_rest();
     assert_eq!(held(&dialler), (1, 1), "the dial reaches the listener");
     assert_eq!(held(&listener), (1, 1));
-    let dropped = Config::from_json5(&peer(&at("iface=lo"), "")).expect("a configuration");
+    let dropped = Config::from_json5(&peer(r#""quic/192.0.2.1:7449#initial_mtu=1300""#, ""))
+        .expect("a configuration");
     let refused = world.open(dropped).err().expect("a key the links drop");
-    assert!(refused.to_string().contains("iface"), "{refused}");
+    assert!(refused.to_string().contains("initial_mtu"), "{refused}");
 }
 
-/// A peer whose one listener is taken is refused in the words the tokio engine's session says it in,
+/// A peer whose one listener is taken is refused in words
 /// which name the listener as upstream's link does (`open_document::listener_failure`); the engine's
 /// refusal names its row. CONTROL: the first to listen there opens. Turned red by an open that reports
 /// the engine's refusal as it is.

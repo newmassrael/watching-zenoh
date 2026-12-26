@@ -15,6 +15,8 @@
 //! TCP stream carrying them, a key log in that capture's own format yields the
 //! secret, and this crate opens what the capture kept.
 
+use wz_test_panics as _;
+
 use rustls::crypto::cipher::{AeadKey, Iv, OutboundPlainMessage};
 use wz_tls_record::capture::CaptureOpener;
 use wz_tls_record::keylog::{KeyLog, SecretLabel, SECRETS_TYPE_TLS_KEY_LOG};

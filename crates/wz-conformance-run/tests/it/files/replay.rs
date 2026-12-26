@@ -6,7 +6,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
 use sce_rust_runtime::test::{Recorded, TraceMessage, TracePayload};
-use wz_conformance_run::{At, Cancel, Outcome, Over, Record, Verdict};
+use wz_conformance_run::{At, Cancel, ComponentEnd, Outcome, Over, Record, Verdict};
 
 use crate::case::{batch, failed, run, verdict, Log, BEGINS_AT, CONFORMS, FRAME};
 
@@ -30,7 +30,12 @@ fn recorded(suite: &str, name: &str, first_output: &[u8], answer: u8) -> Record 
 fn replayed(record: &Record) -> (Outcome, Log) {
     // A replay opens nothing, so the address of its link is not read.
     let nobody = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    run(nobody, Over::Recorded(record), &Cancel::default())
+    run(
+        ComponentEnd::Dials,
+        nobody,
+        Over::Recorded(record),
+        &Cancel::default(),
+    )
 }
 
 #[test]
@@ -80,7 +85,12 @@ fn a_cancelled_replay_gives_no_verdict() {
     let cancel = Cancel::default();
     cancel.cancel();
     let nobody = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    let (outcome, log) = run(nobody, Over::Recorded(&record), &cancel);
+    let (outcome, log) = run(
+        ComponentEnd::Dials,
+        nobody,
+        Over::Recorded(&record),
+        &cancel,
+    );
     assert!(matches!(outcome, Outcome::Cancelled { .. }), "{outcome:?}");
     assert_eq!(log.len(), 1, "the first record alone: {log:?}");
 }

@@ -66,6 +66,9 @@
 ))]
 
 #[cfg(test)]
+use wz_test_panics as _;
+
+#[cfg(test)]
 extern crate std;
 
 // The heap profile's waits share a session's wake among its wakers (`net::PosixWaits::wake`), and a
@@ -250,11 +253,13 @@ pub mod ws;
 // The Windows host's arithmetic, compiled where the tests run so that a Linux build checks it.
 #[cfg(any(windows, test))]
 mod windows_arith;
-// When a mark of a socket queues a packet on its port, compiled where the tests run as well.
-#[cfg(any(all(windows, feature = "alloc"), test))]
+// When a mark of a socket queues a packet on its port: the heap profile's, whose sockets keep
+// receives standing on a port. Compiled where the tests run as well.
+#[cfg(any(all(windows, feature = "alloc", not(feature = "session-slot")), test))]
 mod windows_marks;
-// Whether an overlapped call leaves a packet on its port, compiled where the tests run as well.
-#[cfg(any(all(windows, feature = "alloc"), test))]
+// Whether an overlapped call leaves a packet on its port, for the same sockets. Compiled where the
+// tests run as well.
+#[cfg(any(all(windows, feature = "alloc", not(feature = "session-slot")), test))]
 mod windows_packets;
 
 #[cfg(unix)]
@@ -305,6 +310,7 @@ pub(crate) fn hold_for(timeout_us: u64) -> (bool, u64) {
 /// monotonic clock (`wz_runtime_coop::udp_link::DatagramSocket::wait_to_send`).
 #[cfg(any(
     feature = "multicast-send-hold",
+    feature = "room-promises",
     all(feature = "raweth", not(feature = "session-slot"), target_os = "linux")
 ))]
 pub(crate) fn measured(wait: impl FnOnce() -> bool) -> (bool, u64) {

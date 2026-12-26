@@ -40,6 +40,9 @@
 //! (`driver_loop::deliver_frame`), and a header of no MID is a record that
 //! walk never hands on.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use wz_codecs::declare::DeclareOwnedVariant;
 use wz_codecs::ext_entry::ExtEntryOwnedVariant;
 use wz_codecs::ext_zint::ExtZint;

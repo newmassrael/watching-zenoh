@@ -223,6 +223,9 @@ takes from the configuration declaration rather than from a list of its own.
   library built so carries is its caller's input, as its name is. The manifest names the file
   and the digest of its bytes (`profile_file`), and that repository holds the library's C ABI to
   baselines of its own (docs/design/capi-abi-baseline.md section 12);
+- `--plan PLAN`, `--run-text LIST` or `--first-link`, one of them for the one library and none for the split form:
+  what its code is laid out by (docs/design/rss-parity.md section 7.7). No default stands in for a caller that
+  names none, since a list of another build lays out nothing without saying so;
 - `--product-version MAJOR.MINOR.PATCH`, default none: the version the one library's DLL is named
   and versioned by, `<NAME>-<major>.dll` from 1.0 on and `<NAME>-0_<minor>.dll` before it, in place
   of the ABI major's `<NAME>-<abi major>.dll` (zext-conventions V5). It must be the version of
@@ -376,7 +379,8 @@ A library whose features are not those of wz's own list runs other code, so its 
 by its own list: link it in the form without one (`--without capi-run-text`), run the repository's
 programs on it under `run_text.py trace`, write the list with `run_text.py make`, and link it again by
 `--run-text LIST` (`release_command(..., run_text_list=LIST)`), which compiles no dependency again. The
-Windows package takes the same list (`pico_windows_package.py --run-text LIST`).
+Windows package takes the same list (`pico_windows_package.py --run-text LIST`), or the plan wz's own cells make
+of the library's build on a Linux host (`--plan`, docs/design/rss-parity.md section 7.7).
 `--form-of LIBRARY` reads the linked file back: the oldest glibc that loads it, and a finding for
 each configuration that did not reach it, since a linker that drops one ends 0.
 

@@ -1066,6 +1066,80 @@ pub fn interleaved_flows_capture(flows: usize, pushes: usize) -> Vec<u8> {
     crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &refs)
 }
 
+/// ONE UDP session whose traffic keeps changing what a reader has to keep of it, as the pcap
+/// FILE. Each of `rounds` rounds binds [`ALIAS_ID`] anew, to one key and then to another, and
+/// publishes under it where `rekeys`; asks a query that is answered and closed where `asks`;
+/// and publishes the `(key, payload)` pairs `also` names for the round: what a handle that
+/// keeps so many rows is run over to see that what it keeps beside them follows the rows and
+/// not the capture, each kind of traffic alone and all of it together.
+pub fn turning_over_capture(
+    rounds: usize,
+    rekeys: bool,
+    asks: bool,
+    also: &dyn Fn(usize) -> Vec<(&'static str, Vec<u8>)>,
+) -> Vec<u8> {
+    const PORT: u16 = 43210;
+    let mut units = full_handshake();
+    let mut sent = [0u64; 2];
+    let mut frame = |from_low: bool, record: &[u8]| {
+        let sn = &mut sent[usize::from(!from_low)];
+        let mut wire = alloc::vec![
+            wz_session_core::wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R
+        ];
+        put_vle(&mut wire, *sn);
+        *sn += 1;
+        wire.extend_from_slice(record);
+        units.push((from_low, wire));
+    };
+    for round in 0..rounds {
+        if rekeys {
+            let key = ["turn/even", "turn/odd"][round % 2];
+            frame(true, &declare_kexpr(ALIAS_ID, key));
+            frame(true, &push(sender_space(ALIAS_ID, None), &[7u8; 24]));
+        }
+        for (key, payload) in also(round) {
+            frame(true, &push(sender_space(0, Some(key)), &payload));
+        }
+        if !asks {
+            continue;
+        }
+        let id = round as wz_session_core::wire_id::RequestId + 1;
+        let asked = wz_codecs::lent::Request {
+            header: wz_codecs::lent::Request::default().header
+                | wz_session_core::wire_const::FLAG_N_N,
+            rid: id,
+            keyexpr: sender_space(0, Some("turn/ask")),
+            ..Default::default()
+        };
+        frame(true, &asked.encode_to_vec());
+        let answered = wz_codecs::lent::Response {
+            header: wz_codecs::lent::Response::default().header
+                | wz_session_core::wire_const::FLAG_N_N,
+            request_id: id,
+            keyexpr: sender_space(0, Some("turn/ask")),
+            ..Default::default()
+        };
+        frame(false, &answered.encode_to_vec());
+        let closed = wz_codecs::lent::ResponseFinal {
+            request_id: id,
+            ..Default::default()
+        };
+        frame(false, &closed.encode_to_vec());
+    }
+    let packets: Vec<Vec<u8>> = units
+        .iter()
+        .map(|(from_low, wire)| {
+            if *from_low {
+                udp_packet(LOW, PORT, HIGH, 7447, wire)
+            } else {
+                udp_packet(HIGH, 7447, LOW, PORT, wire)
+            }
+        })
+        .collect();
+    let refs: Vec<(u32, u32, &[u8])> = packets.iter().map(|p| (0u32, 0u32, p.as_slice())).collect();
+    crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &refs)
+}
+
 /// The SHAPE both fixtures above claim, asserted rather than assumed.
 ///
 /// A fixture that stopped building two flows, or two links, or one session,

@@ -20,6 +20,8 @@
 //! since it touches nothing.
 #![cfg(all(feature = "fixed-memory", lwip_real_build))]
 
+use wz_test_panics as _;
+
 use wz_mcu_session_acceptor::{
     acceptor_task_cell_bytes, run_acceptor_e2e_fixed, AcceptorE2eOutcome, AcceptorStage,
     AcceptorStatics, ClockSource, DataMode, FixtureEntropy,

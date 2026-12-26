@@ -369,7 +369,7 @@ fn deleted_sample_is_cached_and_recovers_as_a_del_reply() {
                     reply.kind,
                     reply.keyexpr.to_string(),
                     reply.payload.to_vec(),
-                    reply.source_info.map(|si| si.sn),
+                    reply.source_info.map(|si| si.sn()),
                 ));
             },
             |_rid| {},

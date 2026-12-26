@@ -21,7 +21,7 @@
 //! ## Why `text/plain` (packed_id 8) and z_sub_attachment
 //!
 //! wz's `EncodingHint.packed_id` IS the zenoh wire value `id << 1 | schema_bit`
-//! (session/tests.rs: "text/plain = zenoh encoding id 4 -> wz packed_id 8").
+//! (`text/plain` is zenoh encoding id 4, wz packed_id 8).
 //! `8 = 4 << 1`, no schema. zenoh-pico maps id 4 -> `"text/plain"`
 //! (`vendor/zenoh-pico/src/api/encoding.c:39,94`,
 //! `Z_FEATURE_ENCODING_VALUES = 1`). The stock `z_sub` prints only key+value;

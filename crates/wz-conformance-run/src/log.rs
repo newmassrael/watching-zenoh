@@ -24,6 +24,9 @@ pub struct LogRecord<'a> {
     /// for a message no link carried (one between two components, or a value of an adapter
     /// control port), for a send that was not carried, and in a replay.
     pub octets: Option<TapSpan>,
+    /// Of a `message-sent`, why the message was not carried: the test case sent it, and nothing of
+    /// it reached the implementation. None for every other record, and in a replay.
+    pub unsent: Option<String>,
 }
 
 /// The canonical text of `value`.
@@ -57,8 +60,12 @@ pub(crate) fn head(
     line(&Value::Object(members))
 }
 
+/// One line of a log, its message's octets, and why a send of it was not carried
+/// ([`LogRecord`]).
+pub(crate) type Line = (String, Option<TapSpan>, Option<String>);
+
 /// The lines of `records` up to the instant `until`, if the run was stopped at one, each with
-/// where its message crossed.
+/// where its message crossed or why it did not.
 ///
 /// A record names the port of a component, and what crossed (`crossed`) names a system port; the
 /// mappings of `configuration` join them. The messages of one system port cross in one order,
@@ -69,9 +76,9 @@ pub(crate) fn lines(
     until: Option<Instant>,
     configuration: &Configuration,
     crossed: &[Crossed],
-) -> Vec<(String, Option<TapSpan>)> {
+) -> Vec<Line> {
     let mut counts: BTreeMap<(&str, &'static str), usize> = BTreeMap::new();
-    let mut span_of = |event: &TestLogEvent| {
+    let mut crossing_of = |event: &TestLogEvent| {
         let (component, port, direction) = match event {
             TestLogEvent::MessageSent {
                 component, port, ..
@@ -94,14 +101,19 @@ pub(crate) fn lines(
         crossed
             .iter()
             .filter(|crossed| (&crossed.port, crossed.direction) == (system_port, direction))
-            .nth(nth)?
-            .octets
-            .clone()
+            .nth(nth)
     };
     records
         .iter()
         .take_while(|record| until.is_none_or(|until| record.at <= until))
-        .map(|record| (line(&record.to_value()), span_of(&record.event)))
+        .map(|record| {
+            let crossed = crossing_of(&record.event);
+            (
+                line(&record.to_value()),
+                crossed.and_then(|crossed| crossed.octets.clone()),
+                crossed.and_then(|crossed| crossed.unsent.as_ref().map(ToString::to_string)),
+            )
+        })
         .collect()
 }
 
@@ -110,6 +122,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use sce_rust_runtime::test::{Endpoint, Verdict};
+    use wz_conformance_lt::fault::{Fault, Unsent};
 
     use super::*;
 
@@ -173,6 +186,18 @@ mod tests {
             port: port.to_string(),
             direction,
             octets,
+            unsent: None,
+        }
+    }
+
+    /// A send on `port` that was not carried.
+    fn uncarried(port: &str) -> Crossed {
+        Crossed {
+            unsent: Some(Fault::Unsent {
+                port: port.to_string(),
+                why: Unsent::AfterClose,
+            }),
+            ..crossing(port, TO, None)
         }
     }
 
@@ -182,7 +207,7 @@ mod tests {
             crossing("link", FROM, span("link", FROM, 0, 1)),
             crossing("ut", TO, span("ut", TO, 0, 0)),
             crossing("link", FROM, span("link", FROM, 2, 2)),
-            crossing("link", TO, None),
+            uncarried("link"),
             crossing("link", TO, span("link", TO, 0, 1)),
         ];
         let events = [
@@ -198,10 +223,26 @@ mod tests {
             TestLogEvent::TestCaseStarted,
         ];
         let records = events.map(|event| TestLogRecord { at: 1, event });
-        let spans: Vec<Option<TapSpan>> = lines(&records, None, &configuration(), &crossed)
-            .into_iter()
-            .map(|(_, span)| span)
-            .collect();
+        let lines = lines(&records, None, &configuration(), &crossed);
+        let unsent = lines.iter().map(|(_, _, unsent)| unsent.as_deref());
+        let refused = "system port link: a send after the implementation ended the link";
+        assert_eq!(
+            unsent.collect::<Vec<_>>(),
+            [
+                None,
+                None,
+                None,
+                None,
+                Some(refused),
+                None,
+                None,
+                None,
+                None,
+                None
+            ],
+            "the one send that was not carried says so"
+        );
+        let spans: Vec<Option<TapSpan>> = lines.into_iter().map(|(_, span, _)| span).collect();
         assert_eq!(
             spans,
             [

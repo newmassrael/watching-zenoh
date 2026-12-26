@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-REQ-2 (purposes/network.toml): a query is sent as one Request, and its replies and its end are
+  read from the messages of its id.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_req_2"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_req_2_configuration.scxml"
+              as="Configuration"/>
+</scxml>

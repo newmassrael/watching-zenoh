@@ -49,5 +49,8 @@ std = ["base64", "base64/std"]
 # (RFC 4648) alphabet, as zenoh-rust's `base64_decode` reads it.
 base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

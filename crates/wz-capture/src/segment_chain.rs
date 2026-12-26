@@ -184,17 +184,9 @@ impl JudgedSegments {
     }
 }
 
-/// How far one list has been walked in the order a walk over the whole capture
-/// walks it: every row before `produced` was walked, and the largest
-/// capture-order key among them is `last_key` (`None` for a list walked in its
-/// own order, a datagram list).
-#[cfg(feature = "dissect")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Frontier {
-    /// The produced-index of the first row not walked.
-    pub produced: u64,
-    /// The largest key walked, for a list walked in capture order.
-    pub last_key: Option<(usize, u64)>,
+/// Whether the ranges of a message still missing say its front is.
+pub(crate) fn front_is_missing(missing: &[(u64, u64)]) -> bool {
+    missing.first().is_some_and(|(from, _)| *from == 0)
 }
 
 /// The pieces the field walker joins, and how far it has joined each list.
@@ -209,7 +201,13 @@ pub struct Frontier {
 #[derive(Debug, Default, Clone)]
 pub struct PieceLedger {
     segments: JudgedSegments,
-    frontiers: BTreeMap<usize, Frontier>,
+    /// The produced-index of the first row not walked, of each list walked in
+    /// the order a walk over the whole capture walks it.
+    frontiers: BTreeMap<usize, u64>,
+    /// The largest capture-order key among the rows a piece of which was joined,
+    /// by the list and the direction it travelled, which no stream of pieces
+    /// crosses.
+    joined: BTreeMap<(usize, Option<bool>), (usize, u64)>,
     /// The lists that had a row whose pieces no walk read: one a ceiling took
     /// before a walk came to it, or one whose bytes were not to be had. A
     /// transfer met first by a later piece of it may have begun there.
@@ -228,6 +226,7 @@ impl PieceLedger {
         let Self {
             segments,
             frontiers,
+            joined,
             unread,
         } = self;
         segments.relist(moves);
@@ -235,28 +234,51 @@ impl PieceLedger {
             .into_iter()
             .map(|(list, frontier)| (moves.list(list), frontier))
             .collect();
+        *joined = core::mem::take(joined)
+            .into_iter()
+            .map(|((list, from_low), key)| ((moves.list(list), from_low), key))
+            .collect();
         *unread = unread.iter().map(|list| moves.list(*list)).collect();
     }
 
-    /// How far the list at `list` has been walked in order.
-    pub(crate) fn frontier(&self, list: usize) -> Frontier {
+    /// How far the list at `list` has been walked in order: the produced-index
+    /// of the first row not walked.
+    pub(crate) fn frontier(&self, list: usize) -> u64 {
         self.frontiers.get(&list).copied().unwrap_or_default()
     }
 
-    /// The list at `list` has been walked in order up to `frontier`; a frontier
-    /// behind the one held moves nothing.
-    pub(crate) fn walked_up_to(&mut self, list: usize, frontier: Frontier) {
+    /// The list at `list` has been walked in order up to the row `produced`; a
+    /// row behind the frontier held moves nothing.
+    pub(crate) fn walked_up_to(&mut self, list: usize, produced: u64) {
         let held = self.frontiers.entry(list).or_default();
-        if frontier.produced > held.produced {
-            *held = frontier;
-        }
+        *held = produced.max(*held);
+    }
+
+    /// A piece the row at `key` of capture order carried was joined, or closed
+    /// what was joined before it.
+    pub(crate) fn joined_at(&mut self, list: usize, from_low: Option<bool>, key: (usize, u64)) {
+        let held = self.joined.entry((list, from_low)).or_default();
+        *held = key.max(*held);
+    }
+
+    /// Whether a piece of the row at `key`, travelling `list` in the direction
+    /// `from_low` says, is joined after every piece it can be of one stream with.
+    pub(crate) fn joins_next(
+        &self,
+        list: usize,
+        from_low: Option<bool>,
+        key: (usize, u64),
+    ) -> bool {
+        self.joined
+            .get(&(list, from_low))
+            .is_none_or(|joined| *joined < key)
     }
 
     /// Let go of what was kept of the rows of `list` older than `first_held`,
     /// the produced-index of the oldest row it holds. Rows it let go of that
     /// were not walked are rows nobody read.
     pub(crate) fn forget_before(&mut self, list: usize, first_held: u64) {
-        if first_held > self.frontier(list).produced {
+        if first_held > self.frontier(list) {
             self.unread.insert(list);
         }
         self.segments.forget_before(list, first_held);
@@ -265,7 +287,7 @@ impl PieceLedger {
     /// The pieces of the row `produced` of `list` could not be read. A row
     /// behind the frontier was read when it was walked.
     pub(crate) fn row_unread(&mut self, list: usize, produced: u64) {
-        if produced >= self.frontier(list).produced {
+        if produced >= self.frontier(list) {
             self.unread.insert(list);
         }
     }

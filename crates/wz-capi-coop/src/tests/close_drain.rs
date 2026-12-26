@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session's close does with the reliable puts it accepted and its link has not written:
-//! each link writes what it holds before its stream ends, in either wire dialect, the dialect
-//! deciding only whether a Close goes behind it (`WireDialect::tells_peers_of_a_close`). The
+//! each link writes what it holds before its stream ends, whether or not the close is told to its
+//! peer (`TxQueueConf::tells_its_end`), which decides only whether a Close goes behind it. The
 //! close waits for the stream's room within the link's close window, the keep-alive interval,
 //! given again each turn the stream takes bytes, so a peer that reads slowly still has it all and
 //! one that reads nothing holds the close no longer than that window. The tests run in the
@@ -17,7 +17,6 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::TxQueueConf;
-use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, room_again, room_for_one_write, IpEngine, Sim, StandIn, STAND_IN_AT};
@@ -29,12 +28,13 @@ const PUTS: usize = 4;
 
 const KEY: &str = "demo/close";
 
-/// The cases of a close: each dialect, as a client and as a peer that dialled the stand-in.
-const CASES: [(WireDialect, WhatAmI); 4] = [
-    (WireDialect::Zenoh, WhatAmI::Client),
-    (WireDialect::Zenoh, WhatAmI::Peer),
-    (WireDialect::Pico, WhatAmI::Client),
-    (WireDialect::Pico, WhatAmI::Peer),
+/// The cases of a close: told to its peer or not, as a client and as a peer that dialled the
+/// stand-in.
+const CASES: [(bool, WhatAmI); 4] = [
+    (true, WhatAmI::Client),
+    (true, WhatAmI::Peer),
+    (false, WhatAmI::Client),
+    (false, WhatAmI::Peer),
 ];
 
 /// Whether a link keeps what its stream did not take of a put and writes it at a later step, or at
@@ -51,11 +51,11 @@ fn put(engine: &IpEngine, n: usize) -> Result<usize, FanoutError> {
     engine.publish_on_wire_all(KEY, &WireKey::literal(), &value, &opts)
 }
 
-/// A session of `dialect` as `whatami`, dialling the world's stand-in over TCP, at rest after
+/// A session whose close is told where `tells`, as `whatami`, dialling the world's stand-in over TCP, at rest after
 /// its open, and the stand-in, which keeps what it is sent. A lane of its links holds one batch, as
 /// a link of the arena does whatever its queue says, so each put waits for the one before it where a
 /// link has lanes of its own (`link-pipeline`) too.
-fn opened(sim: &Sim, dialect: WireDialect, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
+fn opened(sim: &Sim, tells: bool, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
     let engine = sim.open_ip(
@@ -68,7 +68,7 @@ fn opened(sim: &Sim, dialect: WireDialect, whatami: WhatAmI) -> (StandIn, Engine
             ..config
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")])
-        .spoken_in(dialect),
+        .telling(tells),
     );
     sim.rest(&engine);
     (router, engine)
@@ -81,36 +81,36 @@ fn heard(router: &StandIn) -> usize {
 
 /// Reliable puts made to a peer that reads one message each time a sender waits for its room all
 /// reach it, the last of them, which a link that keeps a rest still owes when the session closes,
-/// written by the close once the peer reads again: in zenoh-pico's dialect, whose close writes no
-/// Close, as in zenoh's. The CONTROL is the peer before the close, which read every put but the
+/// written by the close once the peer reads again: where the close writes no Close as where it
+/// writes one. The CONTROL is the peer before the close, which read every put but the
 /// owed one.
 /// Turned red by a close that lets a link go without writing what it holds where its peer is told
 /// nothing (`LinkSupervisor::end_faces` in `wz-runtime-coop`), which loses the last put.
 #[test]
-fn a_close_writes_the_puts_it_accepted_in_either_dialect() {
+fn a_close_writes_the_puts_it_accepted_told_or_not() {
     each_seed(|seed| {
-        for (dialect, whatami) in CASES {
+        for (tells, whatami) in CASES {
             let sim = Sim::new(seed);
-            let (router, engine) = opened(&sim, dialect, whatami);
+            let (router, engine) = opened(&sim, tells, whatami);
             sim.withhold_room(STAND_IN_AT);
             for n in 0..PUTS {
                 // The peer reads the message owed before this put once the put waits for room.
                 sim.beside_withheld_room(|| room_for_one_write(STAND_IN_AT));
                 assert!(
                     put(&engine, n).is_ok(),
-                    "CONTROL {dialect:?} as {whatami:?}: put {n} accepted"
+                    "CONTROL told {tells} as {whatami:?}: put {n} accepted"
                 );
             }
             assert_eq!(
                 engine.owes_write(),
                 KEEPS_REST,
-                "CONTROL {dialect:?} as {whatami:?}: whether the stream owes the last put"
+                "CONTROL told {tells} as {whatami:?}: whether the stream owes the last put"
             );
             sim.turns_to_rest();
             assert_eq!(
                 heard(&router),
                 PUTS - usize::from(KEEPS_REST),
-                "CONTROL {dialect:?} as {whatami:?}: the peer read every put but the owed one"
+                "CONTROL told {tells} as {whatami:?}: the peer read every put but the owed one"
             );
             // The peer reads again while the close waits for the stream's room.
             sim.beside_withheld_room(|| room_again(STAND_IN_AT));
@@ -119,26 +119,26 @@ fn a_close_writes_the_puts_it_accepted_in_either_dialect() {
             assert_eq!(
                 heard(&router),
                 PUTS,
-                "{dialect:?} as {whatami:?}: every put the session sent reached the peer"
+                "told {tells} as {whatami:?}: every put the session sent reached the peer"
             );
         }
     });
 }
 
 /// A close whose stream never has room again ends within the link's close window, which is below
-/// the session's lease, in either dialect: the close waits for a slow peer and not for one that
+/// the session's lease, told or not: the close waits for a slow peer and not for one that
 /// reads nothing, and what the stream did not take is not written. A close with nothing to write, no
-/// put owed and no Close of its dialect's, waits for no room. The CONTROL is the put the stream owes
+/// put owed and no Close to tell, waits for no room. The CONTROL is the put the stream owes
 /// before the close, where a link keeps a rest. Turned red by a close that waits without bound on a stream that
 /// takes nothing, or by one that does not wait at all where its peer is told nothing
 /// (`LinkSupervisor::end_faces`).
 #[test]
 fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
     each_seed(|seed| {
-        for (dialect, whatami) in CASES {
+        for (tells, whatami) in CASES {
             let sim = Sim::new(seed);
             let lease_us = sim.config().lease_ms * 1000;
-            let (router, engine) = opened(&sim, dialect, whatami);
+            let (router, engine) = opened(&sim, tells, whatami);
             sim.withhold_room(STAND_IN_AT);
             if KEEPS_REST {
                 assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
@@ -146,29 +146,29 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
             assert_eq!(
                 engine.owes_write(),
                 KEEPS_REST,
-                "CONTROL {dialect:?} as {whatami:?}: whether the stream owes the put"
+                "CONTROL told {tells} as {whatami:?}: whether the stream owes the put"
             );
             let before_us = sim.clock().now_us();
             SessionDrive::close(&*engine);
             let waited_us = sim.clock().now_us() - before_us;
             assert_eq!(
                 waited_us > 0,
-                KEEPS_REST || dialect.tells_peers_of_a_close(),
-                "{dialect:?} as {whatami:?}: whether the close waited for the stream's room"
+                KEEPS_REST || tells,
+                "told {tells} as {whatami:?}: whether the close waited for the stream's room"
             );
             assert!(
                 waited_us < lease_us,
-                "{dialect:?} as {whatami:?}: within its window, {waited_us} us of a {lease_us} us lease"
+                "told {tells} as {whatami:?}: within its window, {waited_us} us of a {lease_us} us lease"
             );
             assert!(
                 SessionDrive::is_closed(&*engine),
-                "{dialect:?} as {whatami:?}: closed"
+                "told {tells} as {whatami:?}: closed"
             );
             sim.turns_to_rest();
             assert_eq!(
                 heard(&router),
                 0,
-                "{dialect:?} as {whatami:?}: the peer read none"
+                "told {tells} as {whatami:?}: the peer read none"
             );
         }
     });
@@ -186,7 +186,7 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
 fn a_put_its_door_took_before_the_close_began_is_sent() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, WireDialect::Pico, WhatAmI::Peer);
+        let (router, engine) = opened(&sim, false, WhatAmI::Peer);
         assert!(
             !engine.life().is_closed(),
             "seed {seed:#x}: the door reads the session open"
@@ -213,7 +213,7 @@ fn a_put_its_door_took_before_the_close_began_is_sent() {
 
 /// A link whose lease ran out, its peer silent and reading nothing, is closed by the read that
 /// finds the lease's end with one attempt at what it owes and its Close, waiting for nothing, in
-/// either dialect: a peer that is gone holds no read of the session, and so none of the session's
+/// either case: a peer that is gone holds no read of the session, and so none of the session's
 /// other faces, for the close's window, which a live peer's close is given. The clock moves past
 /// the lease at once, as on a host that slept, and the next read finds the end. The CONTROL is the
 /// put the stream owes when the lease runs out, where a link keeps a rest; where none does the Close
@@ -226,10 +226,10 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
     /// The most steps of the read, none of which waits, until it tells the face lost.
     const STEPS: usize = 16;
     each_seed(|seed| {
-        for (dialect, whatami) in CASES {
+        for (tells, whatami) in CASES {
             let sim = Sim::new(seed);
             let lease_ms = sim.config().lease_ms;
-            let (router, engine) = opened(&sim, dialect, whatami);
+            let (router, engine) = opened(&sim, tells, whatami);
             sim.withhold_room(STAND_IN_AT);
             if KEEPS_REST {
                 assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
@@ -237,7 +237,7 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
             assert_eq!(
                 engine.owes_write(),
                 KEEPS_REST,
-                "CONTROL {dialect:?} as {whatami:?}: whether the stream owes the put"
+                "CONTROL told {tells} as {whatami:?}: whether the stream owes the put"
             );
             router.freeze();
             sim.advance_ms(lease_ms + 1);
@@ -252,12 +252,12 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
             assert_eq!(
                 engine.faces_up(),
                 0,
-                "{dialect:?} as {whatami:?}: the read after the lease's end lost the face \
+                "told {tells} as {whatami:?}: the read after the lease's end lost the face \
                  (seed {seed:#x})"
             );
             assert!(
                 spent < AT_ONCE_US,
-                "{dialect:?} as {whatami:?}: the read spent {spent} us closing a link whose peer \
+                "told {tells} as {whatami:?}: the read spent {spent} us closing a link whose peer \
                  is gone (seed {seed:#x})"
             );
         }
@@ -278,7 +278,7 @@ fn a_close_waits_for_room_with_nothing_held_and_a_read_beside_it_lets_go_of_no_l
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, WireDialect::Zenoh, WhatAmI::Peer);
+        let (router, engine) = opened(&sim, true, WhatAmI::Peer);
         sim.withhold_room(STAND_IN_AT);
         assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
         assert!(engine.owes_write(), "CONTROL: the stream owes the put");

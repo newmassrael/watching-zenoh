@@ -22,6 +22,9 @@
 //! and runs no channel, links no runtime, and so none of the runtime's critical sections.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 #[cfg(feature = "channel")]

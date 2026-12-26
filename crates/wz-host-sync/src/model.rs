@@ -1517,6 +1517,60 @@ pub(crate) fn place_ended(place: usize) -> bool {
         .is_none_or(|run| matches!(run.threads.get(place), Some(Status::Ended) | None))
 }
 
+/// What a run has come to: the points it passed, the choices it made and what its clock reads.
+type Progress = (usize, usize, u64);
+
+/// The guard against a run whose threads wait on what the model does not see: what it has come to
+/// at each look, by the host's time since it began.
+struct Watch {
+    stuck: Duration,
+    /// When the run was last seen to have moved, and to what.
+    moved: (Duration, Option<Progress>),
+    /// When its clock was last seen to have moved, and what it read. A point passed is no sign the
+    /// run goes on, nor is a choice: threads that wait on the host in waits shorter than `stuck`,
+    /// reaching points between them, pass points and choose between one another while they hold the
+    /// turn of every thread that could end their waits. A run goes on where its clock moves, which it
+    /// does once every thread waits on the model.
+    ticked: (Duration, Option<u64>),
+}
+
+impl Watch {
+    const fn new(stuck: Duration) -> Self {
+        Self {
+            stuck,
+            moved: (Duration::ZERO, None),
+            ticked: (Duration::ZERO, None),
+        }
+    }
+
+    /// Look at the run `at` after it began: what the thread whose turn it is does that fails the
+    /// run, if it does.
+    fn look(&mut self, at: Duration, progress: Progress) -> Option<String> {
+        let ms = self.stuck.as_millis();
+        if Some(progress.2) != self.ticked.1 {
+            self.ticked = (at, Some(progress.2));
+        }
+        if Some(progress) != self.moved.1 {
+            self.moved = (at, Some(progress));
+            return (at.saturating_sub(self.ticked.0) >= self.stuck).then(|| {
+                format!(
+                    "ran {ms} ms of the host's time reaching points of the model while the model's \
+                     clock stood still: its threads wait again and again, each wait shorter than \
+                     that, on what the model does not see (a poll, a sleep or a lock of the \
+                     host's), and what they wait for can come only from a thread whose turn they \
+                     hold"
+                )
+            });
+        }
+        (at.saturating_sub(self.moved.0) >= self.stuck).then(|| {
+            format!(
+                "ran {ms} ms of the host's time without reaching a point of the model: it waits on \
+                 what the model does not see (a lock, a sleep or a socket of the host's)"
+            )
+        })
+    }
+}
+
 /// Run the scenario once, replaying `replay`: the decisions the run made, and how it ended.
 fn execute(
     scenario: &Arc<dyn Fn() + Sync + Send>,
@@ -1537,42 +1591,16 @@ fn execute(
         );
     }
     let mut guard = lock();
-    let mut moved = (std::time::Instant::now(), None);
-    // A point passed is no sign the run goes on, nor is a choice: threads that wait on the host in
-    // waits shorter than `stuck`, reaching points between them, pass points and choose between
-    // one another while they hold the turn of every thread that could end their waits. A run goes on
-    // where its clock moves, which it does once every thread waits on the model.
-    let mut ticked = (std::time::Instant::now(), None);
+    let began = std::time::Instant::now();
+    let mut watch = Watch::new(stuck);
     while let Some(run) = guard.as_mut() {
         if run.outcome.is_some() {
             break;
         }
-        let progress = Some((run.points, run.decisions.len(), run.now_ns));
-        if Some(run.now_ns) != ticked.1 {
-            ticked = (std::time::Instant::now(), Some(run.now_ns));
-        }
-        if progress != moved.1 {
-            moved = (std::time::Instant::now(), progress);
-            if ticked.0.elapsed() >= stuck {
-                let current = run.current;
-                run.fail(format!(
-                    "thread {current} ran {} ms of the host's time reaching points of the model \
-                     while the model's clock stood still: its threads wait again and again, each \
-                     wait shorter than that, on what the model does not see (a poll, a sleep or a \
-                     lock of the host's), and what they wait for can come only from a thread \
-                     whose turn they hold",
-                    stuck.as_millis()
-                ));
-                break;
-            }
-        } else if moved.0.elapsed() >= stuck {
+        let progress = (run.points, run.decisions.len(), run.now_ns);
+        if let Some(waits) = watch.look(began.elapsed(), progress) {
             let current = run.current;
-            run.fail(format!(
-                "thread {current} ran {} ms of the host's time without reaching a point of the \
-                 model: it waits on what the model does not see (a lock, a sleep or a socket of \
-                 the host's)",
-                stuck.as_millis()
-            ));
+            run.fail(format!("thread {current} {waits}"));
             break;
         }
         guard = TURN
@@ -2090,5 +2118,54 @@ pub(crate) mod hooked {
         } else {
             host::cpus_allowed()
         }
+    }
+}
+
+/// The model's own parts, on numbers: what a search of threads cannot hold still.
+#[cfg(test)]
+mod models {
+    use super::*;
+
+    const STUCK_FOR: Duration = Duration::from_millis(100);
+
+    /// What a watch says first of the looks `looks` takes, each a time in milliseconds and what the
+    /// run had come to by then, and at which of them.
+    fn first_failure(looks: impl IntoIterator<Item = (u64, Progress)>) -> Option<(u64, String)> {
+        let mut watch = Watch::new(STUCK_FOR);
+        looks
+            .into_iter()
+            .find_map(|(ms, seen)| Some((ms, watch.look(Duration::from_millis(ms), seen)?)))
+    }
+
+    /// A run that reaches no point for the bound fails at the bound, counted from the last point it
+    /// reached. Turned red by a guard that counts from the run's start, or not at all.
+    #[test]
+    fn a_run_that_reaches_no_point_for_the_bound_fails_at_the_bound() {
+        let (ms, failure) = first_failure((0..30).map(|look| {
+            let ms = look * 10;
+            (ms, (usize::from(ms >= 60), 0, START_NS))
+        }))
+        .expect("the run stands still");
+        assert_eq!(ms, 160);
+        assert!(failure.contains("without reaching a point of the model"));
+    }
+
+    /// A run that passes points and makes choices for the bound with its clock standing still fails at
+    /// the bound. Turned red by a guard that reads a point passed or a choice made as the run going on.
+    #[test]
+    fn a_run_whose_clock_stands_still_for_the_bound_fails_though_it_passes_points() {
+        let (ms, failure) =
+            first_failure((0..30).map(|look| (look as u64 * 10, (look, look, START_NS))))
+                .expect("the clock stands still");
+        assert_eq!(ms, 100);
+        assert!(failure.contains("while the model's clock stood still"));
+    }
+
+    /// CONTROL of the two above: a run that takes many times the bound goes on while its clock moves.
+    /// Turned red by a guard that fails a run on the host's time alone.
+    #[test]
+    fn a_run_whose_clock_moves_between_its_waits_goes_on_past_the_bound() {
+        let looks = (0..300_u64).map(|look| (look * 10, (1, 1, START_NS + look / 9)));
+        assert_eq!(first_failure(looks), None);
     }
 }

@@ -12,10 +12,9 @@
 
 use wz_session_core::bounded::Storage;
 use wz_session_core::declare_form::DeclaredKind;
-use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
-use wz_session_core::session_tables::told::{Owed, OwedAs, Telling, KEY_BESIDE};
+use wz_session_core::session_tables::told::{Owed, OwedAs, Telling, ToldFace, KEY_BESIDE};
 use wz_session_core::session_tables::{
     DeclaredRow, FilterInterest, Plane, RowCallbacks, SessionTables, WireForm,
 };
@@ -23,11 +22,14 @@ use wz_session_core::wire_id::{EntityId, ExprId};
 
 use crate::change::Change;
 
-/// What a face's sink did with a change it was handed ([`write_owed`]).
+/// What a face's sink did with a change it was handed ([`OwedWalk`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrote {
-    /// Its link took it, or the face is told it by other means: the face holds it now.
+    /// Its link took it: the face holds it now.
     Took,
+    /// The face holds it now with nothing written: its link is told nothing of it, or by other
+    /// means.
+    Untold,
     /// Its link had no room for it: it stays owed, and the walk ends.
     NoRoom,
     /// Its link refused it: it stays owed, and the walk ends, the face's to answer.
@@ -37,7 +39,7 @@ pub enum Wrote {
     Apart,
 }
 
-/// Where a walk of a face's debts ended ([`write_owed`]).
+/// Where a walk of a face's debts ended ([`OwedWalk`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteEnd {
     /// The face is owed nothing.
@@ -46,7 +48,7 @@ pub enum WriteEnd {
     NoRoom,
     /// Its link refused the next change, which is owed still: the caller's to answer.
     Refused,
-    /// The walk told as many changes as it was given and the face may be owed more.
+    /// The walk wrote as many changes as it was given and the face may be owed more.
     Spent,
 }
 
@@ -157,22 +159,23 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
     }
 }
 
-/// What [`write_owed`] hands each change it writes, with the tables it was read off and what it is
-/// owed for, and what it answers of the face's link. Last comes the message of the key expression
-/// that goes in one frame with the change where the link holds both ([`KEY_BESIDE`]): the
-/// declaration of the key it is made on, told ahead of it, or the retraction of the key it let go
-/// of, told behind it.
-pub type OwedSink<'s, F, P> = dyn FnMut(
-        &SessionTables<F, P>,
-        Owed,
-        &Change<&str, NamedKey<'_>>,
-        Option<&Change<&str, NamedKey<'_>>>,
-    ) -> Wrote
-    + 's;
+/// A change as the walk hands it: its texts borrowed from the tables.
+pub type Told<'t> = Change<&'t str, NamedKey<'t>>;
+
+/// The message of a key expression that goes in one frame with the change next to it. Its own
+/// form and no [`Change`], so a walk holds one whole change, the one it hands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyMessage<'t> {
+    /// The declaration of the key the change is made on, told ahead of it.
+    Declared(ExprId, &'t str),
+    /// The retraction of the key the change let go of, told behind it.
+    Retracted(ExprId),
+}
 
 impl<T, K> Change<T, K> {
-    /// Whether it is a message made on a key expression, which that key's declaration goes with.
-    fn goes_with_its_key(&self) -> bool {
+    /// Whether it is a message made on a key expression, which that key's declaration goes with in
+    /// one frame where the build's links send the two in one ([`KEY_BESIDE`]).
+    pub fn goes_with_its_key(&self) -> bool {
         match self {
             Self::Entity { .. } => true,
             #[cfg(feature = "liveliness")]
@@ -186,123 +189,191 @@ impl<T, K> Change<T, K> {
     }
 }
 
-/// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it
-/// and told as `telling` says, at most `budget` changes: each handed to `sink` with the tables it
-/// was read off, and told to the face where the sink took it. A key expression's declaration and the
-/// change next to it made on that key are handed as one where the build's links send them in one
-/// frame, and so are an entity's retraction and that of the key it let go of. A thing owed that tells a link
-/// nothing, or names a key the tables name no more, is told to the face with nothing written. The
-/// walk ends where the sink had no room or refused, where the budget is spent, or where the face is
-/// owed nothing, which the tables are told.
+/// A walk of what the face at a place is owed, in the order the tables owe it: the next change is
+/// asked of it (`Self::next`), the caller hands it to the face's link, and what the link did with it
+/// is said back (`Self::wrote`), which tells the face what its link took. So the link is written with
+/// nothing of the walk under it.
 ///
-/// With `ahead`, the walk writes the declaration that row names ahead of whatever else the face is
-/// owed, and nothing else: the retractions it is owed first, as an id is retracted before a
+/// It gives at most its budget of changes written on the link, those the face holds with nothing
+/// written beside them ([`Wrote::Untold`]). An entity's retraction and that of the key it let go of are
+/// given as one where the build's links send them in one frame ([`KEY_BESIDE`]). A thing owed that
+/// tells a link nothing, or names a key the tables name no more, is told to the face with nothing
+/// written. The walk ends where the link had no room or refused, where the budget is spent, or where
+/// the face is owed nothing, which the tables are told.
+///
+/// Made with `ahead` ([`Self::ahead`]), it gives the declaration that row names ahead of whatever else
+/// the face is owed, and nothing else: the retractions it is owed first, as an id is retracted before a
 /// declaration takes it, then the key expression the row's key is named by as `telling` tells it,
 /// then the row, each read where the walk reads it, so no later walk tells it again. What the face
-/// was told, and a row its link is not told or that stands no more, is written nothing, and `Done`
+/// was told, and a row its link is not told or that stands no more, is given to no link, and `Done`
 /// leaves the face whatever else it was owed, the tables told nothing of that.
-pub fn write_owed<F: RowCallbacks, P: Storage>(
-    tables: &mut SessionTables<F, P>,
+#[derive(Debug)]
+pub struct OwedWalk {
     at: usize,
-    link: FaceLink,
+    face: ToldFace,
     telling: Telling,
-    budget: usize,
-    ahead: Option<DeclaredRow>,
-    sink: &mut OwedSink<'_, F, P>,
-) -> WriteEnd {
-    // The rows written ahead, in order: told again, an entity is named by the declaration of its
-    // own key, which the one it was made on need not be.
-    let mut rows = match ahead {
-        Some(row) if !tables.owes_row(at, link, row) => return WriteEnd::Done,
-        Some(row) => [tables.key_told_by(row, telling), Some(row)],
-        None => [None, None],
+    /// How many changes more it may write.
+    left: usize,
+    /// The place in the tables' order it reads on from.
+    from: usize,
+    /// What it gave last, and the place it read that from.
+    owed: Option<Owed>,
+    read_from: usize,
+    /// The retraction given beside it.
+    pair: Option<Owed>,
+    /// Whether the link holds no two in one frame: the change given last is given again alone.
+    alone: bool,
+    ahead: Option<RowAhead>,
+}
+
+/// The rows a walk made with `ahead` gives, in order: told again, an entity is named by the
+/// declaration of its own key, which the one it was made on need not be.
+#[derive(Debug)]
+struct RowAhead {
+    key: Option<DeclaredRow>,
+    row: Option<DeclaredRow>,
+    /// The one given at its place next.
+    next: Option<DeclaredRow>,
+}
+
+impl OwedWalk {
+    /// The walk of all that `face`, the face at `at`, is owed, told as `telling` says: at
+    /// most `budget` changes written.
+    pub fn new(at: usize, face: ToldFace, telling: Telling, budget: usize) -> Self {
+        Self {
+            at,
+            face,
+            telling,
+            left: budget,
+            from: 0,
+            owed: None,
+            read_from: 0,
+            pair: None,
+            alone: false,
+            ahead: None,
+        }
     }
-    .into_iter()
-    .flatten();
-    // The row written ahead now, which the walk hands at its place.
-    let mut next = None;
-    let mut left = budget;
-    let mut from = 0;
-    loop {
-        let read: &SessionTables<F, P> = tables;
-        // The walk writes each change here, where it is made, and the sink reads it in place.
-        let mut change = None;
-        let owed = match (
-            ahead,
-            read.next_owed(at, link, telling, &mut from, &mut change),
-        ) {
-            (None, None) => {
-                tables.owes_nothing(at);
-                return WriteEnd::Done;
-            }
-            (None, Some(owed)) => owed,
-            // A retraction is handed only from the walk's start, before any row ahead.
-            (Some(_), Some(owed @ Owed::Retraction(_))) => owed,
-            (Some(_), Some(Owed::Declared(row))) if Some(row) == next => Owed::Declared(row),
-            // Past the retractions, or past a row written ahead: the next row is read at its place.
-            (Some(_), _) => {
-                let Some(row) = rows.next() else {
-                    return WriteEnd::Done;
-                };
-                next = Some(row);
-                from = SessionTables::<F, P>::told_place(row).unwrap_or(usize::MAX);
-                continue;
+
+    /// The walk of the declaration `row` names and what goes before it, ahead of whatever else the
+    /// face is owed. `None` where the face is not owed it.
+    pub fn ahead<F: RowCallbacks, P: Storage>(
+        tables: &SessionTables<F, P>,
+        at: usize,
+        face: ToldFace,
+        telling: Telling,
+        row: DeclaredRow,
+    ) -> Option<Self> {
+        tables.owes_row(at, face, row).then(|| Self {
+            ahead: Some(RowAhead {
+                key: tables.key_told_by(row, telling),
+                row: Some(row),
+                next: None,
+            }),
+            ..Self::new(at, face, telling, usize::MAX)
+        })
+    }
+
+    /// The next change the face is owed, written in `change`, and what it is owed for, with the
+    /// key expression's message that goes in its frame. `change` is left `None` for a thing owed that
+    /// tells a link nothing. `Err` where the walk ended, which [`Self::ends`] is to tell the tables.
+    // Out of line, for the stack: its frame has returned before the link is written.
+    #[inline(never)]
+    pub fn next<'t, F: RowCallbacks, P: Storage>(
+        &mut self,
+        tables: &'t SessionTables<F, P>,
+        change: &mut Option<Told<'t>>,
+    ) -> Result<(Owed, Option<KeyMessage<'t>>), WriteEnd> {
+        let owed = loop {
+            self.read_from = self.from;
+            let owed = tables.next_owed(self.at, self.face, self.telling, &mut self.from, change);
+            match (&mut self.ahead, owed) {
+                (None, None) => return Err(WriteEnd::Done),
+                (None, Some(owed)) => break owed,
+                // A retraction is given only from the walk's start, before any row ahead.
+                (Some(_), Some(owed @ Owed::Retraction(_))) => break owed,
+                (Some(ahead), Some(Owed::Declared(row))) if Some(row) == ahead.next => {
+                    break Owed::Declared(row)
+                }
+                // Past the retractions, or past a row given ahead: the next is read at its place.
+                (Some(ahead), _) => {
+                    let Some(row) = ahead.key.take().or_else(|| ahead.row.take()) else {
+                        return Err(WriteEnd::Done);
+                    };
+                    ahead.next = Some(row);
+                    self.from = SessionTables::<F, P>::told_place(row).unwrap_or(usize::MAX);
+                    *change = None;
+                }
             }
         };
-        if left == 0 {
-            return WriteEnd::Spent;
+        if self.left == 0 {
+            return Err(WriteEnd::Spent);
         }
-        if KEY_BESIDE && ahead.is_none() && telling == Telling::AsMade && left > 1 {
-            let mut beside = None;
-            let mut past = from;
-            let next = match (&change, owed) {
-                (Some(Change::Keyexpr(..)), _) => read
-                    .next_owed(at, link, telling, &mut past, &mut beside)
-                    .filter(|_| beside.as_ref().is_some_and(Change::goes_with_its_key)),
-                (
-                    Some(Change::EntityGone { .. } | Change::InterestEnds { .. }),
-                    Owed::Retraction(row),
-                ) => read
-                    .key_retraction_after(at, row, &mut beside)
-                    .map(Owed::Retraction),
-                _ => None,
-            };
-            let wrote = match (next, &change, &beside) {
-                // The key's declaration was read first, and its retraction last.
-                (Some(next @ Owed::Declared(_)), Some(key), Some(change)) => {
-                    sink(read, next, change, Some(key))
+        self.owed = Some(owed);
+        self.pair = None;
+        let alone = core::mem::take(&mut self.alone);
+        let mut key = None;
+        if KEY_BESIDE
+            && !alone
+            && self.ahead.is_none()
+            && self.telling == Telling::AsMade
+            && self.left > 1
+        {
+            if let (
+                Some(Change::EntityGone { .. } | Change::InterestEnds { .. }),
+                Owed::Retraction(row),
+            ) = (&*change, owed)
+            {
+                if let Some((row, id)) = tables.key_retraction_after(self.at, row) {
+                    self.pair = Some(Owed::Retraction(row));
+                    key = Some(KeyMessage::Retracted(id));
                 }
-                (Some(Owed::Retraction(_)), Some(change), Some(key)) => {
-                    sink(read, owed, change, Some(key))
-                }
-                _ => Wrote::Apart,
-            };
-            match (wrote, next) {
-                (Wrote::Took, Some(next)) => {
-                    tables.settle_owed(at, owed);
-                    tables.settle_owed(at, next);
-                    left = left.saturating_sub(2);
-                    from = past;
-                    continue;
-                }
-                (Wrote::NoRoom, _) => return WriteEnd::NoRoom,
-                (Wrote::Refused, _) => return WriteEnd::Refused,
-                (Wrote::Took, None) | (Wrote::Apart, _) => {}
             }
         }
-        let wrote = match &change {
-            Some(Change::Unnamed) | None => Wrote::Took,
-            Some(change) => sink(read, owed, change, None),
-        };
+        Ok((owed, key))
+    }
+
+    /// What the face's link did with the change given last: the face told it, and what was given
+    /// beside it, where the link took it. Where the walk ends, the end; `None` where it goes on.
+    pub fn wrote<F: RowCallbacks, P: Storage>(
+        &mut self,
+        tables: &mut SessionTables<F, P>,
+        wrote: Wrote,
+    ) -> Option<WriteEnd> {
+        let mut told = self.owed.take();
+        let mut pair = self.pair.take();
         match wrote {
-            Wrote::Took => {
-                tables.settle_owed(at, owed);
-                left = left.saturating_sub(1);
+            Wrote::Took | Wrote::Untold => {
+                let spent = usize::from(wrote == Wrote::Took);
+                while let Some(owed) = told {
+                    tables.settle_owed(self.at, owed);
+                    self.left = self.left.saturating_sub(spent);
+                    told = pair.take();
+                }
+                None
             }
-            Wrote::NoRoom => return WriteEnd::NoRoom,
-            // A change handed alone is written or not.
-            Wrote::Refused | Wrote::Apart => return WriteEnd::Refused,
+            // Not in one frame: the first is given again alone, and the walk comes to the other after it.
+            Wrote::Apart if pair.is_some() => {
+                self.alone = true;
+                self.from = self.read_from;
+                None
+            }
+            Wrote::NoRoom => Some(WriteEnd::NoRoom),
+            // A change given alone is written or not.
+            Wrote::Refused | Wrote::Apart => Some(WriteEnd::Refused),
         }
+    }
+
+    /// Tell the tables the walk ended with `end`, which it answered ([`Self::next`]): a face owed
+    /// nothing more is marked so.
+    pub fn ends<F: RowCallbacks, P: Storage>(
+        &self,
+        tables: &mut SessionTables<F, P>,
+        end: WriteEnd,
+    ) -> WriteEnd {
+        if end == WriteEnd::Done && self.ahead.is_none() {
+            tables.owes_nothing(self.at);
+        }
+        end
     }
 }
 

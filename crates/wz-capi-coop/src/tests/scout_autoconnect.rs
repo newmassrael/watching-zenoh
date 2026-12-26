@@ -10,6 +10,7 @@ use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
+use wz_host_test_support::stall::until;
 use wz_runtime_posix::host;
 use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 use wz_session_core::policy::MulticastLoopback;
@@ -17,7 +18,7 @@ use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, open_with, Engine};
 use crate::scout::autoconnect::{AutoconnectSockets, Connecting};
-use crate::{CoopConfig, ScoutAnswerAsk};
+use crate::{CoopConfig, EngineHold, ScoutAnswerAsk};
 
 /// Whether `engine` holds an established peer of zid `zid`.
 fn reaches(engine: &Engine, zid: &[u8]) -> bool {
@@ -26,21 +27,22 @@ fn reaches(engine: &Engine, zid: &[u8]) -> bool {
     found
 }
 
-/// A peer that autoconnects scouts the group, finds the peer that answers it and opens a face to
-/// it at the port the Hello names, which then counts among its peers and as the start condition
-/// it reports; once dropped the scouting ends. The CONTROL is that neither peer reaches the other
-/// before. Turned red by a Hello's node not dialled, dialled at a locator it did not name, a reach
-/// not reported, or a scouting thread that goes on after its drop.
-#[test]
-fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
-    let group = IpAddr::from([239, 255, 77, 31]);
+/// A peer that answers the Scouts of a group of its own on the host's loopback, listening on
+/// `listens`, and one that autoconnects on that group, each opened over `config` and read by a
+/// read task of its own, until the one reaches the other: the one found, the one that finds it, and
+/// its autoconnect.
+fn found_by_scouts(
+    group: IpAddr,
+    listens: &[&str],
+    config: impl Fn() -> super::Stated,
+) -> (EngineHold<Engine>, EngineHold<Engine>, Connecting) {
     let port = UdpSocket::bind("127.0.0.1:0")
         .and_then(|socket| socket.local_addr())
         .expect("the host lends a port")
         .port();
-    let peer = |zid: u8, answers: bool| {
+    let peer = |zid: u8, answers: bool, listens: &[&str]| {
         let engine = open_with(
-            client_config()
+            config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(zid),
@@ -52,13 +54,13 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
                     }),
                     ..config
                 })
-                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+                .listen(listens.iter().copied()),
         );
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
         engine
     };
-    let found = peer(0xa2, true);
-    let finding = peer(0xa3, false);
+    let found = peer(0xa2, true, listens);
+    let finding = peer(0xa3, false, &["tcp/127.0.0.1:0"]);
     assert!(
         !reaches(&finding, &[0xa2; 4]) && !reaches(&found, &[0xa3; 4]),
         "CONTROL: the two peers reach each other before any scout"
@@ -88,13 +90,59 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
         finding.clone(),
     )
     .expect("a thread to scout on");
+    until("the found peer to be reached", || {
+        reaches(&finding, &[0xa2; 4]) && connecting.has_reached()
+    });
+    (found, finding, connecting)
+}
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !(reaches(&finding, &[0xa2; 4]) && connecting.has_reached()) {
-        assert!(Instant::now() < deadline, "the found peer was not reached");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// A peer that autoconnects scouts the group, finds the peer that answers it and opens a face to
+/// it at the port the Hello names, which then counts among its peers and as the start condition
+/// it reports; once dropped the scouting ends. The CONTROL is that neither peer reaches the other
+/// before. Turned red by a Hello's node not dialled, dialled at a locator it did not name, a reach
+/// not reported, or a scouting thread that goes on after its drop.
+#[test]
+fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
+    let group = IpAddr::from([239, 255, 77, 31]);
+    let (found, finding, connecting) = found_by_scouts(group, &["tcp/127.0.0.1:0"], client_config);
     drop(connecting);
+    SessionDrive::close(&*finding);
+    SessionDrive::close(&*found);
+}
+
+/// The same between two peers that each hold several links to a peer, the found one listening on
+/// three ports whose Hello names two bands: the walk of the Hello's locators ends with one face of
+/// two links, a link for each band, as upstream's autoconnect goes through every locator of a Hello
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `l.priorities == priorities`). Turned red by a walk
+/// that ends at the first locator that reaches the node, by a Hello that names no band, or by a
+/// link for each port.
+#[cfg(all(
+    feature = "push",
+    feature = "connectivity",
+    feature = "session-extqos",
+    wz_face_joins
+))]
+#[test]
+fn a_peer_found_by_scouts_is_given_a_link_for_each_band_it_names() {
+    let (found, finding, connecting) = found_by_scouts(
+        IpAddr::from([239, 255, 77, 34]),
+        &[
+            "tcp/127.0.0.1:0?prio=0-3",
+            "tcp/127.0.0.1:0?prio=0-3",
+            "tcp/127.0.0.1:0?prio=4-7",
+        ],
+        || {
+            super::multilink_offer::holding(4).with(|config| CoopConfig {
+                transport_mode: Some(crate::SessionTransport::Qos),
+                ..config
+            })
+        },
+    );
+    drop(connecting);
+    assert_eq!((finding.faces_up(), finding.joined_links()), (1, 1));
+    until("the found peer to join the link", || {
+        found.joined_links() == 1
+    });
     SessionDrive::close(&*finding);
     SessionDrive::close(&*found);
 }

@@ -88,6 +88,7 @@ from artifact_root import artifact  # noqa: E402  (a sibling: where products are
 # The static lint's parser, imported rather than rewritten: the population of
 # legs must be the one both gates check.
 import verdict_reason_lint  # noqa: E402
+from jobserver import without_jobserver  # noqa: E402
 
 #: What ends this process from outside while a mutant is on disk: a `timeout`
 #: or a cancelled job (SIGTERM), a closed session (SIGHUP), a terminal
@@ -1117,14 +1118,6 @@ TERM_CASES = (
 )
 
 
-#: The variables that tell a child of `make` or a cargo that a jobserver is open, and on which
-#: file descriptors. `subprocess.run` closes every descriptor above 2 in its child, so a child
-#: handed these reads `--jobserver-auth=3,4` and finds nothing there: `sccache` then cannot
-#: run `rustc -vV`, and the sweep reports an unmutated tree that is not green for a reason that
-#: has nothing to do with the tree. The runner that sets them (a build host's `make`-style
-#: slot pool) does not set them for a program that cannot use them.
-JOBSERVER_ENV = ("MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS")
-
 #: The variables that put a compiler cache in front of `rustc`. The sweep builds INCREMENTALLY on
 #: purpose (round 3140, below), and `sccache` refuses an incremental build outright (`incremental
 #: compilation is prohibited`), so on a host that wraps `rustc` the baseline cannot even run
@@ -1134,14 +1127,10 @@ JOBSERVER_ENV = ("MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS")
 COMPILER_CACHE_ENV = ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
 
 
-def without_jobserver(env: dict[str, str]) -> dict[str, str]:
-    """`env` as a child that inherits no descriptors may be told it: no jobserver variables."""
-    return {k: v for k, v in env.items() if k not in JOBSERVER_ENV}
-
-
 def sweep_env(env: dict[str, str]) -> dict[str, str]:
     """The environment of one cargo run of the sweep: no jobserver it cannot reach, no compiler cache
-    it cannot use. Everything else is the caller's."""
+    it cannot use. With the first, `sccache` cannot run `rustc -vV` and the sweep reports a tree that is not
+    green for a reason that has nothing to do with it. Everything else is the caller's."""
     return {k: v for k, v in without_jobserver(env).items() if k not in COMPILER_CACHE_ENV}
 
 

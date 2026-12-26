@@ -69,6 +69,9 @@
 //! default, then allow) is the faithful part and is independent of the
 //! container.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use wz_routing_graph::Zid;
 use wz_session_core::credential_identity::{held_common_name, CommonName};
 use wz_session_core::keyexpr_match::keyexpr_includes;

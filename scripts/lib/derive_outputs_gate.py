@@ -51,9 +51,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/crossimpl_links.py --file
       the record of the foreign witnesses (crossimpl_links.RECORD), in place: it adds the rows the
       tests give and an item takes out those of a test it retires.
-  python3 -I scripts/lib/leg_filter_gate.py --file
-      the tests no leg runs (leg_filter_gate.OWED), in place: it adds and takes out rows, and keeps
-      what a row says that no landing wrote.
+  python3 -I scripts/lib/cargo_locks.py --write [LOCK ...] [--but LOCK ...]
+      each lock that a manifest outside its workspace's directory moves (cargo_locks.locks), in place:
+      an item that chooses a version writes it there.
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
@@ -86,12 +86,32 @@ whose tree took the sheriff's declaration while it ran was refused ("did not run
 key"). A derive passes there when its `when` names only the pending inputs it consumes: main never
 holds one, so on main's trees it is a recorded no-op.
 
+And no input goes below a file a derive writes (`below_file_findings`). bx reads two patterns as
+meeting once one of them is used up, so `deploy/*/Cargo.toml` of `cargo-locks` met the file
+`deploy/gate-landings.toml` of `file-round`, and the filing of a round stood before the locks and,
+through one of them, before `regen-codegen`: from 2026-12-25 every landing that carried a round
+generated the code again, 122 to 521 s each.
+
+And no action is keyed by the budgets of the tools (`budget_findings`). bx makes a product again when a
+file of its inputs moves, and what runs before it when one of theirs does: the table of every tool's memory
+was an input of most of them, so a row of one tool remade the locks, the generators after them, the
+generated code and the images of the size verdict. A tool in an action reads no budget (`tool_memory.hold`).
+
+And an action declares each manifest it is run by. The locks' actions resolve each lock by some
+(`cargo_locks.undeclared_findings`), and cargo, building the generators in the tree, opens those of every
+package the xtask leads to, the ones its crates' tests link among them (`cargo_findings`). bx refuses a run
+that looks at a file its inputs do not declare, so a crate that comes to depend on another one returned its
+item from the landing after the wait for it, on 2026-12-25. `--order` asks this too, so the item is told
+where it is submitted.
+
 No action writes a source an item edits: a round and a revision are written as rows of files
 the actions write whole (docs/design/derived-values-in-derived-files.md), so every path under
 scripts/lib and the C ABIs' source directories is out of the 4.5a rule: a conflict there is the
 item's.
 
   python3 scripts/lib/derive_outputs_gate.py --check
+  python3 scripts/lib/derive_outputs_gate.py --order      what is read of bx.toml and the manifests alone:
+      the order of the actions, and the manifests each declares
   python3 scripts/lib/derive_outputs_gate.py --selftest
 """
 
@@ -100,6 +120,7 @@ from __future__ import annotations
 import posixpath
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -107,17 +128,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import abi_register  # noqa: E402
 import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
+import cargo_locks  # noqa: E402
 import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import held_counts  # noqa: E402
 import hosted_artifacts  # noqa: E402
-import leg_filter_gate  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from bx_patterns import covers, may_overlap, minimal, problem  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+
+#: What the arm that builds nothing reads (changed_gate_selftests.py), so a submission that moves the
+#: declaration is told before it lands: bx.toml, and a module its imports read out of scripts/lib.
+ARM_READS = {"--order": ("bx.toml", "scripts/host-bench/opcount_agree.py", "**/Cargo.toml", "**/Cargo.lock",
+                         "vendor/sce")}
 
 ROOT = Path(__file__).resolve().parents[2]
 BX_TOML = Path("bx.toml")
@@ -134,18 +161,28 @@ FEATURE_MODELS_RUN = sce_feature_model.WRITE_RUN
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
+LOCKS_RUN = cargo_locks.WRITE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 COUNTS_FILE_RUN = held_counts.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
-LEGS_OWED_RUN = leg_filter_gate.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
+XTASK_RUN = "bash scripts/build-xtask.sh --product products/xtask"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
 TRANSPORT_MODELS_RUN = f"bash {TRANSPORT_MODELS}"
 
+#: The memory budgets of the tools, which none reads in an action (tool_memory.hold).
+BUDGETS = "scripts/lib/tool_budgets.toml"
+
+#: The runs that have cargo build a workspace of the tree where it stands, and that workspace.
+CARGO_RUNS = {XTASK_RUN: "xtask"}
+
+
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
 Generated = Callable[[], Iterable[str]]
+#: The locks the landing makes again of a tree, from its root (cargo_locks.locks).
+Locks = Callable[[], Iterable[str]]
 
 #: How an action writes a path its code names. WHOLE: the file is the action's product, a
 #: function of the tree, which no item edits. CONSUMED: a pending input an item writes and the
@@ -163,70 +200,6 @@ class Unreadable(Exception):
 def rel(path: Path) -> str:
     """'path' from the repository's root, as a pattern names it."""
     return (path.relative_to(ROOT) if path.is_absolute() else path).as_posix()
-
-
-# The patterns, as bx reads them (bx_agent::glob): a component is a literal, has `*` (any run of
-# characters but `/`) or `?` (one character), or is `**` (any number of whole components,
-# none included); a pattern covers a path it matches or a path under one it matches.
-
-def problem(pattern: str) -> str | None:
-    """Why 'pattern' is not a pattern bx takes, or None."""
-    if not pattern or pattern.startswith("/") or any(c in pattern for c in "\n\\[]{}"):
-        return "is empty, absolute or holds a character a pattern does not"
-    for c in pattern.split("/"):
-        if c in ("", ".", ".."):
-            return "has an empty, `.` or `..` component"
-        if "**" in c and c != "**":
-            return f"has `{c}`: `**` stands for whole components and is written alone"
-    return None
-
-
-def _component(pattern: str) -> re.Pattern[str]:
-    return re.compile("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in pattern))
-
-
-def _matches(pattern: list[str], path: list[str]) -> bool:
-    if not pattern:
-        return not path
-    head, rest = pattern[0], pattern[1:]
-    if head == "**":
-        return any(_matches(rest, path[n:]) for n in range(len(path) + 1))
-    return bool(path) and bool(_component(head).fullmatch(path[0])) and _matches(rest, path[1:])
-
-
-def covers(pattern: str, path: str) -> bool:
-    """Whether 'pattern' covers the concrete 'path': matches it or a directory above it."""
-    parts, comps = pattern.split("/"), path.split("/")
-    return any(_matches(parts, comps[:n]) for n in range(1, len(comps) + 1))
-
-
-def is_wild(pattern: str) -> bool:
-    return "*" in pattern or "?" in pattern
-
-
-def may_overlap(a: str, b: str) -> bool:
-    """Whether some path could be covered by both patterns, as bx reads two (bx_agent::glob::may_overlap):
-    component by component, two literals meet when equal, a literal and a wildcard when the wildcard
-    matches it, two wildcards always, and `**` meets anything; once one pattern is used up the two
-    meet, since it covers what is under it. It errs toward saying two meet."""
-    for x, y in zip(a.split("/"), b.split("/")):
-        if x == "**" or y == "**":
-            return True
-        if is_wild(x) and is_wild(y):
-            continue
-        if is_wild(x) or is_wild(y):
-            wild, literal = (x, y) if is_wild(x) else (y, x)
-            if not _component(wild).fullmatch(literal):
-                return False
-        elif x != y:
-            return False
-    return True
-
-
-def minimal(patterns: list[str]) -> list[str]:
-    """'patterns' without repeats and without a literal path another of them covers."""
-    unique = sorted(set(patterns))
-    return [p for p in unique if is_wild(p) or not any(q != p and covers(q, p) for q in unique)]
 
 
 def writes(pairs: list[tuple[str, str]]) -> Writes:
@@ -289,7 +262,7 @@ def test_sets_writes(run: str) -> Writes:
 
 def regen_writes(script: str, xtask: str) -> Writes:
     """What scripts/regen-codegen.sh, whose text is 'script', writes through the xtask's 'xtask'."""
-    if not re.search(r"^cargo run .*--manifest-path xtask/Cargo\.toml -- regen$", script, re.M):
+    if not re.search(r'^"\$xtask" regen$', script, re.M):
         raise Unreadable("scripts/regen-codegen.sh: runs no `regen` of xtask, so what it writes cannot be read")
     m = re.search(r'^const OUT: &str = "([^"]+)";$', xtask, re.M)
     if m is None:
@@ -329,9 +302,9 @@ def transport_document_reads(script: str, read: Read) -> list[str]:
     return found
 
 
-def writes_of(run: str, read: Read, generated: Generated | None = None) -> Writes:
-    """What the action whose command is 'run' writes, and how, its scripts read with 'read' and the
-    generated files given by 'generated'."""
+def writes_of(run: str, read: Read, generated: Generated | None = None, locks: Locks | None = None) -> Writes:
+    """What the action whose command is 'run' writes, and how, its scripts read with 'read', the
+    generated files given by 'generated' and the locks by 'locks'."""
     if run.strip() == FILE_ROUND_RUN:
         return file_round_writes(read(Path("scripts/file-round.sh")))
     if run.strip() == ABI_FILE_RUN:
@@ -349,8 +322,6 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
                        (f"{size_register_gate.PENDING.as_posix()}/*.toml", CONSUMED)])
     if run.strip() == CROSSIMPL_RUN:
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
-    if run.strip() == LEGS_OWED_RUN:
-        return writes([(leg_filter_gate.OWED, IN_PLACE)])
     if run.strip() == OPCOUNT_FILE_RUN:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
     if run.strip() == COUNTS_FILE_RUN:
@@ -361,6 +332,11 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return transport_models_writes(read(Path(TRANSPORT_MODELS)))
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
+    asked = cargo_locks.parts(run)
+    if asked is not None:
+        if locks is None:
+            raise Unreadable("the locks of the tree were not read, so which of them the landing writes cannot be")
+        return writes([(path, IN_PLACE) for path in cargo_locks.chosen(locks(), *asked)])
     if run.strip() == GENERATE_RUN:
         if generated is None:
             raise Unreadable("the generated files of the tree were not read, so what the generator writes cannot be")
@@ -368,10 +344,11 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
-def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None) -> list[str]:
+def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None,
+          locks: Locks | None = None) -> list[str]:
     """The findings of a bx.toml text, the scripts and registers read with 'read'; 'segments' are
-    the ledger segments the store lists, from the repository's root, and 'generated' gives the files
-    the tree's generators write."""
+    the ledger segments the store lists, from the repository's root, 'generated' gives the files
+    the tree's generators write and 'locks' the locks the landing makes again."""
     try:
         decl = read_decl_toml(bx_text)
     except ValueError as err:
@@ -391,7 +368,7 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             continue
         declared = action.get("outputs") or []
         try:
-            want = writes_of(str(action.get("run") or ""), read, generated)
+            want = writes_of(str(action.get("run") or ""), read, generated, locks)
         except Unreadable as err:
             findings.append(f"[actions.{name}]: {err}")
             continue
@@ -415,7 +392,41 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             pattern = (atomic_ledger.STORE.parent / SEGMENT).as_posix()
             findings += [f"{seg}: a ledger segment the store lists and {pattern!r} does not cover"
                          for seg in segments if not covers(pattern, seg)]
-    return findings + chain_findings(actions, consumed) + cycle_findings(actions)
+    return findings + chain_findings(actions, consumed) + order_findings(actions, derive)
+
+
+def order_findings(actions: dict, derive: list[str]) -> list[str]:
+    """What the order bx puts the actions in has wrong, read of the declaration alone."""
+    return below_file_findings(actions, derive) + cycle_findings(actions) + budget_findings(actions)
+
+
+def budget_findings(actions: dict) -> list[str]:
+    """Each action whose inputs cover the budgets of the tools."""
+    return [f"[actions.{name}] inputs: {pattern!r} covers {BUDGETS}, which no tool reads in an action: a row of any "
+            "tool would make what it makes again, and all that is made after it. Name what the run reads"
+            for name, action in sorted(actions.items()) if isinstance(action, dict)
+            for pattern in action.get("inputs") or [] if covers(pattern, BUDGETS)]
+
+
+def below_file_findings(actions: dict, derive: list[str]) -> list[str]:
+    """Each input pattern that meets a file a derive action writes only by going below it. Nothing is below a
+    file, so the pattern reads nothing of that action, and bx still puts the one before the other: what calls
+    the first calls the second and all that read it. An output of a derive with no `**` is a file, or a
+    pattern of files (`check` holds it to what the code writes)."""
+    files = {name: [o for o in actions[name].get("outputs") or [] if "**" not in o.split("/")]
+             for name in derive if isinstance(actions.get(name), dict)}
+    findings: list[str] = []
+    for later, a in sorted(actions.items()):
+        for i in (a.get("inputs") or []) if isinstance(a, dict) else []:
+            for earlier, written in sorted(files.items()):
+                deep = [o for o in written if earlier != later and "**" not in i.split("/")[:o.count("/") + 2]
+                        and i.count("/") > o.count("/") and may_overlap(i, o)]
+                if deep:
+                    findings.append(f"[actions.{later}] inputs: {i!r} goes below {deep[0]!r}, a file "
+                                    f"[actions.{earlier}] writes: it reads nothing there, and bx runs {earlier} before "
+                                    f"{later} for it and calls {later} for what calls {earlier}. Name the directories "
+                                    "it reads more narrowly")
+    return findings
 
 
 def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
@@ -447,6 +458,29 @@ def chain_findings(actions: dict, consumed: dict[str, set[str]]) -> list[str]:
                             "is not cached, and no `when` of pending inputs main never holds keeps it idle, "
                             f"so every run of {later} runs it and bx serves no keyless action of a chain")
     return findings
+
+
+def cargo_findings(actions: dict, root: Path) -> list[str]:
+    """What cargo looks at of the packages an action's run builds and the action does not declare: the
+    manifests, the files cargo reads beside them, and each package's library."""
+    out = []
+    for name, action in actions.items():
+        workspace = CARGO_RUNS.get(str(action.get("run") or "").strip()) if isinstance(action, dict) else None
+        if workspace is None:
+            continue
+        inputs = action.get("inputs") or []
+        looked = cargo_locks.reached(root, workspace, looked=True)
+        libraries = [f"{at}/src/lib.rs" for at in sorted(looked) if (root / at / "src/lib.rs").is_file()]
+        out += [f"[actions.{name}] inputs: {path!r} is not among them, and cargo looks at it to build {workspace}: "
+                "bx refuses the run, and the landing returns the item"
+                for path in [*cargo_locks.undeclared(root, inputs, looked),
+                             *(lib for lib in libraries if not any(covers(i, lib) for i in inputs))]]
+    return out
+
+
+def manifest_findings(actions: dict, root: Path) -> list[str]:
+    """The manifests the actions are run by and do not declare."""
+    return cargo_locks.undeclared_findings(root, actions, cargo_locks.locks(root)) + cargo_findings(actions, root)
 
 
 def cycle_findings(actions: dict) -> list[str]:
@@ -486,7 +520,9 @@ def run_check(root: Path) -> int:
     except (OSError, ValueError, atomic_ledger.LedgerRefused) as err:
         print(f"derive-outputs: FAIL its input cannot be read: {err}", file=sys.stderr)
         return 1
-    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root))
+    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root),
+                     lambda: cargo_locks.locks(root))
+    findings += manifest_findings(read_decl_toml(bx_text).get("actions") or {}, root)
     if findings:
         print("derive-outputs: FAIL", file=sys.stderr)
         for f in findings:
@@ -495,6 +531,23 @@ def run_check(root: Path) -> int:
     derive = (read_decl_toml(bx_text).get("land") or {}).get("derive") or []
     print(f"derive-outputs: the outputs of {len(derive)} derive action(s) ({', '.join(derive)}) are "
           "what their code writes")
+    return 0
+
+
+def run_order(root: Path) -> int:
+    """`--order`: what bx.toml and the manifests alone say, in a moment, for a submission that moves one."""
+    try:
+        decl = read_decl_toml((root / BX_TOML).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        print(f"derive-outputs: FAIL bx.toml cannot be read: {err}", file=sys.stderr)
+        return 1
+    actions = decl.get("actions") or {}
+    findings = order_findings(actions, (decl.get("land") or {}).get("derive") or []) + manifest_findings(actions, root)
+    if findings:
+        print("derive-outputs: FAIL\n" + "\n".join(f"  - {f}" for f in findings), file=sys.stderr)
+        return 1
+    print("derive-outputs: each action runs after those that write what it reads, and after no other, and "
+          "declares the manifests it is run by")
     return 0
 
 
@@ -587,8 +640,8 @@ def selftest() -> int:
 
     # Red when an action that reads the network and has no key sits in another action's chain: the
     # landed red sheriff's shape, which every run of regen-codegen ran, or refused to serve.
-    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "scripts/**"]\noutputs = ["out/**"]\n'
-    sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/**"]\n'
+    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "gen.sh"]\noutputs = ["out/**"]\n'
+    sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/a.py"]\n'
                'outputs = ["deploy/red-lanes.json"]\n')
     filed = bx(exact).replace('outputs = [', 'when = ["docs/rounds/pending/*.toml"]\noutputs = [', 1)
     chained = check(filed + regen + sheriff, read, [])
@@ -611,6 +664,24 @@ def selftest() -> int:
     expect("an action named in `deps` is in the chain as well",
            any("[actions.sheriff] runs before [actions.after] (it is named in `deps`)" in f
                for f in check(bx(exact) + sheriff + named, read, [])))
+    # Red when an input that can only be read below a file of the filing passes: every round then calls what
+    # reads it. Red too when an input that can be the file itself, or is beside it, is refused.
+    after = '[actions.after]\nrun = "y"\ninputs = ["{}"]\noutputs = ["z"]\n'
+    deep = check(bx(exact).replace("outputs = [", "cache = true\noutputs = [", 1) + after.format("deploy/*/x.toml"),
+                 read, [])
+    expect("an input that goes below a file a derive writes is named", len(deep) == 1 and deep[0].startswith(
+        "[actions.after] inputs: 'deploy/*/x.toml' goes below 'deploy/gate-landings.toml', a file "
+        "[actions.file-round] writes"), deep)
+    for pattern in ("deploy/**", "deploy/*", "deploy/*/**", "deploy/a-*/x.toml"):
+        found = check(bx(exact).replace("outputs = [", "cache = true\noutputs = [", 1) + after.format(pattern), read, [])
+        expect(f"the input {pattern} goes below no file", found == [], found)
+    # Red when a table every tool's row is in keys an action, by its name or by a pattern round it.
+    for pattern, want in ((BUDGETS, 1), ("scripts/lib/**", 1), ("scripts/lib/*.toml", 1), ("scripts/**", 1),
+                          ("scripts/lib/*.py", 0), ("scripts/lib/tool_memory.py", 0)):
+        found = budget_findings({"after": {"inputs": ["a", pattern]}, "none": {}})
+        expect(f"the input {pattern} covers {want} table of budgets", len(found) == want
+               and all(f.startswith(f"[actions.after] inputs: {pattern!r} covers") for f in found), found)
+
     # Red when the overlap reads two patterns as bx does not.
     expect("two patterns meet as bx reads them",
            may_overlap("backends/rust/*/Cargo.toml", "backends/rust/tests/Cargo.toml")
@@ -646,6 +717,25 @@ def selftest() -> int:
     expect("a cycle through deps is one",
            len(cycle_findings({"a": {"deps": ["b"]}, "b": {"deps": ["c"]}, "c": {"deps": ["a"]}})) == 1)
     tree_decl = read_decl_toml(tree_read(ROOT)(BX_TOML))
+    # Red if a crate of the workspace an action builds is not asked for, one its crates' tests alone link
+    # among them, or the action that generates the code is not read as one that runs cargo.
+    with tempfile.TemporaryDirectory(prefix="wz-derive-outputs-") as made:
+        for at, deps in (("xtask", '[dependencies]\nlib = { path = "../crates/lib" }\n[workspace]\n'),
+                         ("crates/lib", '[dev-dependencies]\nhook = { path = "../hook" }\n'), ("crates/hook", "")):
+            (Path(made) / at / "src").mkdir(parents=True)
+            (Path(made) / at / "src/lib.rs").touch()
+            (Path(made) / at / "Cargo.toml").write_text(f'[package]\nname = "{posixpath.basename(at)}"\n{deps}', "utf-8")
+        builds = {"g": {"run": XTASK_RUN, "inputs": ["xtask/**", "crates/lib/**"]}, "o": {"run": "bash x.sh"}}
+        found = cargo_findings(builds, Path(made))
+        expect("a crate the tests of a built package link is one its action declares, whole",
+               [f.partition("'")[2].partition("'")[0] for f in found]
+               == ["crates/hook/Cargo.toml", "crates/hook/src/lib.rs"] and all(f.startswith("[actions.g]") for f in found),
+               found)
+        builds["g"]["inputs"].append("crates/hook/**")
+        expect("an action that declares each passes", cargo_findings(builds, Path(made)) == [],
+               cargo_findings(builds, Path(made)))
+    built = sorted(name for name, action in tree_decl["actions"].items() if action.get("run") in CARGO_RUNS)
+    expect("the tree's action that builds the xtask is read as such", len(built) == len(CARGO_RUNS), built)
     count = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
              if tree_decl["actions"][name].get("run", "").strip() == CENSUS_COUNT_RUN]
     # Red if a landing that adds a leg and nothing pending leaves the census's count behind: bx calls a
@@ -701,10 +791,19 @@ def selftest() -> int:
     # settled with main's side would put the row back.
     expect("the foreign witnesses' filing writes its record in place",
            links == {"docs/crossimpl/links.toml": IN_PLACE}, links)
-    owing = writes_of(LEGS_OWED_RUN, read)
-    # Red if the table is read as written whole: a conflict in it would be settled with main's side, and
-    # what the filing keeps of a row lost.
-    expect("the tests owed a leg are written in place", owing == {"docs/test-legs/owed.toml": IN_PLACE}, owing)
+    lock_bx = ('[actions.l]\nrun = "' + LOCKS_RUN + '"\noutputs = ["a/Cargo.lock"]\ncache = true\n\n'
+               '[land]\nderive = ["l"]\n\n[land.merge.d]\npaths = ["a/Cargo.lock", "b/Cargo.lock"]\ndriver = "m"\n')
+    # Red if a workspace that comes to build a crate of another is not one whose lock the landing writes.
+    found = check(lock_bx, read, [], locks=lambda: ["a/Cargo.lock", "b/Cargo.lock"])
+    expect("a lock the landing writes and no output names is a finding",
+           found == ["[actions.l] outputs: its code writes 'b/Cargo.lock' and no output names it"], found)
+    # Red if an action that writes one lock is held to all of them: xtask's is an action's of its own.
+    found = check(lock_bx.replace(LOCKS_RUN, LOCKS_RUN + " a/Cargo.lock"), read, [],
+                  locks=lambda: ["a/Cargo.lock", "b/Cargo.lock"])
+    expect("an action that names the lock it writes is held to that one", found == [], found)
+    # Red if a lock is read as the landing's whole: an item writes the version it chooses in it.
+    found = check(lock_bx.partition("[land.merge.d]")[0], read, [], locks=lambda: ["a/Cargo.lock"])
+    expect("a lock no merge driver takes is refused", len(found) == 1 and "in place" in found[0], found)
     lowering = writes_of(OPCOUNT_FILE_RUN, read)
     # Red if the table a person raises a row in is read as the filing's: a conflict there would be
     # settled with main's side and the raise put aside.
@@ -719,7 +818,7 @@ def selftest() -> int:
     # Red if a mark is read as a file that stays: every later landing would move the row by it again.
     expect("the hosted runs' filing writes up to when they were read whole and consumes the marks",
            read_up == {"deploy/hosted-read/read.toml": WHOLE, "deploy/hosted-read/pending/*.txt": CONSUMED}, read_up)
-    regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
+    regen = '"$xtask" regen\n'
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},
            regen_writes(regen, 'const OUT: &str = "gen";\n'))
@@ -769,7 +868,9 @@ def main() -> int:
         return selftest()
     if argv in ([], ["--check"]):
         return run_check(ROOT)
-    print("usage: derive_outputs_gate.py [--check | --selftest]", file=sys.stderr)
+    if argv == ["--order"]:
+        return run_order(ROOT)
+    print("usage: derive_outputs_gate.py [--check | --order | --selftest]", file=sys.stderr)
     return 2
 
 

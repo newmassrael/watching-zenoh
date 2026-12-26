@@ -191,6 +191,13 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         answer
     }
 
+    /// What the peer of the link the conduit routes to announced as that link was established.
+    #[cfg(feature = "transport-fragmentation")]
+    fn reads_markers(&self, priority: Priority, reliable: bool) -> bool {
+        self.route
+            .with_conduit_link(channel(reliable), priority, super::LinkTx::reads_markers)
+    }
+
     /// A chain is wire-atomic: it is not put down at the fragment its lane fills at and picked up
     /// later. So a sender that may not wait (a probe) sends one only where its lane holds every
     /// fragment but the last with the ones before it queued, and puts it down for its sender to

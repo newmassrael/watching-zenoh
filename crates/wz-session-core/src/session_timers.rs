@@ -142,35 +142,30 @@ mod tests {
         lowering_keeps_the_earlier::<core::sync::atomic::AtomicU64>();
     }
 
-    /// Lowerings made from two threads at once leave the earliest of them: none is lost to the
-    /// other's write. The CONTROL is the earliest instant either thread lowers to. Turned red by a
-    /// lowering whose compare and write are two steps another thread's write falls between.
-    #[cfg(target_has_atomic = "64")]
-    #[test]
-    fn lowerings_from_two_threads_leave_the_earliest() {
-        use core::sync::atomic::AtomicU64;
-        use std::sync::Arc;
+    /// Lowerings made from two threads at once leave the earliest of them, in every schedule and
+    /// every store each step may read that the model checker searches: none is lost to the other's
+    /// write. Turned red by a lowering whose compare and write are two steps another thread's
+    /// write falls between.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use wz_host_sync::atomic::AtomicU64;
+        use wz_host_sync::model::{check, scope};
 
-        const LOWERS: u64 = 2_000;
-        for _ in 0..50 {
-            let entry = Arc::new(TimerEntry::<AtomicU64>::never());
-            let other = {
-                let entry = entry.clone();
-                std::thread::spawn(move || {
-                    for at in (0..LOWERS).rev() {
-                        entry.lower(2 * at + 1);
-                    }
-                })
-            };
-            for at in (0..LOWERS).rev() {
-                entry.lower(2 * at + 2);
-            }
-            other.join().expect("the other thread ends");
-            assert_eq!(
-                entry.at_us(),
-                1,
-                "CONTROL and verdict: the earliest lowering"
-            );
+        #[test]
+        fn lowerings_from_two_threads_leave_the_earliest() {
+            check(|| {
+                let entry = TimerEntry::<AtomicU64>::never();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        entry.lower(3);
+                        entry.lower(1);
+                    });
+                    entry.lower(4);
+                    entry.lower(2);
+                });
+                assert_eq!(entry.at_us(), 1, "the earliest lowering");
+            });
         }
     }
 

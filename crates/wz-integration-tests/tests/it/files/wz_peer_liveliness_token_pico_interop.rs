@@ -74,6 +74,8 @@ use wz_integration_tests::common::{
     zenoh_pico_cli_binary, ChildGuard,
 };
 
+use super::router_events::{until_a_later_token, until_alive};
+
 /// The literal pico A declares, and the exact string a replay must carry. The
 /// asking side's filter is a WILDCARD, so a sample naming THIS token is a real
 /// intersect against a real declaration and never an echo of the request.
@@ -83,10 +85,9 @@ const SUB_FILTER: &str = "group1/**";
 /// How long a positive arm waits for the replay.
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long a twin waits before concluding the replay never came. ANCHORED to the
-/// positive arm's bound rather than picked: half of it, so the twin cannot pass
-/// merely by being asked sooner than its sibling was.
-const NO_SAMPLE_WINDOW: Duration = Duration::from_secs(8);
+/// A token declared once the subscription stands: a subscriber hears of it with or without
+/// `history`, and of what the router replayed before it.
+const LATER_TOKEN: &str = "group1/later-token";
 
 /// Spawn a `--peer` demo on an ephemeral port, optionally dialing `connect`, and
 /// read the bound port back out of its own listen log.
@@ -166,7 +167,7 @@ fn spawn_asker(endpoint: &str, history: bool) -> (ChildGuard, File) {
     let mut cmd = Command::new("stdbuf");
     cmd.args(["-oL", "-eL"])
         .arg(zenoh_pico_cli_binary("z_sub_liveliness"))
-        .args(["-k", SUB_FILTER, "-e", endpoint, "-m", "client", "-n", "1"]);
+        .args(["-k", SUB_FILTER, "-e", endpoint, "-m", "client"]);
     if history {
         cmd.arg("-h");
     }
@@ -180,9 +181,14 @@ fn spawn_asker(endpoint: &str, history: bool) -> (ChildGuard, File) {
     (guard, reader)
 }
 
-/// Wait for the replay (positive arm) or for the bound to elapse (twin), then read
-/// whatever the asker actually printed.
-fn collect_asker_output(reader: &mut File, history: bool) -> (bool, String) {
+/// Wait for the replay (positive arm) or for a token declared after the asker subscribed (twin),
+/// then read whatever the asker printed. `endpoint` is the peer the asker is a client of.
+fn collect_asker_output(
+    endpoint: &str,
+    asker: &mut ChildGuard,
+    reader: &mut File,
+    history: bool,
+) -> (bool, String) {
     let expected = format!("New alive token ('{PICO_TOKEN}')");
     if history {
         match wait_for_substring(reader, &expected, SAMPLE_TIMEOUT) {
@@ -193,10 +199,13 @@ fn collect_asker_output(reader: &mut File, history: bool) -> (bool, String) {
             Err(captured) => (false, captured),
         }
     } else {
-        // The twin cannot "wait for nothing": it sleeps its bound, then reads
-        // whatever landed. Anything present is a real replay and a real failure.
-        std::thread::sleep(NO_SAMPLE_WINDOW);
-        let captured = read_captured(reader);
+        let captured = until_a_later_token(
+            endpoint,
+            LATER_TOKEN,
+            asker,
+            reader,
+            &format!("New alive token ('{LATER_TOKEN}')"),
+        );
         let seen = captured.contains(&expected);
         (seen, captured)
     }
@@ -209,8 +218,11 @@ fn run_client_leaf_arm(history: bool) -> String {
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
     let (mut holder, mut holder_reader) = spawn_token_holder(&endpoint);
+    // The banner is the holder's own; the declaration still has to reach the peer.
+    until_alive(&endpoint, PICO_TOKEN, &mut [&mut peer, &mut holder]);
     let (mut asker, mut asker_reader) = spawn_asker(&endpoint, history);
-    let (seen, asker_captured) = collect_asker_output(&mut asker_reader, history);
+    let (seen, asker_captured) =
+        collect_asker_output(&endpoint, &mut asker, &mut asker_reader, history);
 
     let holder_captured = read_captured(&mut holder_reader);
     let _ = asker.child_mut().kill();
@@ -261,8 +273,15 @@ fn run_mesh_arm(history: bool) -> String {
 
     // The token is declared on B, and the asker attaches to A.
     let (mut holder, mut holder_reader) = spawn_token_holder(&b_endpoint);
+    // A holds the token once B's flood of it has crossed the mesh.
+    until_alive(
+        &a_endpoint,
+        PICO_TOKEN,
+        &mut [&mut peer_a, &mut peer_b, &mut holder],
+    );
     let (mut asker, mut asker_reader) = spawn_asker(&a_endpoint, history);
-    let (seen, asker_captured) = collect_asker_output(&mut asker_reader, history);
+    let (seen, asker_captured) =
+        collect_asker_output(&a_endpoint, &mut asker, &mut asker_reader, history);
 
     let holder_captured = read_captured(&mut holder_reader);
     let _ = asker.child_mut().kill();
@@ -304,7 +323,7 @@ fn wz_peer_replays_a_co_attached_pico_token() {
 fn wz_peer_without_history_replays_no_co_attached_token() {
     let captured = run_client_leaf_arm(false);
     assert!(
-        !captured.contains("New alive token"),
+        !captured.contains(&format!("New alive token ('{PICO_TOKEN}')")),
         "a FUTURE-only subscriber must not be replayed a pre-existing token; the \
          CURRENT bit is the whole difference from its twin\n\
          --- z_sub_liveliness stdout ---\n{captured}"
@@ -324,7 +343,7 @@ fn wz_peer_replays_a_pico_token_held_across_the_mesh() {
 fn wz_peer_without_history_replays_no_mesh_token() {
     let captured = run_mesh_arm(false);
     assert!(
-        !captured.contains("New alive token"),
+        !captured.contains(&format!("New alive token ('{PICO_TOKEN}')")),
         "a FUTURE-only subscriber must not be replayed a token that pre-existed it, \
          mesh-sourced or not\n--- z_sub_liveliness stdout ---\n{captured}"
     );

@@ -27,8 +27,10 @@
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 
+use wz_conformance_suite::upper::number_answered;
 use wz_host_test_support::seeds::each_seed;
 use zenoh_core::Wait;
+use zenoh_protocol::transport::id::KEEP_ALIVE;
 
 use super::heard;
 use crate::api::sim_world::{Node, World};
@@ -122,6 +124,47 @@ fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it(
         });
         told_of(0);
         assert_eq!(heard.take(), [format!("{} Delete", idle.zid())]);
+    });
+}
+
+/// Each end of an idle link of sessions nobody configures sends a keep-alive each time the lease the
+/// conformance suite's PICS answers divided by the keep-alives it answers has passed. Turned red by a
+/// session that divides its lease by another number, or keeps another lease.
+#[test]
+fn an_idle_link_sends_the_keep_alives_in_a_lease_that_the_pics_answers() {
+    const MS: u64 = 1_000_000;
+    let answered = |item| number_answered("wz-zenoh", item).expect("a number");
+    let every_ns = answered("T-LEASE") * MS / answered("T-KA-PER-LEASE");
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let ends = world.two_peers(["", ""]);
+        world.keep_what_is_sent();
+        for end in &ends {
+            let keep_alive_at = || {
+                let sent = || {
+                    let batches = world.batches_sent(end);
+                    batches
+                        .iter()
+                        .filter(|batch| **batch == [KEEP_ALIVE])
+                        .count()
+                };
+                let before = sent();
+                world.turns_until("the idle link's keep-alive", || sent() > before);
+                world.now_ns()
+            };
+            let mut last = keep_alive_at();
+            for _ in 0..2 {
+                let next = keep_alive_at();
+                // The world moves on by a millisecond where a session is due at once.
+                assert!(
+                    (every_ns..=every_ns + MS).contains(&(next - last)),
+                    "{} sent one after {} ns, not {every_ns}",
+                    end.zid(),
+                    next - last
+                );
+                last = next;
+            }
+        }
     });
 }
 

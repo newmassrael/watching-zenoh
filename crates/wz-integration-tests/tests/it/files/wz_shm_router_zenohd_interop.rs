@@ -41,17 +41,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_on_ephemeral_port,
     wait_for_substring, wz_ap_demo_binary, zenoh_shm_example_binary, zenohd_shm_binary, ChildGuard,
     PortReservation, ZENOHD_LISTENER_LINE,
 };
 use zenoh::bytes::ZBytes;
+use zenoh::query::{ConsolidationMode, QueryTarget};
 use zenoh::shm::{
     PosixShmClient, PosixShmProviderBackend, ProtocolID, SegmentID, ShmClient, ShmClientStorage,
     ShmProvider, ShmProviderBuilder, ShmSegment, WithProtocolID,
 };
 use zenoh::{Config, Session, Wait};
+
+use super::router_events::{
+    all_run, client_of, until_ended, until_queryable, until_said, until_subscribed,
+};
 
 /// What `z_sub_shm` prints for a sample that arrived through shared memory, as
 /// opposed to `[RAW]`: the front of either of its two SHM labels.
@@ -83,7 +89,14 @@ fn spawn_zenoh(
 struct Router {
     port: u16,
     log: std::fs::File,
-    _guard: ChildGuard,
+    guard: ChildGuard,
+}
+
+impl Router {
+    /// The endpoint a client dials.
+    fn at(&self) -> String {
+        format!("tcp/127.0.0.1:{}", self.port)
+    }
 }
 
 /// Run upstream's shared-memory `zenohd` and wait for its listener.
@@ -112,7 +125,7 @@ fn spawn_router(zenohd: &std::path::Path) -> Router {
     Router {
         port: listen_port,
         log: log_read,
-        _guard: guard,
+        guard,
     }
 }
 
@@ -200,7 +213,7 @@ fn in_shm(provider: &ShmProvider<PosixShmProviderBackend>, text: &[u8]) -> ZByte
 fn wz_publishes_through_router(key: &str, text: &str) -> (bool, String, String) {
     let (zenohd, z_sub) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_sub_shm"));
     let mut router = spawn_router(&zenohd);
-    let (_sub, mut sub_log) = spawn_zenoh(
+    let (mut sub, mut sub_log) = spawn_zenoh(
         &z_sub,
         "z_sub_shm",
         &[
@@ -221,26 +234,16 @@ fn wz_publishes_through_router(key: &str, text: &str) -> (bool, String, String) 
 
     let (session, negotiated) = wz_dials_router(&mut router, true, &Arc::default());
     let provider = provider();
-    let mut probe = sub_log.try_clone().expect("dup");
-    let mut held = Vec::new();
-    // The subscriber's declaration has to reach the router before a put is routed to it,
-    // so publish again until the subscriber prints one.
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(250));
-        let payload = in_shm(&provider, text.as_bytes());
-        session
-            .put(key, payload.clone())
-            .wait()
-            .expect("puts a buffer");
-        held.push(payload);
-        if read_captured(&mut probe).contains("Received") {
-            break;
-        }
-    }
-    std::thread::sleep(Duration::from_millis(300));
-    drop(held);
+    until_subscribed(&router.at(), key, &mut [&mut router.guard, &mut sub]);
+    let payload = in_shm(&provider, text.as_bytes());
+    session
+        .put(key, payload.clone())
+        .wait()
+        .expect("puts a buffer");
+    // The buffer stays held until the subscriber has read it and said so.
+    let printed = until_said(&sub, &mut sub_log, "Received");
+    drop(payload);
     let _ = session.close().wait();
-    let printed = read_captured(&mut sub_log);
     let routed = read_captured(&mut router.log);
     (negotiated, printed, routed)
 }
@@ -317,10 +320,12 @@ fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> SubscriberRun {
         .wait()
         .expect("declares the subscriber");
 
-    // The subscriber is declared a moment after the session opens, so the publisher
-    // starts once the declaration has had time to reach the router.
-    std::thread::sleep(Duration::from_millis(500));
-    let (_publisher, mut publisher_log) = spawn_zenoh(
+    until_subscribed(
+        &router.at(),
+        "demo/example/zenoh-rs-pub",
+        &mut [&mut router.guard],
+    );
+    let (mut publisher, mut publisher_log) = spawn_zenoh(
         &z_pub,
         "z_pub_shm",
         &[
@@ -330,12 +335,11 @@ fn zenoh_publishes_through_router_to_wz(offer_shm: bool) -> SubscriberRun {
             format!("tcp/127.0.0.1:{}", router.port),
         ],
     );
-    for _ in 0..400 {
-        if received.lock().expect("received").len() >= 3 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let what = "the wz subscriber was handed three samples";
+    until(what, || {
+        all_run(&mut [&mut router.guard, &mut publisher], what);
+        received.lock().expect("received").len() >= 3
+    });
     drop(subscriber);
     let _ = session.close().wait();
     let received = received.lock().expect("received").clone();
@@ -441,18 +445,29 @@ struct GetterRun {
     router_log: String,
 }
 
+/// The payload of every reply a query was handed, once the query has ended.
+fn replied(asked: &zenoh::handlers::FifoChannelHandler<zenoh::query::Reply>) -> Vec<Vec<u8>> {
+    let mut replies = Vec::new();
+    while let Ok(reply) = asked.recv() {
+        if let Ok(sample) = reply.result() {
+            replies.push(sample.payload().to_bytes().into_owned());
+        }
+    }
+    replies
+}
+
 /// What the wz getter sends as the value of its query.
 const WZ_QUERY_VALUE: &str = "Query from wz through the router";
 
 /// Ask the queryable behind a shared-memory router from a wz getter whose query carries
-/// a value in shared memory, until a reply arrives.
+/// a value in shared memory.
 fn wz_getter_through_router() -> GetterRun {
     let (zenohd, z_queryable) = (
         zenohd_shm_binary(),
         zenoh_shm_example_binary("z_queryable_shm"),
     );
     let mut router = spawn_router(&zenohd);
-    let (_queryable, mut queryable_log) = spawn_zenoh(
+    let (mut queryable, mut queryable_log) = spawn_zenoh(
         &z_queryable,
         "z_queryable_shm",
         &[
@@ -464,23 +479,17 @@ fn wz_getter_through_router() -> GetterRun {
     );
     let (session, negotiated) = wz_dials_router(&mut router, true, &Arc::default());
     let provider = provider();
-    let mut replies = Vec::new();
-    // The queryable's declaration has to reach the router before a query is routed to
-    // it, so ask again until a reply arrives.
-    for _ in 0..80 {
-        std::thread::sleep(Duration::from_millis(250));
-        let asked = session
-            .get("demo/example/zenoh-rs-queryable")
-            .payload(in_shm(&provider, WZ_QUERY_VALUE.as_bytes()))
-            .wait()
-            .expect("asks");
-        if let Ok(Some(reply)) = asked.recv_timeout(Duration::from_millis(500)) {
-            if let Ok(sample) = reply.result() {
-                replies.push(sample.payload().to_bytes().into_owned());
-                break;
-            }
-        }
-    }
+    until_queryable(
+        &router.at(),
+        QUERY_KEY,
+        &mut [&mut router.guard, &mut queryable],
+    );
+    let asked = session
+        .get(QUERY_KEY)
+        .payload(in_shm(&provider, WZ_QUERY_VALUE.as_bytes()))
+        .wait()
+        .expect("asks");
+    let replies = replied(&asked);
     let _ = session.close().wait();
     GetterRun {
         negotiated,
@@ -571,11 +580,7 @@ fn spawn_router_of(kind: RouterKind) -> Router {
                 "wz-ap-demo --router-hat --shm",
                 tempfile::tempfile().expect("capture"),
             );
-            Router {
-                port,
-                log,
-                _guard: guard,
-            }
+            Router { port, log, guard }
         }
     }
 }
@@ -615,38 +620,41 @@ fn printed_samples(log: &str) -> Vec<Printed> {
 
 /// What a run of one publisher and several subscribers behind a router produced.
 struct RelayRun {
-    /// How many puts the publisher made.
-    puts: usize,
     /// What each subscriber printed, in the order the subscribers were started.
     printed: Vec<Vec<Printed>>,
-    publisher_log: String,
     router_log: String,
 }
 
 /// Run `z_pub_shm`, putting `payload_len` bytes at a time (the example's own text when `0`), and
-/// one `z_sub_shm` per entry of `readers`, as clients of the router of `kind`, until the publisher
-/// has put `until_puts` times or `give_up` has passed.
+/// one `z_sub_shm` per entry of `readers` (two at most), as clients of the router of `kind`, until
+/// each reader has printed `until_printed` samples.
 fn publisher_through_router(
     kind: RouterKind,
     readers: &[Reader],
     payload_len: usize,
-    until_puts: usize,
-    give_up: Duration,
+    until_printed: usize,
 ) -> RelayRun {
+    // What each reader subscribes to, and a key only it reads of those started by then, so the
+    // router is asked of each reader for itself.
+    const READS: [(&str, &str); 2] = [
+        ("demo/example/**", "demo/example/reader"),
+        ("demo/*/**", "demo/second/reader"),
+    ];
     let (z_pub, z_sub) = (
         zenoh_shm_example_binary("z_pub_shm"),
         zenoh_shm_example_binary("z_sub_shm"),
     );
     let mut router = spawn_router_of(kind);
+    assert!(readers.len() <= READS.len(), "a key for each reader");
     let mut subscribers = Vec::new();
-    for (index, reader) in readers.iter().enumerate() {
+    for (index, (reader, (reads, only_it))) in readers.iter().zip(READS).enumerate() {
         let mut args: Vec<String> = vec![
             "-m".into(),
             "client".into(),
             "-e".into(),
             format!("tcp/127.0.0.1:{}", router.port),
             "-k".into(),
-            "demo/example/**".into(),
+            reads.into(),
         ];
         if *reader == Reader::BytesOnly {
             // `spawn_zenoh` always passes `--enable-shm`; a later `--cfg` overrides it.
@@ -655,13 +663,12 @@ fn publisher_through_router(
                 "transport/shared_memory/enabled:false".into(),
             ]);
         }
-        let (guard, mut log) = spawn_zenoh(&z_sub, &format!("z_sub_shm #{index}"), &args);
+        let (mut guard, mut log) = spawn_zenoh(&z_sub, &format!("z_sub_shm #{index}"), &args);
         wait_for_substring(&mut log, "Press CTRL-C to quit", Duration::from_secs(20))
             .unwrap_or_else(|e| panic!("z_sub_shm #{index} never became ready: {e}"));
+        until_subscribed(&router.at(), only_it, &mut [&mut router.guard, &mut guard]);
         subscribers.push((guard, log));
     }
-    // A subscriber's declaration has to reach the router before a put is routed to it.
-    std::thread::sleep(Duration::from_millis(1000));
     let mut args: Vec<String> = vec![
         "-m".into(),
         "client".into(),
@@ -671,23 +678,26 @@ fn publisher_through_router(
     if payload_len > 0 {
         args.extend(["-p".into(), "x".repeat(payload_len)]);
     }
-    let (_publisher, mut publisher_log) = spawn_zenoh(&z_pub, "z_pub_shm", &args);
-    let deadline = std::time::Instant::now() + give_up;
-    let puts = |log: &mut std::fs::File| read_captured(log).matches("Put SHM Data").count();
-    while std::time::Instant::now() < deadline && puts(&mut publisher_log) < until_puts {
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    // The last put has to reach the readers.
-    std::thread::sleep(Duration::from_millis(1500));
-    let put_count = puts(&mut publisher_log);
+    let (mut publisher, _publisher_log) = spawn_zenoh(&z_pub, "z_pub_shm", &args);
+    // Each reader's count is asked for and not the publisher's: a sample a reader printed was put.
+    // A publisher whose chunks do not come home makes no more puts, and stands here.
     let printed = subscribers
         .iter_mut()
-        .map(|(_, log)| printed_samples(&read_captured(log)))
+        .enumerate()
+        .map(|(index, (reader, log))| {
+            let what = format!("reader {index} printed {until_printed} samples");
+            until(&what, || {
+                all_run(
+                    &mut [&mut router.guard, &mut publisher, &mut *reader],
+                    &what,
+                );
+                let printed = printed_samples(&read_captured(log));
+                (printed.len() >= until_printed).then_some(printed)
+            })
+        })
         .collect();
     RelayRun {
-        puts: put_count,
         printed,
-        publisher_log: read_captured(&mut publisher_log),
         router_log: read_captured(&mut router.log),
     }
 }
@@ -695,17 +705,8 @@ fn publisher_through_router(
 /// A publisher behind a router with ONE reader of shared memory: the payload arrives, as a
 /// shared-memory buffer, and is the publisher's.
 fn assert_one_reader_gets_the_chunk(kind: RouterKind) {
-    let run =
-        publisher_through_router(kind, &[Reader::SharedMemory], 0, 3, Duration::from_secs(40));
-    let printed = &run.printed[0];
-    assert!(
-        printed.len() >= 3,
-        "the subscriber printed {} of the three samples:\n--- z_pub_shm ---\n{}\n--- router ---\n{}",
-        printed.len(),
-        run.publisher_log,
-        run.router_log
-    );
-    for sample in printed {
+    let run = publisher_through_router(kind, &[Reader::SharedMemory], 0, 3);
+    for sample in &run.printed[0] {
         assert!(
             sample.payload.ends_with("Pub from Rust SHM!"),
             "a sample was not the publisher's text: {sample:?}"
@@ -729,22 +730,8 @@ fn assert_two_readers_return_the_chunks(kind: RouterKind) {
         &[Reader::SharedMemory, Reader::SharedMemory],
         CHUNK_BYTES,
         WANTED,
-        Duration::from_secs(60),
-    );
-    assert!(
-        run.puts >= WANTED,
-        "the publisher stopped after {} puts, and a pool of eight chunks stops there when no \
-         chunk comes home:\n--- z_pub_shm ---\n{}\n--- router ---\n{}",
-        run.puts,
-        run.publisher_log,
-        run.router_log
     );
     for (index, printed) in run.printed.iter().enumerate() {
-        assert!(
-            printed.len() >= WANTED - 1,
-            "reader {index} printed {} of the {WANTED} chunks",
-            printed.len()
-        );
         for sample in printed {
             assert!(
                 sample.label.starts_with("[SHM ("),
@@ -764,17 +751,8 @@ fn assert_a_reader_without_shared_memory_gets_the_bytes(kind: RouterKind) {
         &[Reader::SharedMemory, Reader::BytesOnly],
         CHUNK_BYTES,
         WANTED,
-        Duration::from_secs(40),
     );
     let (shared, bytes) = (&run.printed[0], &run.printed[1]);
-    assert!(
-        shared.len() >= WANTED && bytes.len() >= WANTED,
-        "the readers printed {} and {} of {WANTED} samples:\n--- z_pub_shm ---\n{}\n--- router ---\n{}",
-        shared.len(),
-        bytes.len(),
-        run.publisher_log,
-        run.router_log
-    );
     for sample in shared.iter().take(WANTED) {
         assert!(
             sample.label.starts_with("[SHM ("),
@@ -888,8 +866,7 @@ struct QueryRun {
     router_log: String,
 }
 
-/// Start `z_queryable_shm` as a client of `router`, with shared memory or without, and wait until it
-/// has declared.
+/// Start `z_queryable_shm` as a client of `router`, with shared memory or without.
 fn queryable_behind(router: &Router, reader: Reader) -> (ChildGuard, std::fs::File) {
     let z_queryable = zenoh_shm_example_binary("z_queryable_shm");
     let mut args: Vec<String> = vec![
@@ -908,9 +885,29 @@ fn queryable_behind(router: &Router, reader: Reader) -> (ChildGuard, std::fs::Fi
     let (guard, mut log) = spawn_zenoh(&z_queryable, "z_queryable_shm", &args);
     wait_for_substring(&mut log, "Press CTRL-C to quit", Duration::from_secs(20))
         .unwrap_or_else(|e| panic!("z_queryable_shm never became ready: {e}"));
-    // The declaration has to reach the router before a query is routed to it.
-    std::thread::sleep(Duration::from_millis(1000));
     (guard, log)
+}
+
+/// Wait until `router` routes a query on [`QUERY_KEY`] to every queryable of `behind`. They
+/// declare one key, and a matching status says of a key whether anybody answers it and not how
+/// many, so each look asks them all and counts the answers.
+fn until_all_answer(router: &mut Router, behind: &mut [(ChildGuard, std::fs::File)]) {
+    let session = client_of(&router.at());
+    let what = format!("each of {} queryable(s) answered", behind.len());
+    until(&what, || {
+        all_run(&mut [&mut router.guard], &what);
+        for (queryable, _) in behind.iter_mut() {
+            all_run(&mut [queryable], &what);
+        }
+        let asked = session
+            .get(QUERY_KEY)
+            .target(QueryTarget::All)
+            .consolidation(ConsolidationMode::None)
+            .wait()
+            .expect("asks");
+        replied(&asked).len() == behind.len()
+    });
+    session.close().wait().expect("the client closes");
 }
 
 /// Run `z_get_shm`, whose value is a buffer of shared memory, against the queryables behind the
@@ -925,7 +922,8 @@ fn zenoh_getter_through_router(kind: RouterKind, queryables: &[Reader], target: 
     for queryable in queryables {
         behind_router.push(queryable_behind(&router, *queryable));
     }
-    let (_getter, mut getter_log) = spawn_zenoh(
+    until_all_answer(&mut router, &mut behind_router);
+    let (mut getter, mut getter_log) = spawn_zenoh(
         &z_get,
         "z_get_shm",
         &[
@@ -942,9 +940,8 @@ fn zenoh_getter_through_router(kind: RouterKind, queryables: &[Reader], target: 
             QUERY_VALUE.into(),
         ],
     );
-    // A getter that is handed no reply prints nothing more, and says so by the wait running out.
-    let _ = wait_for_substring(&mut getter_log, ">> Received (", Duration::from_secs(15));
-    std::thread::sleep(Duration::from_millis(1000));
+    // It ends once its query has: a queryable prints a query before it answers.
+    until_ended(&mut getter);
     QueryRun {
         queryable_logs: behind_router
             .iter_mut()
@@ -1040,20 +1037,10 @@ fn assert_a_queryable_without_shared_memory_is_handed_the_value_as_bytes(kind: R
 /// What a wz getter that offered NO shared memory was handed by the queryable behind a router.
 fn wz_getter_without_shared_memory_behind(kind: RouterKind) -> (Vec<Vec<u8>>, String) {
     let mut router = spawn_router_of(kind);
-    let (_queryable, _queryable_log) = queryable_behind(&router, Reader::SharedMemory);
+    let mut behind = [queryable_behind(&router, Reader::SharedMemory)];
+    until_all_answer(&mut router, &mut behind);
     let (session, _) = wz_dials_router(&mut router, false, &Arc::default());
-    let mut replies = Vec::new();
-    // The queryable's declaration may still be on its way to the router, so ask again until a
-    // reply arrives.
-    for _ in 0..40 {
-        let asked = session.get(QUERY_KEY).wait().expect("asks");
-        if let Ok(Some(reply)) = asked.recv_timeout(Duration::from_millis(1000)) {
-            if let Ok(sample) = reply.result() {
-                replies.push(sample.payload().to_bytes().into_owned());
-                break;
-            }
-        }
-    }
+    let replies = replied(&session.get(QUERY_KEY).wait().expect("asks"));
     let _ = session.close().wait();
     (replies, read_captured(&mut router.log))
 }

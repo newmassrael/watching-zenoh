@@ -40,7 +40,9 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
-  the merge base with origin/main keeps its digest, so a schema that changes takes the next version.
+  the main an item lands on keeps its digest, so a schema that changes takes the next version. That
+  last is a question of the item: '--versions-kept BASE' asks it of the commit whoever asks names
+  (land_preflight.py, gate `manual`), and '--check' reads this tree alone.
 
 ## A manual
 
@@ -74,6 +76,7 @@ own over the finished file ('named_text' of 'pico_windows_package.py'); no id, l
 the file holds those names, so the renaming leaves every link working.
 
   python3 scripts/lib/capi_manual.py --check
+  python3 scripts/lib/capi_manual.py --versions-kept BASE
   python3 scripts/lib/capi_manual.py --export OUT.json
   python3 scripts/lib/capi_manual.py --check --manual DIR [--extra DIR]...
   python3 scripts/lib/capi_manual.py --check-translations --manual DIR [--extra DIR]...
@@ -103,7 +106,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from wz_config import ZEXT_INCLUDE  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
 import capi_abi_baseline_gate  # noqa: E402  (the header rules of a guard and an error name, one each)
 import capi_headers  # noqa: E402  (a header as a package holds it, each note's revision written in)
@@ -119,7 +123,7 @@ EXPORT_SCHEMA = "wz-capi-reference/2"
 CATALOG_SCHEMA = Path("deploy/message-catalog.schema.json")
 WORKSPACE_MANIFEST = Path("Cargo.toml")
 ERRORS_HEADER = "zext/errors.h"
-INCLUDE = Path("crates/wz-capi-core/include")
+INCLUDE = Path(ZEXT_INCLUDE)
 EXT_HEADER = "zext.h"
 EXT_DIR = "zext"
 SPI_HEADER = "zext_spi.h"
@@ -140,7 +144,7 @@ CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path
                   Path("crates/wz-app-frame/catalog/synthetic.json5"))
 SCHEMA = "wz-manual/1"
 LANGS = ("en", "ko")
-ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
+ARMS = {"multi": capi_headers.MULTI_THREADED, "single": capi_headers.SINGLE_THREADED}
 ASSETS = ("style.css", "manual.js")
 PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 # The ids the generated pages take; a page of a directory may not take one. The revisions of the
@@ -254,7 +258,7 @@ class Header:
     path: Path
     page: str
     units: list[Unit]
-    text: str  # as a package holds it (capi_headers.shipped_text)
+    text: str  # each note's revision written in (capi_headers.numbered_text), its lines the file's
 
 
 def is_public(name: str) -> bool:
@@ -409,10 +413,12 @@ def lex(text: str) -> list[tuple]:
     return events
 
 
-def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str]]:
+def parse_header(text: str, shown: str, page: str, lines: list[int] | None = None) -> tuple[list[Unit], list[str]]:
     """The units of a header: its opening comment, its sections (a comment whose first line is a
     rule of '=' or '-'), its notes (a comment with no declaration under it) and its blocks of
-    declarations, each with the comment above it."""
+    declarations, each with the comment above it. 'lines' is the line of the file each line of
+    'text' is, where 'text' is not the whole file (capi_headers.arm_text): every line said is the
+    file's."""
     try:
         events = lex(text)
     except ValueError as err:
@@ -428,6 +434,9 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
     guard_name: str | None = None
     banner_open = False
     used: dict[str, int] = {}
+
+    def at(line: int) -> int:
+        return line if lines is None else lines[line - 1]
 
     def uid(base: str) -> str:
         used[base] = used.get(base, 0) + 1
@@ -493,7 +502,7 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
                 frames[-1].update(skip=False, feats=())
             elif verb == "endif":
                 if not frames:
-                    findings.append(f"{shown}:{event[1]}: an #endif with no #if")
+                    findings.append(f"{shown}:{at(event[1])}: an #endif with no #if")
                 else:
                     frames.pop()
             elif verb == "define" and not skipped():
@@ -552,6 +561,10 @@ def parse_header(text: str, shown: str, page: str) -> tuple[list[Unit], list[str
     flush_pending()
     if frames:
         findings.append(f"{shown}: an #if that does not end")
+    for unit in units:
+        unit.line = at(unit.line)
+        for decl in unit.decls:
+            decl.line = at(decl.line)
     return units, findings
 
 
@@ -1023,12 +1036,15 @@ def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
             findings.append(f"{INCLUDE.as_posix()}/{shown}: missing")
             continue
         try:
-            # Line ends as a text read is given them, as the header was read before it was staged.
-            text = capi_headers.shipped_text(path, root).replace("\r\n", "\n")
+            # Line ends as a text read is given them, as the header was read before it was staged. The
+            # facts are of the library in either threading arm, so each unit holds the lines of both,
+            # each block after a line that says whose it is.
+            text = capi_headers.numbered_text(path, root).replace("\r\n", "\n")
+            both_arms, lines = capi_headers.arm_text(text, capi_headers.BOTH, f"{INCLUDE.as_posix()}/{shown}")
         except capi_headers.Unshippable as err:
-            findings.append(f"{INCLUDE.as_posix()}/{shown}: {err}")
+            findings.append(str(err))
             continue
-        units, more = parse_header(text, shown, page)
+        units, more = parse_header(both_arms, shown, page, lines)
         findings += [f"{INCLUDE.as_posix()}/{f}" for f in more]
         headers.append(Header(shown, path, page, units, text))
     try:
@@ -2088,24 +2104,12 @@ def git_show(root: Path, spec: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def merge_base(root: Path) -> str | None:
-    done = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=root, capture_output=True, text=True)
-    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
-
-
-def versions_at_merge_base(root: Path) -> str | None:
-    """The versions file of the export at the merge base with origin/main; none where there is no
-    such base or the file was not there."""
-    base = merge_base(root)
-    return git_show(root, f"{base}:{REFERENCE_VERSIONS.as_posix()}") if base else None
-
-
-def schema_version_findings(root: Path, base_versions: str | None) -> list[str]:
+def schema_version_findings(root: Path, base_versions: str | None = None) -> list[str]:
     """The export's schema keeps its version honest: its `$id` is `EXPORT_SCHEMA`, the versions file
     records the digest of the schema of every version and the newest is this one, the schema read now
     is the digest recorded for its version (a schema changed under the version it had is a finding:
     give it the next version and record its digest), and every version `base_versions` (the versions
-    file at the merge base with origin/main) records keeps its digest."""
+    file of the commit '--versions-kept' names) records keeps its digest."""
     out: list[str] = []
     schema_path, versions_path = root / REFERENCE_SCHEMA, root / REFERENCE_VERSIONS
     if not schema_path.is_file() or not versions_path.is_file():
@@ -2140,16 +2144,16 @@ def schema_version_findings(root: Path, base_versions: str | None) -> list[str]:
         for key, value in sorted(before.items()):
             if versions.get(key) != value:
                 out.append(f"{REFERENCE_VERSIONS.as_posix()}: version {key} was recorded as {str(value)[:12]} "
-                           "at the merge base, and a recorded version never changes")
+                           "at the base, and a recorded version never changes")
     return out
 
 
-def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[str]]:
+def reference_check(root: Path) -> tuple[dict, list[str]]:
     """What '--check' judges with no manual: the export and its findings, the export held to its
     schema, and the schema's version."""
     doc, findings = export_document(root)
     findings += bundle_vocabulary_findings(root)
-    findings += schema_version_findings(root, base_versions)
+    findings += schema_version_findings(root)
     try:
         schema = json.loads((root / REFERENCE_SCHEMA).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2163,7 +2167,7 @@ def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[s
 # The command
 # ---------------------------------------------------------------------------
 
-USAGE = ("usage: capi_manual.py --check [--manual DIR [--extra DIR]...] | --export OUT | "
+USAGE = ("usage: capi_manual.py --check [--manual DIR [--extra DIR]...] | --versions-kept BASE | --export OUT | "
          "--check-translations --manual DIR | "
          "--source-hash PAGE --manual DIR | --translation-skeleton PAGE --manual DIR | --selftest; "
          "--extra DIR... goes with --manual")
@@ -2185,7 +2189,7 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, Path | None, list[Path
             mode = word
             i += 1
             continue
-        if word in ("--export", "--source-hash", "--translation-skeleton", "--extra", "--manual"):
+        if word in ("--export", "--versions-kept", "--source-hash", "--translation-skeleton", "--extra", "--manual"):
             if i + 1 >= len(argv):
                 raise Refusal(f"{word} takes a value. {USAGE}")
             given = argv[i + 1]
@@ -2206,7 +2210,7 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, Path | None, list[Path
         raise Refusal(USAGE)
     if mode in NEEDS_MANUAL and manual is None:
         raise Refusal(f"{mode} reads a manual: name its directory with --manual DIR")
-    if manual is not None and mode in ("--selftest", "--export"):
+    if manual is not None and mode in ("--selftest", "--export", "--versions-kept"):
         raise Refusal(f"--manual does not go with {mode}")
     if extras and manual is None:
         raise Refusal("--extra adds to a manual: name it with --manual DIR")
@@ -2222,18 +2226,26 @@ def report(findings: list[str], out) -> int:
     return 1
 
 
-def run(argv: list[str], root: Path = ROOT, out=None, err=None, *,
-        base_versions: Callable[[Path], str | None]) -> int:
-    """The command. `base_versions` reads the versions file the export's schema is held to at its
-    base (`versions_at_merge_base` for the command; a selftest hands its own record)."""
+def run(argv: list[str], root: Path = ROOT, out=None, err=None,
+        show: Callable[[Path, str], str | None] = lambda _root, _spec: None) -> int:
+    """The command. `show` reads the file `<commit>:<path>` names, None where there is none to read."""
     out = out or sys.stdout
     err = err or sys.stderr
     try:
         mode, value, directory, extras = parse_args(argv)
         if mode == "--selftest":
             return selftest()
+        if mode == "--versions-kept":
+            before = show(root, f"{value}:{REFERENCE_VERSIONS.as_posix()}")
+            if before is None:
+                raise Refusal(f"{value} holds no {REFERENCE_VERSIONS.as_posix()} to hold this tree's to")
+            findings = schema_version_findings(root, before)
+            if findings:
+                return report(findings, out)
+            print(f"capi_manual: every version of the export {value} records keeps its digest", file=out)
+            return 0
         if mode in ("--check", "--export") and directory is None:
-            doc, findings = reference_check(root, base_versions(root))
+            doc, findings = reference_check(root)
             if findings:
                 return report(findings, out)
             if mode == "--export":
@@ -2490,9 +2502,6 @@ def selftest() -> int:
     def has(findings: list[str], *needles: str) -> bool:
         return any(all(n in f for n in needles) for f in findings)
 
-    def no_base(_root: Path) -> str | None:
-        return None
-
     expect("a comment's words lose its stars and keep an indented table",
            comment_text("/* One line\n * two\n *   a  table\n */") == "One line\ntwo\n  a  table")
     expect("the names a statement declares",
@@ -2729,23 +2738,23 @@ def selftest() -> int:
         sink = open(os.devnull, "w", encoding="utf-8")
         with_book = ["--manual", str(book)]
         try:
-            expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 0)
+            expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink) == 0)
             expect("--build is no option: the maker renders the manual it makes, and nothing is written",
-                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink, base_versions=no_base) == 2
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink) == 2
                    and not out_path.exists())
             put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
-            expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 1)
+            expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink) == 1)
             expect("--check with no manual judges the reference alone, which a broken page does not move",
-                   run(["--check"], root, sink, sink, base_versions=no_base) == 0)
+                   run(["--check"], root, sink, sink) == 0)
             put(index, FIXTURE_INDEX)
             for argv in (["--check", "--arm", "multi"], ["--frob"], [],
                          ["--check", "--extra", str(root / "none")],
                          ["--check", "--manual", str(root / "none")],
                          ["--check-translations"],
                          ["--export", str(root / "x.json")] + with_book):
-                expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink, base_versions=no_base) == 2)
+                expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink) == 2)
             exported = root / "out" / "reference.json"
-            expect("--export writes the reference facts", run(["--export", str(exported)], root, sink, sink, base_versions=no_base) == 0
+            expect("--export writes the reference facts", run(["--export", str(exported)], root, sink, sink) == 0
                    and json.loads(exported.read_text(encoding="utf-8"))["schema"] == EXPORT_SCHEMA)
             doc = json.loads(exported.read_text(encoding="utf-8"))
             unit = next(u for h in doc["headers"] if h["page"] == "ref-a" for u in h["units"]
@@ -2781,11 +2790,11 @@ def selftest() -> int:
             changed = schema_version_findings(root, None)
             expect("a schema that changed under its version is a finding, and --check exits 1",
                    has(changed, "a schema that changes takes the next version")
-                   and run(["--check"], root, sink, sink, base_versions=no_base) == 1, changed)
+                   and run(["--check"], root, sink, sink) == 1, changed)
             put(versions, json.dumps({"versions": {**earlier,
                                                    str(number): sha256(schema_path.read_text(encoding="utf-8"))}}))
             moved = schema_version_findings(root, recorded)
-            expect("a recorded version's digest written over is a finding against the merge base",
+            expect("a recorded version's digest written over is a finding against the base",
                    has(moved, f"version {number} was recorded as", "never changes"), moved)
             put(versions, json.dumps({"versions": {**earlier, str(number): sha256(schema_text),
                                                    str(number + 1): "f" * 64}}))
@@ -2794,10 +2803,14 @@ def selftest() -> int:
                    has(ahead, f"the newest version recorded is {number + 1}"), ahead)
             put(schema_path, schema_text)
             put(versions, recorded)
-            overwritten = json.dumps({"versions": {**earlier, str(number): "0" * 64}})
-            expect("--check holds the versions file to the record its base reader hands",
-                   run(["--check"], root, sink, sink, base_versions=lambda _root: recorded) == 0
-                   and run(["--check"], root, sink, sink, base_versions=lambda _root: overwritten) == 1)
+            # Red if the tree is held to another commit than the one named, or a base that was not read is a pass.
+            held = {f"{base}:{REFERENCE_VERSIONS.as_posix()}": text for base, text in (
+                ("same", recorded), ("other", json.dumps({"versions": {**earlier, str(number): "0" * 64}})))}
+            asked = {base: run(["--versions-kept", base], root, sink, sink, lambda _root, spec: held.get(spec))
+                     for base in ("same", "other", "origin/main")}
+            expect("--versions-kept holds the versions file to the one the commit named holds",
+                   list(asked.values()) == [0, 1, 2], asked)
+            expect("and goes with no manual", run(["--versions-kept", "HEAD"] + with_book, root, sink, sink) == 2)
             codes = ("/* The codes. */\n\n/* Gone. */\n#define ZEXT_ERR_GONE (-140)\n"
                      "#define ZEXT_ERR_LATE (-141) /* late */\n")
             errors = error_facts([Header(ERRORS_HEADER, root, "ref-errors",
@@ -2807,19 +2820,39 @@ def selftest() -> int:
                    errors)
             (root / PICO_INCLUDE / "zenoh-pico.h").unlink()
             expect("no zenoh-pico header is exit 2 for a manual, not a pass",
-                   run(["--check"] + with_book, root, sink, sink, base_versions=no_base) == 2)
-            expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink, base_versions=no_base) == 0)
+                   run(["--check"] + with_book, root, sink, sink) == 2)
+            expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink) == 0)
 
             def reference_with(path: Path, text: str) -> list[str]:
                 before = path.read_text(encoding="utf-8")
                 put(path, text)
                 try:
-                    return reference_check(root, None)[1]
+                    return reference_check(root)[1]
                 finally:
                     put(path, before)
 
+            armed = FIXTURE_A.replace(
+                "/* A handle, opaque.\n", "/* A handle, opaque.\n * @arm(multi-threaded)\n * m.\n"
+                " * @arm-end\n * @arm(single-threaded)\n * s, by zp_spin.\n * @arm-end\n")
+            put(a_path, armed)
+            read = next(h for h in reference_facts(root)[0] if h.shown == "zext/a.h")
+            handle = next(u for u in read.units if u.uid == "zext_owned_thing_t")
+            under = armed.split("\n").index("  void *_handle; /* opaque */")
+            expect("a unit of the reference holds the lines of both threading arms, each after whose they are",
+                   handle.doc.startswith("A handle, opaque.\nIn the multi-threaded library:\nm.\n"
+                                         "In the single-threaded library:\ns, by zp_spin.\n"),
+                   handle.doc)
+            expect("a line past a mark is the header's own", handle.line == under, (handle.line, under))
+            expect("a header with a block of each arm is no finding", reference_check(root)[1] == [],
+                   reference_check(root)[1])
+            put(a_path, armed.replace(" * @arm-end\n", "", 1))
+            found = reference_check(root)[1]
+            expect("a mark that is refused is one finding, and --check exits 1",
+                   len(found) == 1 and has(found, "zext/a.h:", "inside the one")
+                   and run(["--check"], root, sink, sink) == 1, found)
+            put(a_path, FIXTURE_A)
             expect("the clean fixture's reference says no word of the core's design",
-                   not any("says" in f for f in reference_check(root, None)[1]), reference_check(root, None)[1])
+                   not any("says" in f for f in reference_check(root)[1]), reference_check(root)[1])
             put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
             found = reference_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (the L2 forms), opaque."))
             expect("the ids are the headings of the conventions in the tree, read bare in a package comment",
@@ -2830,7 +2863,7 @@ def selftest() -> int:
             expect("a rule's id in a package comment is a finding at its line, and --check exits 1",
                    has(found, f"zext/a.h:{line}: says 'rule L2'") and len(found) == 1, found)
             put(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle (rule L2), opaque."))
-            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink) == 1)
             put(a_path, FIXTURE_A)
             found = reference_with(a_path, FIXTURE_A.replace("void *_handle; /* opaque */",
                                                              "void *_handle; /* the door's own */"))
@@ -2862,7 +2895,7 @@ def selftest() -> int:
                    has(found, "crates/wz-x/include/x.h:1: says 'doors'")
                    and has(found, "crates/wz-x/include/x.h:1: says 'R2300'") and len(found) == 2, found)
             put(x_path, FIXTURE_BUNDLE_HEADER.replace("the functions", "the doors"))
-            expect("--check exits 1 on such a bundle header", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            expect("--check exits 1 on such a bundle header", run(["--check"], root, sink, sink) == 1)
             put(x_path, FIXTURE_BUNDLE_HEADER)
             put(root / CONVENTIONS, "# Conventions\n\n### L2. Every handle has the full set of forms\n")
             found = reference_with(x_path, FIXTURE_BUNDLE_HEADER.replace("the L2 kind", "the L2 kind (rule L2)"))
@@ -2877,7 +2910,7 @@ def selftest() -> int:
                    has(found, f"zext/a.h:{driven}: says 'tokio'") and has(found, f"zext/a.h:{driven}: says 'engine'")
                    and len(found) == 2, found)
             put(a_path, FIXTURE_A.replace("/* How a thing is driven. */", "/* How a Rust thing is driven. */"))
-            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink) == 1)
             put(a_path, FIXTURE_A)
             found = reference_with(a_path, FIXTURE_A.replace(
                 "#define ZEXT_DRIVE_TWO ((zext_drive_t)1)",
@@ -2942,7 +2975,7 @@ def selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
-    return run(argv, base_versions=versions_at_merge_base)
+    return run(argv, show=git_show)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@
 //! cell of a pool, whose refusals `link_storage_allocations` witnesses.
 #![cfg(not(feature = "static-link-storage"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

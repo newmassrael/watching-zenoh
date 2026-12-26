@@ -14,10 +14,13 @@
        sce:kind="event-schema"
        name="tmp_req_query_reply"
        sce:event-name="tmp.req_query_reply">
+  <sce:import kind="enum" src="tmp_req_query_reply_sample_kind.scxml" as="TmpReqQueryReplySampleKind"/>
   <datamodel>
     <data id="query" sce:type="uint64" sce:direction="in"/>
     <data id="keyexpr" sce:type="optional&lt;string[1024]&gt;" sce:direction="in"/>
     <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
     <data id="is_error" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
+    <data id="sample_kind" sce:type="optional&lt;enum:TmpReqQueryReplySampleKind&gt;" sce:direction="in"/>
+    <data id="attachment" sce:type="optional&lt;bytes[4096]&gt;" sce:direction="in"/>
   </datamodel>
 </scxml>

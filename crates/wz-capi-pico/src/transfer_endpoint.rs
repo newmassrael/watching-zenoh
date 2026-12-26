@@ -30,6 +30,7 @@ use crate::e2e::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::write_defaults;
+use crate::refusal_slot::tell_refusal;
 use crate::result::ZResult;
 use crate::sized::{Out, SizedOut};
 use crate::sized_in::{read_in, SizedIn};
@@ -540,6 +541,11 @@ pub unsafe extern "C" fn zext_transfer_endpoint_node_gone(
 }
 
 /// Give up the message sent that its send numbered `message`, telling its receivers `reason`.
+///
+/// Each receiver that may hold some of it is owed that word, a sample put as any other is
+/// (`zext_transfer_endpoint_next_put`): `ZEXT_TRANSFER_EVENT_OVER` comes once none is owed one, and
+/// at once where nothing of the message was put or the word cannot be (the protocol has none, the
+/// receiver's node is not known, `reason` does not fit its place).
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `ZEXT_ERR_NOT_FOUND` for no message
 /// of that number, or one that is over; `Z_OK` otherwise.
@@ -2378,7 +2384,7 @@ mod header_tests {
             .arg("-I")
             .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
             .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(crate::zext_headers::include())
             .arg(&program)
             .output()
             .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));

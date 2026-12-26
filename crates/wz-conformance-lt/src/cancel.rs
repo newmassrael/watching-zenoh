@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The cancel of one run: a handle, every clone of which is the same cancel.
@@ -22,7 +22,6 @@ pub struct Cancel {
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
-    cancelled: Condvar,
 }
 
 #[derive(Default)]
@@ -47,7 +46,6 @@ impl Cancel {
             state.cancelled = true;
             std::mem::take(&mut state.wakes)
         };
-        self.shared.cancelled.notify_all();
         for wake in wakes.into_values() {
             wake();
         }
@@ -60,13 +58,12 @@ impl Cancel {
 
     /// Wait `time` on the host's clock, or until the run is cancelled; whether it is.
     pub fn wait(&self, time: Duration) -> bool {
-        let state = self.shared.lock();
-        let (state, _) = self
-            .shared
-            .cancelled
-            .wait_timeout_while(state, time, |state| !state.cancelled)
-            .unwrap_or_else(PoisonError::into_inner);
-        state.cancelled
+        let (cancelled, cancels) = mpsc::channel();
+        let _wake = self.on_cancel(move || {
+            // The wait may have ended by its time.
+            let _ = cancelled.send(());
+        });
+        cancels.recv_timeout(time).is_ok()
     }
 
     /// Have `wake` called once when the run is cancelled, on the thread that cancels it, for as

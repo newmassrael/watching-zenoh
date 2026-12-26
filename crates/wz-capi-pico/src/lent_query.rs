@@ -148,8 +148,8 @@ pub unsafe extern "C" fn z_query_keyexpr(
 }
 
 /// Write the query's selector parameters into `parameters` as a view string
-/// (pico `z_query_parameters`). A query with no parameters segment yields an
-/// empty (not null) view, matching pico.
+/// (pico `z_query_parameters`). A query with no parameters yields the null view, as pico's does,
+/// whose null string names no byte.
 #[no_mangle]
 pub unsafe extern "C" fn z_query_parameters(
     query: *const z_loaned_query_t,
@@ -160,15 +160,17 @@ pub unsafe extern "C" fn z_query_parameters(
             return Z_OK;
         }
         #[cfg(feature = "queryable")]
-        let read = query_marshal(query).map(|marshal| {
+        let read: Option<(*const u8, usize)> = query_marshal(query).map(|marshal| {
             (
                 marshal.parameter_bytes().as_ptr(),
                 marshal.parameter_bytes().len(),
             )
         });
         #[cfg(not(feature = "queryable"))]
-        let read = unmade(query);
-        let (start, len) = read.unwrap_or((core::ptr::null(), 0));
+        let read: Option<(*const u8, usize)> = unmade(query);
+        let (start, len) = read
+            .filter(|(_, len)| *len != 0)
+            .unwrap_or((core::ptr::null(), 0));
         (*parameters) = z_view_string_t {
             _start: start,
             _len: len,
@@ -270,7 +272,7 @@ pub unsafe extern "C" fn z_query_encoding(
 ) -> *const crate::encoding::z_loaned_encoding_t {
     #[cfg(feature = "queryable")]
     let read = query_marshal(query).map(|marshal| {
-        if marshal.encoding.is_none() {
+        if marshal.loaned_encoding.held().is_none() {
             crate::encoding::z_encoding_loan_default()
         } else {
             &marshal.loaned_encoding as *const crate::encoding::z_loaned_encoding_t
@@ -295,7 +297,7 @@ pub unsafe extern "C" fn z_query_source_info(
 ) -> *const crate::pubsub::z_source_info_t {
     crate::ffi::guard_val(|| {
         #[cfg(feature = "queryable")]
-        let read = query_marshal(query).and_then(|marshal| marshal.source_info.as_ref());
+        let read = query_marshal(query).and_then(|marshal| marshal.source_info.checked());
         #[cfg(not(feature = "queryable"))]
         let read: Option<&crate::pubsub::z_source_info_t> = unmade(query);
         read.map_or(core::ptr::null(), |info| {

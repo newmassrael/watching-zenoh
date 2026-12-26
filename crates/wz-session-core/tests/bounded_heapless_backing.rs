@@ -19,6 +19,8 @@
 //! or `bounded-heapless` on). It is host-test level: no board runs it.
 #![cfg(any(not(feature = "alloc"), feature = "bounded-heapless"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -108,6 +110,8 @@ impl wz_session_core::reply_sink::ReplySink for NoopReplySink {
 
 struct NoopDeclSink;
 impl wz_session_core::decl_sink::DeclSink for NoopDeclSink {
+    type Own = ();
+
     fn on_declared(&mut self, _decl: &dyn wz_session_core::decl_sink::DeclView) {}
 }
 

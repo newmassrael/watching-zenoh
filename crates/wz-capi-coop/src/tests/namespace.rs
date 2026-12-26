@@ -392,7 +392,7 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                             .reply_query(
                                 row,
                                 key,
-                                &AnswerParts::keyed(key, b"one").into(),
+                                &(&AnswerParts::keyed(key, b"one")).into(),
                                 wz_session_core::query_sink::ReplyFrom::default(),
                             )
                             .expect("a reply on the query's own key");
@@ -515,9 +515,7 @@ fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {
                 .select_key_wire_form(form)
                 .expect("a host build allows every value of the key-wire form");
             let key_ids = if ids {
-                OpenKeyIds::shared(Arc::new(
-                    KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
-                ))
+                OpenKeyIds::shared(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"))
             } else {
                 OpenKeyIds::none()
             };

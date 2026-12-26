@@ -12,7 +12,7 @@
 use wz_router_core::gossip::rows::{
     owed_span_bytes, FaceSlotOf, HeldGossipStore, NodeSlot, NodeSlotOf, OwedSpan,
 };
-#[cfg(not(wz_on_use))]
+use wz_router_core::heard_again::{HeardCell, HEARD};
 use wz_session_core::bounded::{At, Laid};
 
 use super::*;
@@ -33,69 +33,55 @@ type Nodes = BoundedVec<NodeRowOf, NODE_ROWS, crate::StatePolicy>;
 /// The face rows: the dial role's face and each one `MAX_FACES` admits beside it.
 type Faces = BoundedVec<FaceRowOf, { caps::MAX_FACES + 1 }, crate::StatePolicy>;
 type OwedBytes = BoundedVec<u8, OWED_BYTES, crate::StatePolicy>;
+/// The cells of the ring of the publications the session heard.
+pub(super) type HeardCells = BoundedVec<HeardCell, HEARD, crate::StatePolicy>;
 pub(super) type Store = HeldGossipStore<Nodes, Faces, NODE_ROWS, LOCATOR_ROWS>;
 
-/// The rows of a session's gossip as the open is given them: its node rows, its face rows and the
-/// span it owes in, lent by the session's plan, or counted where the tables take their memory on
-/// use, none holding a row until they are filled ([`Self::filled`]).
+/// The rows of a session's gossip as the open is given them: its node rows, its face rows, the cells
+/// of the ring of the publications it heard and the span it owes in, lent by the session's plan, or
+/// counted where the tables take their memory on use, none holding a row until they are filled
+/// ([`Self::filled`]).
 pub(crate) struct GossipRows {
     nodes: Nodes,
     faces: Faces,
+    heard: HeardCells,
     owed: OwedBytes,
     counts: GossipRowCounts,
 }
 
 impl GossipRows {
     /// The rows `counts` counts, made in `laid` from `at` as the plan laid them out
-    /// (`ArenaPlan::lay_out`): the node rows, the face rows after them, then the span it owes in.
-    #[cfg(not(wz_on_use))]
+    /// (`ArenaPlan::lay_out`): the node rows, the face rows after them, the ring's cells, then the
+    /// span it owes in.
     pub(crate) fn laid(laid: &Laid, at: At, counts: GossipRowCounts) -> Self {
         let faces_at = at.past_rows(counts.nodes, core::mem::size_of::<NodeRowOf>());
-        let owed_at = faces_at.past_rows(counts.faces, core::mem::size_of::<FaceRowOf>());
+        let heard_at = faces_at.past_rows(counts.faces, core::mem::size_of::<FaceRowOf>());
+        let owed_at = heard_at.past_rows(HEARD, core::mem::size_of::<HeardCell>());
         Self {
             nodes: laid.table(at, counts.nodes),
             faces: laid.table(faces_at, counts.faces),
+            heard: laid.table(heard_at, HEARD),
             owed: laid.table(owed_at, counts.owed_bytes),
             counts,
         }
     }
 
-    /// The rows `counts` counts, each table taking its memory of the allocator as it is filled.
-    #[cfg(wz_on_use)]
-    pub(crate) fn counted(counts: GossipRowCounts) -> Self {
-        Self {
-            nodes: BoundedVec::counted(counts.nodes),
-            faces: BoundedVec::counted(counts.faces),
-            owed: BoundedVec::counted(counts.owed_bytes),
-            counts,
-        }
-    }
-
-    /// Every row filled, a node row and a face row holding nothing and the span zero, as the table
-    /// made over them reads its rows: refused as memory the open could not be given where a table
-    /// holds fewer than it counts (where the tables take their memory on use, the allocator
-    /// refused them).
-    pub(crate) fn filled(mut self) -> Result<Self, ArenaRefused> {
+    /// Every row filled, a node row, a face row and a cell holding nothing and the span zero, as the table
+    /// made over them reads its rows. The plan laid out the rows it counts, so the tables take them
+    /// all.
+    pub(crate) fn filled(mut self) -> Self {
         while self.nodes.push_with(|| NodeSlot::Fresh) {}
         while self.faces.push_with(|| None) {}
+        while self.heard.push_with(HeardCell::default) {}
         while self.owed.push_with(|| 0) {}
-        let counts = self.counts;
-        if self.nodes.len() == counts.nodes
-            && self.faces.len() == counts.faces
-            && self.owed.len() == counts.owed_bytes
-        {
-            return Ok(self);
-        }
-        let bytes = (counts
-            .nodes
-            .saturating_mul(core::mem::size_of::<NodeRowOf>()))
-        .saturating_add(
-            counts
-                .faces
-                .saturating_mul(core::mem::size_of::<FaceRowOf>()),
-        )
-        .saturating_add(counts.owed_bytes);
-        Err(ArenaRefused::NoMemory { bytes })
+        debug_assert!(
+            self.nodes.len() == self.counts.nodes
+                && self.faces.len() == self.counts.faces
+                && self.heard.len() == HEARD
+                && self.owed.len() == self.counts.owed_bytes,
+            "the plan laid out every row it counts"
+        );
+        self
     }
 }
 
@@ -112,7 +98,11 @@ impl SessionGossip {
         rows: GossipRows,
     ) -> Option<Self> {
         let GossipRows {
-            nodes, faces, owed, ..
+            nodes,
+            faces,
+            heard,
+            owed,
+            ..
         } = rows;
         Self::over(
             zid,
@@ -120,6 +110,7 @@ impl SessionGossip {
             policy,
             HeldGossipStore::new(nodes, faces),
             OwedSpace::over(owed),
+            || heard,
         )
     }
 
@@ -137,15 +128,11 @@ impl SessionGossip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(wz_on_use))]
     use alloc::vec::Vec;
-    #[cfg(not(wz_on_use))]
     use core::mem::MaybeUninit;
-    #[cfg(not(wz_on_use))]
     use core::ptr::NonNull;
 
     /// `N` rows of `T` that stand for the test's life, a table over them as the plan lends one.
-    #[cfg(not(wz_on_use))]
     fn leaked<T, const N: usize>() -> BoundedVec<T, N, crate::StatePolicy> {
         let places: Vec<MaybeUninit<T>> = (0..N).map(|_| MaybeUninit::uninit()).collect();
         let at = NonNull::from(places.leak()).cast::<[MaybeUninit<T>; N]>();
@@ -161,38 +148,28 @@ mod tests {
             faces: caps::MAX_FACES + 1,
             owed_bytes: OWED_BYTES,
         };
-        #[cfg(not(wz_on_use))]
         let rows = GossipRows {
             nodes: leaked(),
             faces: leaked(),
+            heard: leaked(),
             owed: leaked(),
             counts,
         };
-        #[cfg(wz_on_use)]
-        let rows = GossipRows::counted(counts);
-        rows.filled().expect("the rows are held")
+        rows.filled()
     }
 
-    /// Rows are filled to every row they count, and rows that hold fewer than they count are
-    /// memory the open could not be given. Turned red by a fill that stops short, or one that
-    /// answers rows it did not hold.
+    /// Rows are filled to every row they count. Turned red by a fill that stops short.
     #[test]
-    fn rows_are_filled_to_their_counts_or_refused() {
+    fn rows_are_filled_to_their_counts() {
         let held = rows();
         assert_eq!(
-            (held.nodes.len(), held.faces.len(), held.owed.len()),
-            (NODE_ROWS, caps::MAX_FACES + 1, OWED_BYTES)
+            (
+                held.nodes.len(),
+                held.faces.len(),
+                held.heard.len(),
+                held.owed.len()
+            ),
+            (NODE_ROWS, caps::MAX_FACES + 1, HEARD, OWED_BYTES)
         );
-        let short = GossipRows {
-            counts: GossipRowCounts {
-                nodes: NODE_ROWS + 1,
-                ..held.counts
-            },
-            ..held
-        };
-        assert!(matches!(
-            short.filled(),
-            Err(ArenaRefused::NoMemory { bytes }) if bytes > OWED_BYTES
-        ));
     }
 }

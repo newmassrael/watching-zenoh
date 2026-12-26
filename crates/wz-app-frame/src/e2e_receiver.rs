@@ -66,6 +66,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ffi::CStr;
 
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
@@ -141,6 +142,24 @@ pub enum NewError {
         /// The value given.
         given: u64,
     },
+}
+
+impl NewError {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::Expected(why) => why.sentence(),
+            Self::NoStreams => c"a receiver keeps at least one stream",
+            Self::MaxGap { .. } => c"max_gap is outside what the profile allows",
+            Self::NoSenderInCell => c"the profile's message cell names no sender to key by",
+            Self::TooManySlots { .. } => c"more sender slots than the build allows",
+            Self::BadBoundList => c"the senders do not fit the slots, each once",
+            Self::GapOfUnjudgedCounter { .. } => {
+                c"max_gap is given, and the profile's counter is not judged"
+            }
+        }
+    }
 }
 
 wz_session_core::nested_pieces!(NewError);

@@ -13,7 +13,7 @@
 //!
 //! ## Topology
 //! ```text
-//!   stock pico z_sub -m peer ── UDP mcast 224.0.0.225:7452 ──► R1 (--router-hat)
+//!   stock pico z_sub -m peer ── UDP mcast 224.0.0.246:7462 ──► R1 (--router-hat)
 //!   (ON the group, subscribes SUB_KEY)                          (on group + mesh)
 //!                                                                     ▲ TCP mesh
 //!                                                                     │
@@ -65,11 +65,9 @@ use wz_integration_tests::common::{
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
 const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
-const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
-// The wz `--router-hat` hard-codes this data-plane group port (run_router_hat), so
-// the pico z_sub joins it to be on R1's group. Shared with the I3c test; both are
-// `#[ignore]` Layer-M tests run serially, so no bind contention.
-const PORT: u16 = 7452;
+// This test's own group, which R1 is told by `--multicast-locator` and the pico z_sub joins.
+const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 246);
+const PORT: u16 = 7462;
 // The pico z_sub subscribes a WILDCARD so its local matcher accepts the literal Put
 // R1 egresses; R1 ingests THIS keyexpr as the group sub and advertises it, and it
 // wildcard-matches P's literal PUBLISH_KEY in the mesh routing.
@@ -148,8 +146,15 @@ fn wz_router_hat_advertises_group_sub_reaches_pico_zsub() {
     let learned_interest = "peer: publisher learned subscriber interest";
 
     // ── R1: joins the multicast group + binds TCP for the mesh. ──
-    let (mut r1_guard, mut r1_reader, p_r1) =
-        spawn_router_hat("router-hat-r1", &["--router-hat", "127.0.0.1:0"]);
+    let (mut r1_guard, mut r1_reader, p_r1) = spawn_router_hat(
+        "router-hat-r1",
+        &[
+            "--router-hat",
+            "127.0.0.1:0",
+            "--multicast-locator",
+            &locator,
+        ],
+    );
     let addr_r1 = format!("127.0.0.1:{p_r1}");
     if let Err(c) = wait_for_substring(&mut r1_reader, &ingress_marker, Duration::from_secs(5)) {
         let _ = r1_guard.child_mut().kill();

@@ -1,16 +1,10 @@
 title = "a peer's declaration received: read once, handed by its kind once, no verdict judged again it did not move"
 design = "docs/size/steps/decl-receive.md"
-section = "4"
-status = "not-started"
+section = "6"
+status = "withdrawn"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-2b"]
-# Finished when each of the five received items costs no more than the reference, not their sum (note
-# 5.3). Judged on instructions: the record's half of decl/sub, decl/qbl, undecl/sub, decl/pub and
-# undecl/pub from 5,230 / 4,926 / 4,531 / 1,762 / 1,246 to 3,036 / 2,785 / 2,294 / 1,258 / 819
-# (note 4), of which DRX-1 took the first 1,713 or 211, measured (note 5), and the rest is estimated.
-# And finished only when the stage of a declare and of a recover ends under 2,952 B on session 1's one
-# thread, the reference's peak there (note 5.6): 4,232 on main 23e56125455.
-# Step 4 of the note; its step 3 is withdrawn (note 6). The wake's half is its own lanes'.
-deletes = ["SubscriberPeer::take_declare's match of the body"]
+# What was left of it is its step 4, the Declare read straight. The steps before it landed as rows of their own.
+reason = "its finish is reached without it: the five received items cost less than the reference (section 12, measured), the stage of a declare on session 1's one thread is 3,336 B under the reference's 3,528 (measured at 9a82d3506fd), and the body it named, SubscriberPeer::take_declare's match, went with DRX-2b; its estimate of 67 to 358 instructions an item wins no received cell still lost, the nearest being 371 over (section 13.4)"

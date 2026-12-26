@@ -65,8 +65,7 @@ fn a_closed_session_is_refused() {
     assert!(SessionHost::of(&closed).is_err());
 }
 
-/// A router runs on the node engine, which lends itself as the port's engine with its own clock.
-#[cfg(feature = "engine-tokio")]
+/// A router is hosted as a peer is, its clock stamping as the configuration says.
 #[test]
 fn a_router_session_lends_its_node_and_the_nodes_clock() {
     let router = session("router", true);

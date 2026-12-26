@@ -135,16 +135,22 @@ for descriptor in "${files[@]}"; do
     [[ "$descriptor" == *.inventory.toml ]] || rounds=$((rounds + 1))
 done
 
-last="$(wz_last_round)"
+# shellcheck disable=SC2329  # run by `part`
+read_last() { last="$(wz_last_round)"; }
+last=""
+part "last round" read_last
 [[ -n "$last" ]] || { echo "file-round: the store lists no ledger round" >&2; exit 1; }
 # The round the gate headers of this landing cite: the first one it files.
 first_round=$((last + 1))
 echo "file-round: filing the pending rounds from ledger round $first_round, and the inventory edits beside them"
-python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" "${files[@]}" || exit 1
+# What this takes past append-round.sh's own line is the reading of the descriptors, and the wait for this machine's memory.
+part "rounds" python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" "${files[@]}" || exit 1
 for descriptor in "${files[@]}"; do
     rm -- "$descriptor"
 done
 # Without a round there is none a gate's header could cite.
 if [[ $rounds -gt 0 ]]; then
-    python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1
+    part "gate landings" python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1
 fi
+# Said of a filing that was made alone: what was refused stands last (`round_descriptor.py`).
+say_took file-round

@@ -1,0 +1,14 @@
+title = "a matching listener's bound is read off the write filters in one walk"
+design = "docs/size/steps/decl-receive.md"
+section = "16"
+status = "branch"
+branch = "drx-undecl-cut-1226"
+change = "If674f6da80a751bd1e29679985cd202248815522"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-14-detach"]
+estimate = [-160, 32]
+# Read with DRX-14-detach on one branch, whose growth is that step's; none of these images selects `filter-listeners`.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["the count of the entities of the listeners' kind", "the reading of what a write filter is owed"]

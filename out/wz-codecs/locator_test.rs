@@ -1,3 +1,6 @@
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: a25334649a403967babed376fc14a3ef75dcadac86394f419b1b714b6bfb5881
+// source: locator.scxml
 
 
 // SCE Forge: Auto-generated codec test-vector sidecar (RFC §synth-5-B)

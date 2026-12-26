@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::pixit::Group;
 use crate::stream_link::{Closed, WriteRefused};
 
 /// What the adapter could not carry out, in the order it happened.
@@ -107,6 +108,13 @@ pub enum Unmade {
         /// The host's error.
         error: HostError,
     },
+    /// The host made the lower tester no member of a multicast group.
+    Unjoined {
+        /// The group.
+        group: Group,
+        /// The host's error.
+        error: HostError,
+    },
     /// The dial was refused.
     Undialled {
         /// The address dialled.
@@ -153,10 +161,13 @@ pub enum Unsent {
     AfterFailure,
     /// The link refused the write.
     Refused(WriteRefused),
+    /// The link is a multicast group's, whose reading is not held: the host drops a datagram it has
+    /// no room for, and nobody who sent it waits.
+    GroupHeld,
 }
 
 /// How a connection ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ended {
     /// The other end closed it.
     Closed(Closed),
@@ -165,6 +176,8 @@ pub enum Ended {
         /// The stated length.
         length: u32,
     },
+    /// The host failed a read of it, and it reads nothing more.
+    Unread(HostError),
 }
 
 impl fmt::Display for Fault {
@@ -199,6 +212,17 @@ impl fmt::Display for Unmade {
             }
             Unmade::Unplaced(why) => f.write_str(why),
             Unmade::Unbound { at, error } => write!(f, "listening on {at} failed: {error}"),
+            Unmade::Unjoined {
+                group: Group::V4 { group, interface },
+                error,
+            } => write!(f, "joining {group} on {interface} failed: {error}"),
+            Unmade::Unjoined {
+                group: Group::V6 { group, interface },
+                error,
+            } => write!(
+                f,
+                "joining {group} on interface {interface} failed: {error}"
+            ),
             Unmade::Undialled {
                 to,
                 from: None,
@@ -244,6 +268,7 @@ impl fmt::Display for Unsent {
             Unsent::AfterClose => f.write_str("a send after the implementation ended the link"),
             Unsent::AfterFailure => f.write_str("a send on a link that failed"),
             Unsent::Refused(refused) => refused.fmt(f),
+            Unsent::GroupHeld => f.write_str("a hold of the reading of a multicast group"),
         }
     }
 }
@@ -258,13 +283,14 @@ impl fmt::Display for Ended {
             Ended::Overlong { length } => {
                 write!(f, "a frame of {length} octets, past the channel's bound")
             }
+            Ended::Unread(error) => write!(f, "the host failed a read of it: {error}"),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddrV4, SocketAddrV6};
 
     use super::*;
 
@@ -305,6 +331,39 @@ mod tests {
                     },
                 ),
                 "system port link: listening on 127.0.0.1:7 failed: refused",
+            ),
+            (
+                unopened(
+                    Opening::Link("link".to_string()),
+                    Unmade::Unjoined {
+                        group: Group::V4 {
+                            group: SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 224), 7),
+                            interface: Ipv4Addr::LOCALHOST,
+                        },
+                        error: error.clone(),
+                    },
+                ),
+                "system port link: joining 224.0.0.224:7 on 127.0.0.1 failed: refused",
+            ),
+            (
+                unopened(
+                    Opening::Link("link".to_string()),
+                    Unmade::Unjoined {
+                        group: Group::V6 {
+                            group: SocketAddrV6::new("ff02::1".parse().unwrap(), 7, 0, 0),
+                            interface: 2,
+                        },
+                        error: error.clone(),
+                    },
+                ),
+                "system port link: joining [ff02::1]:7 on interface 2 failed: refused",
+            ),
+            (
+                Fault::Ended {
+                    port: "link".to_string(),
+                    how: Ended::Unread(error.clone()),
+                },
+                "system port link: the host failed a read of it: refused",
             ),
             (
                 Fault::Untapped {

@@ -195,8 +195,8 @@ pub const MAX_PENDING_QUERIES: LimitBinding = LimitBinding {
 pub const LINK_NOTED_REQUESTS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
-    range: Some((1, 4294967295)),
-    storage: Storage::Quota,
+    range: Some((1, 1024)),
+    storage: Storage::Both,
     scope: &[Scope::Link],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Open),

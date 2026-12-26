@@ -230,11 +230,11 @@ measure() {
     #     reported green, which is the R311y435 absence-reads-as-success shape.
     #     Stripping a copy leaves the artifact cargo linked untouched.
     #
-    # Demangled (`-C`) so the witness map below can be written in the Rust path
+    # Demangled so the witness map below can be written in the Rust path
     # a reader can find with grep, rather than in a v0 mangling that changes
     # with the crate disambiguator.
     local stripped="$subdir/release/$BIN_NAME.stripped"
-    nm -C --defined-only "$bin" > "$TARGET_DIR_BASE/.${label}.syms" 2>/dev/null || :
+    python3 "$WS/scripts/lib/symbol_listing.py" "$bin" > "$TARGET_DIR_BASE/.${label}.syms" || :
     cp -f "$bin" "$stripped"
     strip --strip-all "$stripped"
     local size
@@ -670,6 +670,8 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
                 echo "    whose lane dirs were stripped in place by the" >&2
                 echo "    pre-R311y822 script, which cargo will not relink." >&2
                 echo "    For the last one: rm -rf $TARGET_DIR_BASE" >&2
+                echo "    Names of the baseline that hold '${witness##*::}':" >&2
+                grep -F -- "${witness##*::}" "$base_syms" >&2 || echo "      none" >&2
                 fail=1
             elif grep -qF -- "$witness" "$minus_syms" 2>/dev/null; then
                 echo "  WITNESS RE-PULL $codec ($witness survives the exclusion)" >&2

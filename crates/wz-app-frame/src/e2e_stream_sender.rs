@@ -57,6 +57,7 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ffi::CStr;
 
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
@@ -166,6 +167,35 @@ pub enum SendError {
         /// The largest value a node states in the part: its `max`, or what its bits hold.
         max: u64,
     },
+}
+
+impl SendError {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::Build(why) => why.sentence(),
+            Self::CounterStated { .. } => {
+                c"the header values state the counter field, which is the sender's"
+            }
+            Self::CounterDoesNotFit { .. } => c"the counter does not fit the counter field",
+            Self::NoStreams => c"a sender keeps at least one stream",
+            Self::NoSuchStream { .. } => c"the sender does not have the stream",
+            Self::Capacity { .. } => c"the buffer the frame is written into is shorter than it",
+            Self::Spent { .. } => {
+                c"the stream has sent its largest counter value, and this sender does not wrap"
+            }
+            Self::NoCellPart { .. } => {
+                c"the frame states a part the profile's message cell does not name"
+            }
+            Self::CellPartDerived { .. } => {
+                c"the frame states a part of the message cell derived from the node's address"
+            }
+            Self::CellValueDoesNotFit { .. } => {
+                c"a value the frame states does not fit its part of the message cell"
+            }
+        }
+    }
 }
 
 wz_session_core::nested_pieces!(SendError);

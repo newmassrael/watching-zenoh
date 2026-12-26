@@ -131,7 +131,7 @@ What the deletion of `ENGINE_ROWS` touches that a deployer or a program sees:
 - Documents: `docs/zenoh-logic-as-sce-kinds/S7.md` row 139, `docs/size/win-budget/heap.md` (lines
   242 and 539, the handle's row and generation).
 - `HELD_SESSIONS` keeps its name; its meaning widens from the pools' room to the sessions open at
-  once, so its help, `crates/wz-capi-core/include/zext.h:2127` (the RESERVING paragraph),
+  once, so its help, `crates/wz-capi-port/include/zext.h:2127` (the RESERVING paragraph),
   `docs/c-abi-no-heap-pools.md` (lines 122-124, 594) and S12 row 50 say so. No defconfig of the
   tree names either symbol, and a config document cannot state `HELD_SESSIONS` (its statement is
   refused by name, `crates/wz-capi-pico/src/config_limits.rs:319`), so no program's document

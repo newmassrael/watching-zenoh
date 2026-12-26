@@ -36,8 +36,8 @@ use wz_session_core::caps;
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
 #[cfg(feature = "listen-set")]
-use wz_session_core::json5_rows::{after_element, next_element, open_list, read_whole};
-use wz_session_core::json5_rows::{after_member, open_object, Refused};
+use wz_session_core::json5_rows::{after_element, next_element, open_list};
+use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused};
 #[cfg(feature = "listen-set")]
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "listen-set")]
@@ -269,35 +269,6 @@ const TIMESTAMPING: &[Member] = &[
 
 /// The keys the table writes, each once: the rows a document's keys are kept in.
 const KEYS: usize = keys_below(TOP);
-
-/// The lists of locators a document may state: one a member of that form, three where zenoh's
-/// mode-dependent form states one for each mode.
-const LISTS: usize = lists_below(TOP);
-
-/// The lists of locators stated below `members`.
-const fn lists_below(members: &[Member]) -> usize {
-    let Some((first, rest)) = members.split_first() else {
-        return 0;
-    };
-    let here = match first.node {
-        Node::Object(inner) => lists_below(inner),
-        Node::Key {
-            form: Form::Endpoints,
-            per_mode,
-            ..
-        } => {
-            if per_mode {
-                WhatAmI::NAMES.len()
-            } else {
-                1
-            }
-        }
-        Node::Key { .. } | Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
-        #[cfg(feature = "listen-set")]
-        Node::ListenEntries => 0,
-    };
-    here.saturating_add(lists_below(rest))
-}
 
 /// The keys written below `members`.
 const fn keys_below(members: &[Member]) -> usize {
@@ -632,9 +603,9 @@ pub(crate) enum Value<'t> {
     Number(i64),
     /// The address of a scouting group, written behind `udp/`.
     Group(Json5Str<'t>),
-    /// A list of locators, by its place among the document's lists, and how many it names.
+    /// A list of locators, its text past the `[`, and how many it names.
     Endpoints {
-        list: usize,
+        list: &'t str,
         count: usize,
     },
     /// One locator of a list, as written.
@@ -665,11 +636,38 @@ enum Stated<'t> {
     PerMode([Value<'t>; 3]),
 }
 
+/// A key a document states, by the text of its value: read once to be checked, as the document is,
+/// and again where the key is written ([`Self::for_mode`]), when the session's mode is known. A row
+/// is a few words however many modes its value names, so the reading of a document holds no value.
+#[derive(Clone, Copy)]
+struct KeyAsText<'t> {
+    key: u8,
+    form: Form,
+    per_mode: bool,
+    value: &'t str,
+}
+
+impl<'t> KeyAsText<'t> {
+    /// The value for the mode at `mode` of `WhatAmI::NAMES`: the one the document states, or the
+    /// one its mode-dependent form states for that mode.
+    fn for_mode(self, mode: Option<usize>) -> Result<Value<'t>, ZResult> {
+        let mut lex = Lexer::new(self.value);
+        let stated = read_stated(self.form, self.per_mode, &mut lex, MEMBER_DEPTH)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        Ok(match stated {
+            Stated::One(value) => value,
+            Stated::PerMode(values) => mode
+                .and_then(|mode| values.get(mode))
+                .copied()
+                .unwrap_or(Value::Nothing),
+        })
+    }
+}
+
 /// What a document's members other than `zext` state, as rows of keys and the document's text:
 /// the walker fills them, and [`Self::written`] resolves them for the config.
 pub(crate) struct DocumentKeys<'t> {
-    rows: BoundedVec<(u8, Stated<'t>), KEYS, Static>,
-    lists: Lists<'t>,
+    rows: BoundedVec<KeyAsText<'t>, KEYS, Static>,
     /// The objects of `zext/listen-entries`, in the document's order: each names an address of
     /// its own, so a session's addresses bound them.
     #[cfg(feature = "listen-set")]
@@ -692,26 +690,6 @@ struct EntryStated<'t> {
 #[cfg(feature = "listen-set")]
 type ListenRows<'t> = BoundedVec<(Json5Str<'t>, ListenShare), { caps::MAX_LISTENS }, Static>;
 
-/// The lists of locators a document states, each kept as a lexer past its `[`, so a list is read
-/// again where it is written and nothing of it is copied.
-struct Lists<'t> {
-    at: BoundedVec<Lexer<'t>, LISTS, Static>,
-}
-
-impl<'t> Lists<'t> {
-    /// Keeps `list`, and its place among the lists.
-    fn keep(&mut self, list: Lexer<'t>) -> Result<usize, Refused> {
-        let at = self.at.len();
-        self.at.push(list).map_err(|_| Refused)?;
-        Ok(at)
-    }
-
-    /// The list at `at`, read again from its first locator.
-    fn read(&self, at: usize) -> Option<Lexer<'t>> {
-        self.at.get(at).cloned()
-    }
-}
-
 /// The locators of a list the reader read already, read again from its first.
 #[cfg(any(feature = "session-groups", feature = "listen-set"))]
 #[derive(Clone)]
@@ -732,20 +710,19 @@ impl<'t> Iterator for Locators<'t> {
 }
 
 /// The values a document writes to a config's keys, resolved for the session's mode.
-pub(crate) struct Written<'k, 't> {
+pub(crate) struct Written<'t> {
     rows: BoundedVec<(u8, Value<'t>), KEYS, Static>,
-    lists: &'k Lists<'t>,
-    /// The listen list of more than one locator, by its place among the lists, and the place in
-    /// it of the one the listen key takes, none where the key takes its unicast locators: its
-    /// other groups are joined beside the key's.
+    /// The listen list of more than one locator, its text past the `[`, and the place in it of
+    /// the one the listen key takes, none where the key takes its unicast locators: its other
+    /// groups are joined beside the key's.
     #[cfg(feature = "session-groups")]
-    beside: Option<(usize, Option<usize>)>,
+    beside: Option<(&'t str, Option<usize>)>,
     /// The addresses the listen key takes, where its list names a unicast locator.
     #[cfg(feature = "listen-set")]
     listens: Option<ListenRows<'t>>,
 }
 
-impl<'t> Written<'_, 't> {
+impl<'t> Written<'t> {
     /// Hands `each` the values to write, key by key, as the config's write of several keys takes
     /// them: a list of locators as one value a locator, in the order the list names them. The
     /// first refusal of `each` ends the walk and is answered. One loop, which a writer fills its
@@ -764,14 +741,11 @@ impl<'t> Written<'_, 't> {
                     continue;
                 }
             }
-            let list = match value {
-                Value::Endpoints { list, .. } => self.lists.read(list),
-                _ => None,
-            };
-            let Some(mut lex) = list else {
+            let Value::Endpoints { list, .. } = value else {
                 each(key, value)?;
                 continue;
             };
+            let mut lex = Lexer::new(list);
             while let Ok(Some(locator)) = next_locator(&mut lex) {
                 each(key, Value::Locator(locator))?;
             }
@@ -785,8 +759,7 @@ impl<'t> Written<'_, 't> {
     pub(crate) fn listened_beside(&self) -> impl Iterator<Item = Json5Str<'t>> + '_ {
         let (list, kept) = self.beside.unzip();
         let kept = kept.flatten();
-        let list = list.and_then(|list| self.lists.read(list));
-        let beside = Locators(list)
+        let beside = Locators(list.map(Lexer::new))
             .enumerate()
             .filter(move |(at, _)| Some(*at) != kept)
             .filter_map(|(_, value)| match value {
@@ -823,9 +796,6 @@ impl<'t> DocumentKeys<'t> {
     pub(crate) fn new() -> Self {
         Self {
             rows: BoundedVec::new_static(),
-            lists: Lists {
-                at: BoundedVec::new_static(),
-            },
             #[cfg(feature = "listen-set")]
             entries: BoundedVec::new_static(),
         }
@@ -851,12 +821,19 @@ impl<'t> DocumentKeys<'t> {
         lex: &mut Lexer<'t>,
         depth: usize,
     ) -> Result<(), Refused> {
-        let stated = read_stated(form, per_mode, lex, depth, &mut self.lists)?;
-        self.rows.push((key, stated)).map_err(|_| Refused)
+        let start = lex.clone();
+        read_stated(form, per_mode, lex, depth)?;
+        let row = KeyAsText {
+            key,
+            form,
+            per_mode,
+            value: lex.since(&start),
+        };
+        self.rows.push(row).map_err(|_| Refused)
     }
 
     /// The rows read.
-    fn read(&self) -> &[(u8, Stated<'t>)] {
+    fn read(&self) -> &[KeyAsText<'t>] {
         &self.rows
     }
 
@@ -920,9 +897,9 @@ impl<'t> DocumentKeys<'t> {
         Ok(())
     }
 
-    /// Listen list `list` resolved with the document's listener entries: its unicast locators,
-    /// each followed by the binds of the entry that names it, each address with the share of its
-    /// entry, and the place of its first group. Refused with `Z_ERR_CONFIG_INVALID_VALUE`, as the
+    /// The listen list whose text past the `[` is `list`, resolved with the document's listener
+    /// entries: its unicast locators, each followed by the binds of the entry that names it, each
+    /// address with the share of its entry, and the place of its first group. Refused with `Z_ERR_CONFIG_INVALID_VALUE`, as the
     /// door refuses every listen list it does not take: more addresses than `MAX_LISTENS`, one
     /// address twice (by its text up to `#`), a bind of another scheme than its entry's locator
     /// or that is a group, an entry that names no unicast locator of the list or one another entry
@@ -931,13 +908,13 @@ impl<'t> DocumentKeys<'t> {
     #[allow(clippy::type_complexity)]
     fn listen_set(
         &self,
-        list: usize,
+        list: &'t str,
     ) -> Result<(ListenRows<'t>, Option<(usize, Json5Str<'t>)>), ZResult> {
         let mut rows = ListenRows::new_static();
         let mut named = [false; caps::MAX_LISTENS];
         let mut first_group = None;
         let mut groups = 0usize;
-        for (at, value) in Locators(self.lists.read(list)).enumerate() {
+        for (at, value) in Locators(Some(Lexer::new(list))).enumerate() {
             let Value::Locator(locator) = value else {
                 continue;
             };
@@ -989,15 +966,15 @@ impl<'t> DocumentKeys<'t> {
         Ok((rows, first_group))
     }
 
-    /// The place in listen list `list` of the locator the listen key takes, and the locator: its
-    /// one unicast locator, else its first group (`crate::session::is_group_endpoint`). A list of
-    /// two unicast locators is refused, as the key holds one.
+    /// The locator the listen key takes of the listen list whose text past the `[` is `list`, and
+    /// its place there: its one unicast locator, else its first group
+    /// (`crate::session::is_group_endpoint`). A list of two unicast locators is refused, as the key
+    /// holds one.
     #[cfg(all(feature = "session-groups", not(feature = "listen-set")))]
-    fn listen_kept(&self, list: usize) -> Result<(usize, Json5Str<'t>), ZResult> {
+    fn listen_kept(list: &'t str) -> Result<(usize, Json5Str<'t>), ZResult> {
         let mut first_group = None;
         let mut unicast = None;
-        let list = self.lists.read(list);
-        for (at, value) in Locators(list).enumerate() {
+        for (at, value) in Locators(Some(Lexer::new(list))).enumerate() {
             let Value::Locator(locator) = value else {
                 continue;
             };
@@ -1022,35 +999,29 @@ impl<'t> DocumentKeys<'t> {
     /// unicast locator: the key takes the unicast one, else the first group, and the other groups
     /// are joined beside it ([`Written::listened_beside`]), as zenoh opens a transport for each
     /// multicast listen endpoint.
-    pub(crate) fn written(&self, held_mode: Option<&str>) -> Result<Written<'_, 't>, ZResult> {
-        let stated_mode = self.read().iter().find_map(|(key, stated)| match stated {
-            Stated::One(Value::Literal(mode)) if *key == Z_CONFIG_MODE_KEY => Some(*mode),
+    pub(crate) fn written(&self, held_mode: Option<&str>) -> Result<Written<'t>, ZResult> {
+        let mode_row = self.read().iter().find(|row| row.key == Z_CONFIG_MODE_KEY);
+        let stated_mode = match mode_row.map(|row| row.for_mode(None)).transpose()? {
+            Some(Value::Literal(mode)) => Some(mode),
             _ => None,
-        });
+        };
         let mode = stated_mode.or(held_mode).unwrap_or(Z_CONFIG_MODE_DEFAULT);
         let at = WhatAmI::NAMES.iter().position(|known| *known == mode);
         let mut written = Written {
             rows: BoundedVec::new_static(),
-            lists: &self.lists,
             #[cfg(feature = "session-groups")]
             beside: None,
             #[cfg(feature = "listen-set")]
             listens: None,
         };
-        for &(key, stated) in self.read() {
-            let value = match stated {
-                Stated::One(value) => value,
-                Stated::PerMode(values) => at
-                    .and_then(|at| values.get(at))
-                    .copied()
-                    .unwrap_or(Value::Nothing),
-            };
-            let value = match value {
+        for row in self.read() {
+            let key = row.key;
+            let value = match row.for_mode(at)? {
                 Value::Nothing => continue,
                 // Every unicast locator is the key's, with the binds of its entry; a list of
                 // groups alone gives the key its first, as a build without the capability does.
                 #[cfg(feature = "listen-set")]
-                Value::Endpoints { list, .. } if key == Z_CONFIG_LISTEN_KEY => {
+                value @ Value::Endpoints { list, .. } if key == Z_CONFIG_LISTEN_KEY => {
                     let (rows, first_group) = self.listen_set(list)?;
                     let alone = rows.is_empty().then_some(first_group).flatten();
                     #[cfg(feature = "session-groups")]
@@ -1067,7 +1038,7 @@ impl<'t> DocumentKeys<'t> {
                 }
                 #[cfg(all(feature = "session-groups", not(feature = "listen-set")))]
                 Value::Endpoints { list, count } if count > 1 && key == Z_CONFIG_LISTEN_KEY => {
-                    let (kept, locator) = self.listen_kept(list)?;
+                    let (kept, locator) = Self::listen_kept(list)?;
                     written.beside = Some((list, Some(kept)));
                     Value::Locator(locator)
                 }
@@ -1144,9 +1115,10 @@ pub(crate) const KNOWN_TEXT_MAX: usize = 64;
 /// Room for one such text.
 pub(crate) type KnownRoom = TextRoom<KNOWN_TEXT_MAX>;
 
-/// The member of `members` named `name` and its place, or `Refused` for a name the table does
-/// not hold there; the name is matched against each where the document holds it.
-fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Placed), Refused> {
+/// What the reader does with the value of the member of `members` named `name`, and that member's
+/// place, or `Refused` for a name the table does not hold there; the name is matched against each
+/// where the document holds it.
+fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Read), Refused> {
     let mut room = KnownRoom::new();
     let name = name.text_in(&mut room).ok_or(Refused)?;
     TABLE
@@ -1157,7 +1129,7 @@ fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Placed), Refused
             // The length first, so only a name as long as the document's is read.
             usize::from(member.name.len) == name.len() && name.as_bytes() == TABLE.name(member.name)
         })
-        .map(|(at, member)| (at, *member))
+        .map(|(at, member)| (at, member.read))
         .ok_or(Refused)
 }
 
@@ -1236,13 +1208,13 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
     ) -> Result<(), Refused> {
         let mut seen = 0u64;
         while let Some(name) = lex.next_member()? {
-            let (at, member) = find(members, name)?;
+            let (at, read) = find(members, name)?;
             // `null` for `zext` states nothing and is not counted, as the zenoh-c ABI's reader
             // of the same document keeps the last value of a member stated twice.
-            if !matches!(member.read, Read::RowsObject(_)) || lex.peek() == Some(b'{') {
+            if !matches!(read, Read::RowsObject(_)) || lex.peek() == Some(b'{') {
                 mark(&mut seen, at)?;
             }
-            self.read_node(member.read, lex, depth)?;
+            self.read_node(read, lex, depth)?;
             after_member(lex)?;
         }
         Ok(())
@@ -1268,11 +1240,11 @@ pub(crate) fn read_document<'t, R: ReadsRows<'t> + ?Sized>(
         let mut seen = 0u64;
         while let Some(name) = lex.next_member()? {
             match find(TOP_MEMBERS, name) {
-                Ok((at, member)) if matches!(member.read, Read::RowsObject(_)) => {
+                Ok((at, read @ Read::RowsObject(_))) => {
                     if lex.peek() == Some(b'{') {
                         mark(&mut seen, at)?;
                     }
-                    walk.read_node(member.read, lex, MEMBER_DEPTH)?;
+                    walk.read_node(read, lex, MEMBER_DEPTH)?;
                 }
                 _ => lex.skip_value(MEMBER_DEPTH)?,
             }
@@ -1312,10 +1284,9 @@ fn read_stated<'t>(
     per_mode: bool,
     lex: &mut Lexer<'t>,
     depth: usize,
-    lists: &mut Lists<'t>,
 ) -> Result<Stated<'t>, Refused> {
     if !per_mode || lex.peek() != Some(b'{') {
-        return Ok(Stated::One(read_value(form, lex, depth, lists)?));
+        return Ok(Stated::One(read_value(form, lex, depth)?));
     }
     let inner = depth.checked_sub(1).ok_or(Refused)?;
     open_object(lex)?;
@@ -1328,19 +1299,14 @@ fn read_stated<'t>(
             .ok_or(Refused)?;
         mark(&mut seen, at)?;
         let slot = values.get_mut(at).ok_or(Refused)?;
-        *slot = read_value(form, lex, inner, lists)?;
+        *slot = read_value(form, lex, inner)?;
         after_member(lex)?;
     }
     Ok(Stated::PerMode(values))
 }
 
 /// One value of `form`; `null` states nothing.
-fn read_value<'t>(
-    form: Form,
-    lex: &mut Lexer<'t>,
-    depth: usize,
-    lists: &mut Lists<'t>,
-) -> Result<Value<'t>, Refused> {
+fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value<'t>, Refused> {
     if at_keyword(lex) {
         return match (lex.keyword()?, form) {
             (Json5Keyword::Null, _) => Ok(Value::Nothing),
@@ -1358,24 +1324,23 @@ fn read_value<'t>(
                 .map(Value::Literal)
                 .ok_or(Refused)
         }
-        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex, lists),
+        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex),
         Form::Int32 if lex.at_number() => {
             let number = signed_of(lex.number()?).ok_or(Refused)?;
             i32::try_from(number).map_err(|_| Refused)?;
             Ok(Value::Number(number))
         }
-        Form::Millis if lex.at_number() => number_as_u64(lex.number()?)
-            .and_then(|number| i64::try_from(number).ok())
+        Form::Millis => i64::try_from(read_whole(lex)?)
             .map(Value::Number)
-            .ok_or(Refused),
+            .map_err(|_| Refused),
         Form::GroupAddress if lex.at_string() => Ok(Value::Group(lex.string()?)),
         _ => Err(Refused),
     }
 }
 
-/// An array of locators, each a string: kept among `lists` where it starts, and how many it
-/// names. A list of none states nothing.
-fn read_endpoints<'t>(lex: &mut Lexer<'t>, lists: &mut Lists<'t>) -> Result<Value<'t>, Refused> {
+/// An array of locators, each a string: its text and how many it names. A list of none states
+/// nothing.
+fn read_endpoints<'t>(lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
     lex.consume(b'[', "[ opening a list of locators")?;
     let from = lex.clone();
     let mut count = 0usize;
@@ -1385,8 +1350,10 @@ fn read_endpoints<'t>(lex: &mut Lexer<'t>, lists: &mut Lists<'t>) -> Result<Valu
     if count == 0 {
         return Ok(Value::Nothing);
     }
-    let list = lists.keep(from)?;
-    Ok(Value::Endpoints { list, count })
+    Ok(Value::Endpoints {
+        list: lex.since(&from),
+        count,
+    })
 }
 
 /// The next locator of a list whose `[` is read, past the `,` after it, or `None` past its `]`.
@@ -1622,6 +1589,47 @@ mod tests {
             });
             assert_eq!((walked, handed), (Err(refused_at), refused_at));
         }
+    }
+
+    /// A key's value is the one its document states for the mode the config is written in, the
+    /// document's own or the held one, and none where it states none for that mode. Turned red by a
+    /// value written in another mode's place, or by one read again from another key's text.
+    #[test]
+    fn a_key_takes_the_value_stated_for_the_mode_it_is_written_in() {
+        let locators = |text: &str, held: Option<&str>| {
+            let mut keys = DocumentKeys::new();
+            read_document(
+                &mut Lexer::new(text),
+                Some(&mut keys),
+                &mut Forms::default(),
+            )
+            .expect("the document is read");
+            let mut locators = Vec::new();
+            let walked = keys
+                .written(held)
+                .expect("the document is written")
+                .each_value(|key, value| {
+                    if let (Z_CONFIG_CONNECT_KEY, Value::Locator(locator)) = (key, value) {
+                        let mut text = alloc::string::String::new();
+                        locator.decode_into(&mut text).map_err(|_| ())?;
+                        locators.push(text);
+                    }
+                    Ok::<(), ()>(())
+                });
+            assert_eq!(walked, Ok(()));
+            locators
+        };
+        let endpoints = r#"connect: { endpoints: {
+            peer: ["tcp/192.0.2.1:1", "tcp/192.0.2.1:2"], client: ["tcp/192.0.2.1:3"], router: null
+        } }"#;
+        let held = std::format!("{{ {endpoints} }}");
+        let stated = |mode: &str| std::format!("{{ {endpoints}, mode: '{mode}' }}");
+        let (peer, client) = (["tcp/192.0.2.1:1", "tcp/192.0.2.1:2"], ["tcp/192.0.2.1:3"]);
+        assert_eq!(locators(&held, None), client);
+        assert_eq!(locators(&held, Some("peer")), peer);
+        assert_eq!(locators(&stated("peer"), None), peer);
+        assert_eq!(locators(&stated("client"), Some("peer")), client);
+        assert!(locators(&held, Some("router")).is_empty());
     }
 
     /// Each member of `zext` is read by its form where the build carries its capability and

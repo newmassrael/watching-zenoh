@@ -84,7 +84,7 @@ pub struct QueryRef<'a> {
     pub attachment: Option<&'a [u8]>,
     /// The source the querier claims, `(zid, eid, sn)`; it proves nothing (see `requester`).
     #[cfg(feature = "storage-profile")]
-    pub source_info: Option<&'a crate::sample::SourceInfo>,
+    pub source_info: Option<crate::sample::SourceRef<'a>>,
     /// The quality of service the query arrived with (its Request's `ext_qos`, or the
     /// requester's options for a local query): what every reply to it starts from, as
     /// upstream's reply builders read `query.inner.qos`
@@ -116,6 +116,21 @@ pub struct QueryRef<'a> {
     /// (`requester`).
     #[cfg(feature = "link-peer")]
     pub link_peer: Option<crate::session_zid::SessionZid>,
+}
+
+/// A query a queryable's callback is handed before its record is made: the callback makes the
+/// record where it reads it, so a callback that builds a value of its own for its program holds no
+/// record of the query under the program's call.
+pub trait ShownQuery {
+    /// The query as one record.
+    fn shown(&self) -> QueryRef<'_>;
+}
+
+impl ShownQuery for QueryRef<'_> {
+    #[inline(always)]
+    fn shown(&self) -> QueryRef<'_> {
+        *self
+    }
 }
 
 #[cfg(feature = "storage-profile")]
@@ -410,7 +425,7 @@ pub struct AnswerParts<'a> {
     /// The value's timestamp, the inner T-flag, on either arm.
     #[cfg(feature = "storage-profile")]
     pub timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
-    /// The sample's `(zid, eid, sn)`, the inner body's source info ext, on either arm.
+    /// The sample's source, the inner body's source info ext, on either arm.
     #[cfg(feature = "storage-profile")]
     pub source_info: Option<&'a crate::sample::SourceInfo>,
     /// A QoS of this answer's own, which overrides the query's; `None` inherits it.
@@ -435,6 +450,21 @@ impl<'a> AnswerParts<'a> {
             #[cfg(feature = "storage-profile")]
             qos: None,
         }
+    }
+
+    /// These parts, stamped by the node's clock where they state no timestamp and the
+    /// `reply-auto-timestamp` policy asks it: an answer a program made, whose metadata is the
+    /// program's to state. An answer the engine makes of its own is sent as named.
+    pub const fn of_program(mut self) -> Self {
+        self.auto_stamp = true;
+        self
+    }
+
+    /// Whether the node's clock is asked for this answer's timestamp: it asks to be stamped and
+    /// states none.
+    #[cfg(feature = "storage-profile")]
+    pub const fn wants_stamp(&self) -> bool {
+        self.auto_stamp && self.timestamp.is_none()
     }
 
     /// A Put of `payload` under the query's own key.
@@ -675,25 +705,25 @@ impl<'a> ErrParts<'a> {
     }
 }
 
-/// One answer to a query as plain data, of either kind a responder stages: what an engine is
-/// handed to answer a query by its row, inside the query's callback and after a program kept it
+/// One answer to a query as plain data, of either kind a responder stages, read where its maker laid
+/// it: what an engine is handed to answer a query by its row, inside the query's callback and after a program kept it
 /// alike, so no responder object crosses to the program and every ABI's answer is written by one
 /// body ([`Self::write_to`]).
 #[derive(Clone, Copy)]
 pub enum QueryAnswer<'a> {
     /// A Put or a Del ([`ReplyOut::send`]).
-    Sample(AnswerParts<'a>),
+    Sample(&'a AnswerParts<'a>),
     /// An Err, under the query's own key ([`ReplyOut::send_err`]).
-    Err(ErrParts<'a>),
+    Err(&'a ErrParts<'a>),
 }
 
-impl<'a> QueryAnswer<'a> {
+impl QueryAnswer<'_> {
     /// Stage the answer into `out`, a responder of its query: the one body every engine answers a
     /// query by its row through.
     pub fn write_to(&self, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
         match *self {
-            Self::Sample(parts) => out.send(parts),
-            Self::Err(parts) => out.send_err(parts),
+            Self::Sample(parts) => out.send(*parts),
+            Self::Err(parts) => out.send_err(*parts),
         }
     }
 
@@ -817,11 +847,11 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValu
 
 impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyOut for ByValue<F> {
     fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.hand(parts.into())
+        self.hand((&parts).into())
     }
 
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.hand(parts.into())
+        self.hand((&parts).into())
     }
 
     fn with_responder(&mut self, zid: &[u8], eid: u32) {
@@ -842,14 +872,14 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyO
     }
 }
 
-impl<'a> From<AnswerParts<'a>> for QueryAnswer<'a> {
-    fn from(parts: AnswerParts<'a>) -> Self {
+impl<'a> From<&'a AnswerParts<'a>> for QueryAnswer<'a> {
+    fn from(parts: &'a AnswerParts<'a>) -> Self {
         Self::Sample(parts)
     }
 }
 
-impl<'a> From<ErrParts<'a>> for QueryAnswer<'a> {
-    fn from(parts: ErrParts<'a>) -> Self {
+impl<'a> From<&'a ErrParts<'a>> for QueryAnswer<'a> {
+    fn from(parts: &'a ErrParts<'a>) -> Self {
         Self::Err(parts)
     }
 }
@@ -1193,7 +1223,7 @@ mod tests {
             (
                 parts.encoding,
                 parts.timestamp,
-                parts.source_info.map(|si| (si.eid, si.sn)),
+                parts.source_info.map(|si| (si.eid(), si.sn())),
                 parts.attachment,
             )
         }
@@ -1206,7 +1236,7 @@ mod tests {
             time: 5,
             zid: &[1, 2],
         };
-        let si = crate::sample::SourceInfo::of_padded([3; 16], 4, 6);
+        let si = crate::sample::SourceInfo::of_padded(&[3; 16], 4, 6);
         assert_eq!(
             meta(&AnswerParts::keyed_encoded_parts("k", b"v", 9, Some("s"))),
             (Some(enc), None, None, None)
@@ -1306,6 +1336,10 @@ mod tests {
             (Some("k"), None, Some(stamp), Some(attached), Some(qos))
         );
         assert!(!put.auto_stamp && !del.auto_stamp);
+        // A program's answer asks the node for the time it does not state, and only for that.
+        let bare = AnswerParts::keyed_meta("k", b"v", ReplyMeta::new());
+        assert!(!bare.wants_stamp() && bare.of_program().wants_stamp());
+        assert!(!put.of_program().wants_stamp(), "it states a time");
         // An owned hint reads as the same parts an answer carries.
         let hint = crate::sample::EncodingRef {
             packed_id: 9,
@@ -1410,20 +1444,20 @@ mod tests {
     #[test]
     fn one_body_writes_each_kind_of_answer() {
         let mut put = Staged::default();
-        QueryAnswer::from(AnswerParts::keyed("demo/a", b"v"))
+        QueryAnswer::from(&AnswerParts::keyed("demo/a", b"v"))
             .write_to(&mut put)
             .expect("staged");
         assert_eq!(put.sent, Some((Some(6), Some(1))));
         assert!(put.errs.is_none());
 
         let mut del = Staged::default();
-        QueryAnswer::from(AnswerParts::keyed_del("demo/bb"))
+        QueryAnswer::from(&AnswerParts::keyed_del("demo/bb"))
             .write_to(&mut del)
             .expect("staged");
         assert_eq!(del.sent, Some((Some(7), None)));
 
         let mut err = Staged::default();
-        QueryAnswer::from(ErrParts::new(Some(5), None, b"broken"))
+        QueryAnswer::from(&ErrParts::new(Some(5), None, b"broken"))
             .write_to(&mut err)
             .expect("staged");
         assert_eq!(err.errs, Some((Some(5), 6)));
@@ -1436,12 +1470,12 @@ mod tests {
     #[test]
     fn an_answer_written_as_its_responder_names_it_first() {
         let mut out = CountingReplyOut::default();
-        QueryAnswer::from(AnswerParts::put(b"v"))
+        QueryAnswer::from(&AnswerParts::put(b"v"))
             .write_as(ReplyFrom::named(&[0x5a, 0x01], 7), &mut out)
             .expect("staged");
         assert_eq!(out.responder(), Some((&[0x5a, 0x01][..], 7)));
         assert_eq!(out.replies, 1);
-        QueryAnswer::from(ErrParts::new(None, None, b"e"))
+        QueryAnswer::from(&ErrParts::new(None, None, b"e"))
             .write_as(ReplyFrom::default(), &mut out)
             .expect("staged");
         assert_eq!(out.responder(), Some((&[0x5a, 0x01][..], 7)));

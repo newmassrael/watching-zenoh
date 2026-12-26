@@ -24,6 +24,9 @@
 //! name no engine: they live in `wz-host-test-support`, re-exported here, and a test build that
 //! must not link the tokio engine takes that crate instead of this one.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "multicast")]
 pub mod multicast_bus;
 #[cfg(feature = "sessions")]

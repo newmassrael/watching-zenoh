@@ -388,10 +388,10 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
     bytes: *mut z_owned_bytes_t,
 ) {
     let _ = guarded(|| {
+        let collected = take_state(writer.cast()).map(WriterState::finish);
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        let collected = take_state(writer.cast()).map(WriterState::finish);
         store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
     });
 }
@@ -432,10 +432,10 @@ pub unsafe extern "C" fn ze_serializer_finish(
     bytes: *mut z_owned_bytes_t,
 ) {
     let _ = guarded(|| {
+        let collected = take_state(serializer.cast()).map(WriterState::finish);
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        let collected = take_state(serializer.cast()).map(WriterState::finish);
         store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
     });
 }
@@ -762,10 +762,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_slice(
     deserializer: *mut ze_deserializer_t,
     val: *mut z_owned_slice_t,
 ) -> ZResult {
-    if val.is_null() {
-        return Z_ERR_NULL;
-    }
-    deserialize_record(deserializer, RecordInto::Slice(val))
+    deserialize_record(deserializer, val, RecordAs::Slice)
 }
 
 /// Read a length-prefixed byte run into an owned string (pico
@@ -775,31 +772,40 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_string(
     deserializer: *mut ze_deserializer_t,
     val: *mut z_owned_string_t,
 ) -> ZResult {
-    if val.is_null() {
-        return Z_ERR_NULL;
-    }
-    deserialize_record(deserializer, RecordInto::String(val))
+    deserialize_record(deserializer, val.cast(), RecordAs::String)
 }
 
-/// Where a deserialized length-prefixed record is kept: a slice or a string of its own.
-enum RecordInto {
-    Slice(*mut z_owned_slice_t),
-    String(*mut z_owned_string_t),
+/// What a deserialized length-prefixed record is kept as: a slice or a string of its own.
+enum RecordAs {
+    Slice,
+    String,
 }
 
 /// The body both record deserializers share, out of line so neither export holds a copy of it:
-/// the `<vle len><len bytes>` record at the reader's position kept in `into`, read as pico's
+/// the `<vle len><len bytes>` record at the reader's position kept in `out`, read as pico's
 /// `ze_deserializer_deserialize_slice` reads it. A length that does not decode answers as
 /// [`ze_deserializer_deserialize_sequence_length`]; a body shorter than its length is
 /// `Z_ERR_DID_NOT_READ`, the reader moved past what was there, as pico's read of it moves; a body
 /// there was no room to keep answers the store's code, the reader past the length alone, as pico
-/// makes the slice before it reads the body.
+/// makes the slice before it reads the body. The destination is null before anything is read, so a
+/// refusal leaves it so, where zenoh-pico leaves it as it was (cell
+/// `ze_deserialize_string 0 scene-refused`).
 ///
 /// # Safety
-/// `deserializer` must be null or valid; `into`'s destination is valid and writable.
+/// `deserializer` must be null or valid; `out` is null or a writable slice, or string, as `kept`
+/// says.
 #[inline(never)]
-unsafe fn deserialize_record(deserializer: *mut ze_deserializer_t, into: RecordInto) -> ZResult {
+unsafe fn deserialize_record(
+    deserializer: *mut ze_deserializer_t,
+    out: *mut z_owned_slice_t,
+    kept: RecordAs,
+) -> ZResult {
     guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
+        // A string's handle is laid out as a slice's, so either is nulled, and refused, as one.
+        *out = z_owned_slice_t::null_value();
         let mut len = 0usize;
         let rc = ze_deserializer_deserialize_sequence_length(deserializer, &mut len);
         if rc != Z_OK {
@@ -815,13 +821,9 @@ unsafe fn deserialize_record(deserializer: *mut ze_deserializer_t, into: RecordI
             }
         };
         // A body across two pieces is joined into a block of its own, which a slice keeps.
-        let rc = match (into, body) {
-            (RecordInto::Slice(val), body) => {
-                store_owned_slice(val, body.and_then(crate::bytes::Joined::into_owned))
-            }
-            (RecordInto::String(val), Ok(body)) => store_owned_string(val, &body),
-            // A string's handle is laid out as a slice's, so the refusal is placed as one.
-            (RecordInto::String(val), Err(no_room)) => store_owned_slice(val.cast(), Err(no_room)),
+        let rc = match (kept, body) {
+            (RecordAs::String, Ok(body)) => store_owned_string(out.cast(), &body),
+            (_, body) => store_owned_slice(out, body.and_then(crate::bytes::Joined::into_owned)),
         };
         if rc == Z_OK {
             reader.advance(len);
@@ -954,18 +956,11 @@ pub unsafe extern "C" fn z_bytes_writer_take_from_loaned(
     dst: *mut z_owned_bytes_writer_t,
     src: *mut z_loaned_bytes_writer_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() || src.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_bytes_writer_t {
-            handle: (*src).handle,
-            _pad: (*src)._pad,
-        };
-        (*src).handle = core::ptr::null_mut();
-        (*src)._pad = [core::ptr::null_mut(); 4];
-        Z_OK
-    })
+    crate::abi::take_loaned(
+        dst.cast(),
+        src.cast(),
+        core::mem::size_of::<z_owned_bytes_writer_t>(),
+    )
 }
 
 // --- R311y559: the one-shot serialize / deserialize helpers ----------------
@@ -1205,18 +1200,11 @@ pub unsafe extern "C" fn ze_serializer_take_from_loaned(
     dst: *mut ze_owned_serializer_t,
     src: *mut ze_loaned_serializer_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() || src.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = ze_owned_serializer_t {
-            handle: (*src).handle,
-            _pad: (*src)._pad,
-        };
-        (*src).handle = core::ptr::null_mut();
-        (*src)._pad = [core::ptr::null_mut(); 4];
-        Z_OK
-    })
+    crate::abi::take_loaned(
+        dst.cast(),
+        src.cast(),
+        core::mem::size_of::<ze_owned_serializer_t>(),
+    )
 }
 
 #[cfg(test)]
@@ -1661,8 +1649,9 @@ mod tests {
     /// A record whose body is shorter than its length is `Z_ERR_DID_NOT_READ` with the reader
     /// past what was there, as pico's read of the body moves it; a length cut short is
     /// `Z_ERR_MESSAGE_DESERIALIZATION_FAILED` with the reader at the end, as pico reads it a byte at
-    /// a time. Turned red by a short body answered with another code, or by a reader left before
-    /// the bytes pico's read consumed.
+    /// a time. The value a refusal leaves is null, whatever the program's variable held. Turned red
+    /// by a short body answered with another code, by a reader left before the bytes pico's read
+    /// consumed, or by a value written only once its record is read (`deserialize_record`).
     #[test]
     fn a_truncated_record_is_answered_as_picos_read_answers_it() {
         unsafe {
@@ -1670,11 +1659,14 @@ mod tests {
             let mut bytes = core::mem::zeroed();
             store_owned_bytes(&mut bytes, ByteBuf::copy_of(&[9u8, 0xAA, 0xBB]));
             let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
-            let mut s = core::mem::zeroed();
+            // What a C program's uninitialized variable may hold.
+            let mut s: z_owned_string_t = core::mem::zeroed();
+            core::ptr::from_mut(&mut s).write_bytes(0xAA, 1);
             assert_eq!(
                 ze_deserializer_deserialize_string(&mut d, &mut s),
                 Z_ERR_DID_NOT_READ
             );
+            assert!(!crate::bytes::z_internal_string_check(&s));
             assert_eq!(
                 d._reader.pos, 3,
                 "the reader is past the bytes that were there"
@@ -1684,11 +1676,13 @@ mod tests {
             let mut bytes = core::mem::zeroed();
             store_owned_bytes(&mut bytes, ByteBuf::copy_of(&[0x80u8, 0x80]));
             let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
-            let mut slice = core::mem::zeroed();
+            let mut slice: z_owned_slice_t = core::mem::zeroed();
+            core::ptr::from_mut(&mut slice).write_bytes(0xAA, 1);
             assert_eq!(
                 ze_deserializer_deserialize_slice(&mut d, &mut slice),
                 Z_ERR_MESSAGE_DESERIALIZATION_FAILED
             );
+            assert!(!crate::bytes::z_internal_slice_check(&slice));
             assert_eq!(d._reader.pos, 2, "a cut length is read to the end");
             let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
             let mut count = 7usize;
@@ -2195,6 +2189,23 @@ mod tests {
                 assert!(z_internal_bytes_writer_check(&writer), "a writer is made");
                 z_bytes_writer_drop(z_bytes_writer_move(&mut writer));
             });
+        }
+    }
+
+    /// A finish with nowhere to write its payload lets go of the writer and the serializer moved to
+    /// it. Turned red by a null output answered before the moved value is taken.
+    #[test]
+    fn a_finish_with_no_output_consumes_what_is_moved_to_it() {
+        // SAFETY: each struct is this frame's own, made, written and finished once.
+        unsafe {
+            let mut writer = z_owned_bytes_writer_t::null_value();
+            assert_eq!(z_bytes_writer_empty(&mut writer), Z_OK);
+            z_bytes_writer_finish(z_bytes_writer_move(&mut writer), core::ptr::null_mut());
+            assert!(!z_internal_bytes_writer_check(&writer), "the writer");
+            let mut serializer = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
+            ze_serializer_finish(ze_serializer_move(&mut serializer), core::ptr::null_mut());
+            assert!(writer_mut((&mut serializer as *mut ze_owned_serializer_t).cast()).is_none());
         }
     }
 }

@@ -217,12 +217,7 @@ impl DtlsOpen for TestOpen {
 /// peer's share of the port, each through its table.
 type Place = OneOf<
     IpSockets<NoDatagram, NoDial, NoDial, OneTask>,
-    OneOf<
-        OneDatagram<Session>,
-        OneDatagram<
-            LinkSocket<Session, <OneTask as CountKind>::Shared, <OneTask as CountKind>::Ports>,
-        >,
-    >,
+    OneOf<OneDatagram<Session>, OneDatagram<LinkSocket<Session, <OneTask as CountKind>::Shared>>>,
 >;
 
 type Stack = IpLinks<
@@ -394,7 +389,7 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
     let mut links = links(&open);
     let (ports, _slots) = crate::udp_link::leaked_ports(2, 4, 64);
     assert!(
-        links.lend_ports(Some(ports)).is_ok(),
+        links.lend_ports(ports).is_ok(),
         "the heap has room for the book"
     );
     let port = links.open_listener(Locator::dtls(AT)).expect("a port");
@@ -431,7 +426,7 @@ fn a_dtls_ports_socket_is_told_when_a_peers_link_closes() {
     let open = TestOpen::default();
     let mut links = links(&open);
     let (ports, _slots) = crate::udp_link::leaked_ports(2, 4, 64);
-    assert!(links.lend_ports(Some(ports)).is_ok());
+    assert!(links.lend_ports(ports).is_ok());
     let port = links.open_listener(Locator::dtls(AT)).expect("a port");
     open.0
         .to_port
@@ -459,7 +454,7 @@ fn a_dtls_port_names_its_sockets_due_time_to_its_owner() {
     let open = TestOpen::default();
     let mut links = links(&open);
     let (ports, _slots) = crate::udp_link::leaked_ports(2, 4, 64);
-    assert!(links.lend_ports(Some(ports)).is_ok());
+    assert!(links.lend_ports(ports).is_ok());
     let port = links.open_listener(Locator::dtls(AT)).expect("a port");
     assert_eq!(port.step_due_ms(), None, "CONTROL: no timer runs");
     assert!(

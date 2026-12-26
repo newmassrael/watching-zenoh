@@ -119,6 +119,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # registry's locks are its in a test, which runs a caller beside the one that holds them under
 # every schedule of the two.
 wz-host-sync = { path = "../wz-host-sync", features = ["count-takes", "model"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

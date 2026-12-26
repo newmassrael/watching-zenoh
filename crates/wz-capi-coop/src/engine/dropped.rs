@@ -8,6 +8,8 @@
 //! not compiled in asks none of it (`DroppedLog::WRITES`).
 
 use super::*;
+use wz_session_core::declare::remote::DeclKind;
+use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
 use wz_session_core::session_zid::SessionZid;
@@ -95,6 +97,32 @@ fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
     wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
 }
 
+/// [`tell`] of `declare`, which the rows of face `face` refused.
+// Cold and out of line: no declaration the rows hold comes here.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_refused<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    face: HeldFace,
+    #[cfg(wz_group_senders)] sender: Option<SessionZid>,
+    declare: LentDeclare<'_, '_, '_>,
+) {
+    let Some(kind) = DeclKind::named_by(&declare.view().body) else {
+        return;
+    };
+    tell(
+        core,
+        face,
+        #[cfg(wz_group_senders)]
+        sender,
+        Dropped::Declaration(kind),
+    );
+}
+
 /// [`tell`] of `record`, a Response or a ResponseFinal of face `face`, where no query of the
 /// session waits for an answer to its request from that face: the gets' rows are then asked in
 /// vain, and drop it. Asked before the record is handed to them, so one whose key does not resolve
@@ -116,8 +144,8 @@ pub(super) fn tell_unasked<
     }
     let (request, what) = if let Some(end) = record.response_final() {
         (end.request_id, Dropped::RepliesEnd(end.request_id))
-    } else if let Some(reply) = record.response() {
-        (reply.request_id, Dropped::Reply(reply.request_id))
+    } else if let Some(request) = record.response_id() {
+        (request, Dropped::Reply(request))
     } else {
         return;
     };

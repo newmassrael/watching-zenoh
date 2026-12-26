@@ -414,8 +414,8 @@ pub fn fields_json_since_coordinated(
 /// The price is stated, not hidden: after a trim this memory is the history of the
 /// handle and the whole-document door is the capture it HOLDS, so they can read
 /// differently in the cells [`REVISABLE_ROW_CELLS`] names, and only for a row whose
-/// inputs a trim took (a reference to a declaration that was trimmed, a final whose
-/// request was). A window that ends inside a list leaves the walk where the window
+/// inputs a trim took (a final whose request was trimmed, a reference to an id
+/// whose base another link of the session declared in a row that was). A window that ends inside a list leaves the walk where the window
 /// ended, and the next window goes on from there, so reading a capture window by
 /// window visits each message once. An end-to-end profile rule does not end it
 /// either: a frame's verdict is the payload plane's, judged in capture order over
@@ -464,11 +464,16 @@ pub struct FieldsMemory {
     /// so a `ResponseFinal` row can name the request it closed without the call
     /// folding the whole capture again. It depends on no declaration text, so a
     /// change of text does not empty it.
+    ///
+    /// It holds the keyexpr bindings of every message too, which the rows
+    /// resolve their references against.
     pairing: crate::ordered_fold::Resumable<crate::exchange::ExchangeFold>,
     pairing_work: crate::FoldStats,
+    /// The entries the pairing kept when it last gave up what no list holds.
+    pairing_after_forget: usize,
     saved: Option<FieldsSaved>,
-    /// What the walker left: the keyexpr table, and for each list where it
-    /// stopped and the folds it held. Meaningful only beside `saved`.
+    /// What the walker left: for each list where it stopped and the folds it
+    /// held. Meaningful only beside `saved`.
     walk: WalkState,
     /// The flow heads the last document wrote, which the consumer holds: what
     /// [`Heads::Changed`] leaves a head out against. Emptied whenever the
@@ -511,6 +516,9 @@ pub struct FieldsStats {
     pub unchanged: u64,
     /// Calls that wrote every row into a scratch to compare digests.
     pub compared: u64,
+    /// Earlier rows written into a scratch to compare digests because a message
+    /// read since sorts before them, summed over every call.
+    pub asked_again: u64,
     /// Rows written again under `revised`, summed over every call.
     pub revised_rows: u64,
     /// Calls whose walk continued from where the last one stopped.
@@ -636,22 +644,27 @@ impl FieldsMemory {
     /// Open-debt item 924, D9 — whether the pieces this memory holds joined may
     /// be joined on from by a walk that begins again: it holds them, and in every
     /// stream list the rows it has not joined sort, in capture order, after every
-    /// row it has. A walk then reads back the rows behind the frontier and joins
-    /// the rest in the order one walk over everything joins them.
+    /// row a piece of which it has joined in their direction. A walk then reads
+    /// back the rows behind the frontier and joins the rest in the order one walk
+    /// over everything joins them.
     fn pieces_ledger_holds(&self, d: &crate::Dissection) -> bool {
         let Some(ledger) = self.pieces.as_ref() else {
             return false;
         };
         let lists = crate::node::stream_list_indices(d);
         d.flows().iter().zip(lists).all(|(flow, list)| {
-            let frontier = ledger.frontier(list);
             let first_held = flow.frames.produced() - flow.frames.len() as u64;
-            let from = usize::try_from(frontier.produced.saturating_sub(first_held))
+            let from = usize::try_from(ledger.frontier(list).saturating_sub(first_held))
                 .unwrap_or(usize::MAX)
                 .min(flow.frames.len());
-            let packet = inherited_order_packet(flow, 0, from).unwrap_or(0);
-            flow.capture_order_from(from, packet, frontier.last_key, flow.frames.len())
-                .is_some()
+            let mut packet = inherited_order_packet(flow, 0, from).unwrap_or(0);
+            (first_held + from as u64..)
+                .zip(flow.frames().heads_from(from))
+                .all(|(produced, head)| {
+                    packet = packet_of_first_byte(flow, &head).unwrap_or(packet);
+                    let from_low = E2eSource::of(head.direction).from_low;
+                    ledger.joins_next(list, from_low, (packet, produced))
+                })
         })
     }
 
@@ -684,27 +697,47 @@ impl FieldsMemory {
         self.heads.by_list.clear();
     }
 
-    /// Whether the exchange pairing this memory keeps across front trims has
-    /// grown past what the lists hold.
+    /// Keep the exchange pairing, which goes on across front trims, near what the
+    /// lists hold.
     ///
-    /// The pairing goes on across a trim, so it still holds the exchanges whose
-    /// messages the ceiling has taken, and a handle that lives for hours would
-    /// carry every exchange it ever saw. Its per-row tables can never need more
-    /// than a few entries per held message (a row batches a handful of records),
-    /// so past four per held message and a floor the fold is dropped and begun
-    /// again over what is held. That costs one pass per that many new messages,
-    /// and what it gives up is only the pairing of finals whose requests the
-    /// ceiling had already taken (a row written after it then names no request, as
-    /// a reader that began at the front would have written it).
-    fn pairing_outgrew(&self, d: &crate::Dissection) -> bool {
-        let Some(fold) = self.pairing.fold() else {
-            return false;
+    /// It still holds the exchanges whose messages the ceiling has taken, and a
+    /// handle that lives for hours would carry every exchange it ever saw. Its
+    /// per-row tables can never need more than a few entries per held message (a
+    /// row batches a handful of records), so past four per held message and a
+    /// floor, and past twice what it last kept, it gives up the rows no list
+    /// holds and the exchanges whose request's row is one of them: one pass over
+    /// what it keeps per as many new entries. What that costs a reader is only
+    /// the pairing of finals whose requests the ceiling had already taken (a row
+    /// written after it then names no request, as a reader that began at the
+    /// front would have written it).
+    fn keep_pairing_to_what_is_held(&mut self, d: &crate::Dissection) {
+        let kept = |pairing: &crate::ordered_fold::Resumable<crate::exchange::ExchangeFold>| {
+            pairing.fold().map_or(0, |fold| fold.kept_entries())
         };
         let held: usize = d
             .message_lists_with_origin()
             .map(|(_, _, list)| list.len())
             .sum();
-        fold.kept_entries() > 4 * held + 1024
+        if kept(&self.pairing) <= (4 * held + 1024).max(2 * self.pairing_after_forget) {
+            return;
+        }
+        let first = crate::ordered_fold::first_held(d);
+        let keep = |row: &crate::payload::RowKey| crate::ordered_fold::is_held(&first, row);
+        for copy in self.pairing.copies_mut() {
+            copy.forget_rows(&keep);
+            copy.forget_open(&keep);
+        }
+        self.pairing_after_forget = kept(&self.pairing);
+    }
+
+    /// The rows an earlier document wrote and the cursor passes that follow a
+    /// message read since it was written: the pairing folded each of them again.
+    fn rows_asked_again(&self, coordinates: &dyn RowCoordinates, since: Since) -> WrittenAgain {
+        WrittenAgain::of(self.pairing.folded_again().iter().filter_map(|row| {
+            let (list, _, _) = row.parts();
+            let seq = coordinates.row_seq(list, row.produced())?;
+            (seq <= since.after_seq && self.digests.get(seq).is_some()).then_some((seq, *row))
+        }))
     }
 }
 
@@ -965,6 +998,7 @@ fn document_since_judged<W: DocOut>(
         let nodes = core::mem::take(&mut memory.nodes);
         let pairing = core::mem::take(&mut memory.pairing);
         let pairing_work = memory.pairing_work;
+        let pairing_after_forget = memory.pairing_after_forget;
         *memory = FieldsMemory {
             key: Some(String::from(key)),
             encoding: Some(W::ENCODING),
@@ -973,24 +1007,56 @@ fn document_since_judged<W: DocOut>(
             nodes,
             pairing,
             pairing_work,
+            pairing_after_forget,
             ..FieldsMemory::default()
         };
     }
     // The node census and the pairing below go on ACROSS a front trim: this memory
     // keeps the history of what it has folded, because the rows it writes are a
     // function of that history and a trim must not make every later call cost the
-    // whole capture. See `crate::TrimPolicy`.
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
+    // whole capture. See `crate::Dissection::goes_on_since`.
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(d));
     let origin_ms = d.capture_origin_ms();
-    // The capture is a prefix-extension of the one the last call saw, and the
-    // messages that arrived since, when it is. Of the grouping a row reads its
-    // list's owners and nothing else, and those only where it holds a network
-    // message, so a session given to a list that carried none moves no row. A
-    // trim of a list's FRONT does not end the prefix here: the rows already
-    // written were written from the history this memory holds, and the messages a
-    // ceiling took are not rows that can still be asked for (see
-    // `crate::TrimPolicy`).
-    let advance = memory
+    // Which request each `ResponseFinal` row closed, and the binding each keyexpr
+    // id had at each packet: the exchange plane's own fold, continued from where
+    // the last call stopped (it begins again only where the lists or the sessions
+    // it was made over are others, which is what the census planes do too), and
+    // the same tables for the comparison below and for the document, so the two
+    // cannot differ on them.
+    memory.keep_pairing_to_what_is_held(d);
+    let begun = memory.pairing_work.restarts;
+    let stopped = memory
+        .pairing
+        .advance(d, &grouping, &mut memory.pairing_work, progress, || {
+            crate::exchange::ExchangeFold::begin(d, &crate::filter::Filter::any(), &grouping)
+        })
+        .is_none();
+    if stopped {
+        // Which rows the next call's walk of it folds again is not known: the
+        // next one goes over every row.
+        memory.saved = None;
+        return None;
+    }
+    let pairing_went_on = memory.pairing_work.restarts == begun;
+    // Whether a rule binds a key to a segment profile, which makes the pieces
+    // joined before a row part of what the walk's result depends on.
+    let joins_pieces = map.is_some_and(|m| m.has_segment_rules());
+    // The capture is an extension of the one the last call saw, and the messages
+    // that arrived since, when it is. Of the grouping a row reads its list's
+    // owners and nothing else, and those only where it holds a network message,
+    // so a session given to a list that carried none moves no row. A trim of a
+    // list's FRONT does not end it here: the rows already written were written
+    // from the history this memory holds, and the messages a ceiling took are not
+    // rows that can still be asked for.
+    //
+    // A message among them can sort before rows already written, having waited
+    // behind a loss: then the rows that follow it, which the pairing's fold names,
+    // are the ones that may read otherwise. Of the pieces a segment rule joins,
+    // what was kept of each row still stands where no piece now read comes before
+    // one already joined in its stream; a stream is one key's, so where such a
+    // message declares a key, or where that order does not hold, every row is
+    // asked again.
+    let extension = memory
         .saved
         .as_ref()
         .filter(|saved| saved.origin_ms == origin_ms)
@@ -1001,19 +1067,31 @@ fn document_since_judged<W: DocOut>(
                 &grouping,
                 crate::filter::MovingFacts::default(),
                 true,
-                crate::TrimPolicy::Continue,
             )
-        });
-    let continues = advance.is_some();
+        })
+        .filter(|on| on.new.late.is_none() || pairing_went_on);
     // What this memory keeps by a list's place is named by where the list stands
     // now before anything reads it. The pairing's fold renames its own.
-    let relisted = advance.as_ref().is_some_and(|on| !on.moves.stand());
-    if let Some(on) = advance.as_ref().filter(|_| relisted) {
-        memory.walk.tables.relist(&on.moves);
+    if let Some(on) = extension.as_ref().filter(|on| !on.moves.stand()) {
+        memory.walk.relist(&on.moves);
         if let Some(pieces) = &mut memory.pieces {
             pieces.relist(&on.moves);
         }
     }
+    // Whether a list of a QUIC connection holds a message.
+    let quic_held = d.message_lists_with_origin().any(|(_, origin, list)| {
+        matches!(
+            origin,
+            crate::MessageListOrigin::QuicStream(_) | crate::MessageListOrigin::QuicDatagram
+        ) && list.produced() > 0
+    });
+    let advance = extension.filter(|on| {
+        on.new.late.is_none()
+            || !joins_pieces
+            || (!quic_held && memory.pieces_ledger_holds(d) && !on.new.declares_late())
+    });
+    let continues = advance.is_some();
+    let late = advance.as_ref().is_some_and(|on| on.new.late.is_some());
     // The heads the last document wrote are what the consumer holds only while
     // it goes on from that document: from a cursor at or past its ceiling.
     if memory
@@ -1023,9 +1101,6 @@ fn document_since_judged<W: DocOut>(
     {
         memory.forget_heads();
     }
-    // Whether a rule binds a key to a segment profile, which makes the pieces
-    // joined before a row part of what the walk's result depends on.
-    let joins_pieces = map.is_some_and(|m| m.has_segment_rules());
     // The end-to-end judgements every row of this call reads: the caller's, or
     // made here once for the probe and the document alike.
     let judged: Option<crate::e2e_plane::E2eTable> = match (judged, map) {
@@ -1042,9 +1117,9 @@ fn document_since_judged<W: DocOut>(
     // WHETHER THE WALK MAY CONTINUE from where the last one stopped. Every
     // condition is one the walk's own result depends on:
     //
-    // * the capture is a prefix-extension (`advance`), so the keyexpr table, the
-    //   chain fold and the order the rows are written in are the ones the last
-    //   walk left, plus what arrived;
+    // * the capture is an extension of the last (`advance`) and every message that
+    //   arrived sorts after what it held, so the order the rows are written in is
+    //   the one the last walk left, plus what arrived;
     // * the cursor is at or above the last document's ceiling, so every message
     //   the walk would skip is a row the cursor passes;
     // * no skipped row had no sequence number (one is written by every
@@ -1057,15 +1132,9 @@ fn document_since_judged<W: DocOut>(
     // * no QUIC list holds a message, because the datagram walk folds those into
     //   the table after each flow and that fold is not repeatable;
     // * the container is the one the saved cursor was walking.
-    let quic_held = d.message_lists_with_origin().any(|(_, origin, list)| {
-        matches!(
-            origin,
-            crate::MessageListOrigin::QuicStream(_) | crate::MessageListOrigin::QuicDatagram
-        ) && list.produced() > 0
-    });
     let resume_plans = (|| {
         let saved = memory.saved.as_ref()?;
-        advance.as_ref()?;
+        advance.as_ref().filter(|_| !late)?;
         if since.after_seq < saved.through_seq
             || (joins_pieces && !memory.pieces_may_continue())
             || memory
@@ -1080,7 +1149,8 @@ fn document_since_judged<W: DocOut>(
         {
             return None;
         }
-        if !memory.walk.reread.as_ref()?.reads(capture) {
+        let container = memory.walk.reread.as_ref()?;
+        if !container.readable || !container.reads(capture) {
             return None;
         }
         for (walk, flow) in memory.walk.datagram.iter().zip(d.datagram_flows()) {
@@ -1130,7 +1200,7 @@ fn document_since_judged<W: DocOut>(
                     match memory.pieces.as_ref().filter(|_| joins_pieces) {
                         None => first,
                         Some(ledger) => {
-                            let joined = ledger.frontier(list).produced.saturating_sub(first_held);
+                            let joined = ledger.frontier(list).saturating_sub(first_held);
                             first
                                 .min(usize::try_from(joined).unwrap_or(usize::MAX))
                                 .max(start)
@@ -1162,104 +1232,44 @@ fn document_since_judged<W: DocOut>(
         Some(plans)
     })();
     let resume = resume_plans.is_some();
-    // Open-debt item 924, D9 — WHETHER THE KEYEXPR TABLE OUTLIVES THE WALK. The
-    // table is a function of the capture and the session grouping, stamped by
-    // packet so that each row resolves at its own: nothing in it depends on the
-    // window. So a walk that begins again because the window moved behind the
-    // last one, or because a list's walk cannot continue, keeps the table the
-    // last walk filled and absorbs only what arrived since, on the conditions
-    // the table itself depends on: the capture is a prefix-extension under the
-    // same owners and origin (`advance`), the last walk filled the table, and
-    // no QUIC list holds a message (for the reason the resume rule gives).
-    let keep_table = resume || (advance.is_some() && memory.walk.table_whole && !quic_held);
-    // Which request each `ResponseFinal` row closed: the exchange plane's own
-    // pairing, continued from where the last call stopped (it begins again only
-    // when the capture is not a prefix-extension of the one it folded, which is
-    // what the census planes do too, and a trim of a list's front does not end
-    // the prefix), and the same table for the comparison below and for the
-    // document, so the two cannot differ on it.
-    //
-    // Its per-row tables are bounded by what the lists hold: when they have grown
-    // past a multiple of it the fold is dropped and begun again over the held
-    // messages, which costs one pass per that many new messages.
-    //
-    // Open-debt item 924 (`docs/dissect-row-index.md`, D5): the walk below absorbs
-    // the declarations of the messages that arrived since into the table it keeps,
-    // or of every message into a new one, and a list decodes a message each time it
-    // is read. When the pairing's walk takes exactly those messages, it hands each
-    // to the absorption as well, so the call decodes it once.
-    if memory.pairing_outgrew(d) {
-        memory.pairing = Default::default();
-    }
-    let mut absorbed_anew = CaptureTables::default();
-    let (pairing_table, absorbed) = {
-        let FieldsMemory {
-            pairing,
-            pairing_work,
-            saved,
-            walk,
-            ..
-        } = &mut *memory;
-        let into: &mut CaptureTables = if keep_table {
-            &mut walk.tables
-        } else {
-            &mut absorbed_anew
-        };
-        let mut absorb =
-            |_: &crate::link::FlowKey,
-             list: usize,
-             packet: usize,
-             row: &wz_session_core::passive_messages::Row<'_>| {
-                into.absorb(&grouping, list, packet, row)
-            };
-        let wanted = match saved.as_ref() {
-            Some(saved) if keep_table => crate::ordered_fold::Wanted::Since(&saved.marks),
-            _ => crate::ordered_fold::Wanted::Everything,
-        };
-        let mut share = crate::ordered_fold::Share {
-            wanted,
-            tap: &mut absorb,
-            fed: false,
-        };
-        let fold = pairing.advance_across_trims(
-            d,
-            &grouping,
-            pairing_work,
-            progress,
-            || crate::exchange::ExchangeFold::begin(d, &crate::filter::Filter::any(), &grouping),
-            Some(&mut share),
-        );
-        let fed = share.fed;
-        match fold {
-            Some(fold) => (fold.table(), fed),
-            None => {
-                // Stopped: a walk that keeps its table may have absorbed some of
-                // the new messages into it, and what was renamed is not named as
-                // the marks saved beside it name it, so it begins again next time.
-                if keep_table || relisted {
-                    memory.saved = None;
-                    memory.walk = WalkState::default();
-                }
-                return None;
-            }
-        }
-    };
+    // Of the rows already written, the ones to be held against what they read:
+    // none when every new message follows them, the ones that follow the first of
+    // them when one does not, and every row (`None`) when the capture is another.
+    let asked_again = continues.then(|| match late {
+        true => memory.rows_asked_again(coordinates, since),
+        false => WrittenAgain::default(),
+    });
+    // The pieces this walk joins against: the last walk's when it goes on from
+    // there. Open-debt item 924, D9 — and when it begins again, too, with what
+    // they joined of each row, when they are still this capture's and every row
+    // they have not joined sorts after every row they have; otherwise none.
+    let ledger_kept = joins_pieces && (resume || (continues && memory.pieces_ledger_holds(d)));
+    let (fold, spaces) = memory
+        .pairing
+        .fold_and_keys()
+        .expect("the walk above left the fold it made or went on with");
+    let pairing_table = fold.table();
     let closings: Option<&PairingTable> = Some(&pairing_table);
 
-    let mut revised = alloc::collections::BTreeSet::new();
+    let mut pieces = memory.pieces.take().filter(|_| ledger_kept);
+    let mut revised = WrittenAgain::default();
     if memory.saved.is_some() && !memory.digests.is_empty() {
-        if continues {
+        // The rows to hold against the digests remembered: every one, or the ones
+        // that follow a message read late.
+        let asked = asked_again.as_ref();
+        if asked.is_some_and(|asked| asked.rows.is_empty()) {
             memory.stats.unchanged += 1;
         } else {
-            // Every row written once into a scratch, so each current digest can
-            // be held against the one remembered. A SEPARATE ledger of the
-            // caller's declarations: this walk joins every row's pieces, and the
-            // document's own ledger must join only the rows it walks. The
-            // end-to-end judgements are the same ones the document reads.
-            let declared = map.map(|m| {
-                declared_run(m, crate::segment_chain::PieceLedger::new(), judged.as_ref())
-            });
-            let probe = RowSink::<W::Done>::new(alloc::collections::BTreeSet::new());
+            // Each written once into a scratch. Every row is joined into a
+            // SEPARATE ledger, which the document's own must not find joined;
+            // the rows that follow a message read late are read back from the
+            // document's own, which joins what they are not. The end-to-end
+            // judgements are the same ones the document reads.
+            let ledger = asked.and_then(|_| pieces.take()).unwrap_or_default();
+            let declared = map.map(|m| declared_run(m, ledger, judged.as_ref()));
+            let probe = RowSink::<W::Done>::new(asked.cloned().unwrap_or_default());
+            let mut no_heads = HeldHeads::default();
+            let mut no_stats = FieldsStats::default();
             let _ = document_selected::<W>(
                 d,
                 capture,
@@ -1269,11 +1279,26 @@ fn document_since_judged<W: DocOut>(
                 RowAttachments {
                     verdicts: None,
                     coordinates: Some(coordinates),
-                    since: None,
+                    // Past a cursor above every row only the ones asked for are
+                    // written.
+                    since: asked.map(|_| Since {
+                        after_seq: u64::MAX,
+                        through_seq: u64::MAX,
+                    }),
                     sink: Some(&probe),
                     closings,
                     progress,
-                    walk: None,
+                    walk: asked.map(|_| WalkRun {
+                        state: &mut memory.walk,
+                        spaces: &mut *spaces,
+                        resume: false,
+                        plans: Vec::new(),
+                        heads: HeadsRun {
+                            held: &mut no_heads,
+                            stats: &mut no_stats,
+                            leave_unchanged: false,
+                        },
+                    }),
                     // The digests are of the rows this memory writes, so the probe
                     // writes them in the memory's shape.
                     trees: memory.trees,
@@ -1286,53 +1311,54 @@ fn document_since_judged<W: DocOut>(
                 memory.walk = WalkState::default();
                 return None;
             }
+            if asked.is_some() {
+                pieces = declared
+                    .filter(|_| ledger_kept)
+                    .map(Declarations::into_ledger);
+            }
             let (now, _) = probe.into_parts();
-            for (seq, was) in memory.digests.iter() {
-                if seq > since.after_seq {
-                    continue;
+            let moved = |seq: u64| match (memory.digests.get(seq), now.get(seq)) {
+                (Some(was), Some(is)) => was != is,
+                _ => false,
+            };
+            match asked {
+                Some(asked) => {
+                    memory.stats.asked_again += asked.rows.len() as u64;
+                    memory.stats.messages_walked += memory.walk.visited();
+                    revised = WrittenAgain::of(
+                        asked
+                            .rows
+                            .iter()
+                            .filter(|(seq, _)| moved(**seq))
+                            .map(|(seq, row)| (*seq, *row)),
+                    );
+                    memory.digests.extend_from(&now);
                 }
-                if let Some(is) = now.get(seq) {
-                    if was != is {
-                        revised.insert(seq);
-                    }
+                None => {
+                    revised.anywhere = memory
+                        .digests
+                        .iter()
+                        .map(|(seq, _)| seq)
+                        .filter(|seq| *seq <= since.after_seq && moved(*seq))
+                        .collect();
+                    // The rows still held are the ones the probe saw: a row a
+                    // ceiling trimmed has no digest to keep. A row the probe read as
+                    // `declined` has none either: a memory's column is built from
+                    // the probe's, which holds no cell for such a row.
+                    memory.digests = crate::digest_column::DigestColumn::new();
+                    memory.digests.extend_from(&now);
+                    memory.stats.compared += 1;
                 }
             }
-            // The rows still held are the ones the probe saw: a row a ceiling
-            // trimmed has no digest to keep. A row the probe read as `declined`
-            // has none either: a memory's column is built from the probe's, which
-            // holds no cell for such a row.
-            memory.digests = crate::digest_column::DigestColumn::new();
-            memory.digests.extend_from(&now);
-            memory.stats.compared += 1;
         }
     }
 
     let sink = RowSink::<W::Done>::new(revised);
-    // The pieces this walk joins against: the last walk's when it goes on from
-    // there. Open-debt item 924, D9 — and when it begins again, too, with what
-    // they joined of each row, when they are still this capture's and every row
-    // they have not joined sorts after every row they have; otherwise none.
-    let ledger_kept = joins_pieces && (resume || (continues && memory.pieces_ledger_holds(d)));
-    let ledger = match memory.pieces.take() {
-        Some(ledger) if ledger_kept => ledger,
-        _ => crate::segment_chain::PieceLedger::new(),
-    };
-    let declared = map.map(|m| declared_run(m, ledger, judged.as_ref()));
-    // The marks a prefix-extension handed back are the marks of the capture as it
-    // stands, so the walk that follows does not make them again from the first
-    // message (which is a sort of every message and would put the cost back).
-    // Messages the pairing's walk already absorbed are not absorbed again.
-    let (new_frames, advance_marks) = match advance {
-        Some(on) => (
-            // For their declarations, as every message is absorbed.
-            (keep_table && !absorbed).then(|| on.frames.reading(0)),
-            Some(on.marks),
-        ),
-        None => (None, None),
-    };
-    // A walk that begins with a new table takes the one the pairing's walk filled,
-    // when it did.
-    let absorbed_anew = (!keep_table && absorbed).then_some(absorbed_anew);
+    let declared = map.map(|m| declared_run(m, pieces.unwrap_or_default(), judged.as_ref()));
+    // The marks an extension handed back are the marks of the capture as it
+    // stands, so they are not made again from the first message (which is a sort
+    // of every message and would put the cost back).
+    let advance_marks = advance.map(|on| on.new.marks);
     let document = document_selected::<W>(
         d,
         capture,
@@ -1348,11 +1374,9 @@ fn document_since_judged<W: DocOut>(
             progress,
             walk: Some(WalkRun {
                 state: &mut memory.walk,
+                spaces,
                 resume,
-                keep_table,
                 plans: resume_plans.unwrap_or_default(),
-                new_frames,
-                absorbed: absorbed_anew,
                 heads: HeadsRun {
                     held: &mut memory.heads,
                     stats: &mut memory.stats,
@@ -1376,14 +1400,7 @@ fn document_since_judged<W: DocOut>(
     // the call and not as a difference of two sums of lengths, because a front
     // trim makes a list SHORTER between two calls and the difference would then
     // be negative.
-    let visited: usize = memory
-        .walk
-        .stream
-        .iter()
-        .chain(memory.walk.datagram.iter())
-        .map(|w| w.visited)
-        .sum();
-    memory.stats.messages_walked += visited as u64;
+    memory.stats.messages_walked += memory.walk.visited();
     if resume {
         memory.stats.resumed += 1;
     } else {
@@ -1691,6 +1708,17 @@ pub trait RowCoordinates {
         self.held_seq_ranges()
             .map(|ranges| ranges.iter().map(|(first, last)| last - first + 1).sum())
     }
+    /// How many of the rows numbered after `after` and up to `through` the caller
+    /// STILL HOLDS, or `None` for a numbering that cannot say: what a window's
+    /// document says is missing from it. The default counts the ranges'.
+    fn held_rows_between(&self, after: u64, through: u64) -> Option<u64> {
+        self.held_seq_ranges().map(|ranges| {
+            ranges
+                .iter()
+                .map(|&(first, last)| numbers_between(first, last, after, through))
+                .sum()
+        })
+    }
     /// The number the first packet of the container the document is handed
     /// takes in the rows' numbering: `0` for a dissection read from one
     /// container from its first packet, and for a live handle that went on into a
@@ -1700,6 +1728,12 @@ pub trait RowCoordinates {
     fn container_first_packet(&self) -> usize {
         0
     }
+}
+
+/// How many of the numbers `first..=last` come after `after` and up to `through`.
+pub fn numbers_between(first: u64, last: u64, after: u64, through: u64) -> u64 {
+    let from = first.max(after.saturating_add(1));
+    last.min(through).saturating_add(1).saturating_sub(from)
 }
 
 /// The position, in a list whose oldest held message has produced-index
@@ -1909,11 +1943,48 @@ pub(crate) struct RereadResume {
     /// The walk standing before packet `chunk * REREAD_CHUNK`, for each chunk from
     /// `first_chunk` on that the walk has reached the start of.
     checkpoints: alloc::collections::VecDeque<crate::CaptureCursor>,
-    /// Every packet the walk has passed whose block carries a comment, in
-    /// container order. Kept whole, unlike the checkpoints: a comment on a
-    /// packet older than every held message is still a flow's, and the few
-    /// words it takes follow the commented packets, which are rare.
+    /// Whether the bytes are a container this can read a second time (see
+    /// [`WholeContainer::of`]). A walk that stopped at bytes that are not is
+    /// kept with what it noted, and goes on from there, so the bytes before
+    /// the stop are not read again at every call.
+    readable: bool,
+    /// What the walk noted of the packets and headers it has passed.
+    notes: ContainerNotes,
+}
+
+/// What a walk of the container notes on its way, for the members that say
+/// something of the container as a whole. Kept whole, unlike the checkpoints:
+/// a comment on a packet older than every held message is still a flow's, and
+/// what is noted grows with the headers and the commented packets, which are
+/// few, and not with the packets.
+#[derive(Clone, Debug, Default)]
+struct ContainerNotes {
+    /// The interfaces the headers describe, in file order: a pcapng's IDBs, or
+    /// one for each file header of a classic pcap.
+    interfaces: Vec<crate::pcapng::InterfaceDescription>,
+    /// `(section, packet)` for every section that holds a packet, ascending:
+    /// the number its first packet takes in the container.
+    first_packets: Vec<(usize, usize)>,
+    /// Every packet whose block carries a comment, in container order.
     commented: Vec<CommentedPacket>,
+}
+
+impl ContainerNotes {
+    /// Note what the walk hands on next.
+    fn take(&mut self, event: &crate::CaptureEvent<'_>) {
+        match event {
+            crate::CaptureEvent::Frame(frame) => {
+                if self.first_packets.last().map(|&(section, _)| section) != Some(frame.section) {
+                    self.first_packets.push((frame.section, frame.index));
+                }
+                self.commented.extend(CommentedPacket::of(frame));
+            }
+            crate::CaptureEvent::Interface(described) => self.interfaces.push(described.clone()),
+            crate::CaptureEvent::Secrets(_)
+            | crate::CaptureEvent::Stats(_)
+            | crate::CaptureEvent::Drops(_) => {}
+        }
+    }
 }
 
 impl RereadResume {
@@ -1925,7 +1996,8 @@ impl RereadResume {
             fingerprint: 0,
             first_chunk: 0,
             checkpoints: alloc::collections::VecDeque::from([start]),
-            commented: Vec::new(),
+            readable: false,
+            notes: ContainerNotes::default(),
         }
     }
 
@@ -1937,16 +2009,22 @@ impl RereadResume {
     }
 
     /// Walk `capture` from where the last call stopped to where its bytes end,
-    /// leaving a checkpoint at the start of every chunk it passes. `false` when the
-    /// bytes are not a container this can read a second time (see
-    /// [`Reread::of`]), in which case nothing of it is to be kept.
+    /// leaving a checkpoint at the start of every chunk it passes, and say
+    /// whether the bytes are a container this can read a second time.
     fn advance(&mut self, capture: &[u8]) -> bool {
+        self.readable = self.walk_on(capture);
+        self.fingerprint = container_fingerprint(capture, self.cursor.consumed());
+        self.readable
+    }
+
+    /// [`Self::advance`]'s walk, and its answer.
+    fn walk_on(&mut self, capture: &[u8]) -> bool {
         loop {
             let mut chunk_ended = false;
-            let commented = &mut self.commented;
+            let notes = &mut self.notes;
             let walk = self.cursor.walk(capture, |event| {
+                notes.take(&event);
                 if let crate::CaptureEvent::Frame(frame) = event {
-                    commented.extend(CommentedPacket::of(&frame));
                     if (frame.index + 1) % REREAD_CHUNK == 0 {
                         chunk_ended = true;
                         return core::ops::ControlFlow::Break(());
@@ -1961,7 +2039,7 @@ impl RereadResume {
                     self.checkpoints.push_back(self.cursor.clone());
                 }
                 // To where the bytes end, on a boundary or inside a record, once the
-                // container has begun (see [`Reread::of`]).
+                // container has begun (see [`WholeContainer::of`]).
                 Ok(crate::CaptureWalk::Halted { .. }) if self.cursor.consumed() > 0 => return true,
                 _ => return false,
             }
@@ -2015,61 +2093,35 @@ fn oldest_held_packet(d: &crate::Dissection) -> usize {
 /// What the field walker keeps of the capture between calls.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WalkState {
-    /// The tables read by position, with every message of the capture absorbed.
-    tables: CaptureTables,
-    /// `tables` hold every message of the capture the last walk saw: what lets a
-    /// walk that begins again keep them (open-debt item 924, D9). Only a walk
-    /// that filled them sets it, and a state made afresh has it clear.
-    table_whole: bool,
+    /// Per list, by its place in `Dissection::message_lists_with_origin`, which
+    /// of its requests it still holds, for the rows of the finals that close
+    /// them.
+    requests: alloc::collections::BTreeMap<usize, RequestIndex>,
     stream: Vec<ListWalk>,
     datagram: Vec<ListWalk>,
     reread: Option<RereadResume>,
 }
 
-/// What a row's document reads that depends on the whole capture and not on a
-/// window, by position (open-debt item 924, `docs/dissect-row-index.md`, D9):
-/// filled once from every message, extended as messages arrive, and read at any
-/// row without a walk of the rows before it.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct CaptureTables {
-    /// The keyexpr bindings, each stamped with the packet it went past at, so a
-    /// row resolves at its own packet.
-    spaces: crate::agg::KeyexprSpaces,
-    /// Per list, by its place in `Dissection::message_lists_with_origin`, which
-    /// of its requests it still holds, for the rows of the finals that close
-    /// them.
-    requests: alloc::collections::BTreeMap<usize, RequestIndex>,
-}
-
-impl CaptureTables {
-    /// Name every space and every list by what `moves` says it is named now.
+impl WalkState {
+    /// Name every list by what `moves` says it is named now. The walks of the
+    /// lists stand in their flows' order, which no list that appears changes.
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
-        let Self { spaces, requests } = self;
-        spaces.relist(moves);
-        *requests = core::mem::take(requests)
+        self.requests = core::mem::take(&mut self.requests)
             .into_iter()
             .map(|(list, requests)| (moves.list(list), requests))
             .collect();
     }
 
-    /// Take one message of the capture, in capture order: the message of list
-    /// `list` at packet `packet`.
-    fn absorb(
-        &mut self,
-        grouping: &crate::node::SessionGrouping,
-        list: usize,
-        packet: usize,
-        row: &wz_session_core::passive_messages::Row<'_>,
-    ) {
-        self.spaces.absorb_in_order(grouping, list, packet, row);
-    }
-
-    /// Take every message of the capture, in capture order.
-    fn absorb_every(&mut self, d: &crate::Dissection, grouping: &crate::node::SessionGrouping) {
-        // The declarations are taken and no payload.
-        for (_flow, list, packet, row) in d.message_frames_in_capture_order().reading(0) {
-            self.absorb(grouping, list, packet, &row);
-        }
+    /// The messages the last walk visited, which each list's producer recorded.
+    /// Summed after a call and not as a difference of two sums of lengths,
+    /// because a front trim makes a list SHORTER between two calls and the
+    /// difference would then be negative.
+    fn visited(&self) -> u64 {
+        self.stream
+            .iter()
+            .chain(&self.datagram)
+            .map(|walk| walk.visited as u64)
+            .sum()
     }
 }
 
@@ -2088,24 +2140,17 @@ fn list_requests(
 /// How a call uses a [`WalkState`].
 pub(crate) struct WalkRun<'a> {
     state: &'a mut WalkState,
+    /// The keyexpr bindings of every message of the capture, each stamped with
+    /// the packet it went past at (open-debt item 924, `docs/dissect-row-index.md`,
+    /// D9): a row resolves at its own packet, without a walk of the rows before
+    /// it.
+    spaces: &'a mut crate::agg::KeyexprSpaces,
     /// `true`: continue the state. `false`: begin it afresh and leave it holding
     /// where this walk stopped.
     resume: bool,
-    /// For a walk that begins afresh: the keyexpr table it holds is still the
-    /// capture's, so it is kept and only the messages that arrived since are
-    /// absorbed into it (open-debt item 924, D9). Implied by `resume`.
-    keep_table: bool,
     /// For a continuing walk, each stream flow's capture-order plan from where
     /// it stopped.
     plans: Vec<Option<CaptureOrderPlan>>,
-    /// The messages that arrived since, in capture order, whose declarations are
-    /// absorbed into the kept table; `None` when there are none, or when another
-    /// walk of the same call absorbed them already.
-    new_frames: Option<crate::CaptureOrder<'a>>,
-    /// For a walk that begins: the tables with every message absorbed, when
-    /// another walk of the same call filled them, so this one does not walk the
-    /// capture again to fill them.
-    absorbed: Option<CaptureTables>,
     /// The heads the memory holds, and whether this document leaves the
     /// unchanged ones out.
     heads: HeadsRun<'a>,
@@ -2134,7 +2179,7 @@ impl HeadInputs {
         Self {
             reread: reread.is_some(),
             commented: reread
-                .map(|r| r.commented.iter().filter_map(|p| p.flow).collect())
+                .map(|r| r.notes.commented.iter().filter_map(|p| p.flow).collect())
                 .unwrap_or_default(),
         }
     }
@@ -2360,17 +2405,15 @@ fn document_selected<W: DocOut>(
     // does not gets a throwaway one and every producer is told to keep nothing,
     // so the document it writes is the document it always wrote.
     let tracking = walk.is_some();
-    let (resume, keep_table, mut plans, new_frames, absorbed, kept, mut heads) = match walk {
+    let (resume, mut plans, kept, bindings, mut heads) = match walk {
         Some(w) => (
             w.resume,
-            w.resume || w.keep_table,
             w.plans,
-            w.new_frames,
-            w.absorbed,
             Some(w.state),
+            Some(w.spaces),
             Some(w.heads),
         ),
-        None => (false, false, Vec::new(), None, None, None, None),
+        None => (false, Vec::new(), None, None, None),
     };
     let mut throwaway = WalkState::default();
     let state: &mut WalkState = match kept {
@@ -2379,21 +2422,17 @@ fn document_selected<W: DocOut>(
     };
     if !resume {
         // Open-debt item 924, D9 — what does not depend on where a walk stands
-        // outlives its beginning again: the capture's tables when the caller
-        // says they are still the capture's, and the container's own walk when
-        // the bytes are still the container it was walking. Only the lists'
-        // walks begin again.
-        let tables = keep_table.then(|| core::mem::take(&mut state.tables));
+        // outlives its beginning again: the container's own walk when the bytes
+        // are still the container it was walking. Only the lists' walks begin
+        // again.
         let reread = state.reread.take().filter(|kept| kept.reads(capture));
-        *state = WalkState::default();
-        if let Some(tables) = tables {
-            state.tables = tables;
-        }
-        state.reread = reread;
+        *state = WalkState {
+            reread,
+            ..WalkState::default()
+        };
     }
     let WalkState {
-        tables,
-        table_whole,
+        requests: list_requests_of,
         stream: stream_walks,
         datagram: datagram_walks,
         reread: reread_slot,
@@ -2407,27 +2446,16 @@ fn document_selected<W: DocOut>(
     //
     // R2513 (open-debt item 713) — EVERY declaration of the capture, absorbed
     // in capture order and stamped with the packet it went past at, before any
-    // row is rendered. See `absorb_every_declaration`. A walk that continues
-    // holds the table the last one left and absorbs only the messages that
-    // arrived since, which is the same table because every one of them sorts after
-    // what was absorbed (the caller holds that before it resumes). A walk that
-    // begins again over the same capture keeps the table as well (D9): the table
-    // is the capture's and not the window's.
-    if keep_table {
-        for (_flow, list, packet, row) in new_frames.iter().flatten() {
-            tables.absorb(grouping, list, packet, &row);
+    // row is rendered. See `absorb_every_declaration`. A caller that keeps a
+    // fold of the capture hands in the bindings that fold took.
+    let mut absorbed = crate::agg::KeyexprSpaces::new();
+    let spaces = match bindings {
+        Some(bindings) => bindings,
+        None => {
+            crate::agg::absorb_every_declaration(d, grouping, &mut absorbed);
+            &mut absorbed
         }
-    } else {
-        match absorbed {
-            Some(absorbed) => *tables = absorbed,
-            None => tables.absorb_every(d, grouping),
-        }
-    }
-    *table_whole = true;
-    let CaptureTables {
-        spaces,
-        requests: list_requests_of,
-    } = tables;
+    };
     // The key ids THIS call's declarations fix. The table above outlives the
     // call and is the capture's; the fixed ids are the declaration text's, so
     // they are set on every call, and a call that declares none clears them.
@@ -2481,21 +2509,22 @@ fn document_selected<W: DocOut>(
     // packets across containers, and `capture` is the container it follows now:
     // its first packet is `first_packet` in the rows' numbering.
     let first_packet = coordinates.map_or(0, |c| c.container_first_packet());
-    let reread = if tracking {
+    let whole;
+    let (reread, notes) = if tracking {
         // Held only while it reads this container: a walk that begins again
         // dropped it above if it did not.
-        let mut kept = reread_slot.take().unwrap_or_else(RereadResume::new);
-        let readable = kept.advance(capture);
-        if readable {
-            kept.fingerprint = container_fingerprint(capture, kept.cursor.consumed());
-            kept.prune_before(oldest_held_packet(d).saturating_sub(first_packet));
-        }
-        *reread_slot = readable.then_some(kept);
-        reread_slot
-            .as_ref()
-            .map(|kept| Reread::indexed(capture, kept, first_packet))
+        let kept = reread_slot.get_or_insert_with(RereadResume::new);
+        kept.advance(capture);
+        kept.prune_before(oldest_held_packet(d).saturating_sub(first_packet));
+        let kept = &*kept;
+        (
+            kept.readable
+                .then(|| Reread::indexed(capture, kept, first_packet)),
+            &kept.notes,
+        )
     } else {
-        Reread::of(capture, first_packet)
+        whole = WholeContainer::of(capture);
+        (whole.reread(first_packet), &whole.notes)
     };
     // Under `Heads::Changed`, what every head is written from beside its flow,
     // read once for the document; and the heads this document writes, which the
@@ -2635,15 +2664,6 @@ fn document_selected<W: DocOut>(
         if let Some(h) = heads.as_mut() {
             h.note(written, &mut heads_written);
         }
-        // R2460 (open-debt item 705) — the flow's QUIC sub-lists, folded after
-        // its cleartext one and before the next flow, which is where the census
-        // folds them. This document renders no recovered QUIC row (see
-        // `RenderedLists`), so nothing of THIS flow changes; what changes is
-        // that a `DeclKexpr` carried on a QUIC stream now reaches the lists that
-        // come after it, exactly as it always did on the census plane.
-        if let Some(row) = lists.sub.get(i) {
-            crate::node::absorb_datagram_sublists(flow, row, grouping, spaces);
-        }
     }
     // The memory holds the heads this document wrote, and no others: a flow no
     // longer in the document has no head the consumer needs to be told is unchanged.
@@ -2704,7 +2724,7 @@ fn document_selected<W: DocOut>(
     write_membership(d.control(), out);
     // Revision 77 — the interfaces a flow's `network.interface_ids` name, and
     // since revision 91 which packets each one's section holds.
-    write_capture_interfaces(capture, first_packet, out);
+    write_capture_interfaces(notes, first_packet, out);
     // Revision 80 — the name lookups, capture-wide because a lookup precedes
     // the flow it names, and when it fails there is no flow.
     write_dns(d.dns(), &tcp_openings(d), out);
@@ -2760,23 +2780,12 @@ fn document_selected<W: DocOut>(
 ///
 /// Crate-visible, because the verdict-only document renders exactly
 /// these lists and a second copy of "which lists are rows" is the enumeration
-/// this type exists to keep single. It reads `stream` and `datagram` and folds
-/// nothing, so `sub` stays this document's own.
+/// this type exists to keep single.
 pub(crate) struct RenderedLists {
     /// One index per `d.flows()` row, in order.
     pub(crate) stream: alloc::vec::Vec<usize>,
     /// One index per `d.datagram_flows()` row, in order — its cleartext list.
     pub(crate) datagram: alloc::vec::Vec<usize>,
-    /// R2460 (open-debt item 705) — one ROW per `d.datagram_flows()` entry,
-    /// holding EVERY list that flow contributes in
-    /// `DatagramDissection::frame_lists_with_origin` order.
-    ///
-    /// Not a rendering fact and deliberately so: the lists past the first are
-    /// the ones the header above says this document does not render. They are
-    /// here because a list this document cannot SHOW still mints ids the lists
-    /// after it USE, and folding them is what keeps this document's answer to
-    /// "does this id resolve" the same as the census plane's.
-    sub: alloc::vec::Vec<alloc::vec::Vec<usize>>,
 }
 
 /// THE PLACE OF EVERY ROW in the order the documents write rows: what a
@@ -2838,7 +2847,6 @@ impl RenderedLists {
         Self {
             stream: crate::node::stream_list_indices(d),
             datagram: crate::node::datagram_list_indices(d),
-            sub: crate::node::datagram_flow_list_indices(d),
         }
     }
 }
@@ -2920,12 +2928,25 @@ fn inherited_packet(flow: &crate::FlowDissection, from: usize, to: usize) -> Opt
 
 /// [`inherited_packet`] for the capture-order key, whose packet is named by a
 /// message's first byte (`FlowDissection::capture_order_from`).
-fn inherited_order_packet(flow: &crate::FlowDissection, from: usize, to: usize) -> Option<usize> {
+pub(crate) fn inherited_order_packet(
+    flow: &crate::FlowDissection,
+    from: usize,
+    to: usize,
+) -> Option<usize> {
     flow.frames()
         .heads_from(from)
         .take(to.saturating_sub(from))
         .rev()
-        .find_map(|head| flow.packet_for(head.direction, crate::FlowDissection::first_byte(&head)))
+        .find_map(|head| packet_of_first_byte(flow, &head))
+}
+
+/// The packet of the capture-order key of the row `head` heads, when the flow's
+/// packets name one.
+fn packet_of_first_byte(
+    flow: &crate::FlowDissection,
+    head: &wz_session_core::passive_messages::RowHead,
+) -> Option<usize> {
+    flow.packet_for(head.direction, crate::FlowDissection::first_byte(head))
 }
 
 // Eight: the seven a flow producer always took and the walk it resumes.
@@ -3041,6 +3062,18 @@ fn push_stream_flow<W: DocOut>(
     } else {
         carried_packet
     };
+    // The same of the packet a row's place in capture order is named by.
+    let carried_order_packet = match run.as_ref() {
+        Some(r) if r.resume => r.walk.order_packet,
+        _ => 0,
+    };
+    let order_packet_at_start = if jumped {
+        inherited_order_packet(flow, resumed_at, start).unwrap_or(carried_order_packet)
+    } else {
+        carried_order_packet
+    };
+    let mut next_order_packet = order_packet_at_start;
+    let mut heads = flow.frames().heads_from(start);
     // PASS ONE, in LIST order, which is the order the session decoded the
     // messages in and so the only order its folds are valid in: the chain fold
     // follows the router's outcomes as they came, and a row's keyexpr scope is
@@ -3095,8 +3128,13 @@ fn push_stream_flow<W: DocOut>(
         let produced = first_produced + position as u64;
         let seq = tags.frame_seq(produced);
         unnumbered |= seq.is_none();
+        next_order_packet = heads
+            .next()
+            .and_then(|head| packet_of_first_byte(flow, &head))
+            .unwrap_or(next_order_packet);
         folded.push(FoldedRow {
             packet: last_packet,
+            order_packet: next_order_packet,
             // The list's own fact, decided when the row was appended.
             session: ChainIds::of(
                 &flow.frames,
@@ -3130,18 +3168,9 @@ fn push_stream_flow<W: DocOut>(
     let plan = run.as_mut().and_then(|r| r.plan.take());
     let (order, order_packet, order_last) = match plan {
         Some(plan) => plan,
-        None if jumped => {
-            let carried = match run.as_ref() {
-                Some(r) if r.resume => r.walk.order_packet,
-                _ => 0,
-            };
-            let packet = inherited_order_packet(flow, resumed_at, start).unwrap_or(carried);
-            flow.capture_order_from(start, packet, None, end)
-                .expect("an order with nothing before it to sort after")
-        }
         None => flow
-            .capture_order_from(0, 0, None, end)
-            .expect("an order from the first message has nothing before it"),
+            .capture_order_from(start, order_packet_at_start, None, end)
+            .expect("an order with nothing before it to sort after"),
     };
     debug_assert!(
         order
@@ -3175,6 +3204,7 @@ fn push_stream_flow<W: DocOut>(
         };
         let FoldedRow {
             packet,
+            order_packet,
             session: session_row,
             seq,
         } = &folded[position - start];
@@ -3182,11 +3212,11 @@ fn push_stream_flow<W: DocOut>(
         tags.at_row(
             declarations,
             first_produced + position as u64,
-            *packet,
+            (*packet, *order_packet),
             frame,
             seq,
         );
-        spaces.at_packet(*packet);
+        tags.read_keys_at(spaces, *packet, first_produced + position as u64);
         let e2e = E2eSource::of(frame.direction);
         // A row the cursor passes is skipped, unless its text has moved since the
         // consumer was handed it: then it is written again, into the document's
@@ -3330,13 +3360,7 @@ fn push_stream_flow<W: DocOut>(
         r.walk.unnumbered = (resumed && r.walk.unnumbered) || unnumbered;
         // Every row before `end` has now been joined in capture order, the walk
         // having begun no later than the first row the ledger had not joined.
-        tags.judged_up_to(
-            declarations,
-            crate::segment_chain::Frontier {
-                produced: first_produced + end as u64,
-                last_key: order_last,
-            },
-        );
+        tags.judged_up_to(declarations, first_produced + end as u64);
     }
     rows.close_array();
     let counts = |w: &mut W| {
@@ -3345,6 +3369,9 @@ fn push_stream_flow<W: DocOut>(
         w.key("omitted");
         w.uint(omitted as u64);
     };
+    spaces.at_packet(last_packet_of(flow.frames(), |head| {
+        flow.packet_for(head.direction, head.stream_offset)
+    }));
     let spaces: &crate::agg::KeyexprSpaces = spaces;
     let foot = |w: &mut W| {
         push_ended_chains(&flow.frames, spaces, w);
@@ -3487,10 +3514,10 @@ fn push_datagram_flow<W: DocOut>(
         // for an offset to be into, so the field carries the only anchor there
         // is.
         let index = frame.stream_offset;
-        spaces.at_packet(index);
         // The chain identity is the list's own fact, decided when the row was
         // appended, so a datagram the second read disagrees about keeps it.
         let produced = first_produced + position as u64;
+        tags.read_keys_at(spaces, index, produced);
         let session_row = ChainIds::of(
             &flow.frames,
             produced,
@@ -3501,7 +3528,7 @@ fn push_datagram_flow<W: DocOut>(
         // from the container, which is most of what a datagram row costs.
         let seq = tags.frame_seq(produced);
         unnumbered |= seq.is_none();
-        tags.at_row(declarations, produced, index, frame, seq);
+        tags.at_row(declarations, produced, (index, index), frame, seq);
         let e2e = E2eSource::of(frame.direction);
         // See the stream producer: a passed row is skipped unless its text has
         // moved, and then it is written again into `revised`.
@@ -3760,15 +3787,7 @@ fn push_datagram_flow<W: DocOut>(
         r.walk.produced = first_produced + frames_end as u64;
         r.walk.scouting_produced = scouting_first + scouting_end as u64;
         r.walk.unnumbered = (resumed && r.walk.unnumbered) || unnumbered;
-        // A datagram list is joined in its own order, so its frontier is a
-        // position and no key.
-        tags.judged_up_to(
-            declarations,
-            crate::segment_chain::Frontier {
-                produced: first_produced + frames_end as u64,
-                last_key: None,
-            },
-        );
+        tags.judged_up_to(declarations, first_produced + frames_end as u64);
     }
     let counts = |w: &mut W| {
         w.key("shown");
@@ -3792,6 +3811,9 @@ fn push_datagram_flow<W: DocOut>(
         w.close_array();
         w.close_map();
     };
+    spaces.at_packet(last_packet_of(flow.frames(), |head| {
+        Some(head.stream_offset)
+    }));
     let spaces: &crate::agg::KeyexprSpaces = spaces;
     let foot = |w: &mut W| {
         push_ended_chains(&flow.frames, spaces, w);
@@ -3821,8 +3843,9 @@ fn push_datagram_flow<W: DocOut>(
 /// ending is known and when a chain's first fragment begins a message.
 ///
 /// The key a message head names is resolved against the tables as they stand
-/// after the flow's last row (or a key a declaration fixed); its id and suffix
-/// are written beside it, as on a `carried` entry.
+/// after the flow's last row (or a key a declaration fixed), which is where
+/// `spaces` stands; its id and suffix are written beside it, as on a `carried`
+/// entry.
 fn push_ended_chains<W: DocOut>(
     list: &crate::messages::MessageList,
     spaces: &crate::agg::KeyexprSpaces,
@@ -3882,7 +3905,7 @@ fn push_ended_chains<W: DocOut>(
                 direction.peer()
             };
             spaces
-                .resolve_parts(space, k.id, k.suffix.as_deref())
+                .resolve_parts(spaces.here(), space, k.id, k.suffix.as_deref())
                 .ok()
                 .or_else(|| spaces.fixed_binding(k.id, k.suffix.as_deref()))
                 .filter(|keyexpr| !keyexpr.is_empty())
@@ -4163,6 +4186,16 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, walked: WalkedTree, out: &mut W) {
     );
 }
 
+/// The packet the last message of `list` that `packet_of` can place resolves to,
+/// whichever of its rows a document writes.
+fn last_packet_of(
+    list: crate::messages::Messages<'_>,
+    packet_of: impl Fn(&crate::messages::RowHead) -> Option<usize>,
+) -> usize {
+    let mut heads = list.heads_from(0).rev();
+    heads.find_map(|head| packet_of(&head)).unwrap_or(0)
+}
+
 /// The records a walked row's `carried` array has an entry for, in order: the
 /// batched records of a `Frame`, or the row's own message when it is already a
 /// network message (a lowlatency row).
@@ -4403,6 +4436,7 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
     if let Ok(Some(field)) = space.walk(bytes) {
         if walk_agrees(&field.name, framed) {
             for (place, record) in row_records(&field, space).into_iter().enumerate() {
+                let at = at.at_record(place);
                 let keyexpr = crate::payload_decode::subtree_keyexpr_outcome(record, at);
                 let _ = judge_record(
                     record,
@@ -4422,6 +4456,7 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
     {
         let walked = wz_session_core::dissect::dissect_batch(joined, 0);
         for (place, record) in walked.records.iter().enumerate() {
+            let at = at.at_record(place);
             let keyexpr = crate::payload_decode::subtree_keyexpr_outcome(record, at);
             let _ = judge_record(
                 record,
@@ -4691,6 +4726,7 @@ fn push_carried<W: DocOut>(
     out.key("carried");
     out.open_array();
     let entry = |word: &str,
+                 at: KeyexprAt<'_>,
                  node: &wz_session_core::dissect::Field,
                  is_record: bool,
                  facts: bool,
@@ -4749,6 +4785,7 @@ fn push_carried<W: DocOut>(
         let facts = records.is_empty();
         entry(
             message.name(),
+            at,
             field,
             false,
             facts,
@@ -4762,6 +4799,7 @@ fn push_carried<W: DocOut>(
     }
     for (index, record) in records.into_iter().enumerate() {
         let word = record_word(bytes, record);
+        let at = at.at_record(index);
         let keyexpr = crate::payload_decode::subtree_keyexpr_reference(record, at);
         // Joined HERE, in the order the entries are written, which is the order
         // the pieces were batched in; a frame's verdict is the payload plane's,
@@ -4788,6 +4826,7 @@ fn push_carried<W: DocOut>(
         let answered = closes.filter(|_| word == "Response").map(|c| (c, index));
         entry(
             word,
+            at,
             record,
             true,
             true,
@@ -5689,7 +5728,7 @@ fn batched_records(
 /// keeps its own meaning: where the FRAGMENT stands in the capture, a fact that
 /// remains true and measured.
 ///
-/// Matched exhaustively and by name, on the rule `agg::absorb_frame` states: a
+/// Matched exhaustively and by name, on the rule `agg::declares_in` keeps: a
 /// new `Carried` variant must fail to compile here rather than fall into a
 /// catch-all that reports it as something it is not.
 fn carried_state(carried: &wz_session_core::passive::Carried) -> CarriedState {
@@ -5824,6 +5863,7 @@ fn push_above_transport<W: DocOut>(
         out.open_array();
         for (i, record) in walked.records.iter().enumerate() {
             let word = record_word(joined, record);
+            let at = at.at_record(i);
             out.open_map();
             out.key("message");
             out.text(word);
@@ -5917,6 +5957,8 @@ struct SessionRow {
 struct FoldedRow {
     /// The packet the row's keyexpr scope resolves at.
     packet: usize,
+    /// The packet its place in capture order is named by.
+    order_packet: usize,
     /// The session verdicts the folds gave the frame.
     session: SessionRow,
     /// The sequence number the handle issued the row, when it numbers rows.
@@ -6605,6 +6647,7 @@ fn write_unrowed_comments<W: DocOut>(
         return;
     };
     let mut own = reread
+        .notes
         .commented
         .iter()
         .filter(|packet| packet.flow.as_ref() == Some(flow))
@@ -6645,9 +6688,7 @@ fn stream_rowed_packets(flow: &crate::FlowDissection) -> alloc::collections::BTr
     flow.frames()
         .heads_from(0)
         .filter(|head| !head.decompressed)
-        .filter_map(|head| {
-            flow.packet_for(head.direction, crate::FlowDissection::first_byte(&head))
-        })
+        .filter_map(|head| packet_of_first_byte(flow, &head))
         .collect()
 }
 
@@ -7632,11 +7673,15 @@ fn write_dns<W: DocOut>(
 /// entry's section takes in the rows' numbering, or `null` while that section
 /// holds no packet. A row's packet is in the section with the greatest
 /// `section_first_packet` not above it.
-fn write_capture_interfaces<W: DocOut>(capture: &[u8], first_packet: usize, out: &mut W) {
+///
+/// Written from what the walk of the container noted on its way
+/// ([`ContainerNotes`]), so it lists what is described before the container
+/// stops reading.
+fn write_capture_interfaces<W: DocOut>(notes: &ContainerNotes, first_packet: usize, out: &mut W) {
     out.key("capture_interfaces");
     out.open_array();
-    let firsts = section_first_packets(capture);
-    for i in capture_interfaces(capture) {
+    let firsts = &notes.first_packets;
+    for i in &notes.interfaces {
         out.open_map();
         out.key("section");
         out.uint(i.section as u64);
@@ -7659,56 +7704,13 @@ fn write_capture_interfaces<W: DocOut>(capture: &[u8], first_packet: usize, out:
         out.key("section_first_packet");
         out.opt_uint(
             firsts
-                .iter()
-                .find(|&&(section, _)| section == i.section)
-                .map(|&(_, packet)| (first_packet + packet) as u64),
+                .binary_search_by_key(&i.section, |&(section, _)| section)
+                .ok()
+                .map(|at| (first_packet + firsts[at].1) as u64),
         );
         out.close_map();
     }
     out.close_array();
-}
-
-/// The interfaces a capture's headers describe, in file order: a pcapng's
-/// IDBs, or one per file header of a classic pcap, as
-/// [`write_capture_interfaces`] lists them.
-fn capture_interfaces(capture: &[u8]) -> Vec<crate::pcapng::InterfaceDescription> {
-    if crate::pcapng::looks_like_pcapng(capture) {
-        return crate::pcapng::interface_descriptions(capture);
-    }
-    crate::pcap::section_headers(capture)
-        .into_iter()
-        .map(|header| crate::pcapng::InterfaceDescription {
-            section: header.section,
-            id: 0,
-            link_type: header.link_type,
-            name: None,
-            // The `if_tsresol` byte that says the same unit.
-            ts_resol: match header.timestamp_unit {
-                crate::pcap::TimestampUnit::Microseconds => 6,
-                crate::pcap::TimestampUnit::Nanoseconds => 9,
-            },
-            ts_offset: 0,
-            comments: Vec::new(),
-        })
-        .collect()
-}
-
-/// `(section, packet)` for every section of `capture` that holds a packet, in
-/// order: the number its first packet takes in the container. Read by the walk
-/// every door reads packets by, to where the container stops reading.
-fn section_first_packets(capture: &[u8]) -> Vec<(usize, usize)> {
-    let mut firsts: Vec<(usize, usize)> = Vec::new();
-    // A container that stops reading part way still holds the sections before
-    // the stop, which is what is listed.
-    let _ = crate::CaptureCursor::new().walk(capture, |event| {
-        if let crate::CaptureEvent::Frame(frame) = event {
-            if firsts.last().map(|&(section, _)| section) != Some(frame.section) {
-                firsts.push((frame.section, frame.index));
-            }
-        }
-        core::ops::ControlFlow::Continue(())
-    });
-    firsts
 }
 
 /// The document's `membership` member (revision 76): the IGMP and MLD messages
@@ -8538,7 +8540,7 @@ struct RowTags<'a, D> {
     /// than guessing.
     closings: Option<RowClosings<'a>>,
     /// Where each request of this flow's list was produced, from the capture's
-    /// tables ([`CaptureTables`]), for the finals that close them; `None` for a
+    /// walk ([`WalkState`]), for the finals that close them; `None` for a
     /// list with no request.
     requests: Option<&'a RequestIndex>,
     /// Whether the rows write their trees ([`Trees`]).
@@ -8771,17 +8773,52 @@ impl<'a> RowCloses<'a> {
 /// The row's bytes are those of the document's own encoding, and `D` is what a
 /// row of that encoding is held as ([`DocOut::Done`]): a memory writes one
 /// encoding (see [`FieldsMemory`]), so the digests it compares are of one.
-pub(crate) struct RowSink<D> {
+struct RowSink<D> {
     /// `seq` to the row's digest, and the rows that read `declined` as such.
     digests: core::cell::RefCell<crate::digest_column::DigestColumn>,
     /// The earlier rows to write again.
-    revised: alloc::collections::BTreeSet<u64>,
+    revised: WrittenAgain,
     /// Those rows as they read now, by `seq`.
     kept: core::cell::RefCell<alloc::collections::BTreeMap<u64, D>>,
 }
 
+/// The earlier rows a document writes again, by number.
+#[derive(Clone, Default)]
+struct WrittenAgain {
+    /// The ones whose place is known: a list's walk goes back to the first of
+    /// its own and no further.
+    rows: alloc::collections::BTreeMap<u64, crate::payload::RowKey>,
+    /// The ones that may stand anywhere: every list is walked from its front to
+    /// meet them.
+    anywhere: alloc::collections::BTreeSet<u64>,
+}
+
+impl WrittenAgain {
+    /// These rows, each at its place.
+    fn of(rows: impl IntoIterator<Item = (u64, crate::payload::RowKey)>) -> Self {
+        Self {
+            rows: rows.into_iter().collect(),
+            anywhere: alloc::collections::BTreeSet::new(),
+        }
+    }
+
+    /// Whether the row numbered `seq` is one of them.
+    fn names(&self, seq: u64) -> bool {
+        self.rows.contains_key(&seq) || self.anywhere.contains(&seq)
+    }
+
+    /// The produced-index of the first of them the list at `list` holds.
+    fn first_of(&self, list: usize) -> Option<u64> {
+        self.rows
+            .values()
+            .filter(|row| row.parts().0 == list)
+            .map(crate::payload::RowKey::produced)
+            .min()
+    }
+}
+
 impl<D> RowSink<D> {
-    pub(crate) fn new(revised: alloc::collections::BTreeSet<u64>) -> Self {
+    fn new(revised: WrittenAgain) -> Self {
         Self {
             digests: core::cell::RefCell::new(crate::digest_column::DigestColumn::new()),
             revised,
@@ -8890,7 +8927,7 @@ impl<D> RowTags<'_, D> {
     /// its text has moved since the consumer was handed it?
     fn is_revised(&self, seq: Option<u64>) -> bool {
         match (self.sink, seq) {
-            (Some(sink), Some(seq)) => sink.revised.contains(&seq),
+            (Some(sink), Some(seq)) => sink.revised.names(seq),
             _ => false,
         }
     }
@@ -8905,8 +8942,9 @@ impl<D> RowTags<'_, D> {
     /// back from the rows before it), such rows are not visited either. Three
     /// things still need them visited, and then the walk takes them as before: a
     /// segment rule (its pieces are joined over every row before), a row the
-    /// cursor passes that is written again because its text moved, and a cap (it
-    /// counts the rows written before). An end-to-end rule is not among them: the
+    /// cursor passes that is written again because its text moved, unless its
+    /// place is known and the walk goes back to it alone, and a cap (it counts
+    /// the rows written before). An end-to-end rule is not among them: the
     /// payload plane judged every frame of the capture, and a row reads its own.
     /// `from` is where the walk would begin without this, and `len` the list's
     /// length.
@@ -8923,9 +8961,13 @@ impl<D> RowTags<'_, D> {
         declarations: Option<&Declarations<'_>>,
     ) -> Option<usize> {
         let after_seq = self.after_seq?;
-        if cap.is_some() || self.sink.is_some_and(|sink| !sink.revised.is_empty()) {
+        let again = self.sink.map(|sink| &sink.revised);
+        if cap.is_some() || again.is_some_and(|again| !again.anywhere.is_empty()) {
             return None;
         }
+        let again = again
+            .zip(self.numbering.and_then(|n| n.list))
+            .and_then(|(again, list)| again.first_of(list));
         let first = first_unpassed_position(
             |produced| self.frame_seq(produced),
             first_produced,
@@ -8938,15 +8980,19 @@ impl<D> RowTags<'_, D> {
         // from it (D9), and the walk begins no later than the first row it has
         // not joined, so every row from there is joined in order.
         match declarations.filter(|d| d.has_segment_rules()) {
-            None => Some(first),
+            None => Some(match again {
+                Some(again) => first.min(again.saturating_sub(first_produced) as usize),
+                None => first,
+            }),
             Some(d) => {
                 let list = self.numbering?.list?;
-                let joined = d
-                    .pieces_frontier(list)
-                    .produced
-                    .saturating_sub(first_produced);
+                let joined = d.pieces_frontier(list).saturating_sub(first_produced);
+                let again = again.map_or(usize::MAX, |again| {
+                    again.saturating_sub(first_produced) as usize
+                });
                 Some(
                     first
+                        .min(again)
                         .min(usize::try_from(joined).unwrap_or(usize::MAX))
                         .max(from),
                 )
@@ -8954,39 +9000,47 @@ impl<D> RowTags<'_, D> {
         }
     }
 
+    /// Have `spaces` read keys where the row `produced` of this list stands,
+    /// `packet` the one it resolves to. A flow with no list reads by tables of its
+    /// own that nothing was declared in, so where it stands in them is all one.
+    fn read_keys_at(&self, spaces: &mut crate::agg::KeyexprSpaces, packet: usize, produced: u64) {
+        match self.judged_list {
+            Some(list) => spaces.at_row(packet, list, produced),
+            None => spaces.at_packet(packet),
+        }
+    }
+
     /// The row the declarations read the frames' judgements of and join the
     /// pieces of from now on (D9): `frame`, at `produced` of this list, numbered
-    /// `seq`, in the packet the payload plane places it at.
+    /// `seq`, in the packet the payload plane places it at and the one that names
+    /// its place in capture order.
     fn at_row(
         &self,
         declarations: Option<&Declarations<'_>>,
         produced: u64,
-        packet: usize,
+        (packet, order_packet): (usize, usize),
         frame: &PassiveFrame,
         seq: Option<u64>,
     ) {
         if let Some(d) = declarations.filter(|d| d.has_stateful_rules()) {
-            d.at_row(crate::payload_decode::RowAt {
+            d.at_row(crate::payload_decode::WalkedRow {
                 produced,
                 packet: Some(packet),
+                order_packet,
                 observed_at_ns: frame.observed_at_ns,
                 seq: self.numbering.map(|_| seq),
             });
         }
     }
 
-    /// The walk of this list joined it in order up to `frontier` (D9); a list
-    /// with no number has no frontier to keep.
-    fn judged_up_to(
-        &self,
-        declarations: Option<&Declarations<'_>>,
-        frontier: crate::segment_chain::Frontier,
-    ) {
+    /// The walk of this list joined it in order up to the row `produced` (D9);
+    /// a list with no number has no frontier to keep.
+    fn judged_up_to(&self, declarations: Option<&Declarations<'_>>, produced: u64) {
         if let (Some(d), Some(list)) = (
             declarations.filter(|d| d.has_segment_rules()),
             self.numbering.and_then(|n| n.list),
         ) {
-            d.pieces_walked_up_to(list, frontier);
+            d.pieces_walked_up_to(list, produced);
         }
     }
 
@@ -9606,16 +9660,15 @@ fn walk_agrees(walked: &str, framed: &str) -> bool {
 /// # Two shapes, one answer
 ///
 /// A document that keeps nothing between calls reads the whole container into
-/// memory ([`Self::of`]). One that keeps its walk reads a packet from the chunk of
+/// memory ([`WholeContainer::of`]). One that keeps its walk reads a packet from the chunk of
 /// the container that holds it, from the checkpoint before the chunk
 /// ([`RereadResume`]), so what a call costs is the chunks its rows name and not the
 /// container, and a window in the middle of a long capture finds its packets as
 /// well as the first one does.
 struct Reread<'a> {
     packets: RereadPackets<'a>,
-    /// Every packet of the container whose block carries a comment, in
-    /// container order.
-    commented: Vec<CommentedPacket>,
+    /// What the walk of the container noted.
+    notes: &'a ContainerNotes,
     /// The number the container's first packet takes in the rows' numbering:
     /// `0` but for a live handle that went on into a later container of its
     /// capture ([`RowCoordinates::container_first_packet`]). A packet before it is
@@ -9626,7 +9679,7 @@ struct Reread<'a> {
 enum RereadPackets<'a> {
     /// Every whole packet, in the order the container holds them, which is
     /// ascending in `index`.
-    All(Vec<crate::CapturedFrame<'a>>),
+    All(&'a [crate::CapturedFrame<'a>]),
     /// Chunks read on demand.
     Chunked {
         capture: &'a [u8],
@@ -9692,20 +9745,29 @@ impl CommentedPacket {
     }
 }
 
-impl<'a> Reread<'a> {
-    /// The whole container, read once.
-    fn of(capture: &'a [u8], first_packet: usize) -> Option<Self> {
+/// A container read once from its first byte, for a document that keeps nothing
+/// between calls.
+struct WholeContainer<'a> {
+    /// Its packets, or `None` when the bytes are not a container that can be
+    /// read a second time.
+    frames: Option<Vec<crate::CapturedFrame<'a>>>,
+    /// What the walk noted, up to where the container stops reading.
+    notes: ContainerNotes,
+}
+
+impl<'a> WholeContainer<'a> {
+    fn of(capture: &'a [u8]) -> Self {
         let mut frames = Vec::new();
-        let mut commented = Vec::new();
+        let mut notes = ContainerNotes::default();
         let mut cursor = crate::CaptureCursor::new();
         let walk = cursor.walk(capture, |event| {
+            notes.take(&event);
             if let crate::CaptureEvent::Frame(frame) = event {
-                commented.extend(CommentedPacket::of(&frame));
                 frames.push(frame);
             }
             core::ops::ControlFlow::Continue(())
         });
-        match walk {
+        let readable = match walk {
             // To where the bytes end, on a boundary or inside a record — but
             // only once the FILE HEADER is whole. The cursor judges the header
             // before it judges the magic and calls a short one "not all there
@@ -9715,22 +9777,33 @@ impl<'a> Reread<'a> {
             // from bytes that have not become one: the second is not a capture
             // this could be said to have re-read, which is what the whole-file
             // parse always answered.
-            Ok(crate::CaptureWalk::Halted { .. }) if cursor.consumed() > 0 => Some(Self {
-                packets: RereadPackets::All(frames),
-                commented,
-                first_packet,
-            }),
-            Ok(crate::CaptureWalk::Halted { .. }) => None,
+            Ok(crate::CaptureWalk::Halted { .. }) => cursor.consumed() > 0,
             // Fewer than four bytes: the format is not known and nothing was
             // read, which is the empty slice's answer as it always was.
-            Ok(crate::CaptureWalk::Undecided) => None,
+            Ok(crate::CaptureWalk::Undecided) => false,
             // The sink above never asks to stop.
-            Ok(crate::CaptureWalk::Stopped) => None,
+            Ok(crate::CaptureWalk::Stopped) => false,
             // A container that is malformed.
-            Err(_) => None,
+            Err(_) => false,
+        };
+        Self {
+            frames: readable.then_some(frames),
+            notes,
         }
     }
 
+    /// Its packets by the rows' numbering, whose `first_packet` is the number
+    /// of the container's first.
+    fn reread(&self, first_packet: usize) -> Option<Reread<'_>> {
+        Some(Reread {
+            packets: RereadPackets::All(self.frames.as_deref()?),
+            notes: &self.notes,
+            first_packet,
+        })
+    }
+}
+
+impl<'a> Reread<'a> {
     /// The packets of `capture`, read from the checkpoints `resume` holds as the
     /// rows ask for them. `resume` has walked `capture` to its end
     /// ([`RereadResume::advance`]).
@@ -9741,7 +9814,7 @@ impl<'a> Reread<'a> {
                 resume,
                 loaded: core::cell::RefCell::new(Vec::new()),
             },
-            commented: resume.commented.clone(),
+            notes: &resume.notes,
             first_packet,
         }
     }
@@ -11943,13 +12016,17 @@ pub(crate) mod tests {
         // each one's section begins at.
         {
             let pcapng = crate::pcapng::write(&[(crate::link::LINKTYPE_ETHERNET, 6)], &[]);
-            arms.push(members(|out| write_capture_interfaces(&pcapng, 0, out)));
+            arms.push(members(|out| {
+                write_capture_interfaces(&WholeContainer::of(&pcapng).notes, 0, out)
+            }));
             let classic = [
                 crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[(1, 0, &[1][..])]),
                 crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &[]),
             ]
             .concat();
-            arms.push(members(|out| write_capture_interfaces(&classic, 0, out)));
+            arms.push(members(|out| {
+                write_capture_interfaces(&WholeContainer::of(&classic).notes, 0, out)
+            }));
         }
         // Revision 81 — a comment object, which a capture whose packets carry
         // no comment never opens.
@@ -13656,7 +13733,8 @@ pub(crate) mod tests {
             )
         }
         fn listed(capture: &[u8], first_packet: usize) -> String {
-            members(|out| write_capture_interfaces(capture, first_packet, out))
+            let notes = WholeContainer::of(capture).notes;
+            members(|out| write_capture_interfaces(&notes, first_packet, out))
         }
         let single = crate::pcap::write(LINKTYPE_ETHERNET, &[(1, 0, &[1, 2][..])]);
         assert_eq!(
@@ -16347,7 +16425,8 @@ pub(crate) mod tests {
         let file = crate::pcap::write(LINKTYPE_ETHERNET, &rows);
         let mut kept = RereadResume::new();
         assert!(kept.advance(&file), "the container walks to its end");
-        let whole = Reread::of(&file, 7).expect("the container reads");
+        let read = WholeContainer::of(&file);
+        let whole = read.reread(7).expect("the container reads");
         let chunked = Reread::indexed(&file, &kept, 7);
         for reread in [&whole, &chunked] {
             assert!(reread.packet(6).is_none(), "6 was an earlier container's");

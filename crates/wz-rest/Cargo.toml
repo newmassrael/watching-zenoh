@@ -77,6 +77,7 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-co
 serde_json = "1.0.145"
 # The seeds the unit tests' worlds are of.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests whose subject is the host itself, the accept loop on a socket, as one executable named
 # after the crate: a run of several packages prints a test by its executable's name alone

@@ -10,6 +10,10 @@
 //! word. So the event is one the code under test says (a count it keeps, a message it sends, a
 //! child's end), and a look at one that another thread or process owes fails where that one ended
 //! without it, or the wait outlives the one it waits for.
+//!
+//! [`lasted_at_least`] is for the one time a loaded host cannot change: a wait that is itself the
+//! subject, a sleep or a park, ends no sooner than it asked. It runs the wait once, hands back no
+//! time, and has no upper end, as every wait may last longer than it asked.
 
 use std::fmt::Display;
 use std::io::Write;
@@ -57,6 +61,20 @@ pub fn until<L: Look>(what: impl Display, look: impl FnMut() -> L) -> L::Came {
         // which one that hangs never does. A log that is gone is no reason to end the wait.
         let _ = writeln!(std::io::stderr(), "{line}");
     })
+}
+
+/// Run `wait` once and fail where it ended sooner than `least` after it began. How much longer it
+/// lasted is no part of the answer: the lengths a wait hands to the system are judged as numbers,
+/// where they are made.
+#[track_caller]
+pub fn lasted_at_least(what: impl Display, least: Duration, wait: impl FnOnce()) {
+    let began = Instant::now();
+    wait();
+    let lasted = began.elapsed();
+    assert!(
+        lasted >= least,
+        "{what} ended after {lasted:?}, sooner than {least:?}"
+    );
 }
 
 #[track_caller]
@@ -121,6 +139,19 @@ mod tests {
         assert_eq!((came, said.len()), (3, 2));
         let start = format!("WAITING: the third look, at {}:{line}:", file!());
         assert!(said.iter().all(|one| one.starts_with(&start)), "{said:?}");
+    }
+
+    /// A wait is run once, and one that ended sooner than it had to is refused. The two leasts are
+    /// ones no host's speed comes to: none at all, and more time than there is.
+    #[test]
+    fn lasted_at_least_runs_the_wait_once_and_refuses_one_that_ended_sooner() {
+        let mut runs = 0;
+        lasted_at_least("a wait of any length", Duration::ZERO, || runs += 1);
+        assert_eq!(runs, 1);
+        let sooner = std::panic::catch_unwind(|| lasted_at_least("a wait", Duration::MAX, || ()));
+        let said = sooner.expect_err("it ended sooner than that");
+        let said = said.downcast_ref::<String>().expect("a formatted message");
+        assert!(said.starts_with("a wait ended after"), "{said}");
     }
 
     /// A wait that has not lasted its interval says nothing. Turned red by one that writes at every

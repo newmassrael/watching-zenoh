@@ -91,6 +91,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -225,7 +226,7 @@ UNITS: tuple[Unit, ...] = (
     # A table's rows taken a page at a time: a row's place read through the list of the pages'
     # places, a list given back when its first page is refused, and every page given back.
     Unit("paged-rows", "wz-session-core", "args", (), lanes=MIRI,
-         filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
+         filters=("slot_map::tests::a_paged_", "slot_map::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     # A row a holder reaches by its address past the table's borrows, two rows one walk hands held
@@ -260,12 +261,14 @@ UNITS: tuple[Unit, ...] = (
          lanes=MIRI, filters=("sync::held_by_threads_interpreted::",)),
     # The host's lock word: a release that finds a sleeper counted hands the lock over instead of
     # freeing it, and only a thread back from its sleep takes a handed word. Read by the
-    # interpreter on the tests that sleep, wake and hand over across threads.
+    # interpreter on the tests that sleep, wake and hand over across threads, which are the
+    # system target's where the host's own wake is their subject.
     Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI,
+         targets=("--lib", "--test", "wz_host_sync_system"),
          filters=("interpreted::a_lock_handed_to_its_sleeper_and_taken_again_orders_every_write",
-                  "tests::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
                   "tests::an_uncontended_release_frees_the_word",
-                  "tests::a_waiter_wakes_on_the_notification_and_sees_the_write")),
+                  "waits::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
+                  "waits::a_waiter_wakes_on_the_notification_and_sees_the_write")),
     # The turn: a record posted while another thread holds it is run by that holder as it lets
     # go, a record pushed as the holder lets go is run by the let-go's second look or the
     # poster's try, and a record's drop waits for its run; the interpreter reads each hand-over
@@ -430,6 +433,15 @@ def held_findings(text: str, targets: list[str]) -> list[str]:
     passed = passed_by_target(text)
     return [f"the test target {name} {'passed no test' if name in passed else 'did not run'}"
             for name in targets if passed.get(name, 0) == 0]
+
+
+def judge_run(named: list[str], findings, flag: str, what: str) -> None:
+    """The mode `flag` over its words: a captured run, then each `what` that `findings` holds it to."""
+    if len(named) < 2:
+        raise Refused(f"{flag} takes a captured run and at least one {what}")
+    missing = findings(Path(named[0]).read_text(encoding="utf-8", errors="replace"), named[1:])
+    if missing:
+        raise Refused("; ".join(missing))
 
 
 def upstream_args(profile_path: str = LIBRARY_PROFILE, sets: tuple[str, ...] = UPSTREAM_SETS) -> list[str]:
@@ -648,13 +660,13 @@ def selftest() -> int:
         raise AssertionError("a shard of no part was dealt")
 
     # The aliasing model the interpreter's lane judges by is a variable of its caller's
-    # (`WZ_MIRI_BORROWS`, scripts/verify.sh), and bx gives a run, and keys its call and its kept
+    # (`WZ_MIRI_BORROWS`, scripts/verify-miri.sh), and bx gives a run, and keys its call and its kept
     # verdict by, only the variables bx.toml's `[env] pass` names: one it did not name ran the
-    # default model under the other's key. Red if bx.toml stops passing it, or verify.sh reads the
+    # default model under the other's key. Red if bx.toml stops passing it, or the lane reads the
     # model by another name.
     passed = re.search(r"^pass = \[(.*)\]$", (ROOT / "bx.toml").read_text(encoding="utf-8"), re.MULTILINE)
-    verify_text = (ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
-    assert "${WZ_MIRI_BORROWS:-stacked}" in verify_text, "verify.sh reads the model by another name"
+    verify_text = (ROOT / "scripts" / "verify-miri.sh").read_text(encoding="utf-8")
+    assert "${WZ_MIRI_BORROWS:-stacked}" in verify_text, "verify-miri.sh reads the model by another name"
     assert passed is not None and '"WZ_MIRI_BORROWS"' in passed.group(1).split(", "), passed and passed.group(1)
     cases += 1
 
@@ -820,6 +832,15 @@ def selftest() -> int:
         else:
             raise AssertionError(f"{unit.source} was resolved")
 
+    # Red if the interpreter's program (`miri_units.py`), which resolves no unit, says one otherwise
+    # than the resolver does, or a unit written for its lane has arguments to resolve.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import miri_units
+
+    for unit in (u for u in UNITS if "miri" in u.lanes):
+        assert miri_units.line_of(unit) == unit_line(unit, resolver.cargo_args(unit), resolver.unit_env(unit)), unit
+    cases += 1
+
     # A resolution does not see a lane's flags or its nightly, and keeps the rest of the caller's.
     clean = resolution_env({"RUSTFLAGS": "-Zsanitizer=thread", "CARGO_ENCODED_RUSTFLAGS": "-Zx",
                             "RUSTUP_TOOLCHAIN": "nightly", "MIRI_SYSROOT": "/s", "PATH": "/bin"})
@@ -837,6 +858,56 @@ def selftest() -> int:
         "   Compiling a v0.1.0",
     ))
     assert parse_executables(report) == ["/t/deps/a-1"], parse_executables(report)
+    cases += 1
+
+    # A lane asks the machine for the nightly and its components, and installs neither
+    # (`toolchain` of scripts/lib/verify-units.sh). Red if one that lacks something goes on, says it
+    # without its name, or is taken for a pass; or if rustup is asked for anything but the list.
+    def asked(installed: str | None, *components: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as held:
+            tools, calls = Path(held), Path(held) / "calls"
+            answer = "exit 1" if installed is None else f"printf '%s\\n' {installed}"
+            for name, body in (("cargo", ""), ("rustc", "echo 'host: x-y-z'"),
+                               ("rustup", f'echo "$*" >>"{calls}"\n{answer}')):
+                (tools / name).write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+                (tools / name).chmod(0o755)
+            run = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c",
+                 'plan_py=none; source "$1/scripts/lib/verify-units.sh"; shift; toolchain "$@"; echo "host=$host"',
+                 "lane", str(ROOT), *components],
+                cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+            return run.returncode, run.stdout + run.stderr, calls.read_text(encoding="utf-8")
+
+    held = "llvm-tools-x-y-z rust-src rust-std-x-y-z"
+    status, said, calls = asked(held, "llvm-tools", "rust-src")
+    assert (status, said) == (0, "host=x-y-z\n"), (status, said)
+    status, said, more = asked(held, "llvm-tools", "miri", "rust")
+    assert status == 2 and "NOT MEASURED" in said and said.endswith("lacks: miri rust\n"), (status, said)
+    status, said, none = asked(None, "rust-src")
+    assert status == 2 and "NOT MEASURED -- this machine has no toolchain nightly-" in said, (status, said)
+    asks = (calls + more + none).splitlines()
+    assert len(asks) == 3 and all(re.fullmatch(r"component list --toolchain nightly-[0-9-]+ --installed", a)
+                                  for a in asks), asks
+    cases += 4
+
+    # What puts them there names every component a lane asks for: the fleet's tool, for each lane that
+    # asks, and the hosted jobs' steps. Red if a lane comes to need one that no machine is given.
+    table = re.search(r"(?ms)^\[platform\.linux\.tools\.rust-nightly\]\n(.*?)^\[",
+                      (ROOT / "bx.toml").read_text(encoding="utf-8"))
+    assert table is not None, "bx.toml declares no rust-nightly for linux"
+    given = re.search(r'^install = ".* --component ([^"]*)"$', table.group(1), re.MULTILINE)
+    assert given is not None, table.group(1)
+    hosted = (ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8")
+    stepped = set(re.findall(r'toolchain install "\$channel" --profile minimal ((?:--component [\w-]+ )+)', hosted))
+    for script in ("verify.sh", "verify-coverage.sh", "verify-miri.sh"):
+        needs = re.findall(r"^ +toolchain ([\w -]+)$", (ROOT / "scripts" / script).read_text(encoding="utf-8"),
+                           re.MULTILINE)
+        assert len(needs) == 1, f"{script} asks for its toolchain {len(needs)} times"
+        assert set(needs[0].split()) <= set(given.group(1).split()), (script, needs, given.group(1))
+        assert "".join(f"--component {c} " for c in needs[0].split()) in stepped, (script, needs, stepped)
+        assert f'"scripts/{script}"' in table.group(1), f"rust-nightly's needed_by does not name {script}"
+    for lane in ("Vcov", "Vtsan", "Vasan", "Vmiri"):
+        assert f'"--layer {lane}"' in table.group(1), f"rust-nightly's needed_by does not name {lane}"
     cases += 1
 
     print(f"verify_plan selftest: {cases} cases pass")
@@ -883,19 +954,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.upstream:
             print("\n".join(upstream_args()))
         elif args.held is not None:
-            if len(args.held) < 2:
-                raise Refused("--held takes a captured run and at least one test target")
-            missing = held_findings(Path(args.held[0]).read_text(encoding="utf-8", errors="replace"),
-                                    args.held[1:])
-            if missing:
-                raise Refused("; ".join(missing))
+            judge_run(args.held, held_findings, "--held", "test target")
         elif args.filtered is not None:
-            if len(args.filtered) < 2:
-                raise Refused("--filtered takes a captured run and at least one filter")
-            missing = filtered_findings(Path(args.filtered[0]).read_text(encoding="utf-8", errors="replace"),
-                                        args.filtered[1:])
-            if missing:
-                raise Refused("; ".join(missing))
+            judge_run(args.filtered, filtered_findings, "--filtered", "filter")
         else:
             found = parse_executables(args.executables.read_text(encoding="utf-8", errors="replace"))
             if not found:

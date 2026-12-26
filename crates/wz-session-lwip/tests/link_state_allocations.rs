@@ -39,6 +39,8 @@
 // from, which `wz-link-lwip`'s `link_storage_allocations` reads link-level.
 #![cfg(not(feature = "session-slot"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::rc::Rc;

@@ -68,7 +68,7 @@
       <sce:setverdict value="pass"/>
     </transition>
     <transition sce:receive="link" sce:test-template="InitSynUnsized"
-                cond="T_FSN_RES == 32 &amp;&amp; T_RID_RES == 32 &amp;&amp; T_BATCH_UNICAST == 65535"
+                cond="T_FSN_RES === 32 &amp;&amp; T_RID_RES === 32 &amp;&amp; T_BATCH_UNICAST === 65535"
                 target="closing">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>

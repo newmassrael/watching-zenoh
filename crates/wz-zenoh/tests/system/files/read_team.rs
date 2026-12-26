@@ -150,26 +150,230 @@ fn two_peers_callbacks_run_at_once_on_the_receive_runtime() {
     assert!(listener.is_closed());
 }
 
-/// A blocking receive of a get's replies inside a callback of the read team is refused by name, as it
-/// is inside the one reader's. Turned red by a guard that the threads of the team do not take, where
-/// the receive waits out the get.
-#[test]
-fn a_get_inside_a_read_teams_callback_is_refused_by_name() {
-    let (_listener, answers) = called_in_two_callbacks_at_once(|session, _| {
-        let replies = session
-            .get("lab/team/nobody")
-            .timeout(Duration::from_millis(300))
-            .wait()
-            .expect("asks");
-        replies.recv().map(drop).map_err(|error| error.to_string())
+/// What each of `asking` callbacks of a listener's got, each inside a put of a peer of its own: the
+/// reply to a get of a queryable of one more peer, waited for in the callback, or the refusal of the
+/// wait. The replies are sent once every get reached that peer and `refused` callbacks were refused,
+/// so the others wait at once until then. Never answers where the waits leave no thread, or no
+/// receive buffer, to read the link the replies come by.
+fn replies_waited_for_in_callbacks(asking: usize, refused: usize) -> Vec<Result<String, String>> {
+    const ASKED: &str = "lab/team/asked";
+    const PUT: &str = "lab/team/asking";
+    let _alone = the_receive_runtime_alone();
+    let (listener, at) = listening();
+    let answerer = peer_of_its_own(&at);
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let _queryable = answerer
+        .declare_queryable(ASKED)
+        .callback({
+            let queries = Arc::clone(&queries);
+            move |query| queries.lock().expect("no test holds it").push(query)
+        })
+        .wait()
+        .expect("declares");
+    let querier = listener.declare_querier(ASKED).wait().expect("declares");
+    until("the queryable reaching the listener", || {
+        let status = querier.matching_status().wait();
+        status.expect("a matching status").matching()
     });
-    for answer in answers {
-        let refused = answer.expect_err("a blocking receive inside a callback is refused");
-        assert!(
-            refused.contains("inside a callback of the cooperative engine"),
-            "{refused}"
-        );
+    let (told, answered) = mpsc::channel();
+    let _subscriber = listener
+        .declare_subscriber(PUT)
+        .callback({
+            let (session, told) = (listener.clone(), Mutex::new(told));
+            move |_| {
+                // A bound no run comes to: the get ends answered, or the test does not.
+                let get = session.get(ASKED).timeout(Duration::from_secs(3_600));
+                let replies = get.wait().expect("asks");
+                let got = replies.recv().map(|reply| {
+                    let sample = reply.into_result().expect("a sample");
+                    let text = sample.payload().try_to_string().expect("a text");
+                    text.into_owned()
+                });
+                let told = told.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = told.send(got.map_err(|refused| refused.to_string()));
+            }
+        })
+        .wait()
+        .expect("declares");
+    let peers: Vec<_> = (0..asking).map(|_| peer_of_its_own(&at)).collect();
+    let publishers: Vec<_> = peers
+        .iter()
+        .map(|peer| peer.declare_publisher(PUT).wait().expect("declares"))
+        .collect();
+    publishers.iter().for_each(matched);
+    for publisher in &publishers {
+        publisher.put("go").wait().expect("puts");
     }
+    let next = || until("a callback's get answering", || answered.try_recv().ok());
+    let mut got: Vec<_> = (0..refused).map(|_| next()).collect();
+    until("every callback's get reaching the queryable", || {
+        queries.lock().expect("no callback holds it").len() == asking
+    });
+    for query in queries.lock().expect("no callback holds it").drain(..) {
+        query.reply(ASKED, "answer").wait().expect("replies");
+    }
+    got.extend((refused..asking).map(|_| next()));
+    got
+}
+
+/// Callbacks that wait for replies another link brings get them, as many at once as the receive
+/// runtime has workers, and one more: as a callback of upstream's waits on the worker it runs on
+/// (`zenoh/src/api/handlers/fifo.rs` @ `self.0.recv().map_err(Into::into)`), and further than
+/// upstream's two workers go, whose third face nobody reads while two callbacks wait. Never answers
+/// with a wait that keeps its worker's place in the runtime (`tokio::task::block_in_place` left out of
+/// `wait_for`), or whose owner is not marked in a pool of fewer owners than faces.
+#[test]
+fn replies_waited_for_in_as_many_callbacks_as_there_are_workers_and_one_more_arrive() {
+    for asking in 1..=3 {
+        let got = replies_waited_for_in_callbacks(asking, 0);
+        assert_eq!(got, vec![Ok("answer".to_owned()); asking]);
+    }
+}
+
+/// The callback whose wait would hold the last receive buffer the session's links share is refused,
+/// told so and how many may wait, and the others get their replies: upstream's callbacks, past its two
+/// workers, would all wait until their gets' timeouts. The number is the limit's of the build
+/// (`RX_POOL_BUFFERS`). Never answers with a wait that is not refused, which leaves no buffer for the
+/// replies' link.
+#[cfg(unix)]
+#[test]
+fn the_callback_that_would_hold_the_last_receive_buffer_is_refused_its_wait() {
+    let buffers = wz_session_core::caps::RX_POOL_BUFFERS;
+    let got = replies_waited_for_in_callbacks(buffers, 1);
+    let (refused, answered) = got.split_first().expect("a callback a buffer");
+    let refused = refused
+        .as_ref()
+        .expect_err("the first told is the refused one");
+    assert!(
+        refused.contains("the last receive buffer the session's links share")
+            && refused.contains(&format!("{} of the session's callbacks", buffers - 1)),
+        "{refused}"
+    );
+    assert_eq!(answered, vec![Ok("answer".to_owned()); buffers - 1]);
+}
+
+/// A reply waited for in the callback of the very link that would bring it never comes, and the get
+/// ends at its timeout with zenoh's timeout reply, as upstream's, whose timeout runs on another runtime
+/// than its receive (`zenoh/src/api/session.rs` @
+/// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`). CONTROL: the same get, asked
+/// outside a callback, is answered. Never answers where the turns that end the gets wait for the
+/// callback.
+#[test]
+fn a_reply_waited_for_in_its_own_links_callback_ends_at_the_gets_timeout() {
+    let _alone = the_receive_runtime_alone();
+    let (listener, at) = listening();
+    let other = peer_of_its_own(&at);
+    let _queryable = other
+        .declare_queryable("lab/team/own")
+        .callback(|query| {
+            let _ = query.reply("lab/team/own", "answer").wait();
+        })
+        .wait()
+        .expect("declares");
+    let reply_of = |session: &Session, timeout: Duration| {
+        let get = session.get("lab/team/own").timeout(timeout).wait();
+        let replies = get.expect("asks");
+        let reply = replies.recv().map_err(|error| error.to_string())?;
+        let payload = match reply.result() {
+            Ok(sample) => sample.payload(),
+            Err(error) => error.payload(),
+        };
+        Ok::<_, String>(payload.try_to_string().expect("a text").into_owned())
+    };
+    let querier = listener.declare_querier("lab/team/own").wait();
+    let querier = querier.expect("declares");
+    until("the queryable reaching the listener", || {
+        let status = querier.matching_status().wait();
+        status.expect("a matching status").matching()
+    });
+    // A bound no run comes to: the answer ends it.
+    let answered = reply_of(&listener, Duration::from_secs(3_600));
+    assert_eq!(answered, Ok("answer".to_owned()), "CONTROL");
+    let (told, answered) = mpsc::channel();
+    let _subscriber = listener
+        .declare_subscriber("lab/team/put")
+        .callback({
+            let (session, told) = (listener.clone(), Mutex::new(told));
+            move |_| {
+                let got = reply_of(&session, Duration::from_millis(300));
+                let told = told.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = told.send(got);
+            }
+        })
+        .wait()
+        .expect("declares");
+    let publisher = other.declare_publisher("lab/team/put").wait();
+    let publisher = publisher.expect("declares");
+    matched(&publisher);
+    publisher.put("go").wait().expect("puts");
+    let got = until("the get in the callback ending", || {
+        answered.try_recv().ok()
+    });
+    assert_eq!(got, Ok("Timeout".to_owned()));
+}
+
+/// A receive the program makes on a runtime of its own is made on its thread as it is, though that
+/// thread may not leave its runtime's worker place (`tokio::task::block_in_place` panics on it): in a
+/// runtime of one thread, and in the callback of a session's own put made inside a `LocalSet`, which
+/// runs on the thread that puts. What each waits for is put by another thread once it is about to
+/// wait. Turned red by a wait that leaves the worker's place on any thread but an owner's
+/// (`wait_for`).
+#[test]
+fn a_receive_on_a_runtime_of_the_programs_waits_on_its_thread() {
+    let session = opened(peer(&[], &[]));
+    let waited = session
+        .declare_subscriber("lab/program/waited")
+        .wait()
+        .expect("declares");
+    let one = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    session
+        .put("lab/program/waited", "one")
+        .wait()
+        .expect("puts");
+    let heard = one.block_on(async { waited.recv().map(drop) });
+    assert!(heard.is_ok(), "a runtime of one thread: {heard:?}");
+
+    let (about, begun) = mpsc::channel::<()>();
+    let (told, answered) = mpsc::channel();
+    let _putting = session
+        .declare_subscriber("lab/program/putting")
+        .callback({
+            let ends = Mutex::new((about, told));
+            move |_| {
+                let ends = ends.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = ends.0.send(());
+                let got = waited.recv().map(drop).map_err(|error| error.to_string());
+                let _ = ends.1.send((got, thread::current().id()));
+            }
+        })
+        .wait()
+        .expect("declares");
+    let beside = thread::spawn({
+        let session = session.clone();
+        move || {
+            begun.recv().expect("the callback is about to wait");
+            session
+                .put("lab/program/waited", "two")
+                .wait()
+                .expect("puts");
+        }
+    });
+    let several = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .expect("a runtime");
+    tokio::task::LocalSet::new().block_on(&several, async {
+        session
+            .put("lab/program/putting", "go")
+            .wait()
+            .expect("puts");
+    });
+    let (got, on) = answered.recv().expect("the callback ended with the put");
+    assert_eq!(got, Ok(()));
+    assert_eq!(on, thread::current().id(), "the thread that put");
+    beside.join().expect("the other thread puts");
 }
 
 /// The undeclaration of the subscriber whose callback runs, which one of the two callbacks makes,
@@ -332,4 +536,129 @@ fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_call
         undeclaring.join().expect("the undeclaring thread ends"),
         "an undeclaration that waits for callbacks returned beside a blocked one"
     );
+}
+
+/// The workers of the receive runtime all asleep, so that the next input wakes one of them and the
+/// others wait on nothing the host tells: counted asleep, which a worker is a moment before it
+/// sleeps, and their threads asleep in the kernel's eyes.
+#[cfg(target_os = "linux")]
+fn the_receive_workers_asleep() {
+    let workers = zenoh_runtime::ZRuntime::RX.metrics();
+    let thread_asleep = |task: std::io::Result<std::fs::DirEntry>| {
+        let read = |of: &str| std::fs::read_to_string(task.as_ref().ok()?.path().join(of)).ok();
+        // A thread that ended meanwhile is none of the workers'.
+        let (Some(name), Some(stat)) = (read("comm"), read("stat")) else {
+            return true;
+        };
+        !name.starts_with("rx-")
+            || stat
+                .rsplit(") ")
+                .next()
+                .is_some_and(|of| of.starts_with('S'))
+    };
+    until("the workers of the receive runtime asleep", || {
+        let counted = (0..workers.num_workers())
+            .all(|worker| workers.worker_park_unpark_count(worker) % 2 == 1);
+        counted
+            && std::fs::read_dir("/proc/self/task")
+                .expect("the process's threads")
+                .all(thread_asleep)
+    });
+}
+
+/// A subscriber of `of` that says each put of `by` on `key` it is called with, and that publisher.
+fn heard(
+    of: &Session,
+    by: &Session,
+    key: &'static str,
+) -> (Subscriber<()>, Publisher<'static>, mpsc::Receiver<()>) {
+    let (told, hears) = mpsc::channel();
+    let subscriber = of
+        .declare_subscriber(key)
+        .callback(move |_| {
+            let _ = told.send(());
+        })
+        .wait()
+        .expect("declares");
+    let publisher = by.declare_publisher(key).wait().expect("declares");
+    matched(&publisher);
+    (subscriber, publisher, hears)
+}
+
+/// A callback that blocks, and says nothing of it (`wait_for` is not called), keeps no other link's
+/// message from its callback: the message comes while the first callback is inside, and that one is
+/// let go only once the message was heard. The first is called as zenoh calls one, in a task of the
+/// receive runtime woken by one input, so by the worker that waited for the runtime's input; tokio
+/// wakes no other for one task, and nobody waits for the link's. Never answers with a receive
+/// runtime nobody watches (`receive_watch::watch` left out of `start_turns`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_callback_that_blocks_keeps_no_other_links_message() {
+    let _alone = the_receive_runtime_alone();
+    let (listener, at) = listening();
+    let speaks = peer_of_its_own(&at);
+    let (_subscriber, publisher, hears) = heard(&listener, &speaks, "lab/beside/heard");
+    let [entered, release, left] = [(); 3].map(|()| Arc::new(AtomicBool::new(false)));
+    let blocks = zenoh::handlers::Callback::from({
+        let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+        let left = Arc::clone(&left);
+        move |()| {
+            entered.store(true, Ordering::SeqCst);
+            until("the test letting its callback go on", || {
+                release.load(Ordering::SeqCst)
+            });
+            left.store(true, Ordering::SeqCst);
+        }
+    });
+    let (read, mut written) = std::os::unix::net::UnixStream::pair().expect("a pair");
+    read.set_nonblocking(true).expect("a socket to wait on");
+    drop(zenoh_runtime::ZRuntime::RX.spawn(async move {
+        let read = tokio::net::UnixStream::from_std(read).expect("the runtime's reactor");
+        read.readable().await.expect("input");
+        blocks.call(());
+    }));
+    the_receive_workers_asleep();
+    std::io::Write::write_all(&mut written, b"x").expect("a write on the pair");
+    until("the callback that blocks", || {
+        entered.load(Ordering::SeqCst)
+    });
+    publisher.put("go").wait().expect("puts");
+    until("a link's message beside a callback that blocks", || {
+        hears.try_recv().ok()
+    });
+    assert!(!left.load(Ordering::SeqCst), "the callback waits still");
+    release.store(true, Ordering::SeqCst);
+}
+
+/// As many callbacks blocked as the receive runtime has workers, none of them saying so, leave no
+/// worker to read a third session's message, and it is read once one of them returns, the other
+/// blocked still. A program that waits in more callbacks than that waits by zenoh's own calls, which
+/// give the worker's place to another thread
+/// (`replies_waited_for_in_as_many_callbacks_as_there_are_workers_and_one_more_arrive`), or names
+/// more workers (`ZENOH_RUNTIME`). Never answers with a runtime whose input is read by neither once
+/// one returned.
+#[test]
+fn a_message_beside_as_many_blocked_callbacks_as_workers_is_heard_once_one_returns() {
+    let _alone = the_receive_runtime_alone();
+    let (listener, at) = listening();
+    let [one, other, speaks] = [(); 3].map(|()| peer_of_its_own(&at));
+    let (_subscriber, publisher, hears) = heard(&listener, &speaks, "lab/both/heard");
+    let first = Blocked::in_a_callback(&listener, &one, "lab/both/one");
+    let second = Blocked::in_a_callback(&listener, &other, "lab/both/other");
+    let workers = zenoh_runtime::ZRuntime::RX.metrics();
+    assert!(
+        (0..workers.num_workers())
+            .all(|worker| workers.worker_park_unpark_count(worker).is_multiple_of(2)),
+        "CONTROL: each worker is awake, inside a callback that blocks"
+    );
+    publisher.put("go").wait().expect("puts");
+    first.release.store(true, Ordering::SeqCst);
+    until("the message, one callback blocked still", || {
+        hears.try_recv().ok()
+    });
+    assert!(
+        !second.left.load(Ordering::SeqCst),
+        "the second callback waits still"
+    );
+    second.release.store(true, Ordering::SeqCst);
 }

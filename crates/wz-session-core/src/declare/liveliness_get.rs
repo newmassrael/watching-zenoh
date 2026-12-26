@@ -146,12 +146,14 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
 }
 
 /// `claim_answering_token` for a `Declare` the in-place receive path lends, its key composed
-/// where its frame lies, so the claim takes no heap.
+/// where its frame lies or, a key its frame does not hold whole, in `composed`, the caller's: the
+/// claim takes no heap.
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     declare: &wz_codecs::declare::DeclareView<'f>,
     pending: impl FnOnce(u64) -> bool,
     peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+    composed: crate::wireexpr_resolve::KeyexprOut<'_>,
     room: crate::wireexpr_resolve::KeyexprOut<'_>,
     oversize: &mut u32,
 ) -> Option<u64> {
@@ -164,11 +166,10 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     let DeclareVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
-    let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
     let resolved = match crate::wireexpr_resolve::resolve_wireexpr_viewed(
         &decl.keyexpr.body,
         peer_keyexpr_table.into(),
-        (&mut composed).into(),
+        composed,
     ) {
         Ok(resolved) => resolved?,
         Err(_) => {
@@ -297,20 +298,6 @@ impl<C: ReplySink> LivelinessGetRegistry<C, Profile> {
     /// `C = BoxedReplySink`.
     pub fn with_sink_backing() -> Self {
         Self::default()
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<C: ReplySink> LivelinessGetRegistry<C, crate::bounded::OnUse> {
-    /// An empty registry of at most `rows` pending gets and as many markers they leave when they
-    /// end, under `MAX_PENDING_LIVELINESS_GETS`, each table taken at its first row: the snapshots a
-    /// session holds pending on one face, at its open.
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            pending: BoundedVec::counted(rows),
-            finalized: BoundedVec::counted(rows),
-            ..Self::default()
-        }
     }
 }
 
@@ -797,6 +784,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
             declare,
             |_| pending,
             peer_keyexpr_table,
+            (&mut crate::wireexpr_resolve::KeyexprRow::new_static()).into(),
             room,
             &mut self.oversize,
         )

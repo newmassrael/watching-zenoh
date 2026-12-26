@@ -865,6 +865,10 @@ fn read_both(doc: &Pj, table_text: &str) -> Result<(Table, Reading), Refusal> {
     Ok((table, reading))
 }
 
+/// The exit code of a check in which no row fails and one is not filled yet: no pass, and no
+/// failure of the export either, which was read and judged whole.
+const UNMEASURED: u8 = 3;
+
 fn check(
     doc: &Pj,
     table_text: &str,
@@ -935,7 +939,7 @@ fn check(
             "  coverage-floor NOT-MEASURED: a row is not filled yet (Layer {LAYER} reads no pass \
              from it)"
         ));
-        report.code = 3;
+        report.code = UNMEASURED;
     }
     report
 }
@@ -997,10 +1001,7 @@ fn declared(corpus: &Corpus, table_text: &str, plan_crates: &[&str]) -> Vec<Stri
     );
     findings.extend(
         rows.iter()
-            .filter(|(krate, _)| {
-                let prefix = py::normpath(&format!("crates/{krate}/src")) + "/";
-                !corpus.files().iter().any(|f| f.path().starts_with(&prefix))
-            })
+            .filter(|(krate, _)| !corpus.holds_under(&py::normpath(&format!("crates/{krate}/src"))))
             .map(|(krate, _)| {
                 format!("{krate}: crates/{krate}/src is not a directory of the tree")
             }),
@@ -1277,7 +1278,8 @@ impl Gate for CoverageFloor {
                 &summary,
                 "--uncovered-out",
                 &uncovered,
-            ]),
+            ])
+            .unmeasured_with(UNMEASURED),
             LaneRun::of(&["--fill", &export]),
         ]
     }

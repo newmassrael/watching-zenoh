@@ -35,6 +35,11 @@ impl<F> OnceCall<F> {
         self.set.store(true, Ordering::Release);
     }
 
+    /// Whether a call is set and no thread took it yet.
+    pub(crate) fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
     /// The call set, for the caller to run; `None` where none is or another thread took it.
     pub(crate) fn take(&self) -> Option<F> {
         if !self.set.swap(false, Ordering::AcqRel) {
@@ -57,9 +62,11 @@ mod tests {
     #[test]
     fn a_call_is_taken_once_and_may_set_the_next() {
         let point: Arc<OnceCall<Box<dyn FnOnce() + Send>>> = Arc::default();
+        assert!(!point.is_set());
         assert!(point.take().is_none(), "nothing was set");
         let again = Arc::clone(&point);
         point.set(Box::new(move || again.set(Box::new(|| ()))));
+        assert!(point.is_set());
         if let Some(call) = point.take() {
             call();
         }

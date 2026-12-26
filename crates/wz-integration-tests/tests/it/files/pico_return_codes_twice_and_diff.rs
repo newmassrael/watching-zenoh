@@ -28,9 +28,10 @@
 //! ## The two drivers
 //!
 //! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete (with
-//! congestion controls the enum does not name too) and a publisher before the close, the declarations and the publisher's writes after it, and a close
-//! and the undeclaration of a plain key and of a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
-//! zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
+//! congestion controls the enum does not name too) and a publisher before the close, the
+//! declarations, the publisher's writes and the three liveliness calls after it, and a close and
+//! the undeclaration of a plain key and of a declared one through a dropped session. The program-driven
+//! reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
 //! one: there the driver opens the session with no task and calls the library's own bodies of
 //! those three (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _zp_read(_z_session_t *zn, bool single_read) {`),
 //! which the public doors call and nothing else (`vendor/zenoh-pico/src/api/api.c` @
@@ -52,7 +53,7 @@ use std::time::Duration;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, compile_pico_program, graceful_terminate,
-    spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_pico_library_dir, PicoHeaderArm,
+    spawn_on_ephemeral_port, wz_ap_demo_binary_with, zenoh_pico_library_dir, PicoHeaderArm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
@@ -92,6 +93,9 @@ static z_result_t publisher_put(const z_owned_publisher_t *p) {
     z_bytes_copy_from_str(&payload, "rc");
     return z_publisher_put(z_loan(*p), z_move(payload), NULL);
 }
+
+static void on_token(z_loaned_sample_t *sample, void *ctx) { (void)sample; (void)ctx; }
+static void on_token_reply(z_loaned_reply_t *reply, void *ctx) { (void)reply; (void)ctx; }
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -137,6 +141,17 @@ int main(int argc, char **argv) {
         z_declare_publisher(z_loan(s), &on_declared, z_loan(declared), NULL));
     row("publisher-put-closed", publisher_put(&publisher));
     row("publisher-delete-closed", z_publisher_delete(z_loan(publisher), NULL));
+    z_owned_liveliness_token_t token;
+    row("liveliness-token-closed", z_liveliness_declare_token(z_loan(s), &token, z_loan(ke), NULL));
+    z_owned_closure_sample_t on_sample;
+    z_closure(&on_sample, on_token, NULL, NULL);
+    z_owned_subscriber_t tokens;
+    row("liveliness-subscriber-closed",
+        z_liveliness_declare_subscriber(z_loan(s), &tokens, z_loan(ke), z_move(on_sample), NULL));
+    z_owned_closure_reply_t on_reply;
+    z_closure(&on_reply, on_token_reply, NULL, NULL);
+    row("liveliness-get-closed",
+        z_liveliness_get(z_loan(s), z_loan(ke), z_move(on_reply), NULL));
 
     z_drop(z_move(publisher));
     z_drop(z_move(declared));
@@ -395,7 +410,7 @@ fn listening_demo(
     label: &str,
     scheme: &str,
 ) -> (wz_integration_tests::common::ChildGuard, File, String) {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let stderr = tempfile::tempfile().expect("the demo's stderr");
     // A bare address is the demo's TCP listen, as every other leg of the demo states it.
@@ -453,14 +468,13 @@ fn assert_reference_reached(reference: &str, needles: &[&str]) {
     }
 }
 
-/// The lines of a driver's output that answer a write of an unnamed congestion control, and the
-/// output without them.
-fn apart_unnamed(out: &str) -> (Vec<String>, String) {
-    let (unnamed, rest): (Vec<_>, Vec<_>) = out
+/// The lines of a driver's output that hold `named`, and the output without them.
+fn apart(out: &str, named: &str) -> (Vec<String>, String) {
+    let (apart, rest): (Vec<_>, Vec<_>) = out
         .lines()
         .map(str::to_owned)
-        .partition(|line| line.contains("-unnamed-congestion "));
-    (unnamed, rest.join("\n"))
+        .partition(|line| line.contains(named));
+    (apart, rest.join("\n"))
 }
 
 fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
@@ -470,11 +484,11 @@ fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
     );
 }
 
-/// A put, a delete, a publisher's declaration and its writes, a close and an undeclaration answer
-/// what zenoh-pico answers for an open session, a closed one and a loan of no session. A put and a
-/// delete that state a congestion control its enum does not name are the exception, held on each
-/// arm to that library's own code: zenoh-pico sends each as DROP, and wz refuses it, `Z_EINVAL`,
-/// the cell `z_put 0 scene-unnamed-congestion` and the cell `z_delete 0 scene-unnamed-congestion`.
+/// A put, a delete, a publisher's declaration and its writes, a liveliness token, subscriber and
+/// get, a close and an undeclaration answer what zenoh-pico answers for an open session, a closed
+/// one and a loan of no session. A put and a delete that state a congestion control its enum does
+/// not name are the exception, held on each arm to that library's own code: zenoh-pico sends each
+/// as DROP, and wz refuses it, `Z_EINVAL`, the cell `z_put 0 scene-unnamed-congestion` and the cell `z_delete 0 scene-unnamed-congestion`.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \
@@ -507,8 +521,8 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
         &reference,
         &["open rc=0", "put-open rc=0", "close rc=0 closed=1", "DONE"],
     );
-    let (reference_unnamed, reference) = apart_unnamed(&reference);
-    let (wz_unnamed, wz) = apart_unnamed(&wz);
+    let (reference_unnamed, reference) = apart(&reference, "-unnamed-congestion ");
+    let (wz_unnamed, wz) = apart(&wz, "-unnamed-congestion ");
     let each = |code: &str| -> Vec<String> {
         (0..3)
             .flat_map(|_| ["put", "delete"])
@@ -532,10 +546,11 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
     assert_arms_agree(&wz, &reference, "a closed session's doors");
 }
 
-/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join and its
-/// KeepAlive, which it writes on its listening socket; not its read, which upstream does not
-/// define: [`ST_DRIVER_SRC`]), for a client whose link, a stream or one of datagrams, holds
-/// nothing more, and for a closed session without its link, what zenoh-pico answers.
+/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join; not its
+/// read, which upstream does not define: [`ST_DRIVER_SRC`]; and its KeepAlive, which zenoh-pico
+/// writes on its listening socket and fails to, is each library's own, the cell
+/// `z_open 0 scene-listener-keep-alive`), for a client whose link, a stream or one of datagrams,
+/// holds nothing more, and for a closed session without its link, what zenoh-pico answers.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries (wz's single-threaded build) and runs \
@@ -568,6 +583,20 @@ fn the_program_driven_reads_answer_as_zenoh_pico_does() {
     let reference = listen(&reference_driver, "reference");
     let wz = listen(&wz_driver, "wz");
     assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
+    let (reference_kept, reference) = apart(&reference, "keep-alive-listener ");
+    let (wz_kept, wz) = apart(&wz, "keep-alive-listener ");
+    let kept = |code: i32| vec![format!("keep-alive-listener rc={code}")];
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-listener-keep-alive")],
+        Answer {
+            said: reference_kept,
+            own: kept(-100),
+        },
+        Answer {
+            said: wz_kept,
+            own: kept(0),
+        },
+    );
     assert_arms_agree(&wz, &reference, "a listener's program-driven reads");
 
     let reference = run_against_demo(&reference_driver, Some("dial"), "tcp", "reference");
@@ -594,7 +623,10 @@ fn answers_of(out: &str, line: &str) -> Vec<String> {
 /// it does there, and one it stops inside or wraps is held on each arm to that library's own code:
 /// zenoh-pico scouts for the number it made of the text, and wz refuses the text, `Z_EINVAL`, the
 /// cell `z_scout 0 scene-unreadable-number` and the cell `z_open 0 scene-unreadable-number`. A
-/// scout whose options state the two numbers reads neither text on either arm.
+/// scout whose options state the two numbers reads neither text on either arm. No scout can ask on
+/// the locator, so the driver waits for no window, and wz refuses each scout whose numbers it took
+/// for that locator, the cell `z_scout 0 scene-locator-it-cannot-ask-on`: a code of its own, which
+/// says that no number was refused.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each; run by run-ci Layer E"]
@@ -644,6 +676,23 @@ fn a_scouts_config_numbers_are_read_whole_or_refused() {
             own: each("rc=-75 hellos=0 drops=1"),
         },
     );
+    for line in ["readable-scout", "options-scout"] {
+        let asked = answers_of(&reference, line).len();
+        let each = |answer: &str| vec![answer.to_owned(); asked];
+        each_its_own(
+            &[JudgedCell::named(
+                "z_scout 0 scene-locator-it-cannot-ask-on",
+            )],
+            Answer {
+                said: answers_of(&reference, line),
+                own: each("rc=0 hellos=0 drops=1"),
+            },
+            Answer {
+                said: answers_of(&wz, line),
+                own: each("rc=-91 hellos=0 drops=1"),
+            },
+        );
+    }
     // zenoh-pico's open finds nobody, `_Z_ERR_SCOUT_NO_RESULTS`.
     each_its_own(
         &[JudgedCell::named("z_open 0 scene-unreadable-number")],
@@ -656,9 +705,10 @@ fn a_scouts_config_numbers_are_read_whole_or_refused() {
             own: each("rc=-75 live=0"),
         },
     );
+    // What is left is each open whose numbers are read whole: a look that finds nobody.
     let as_one = |out: &str| -> String {
         out.lines()
-            .filter(|line| !line.starts_with("unreadable-"))
+            .filter(|line| !line.starts_with("unreadable-") && !line.contains("-scout "))
             .collect::<Vec<_>>()
             .join("\n")
     };

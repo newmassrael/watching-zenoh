@@ -438,10 +438,16 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
     /// The values of every held place, to read, in place order, each with its place: what a walk
     /// that reads each face reads ([`Held`]).
     pub fn held_places(&self) -> Held<'_, Pl, S> {
+        self.held_places_from(0)
+    }
+
+    /// [`Self::held_places`] from place `from` on: what a walk that let go of the table and goes
+    /// on where it stood reads.
+    pub fn held_places_from(&self, from: usize) -> Held<'_, Pl, S> {
         Held {
             kinds: &self.kinds,
             store: &self.store,
-            next: 0,
+            next: from,
             _values: PhantomData,
         }
     }

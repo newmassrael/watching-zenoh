@@ -10,6 +10,8 @@
 //! configs' pool from the build's count, and a config another test held at the same time would
 //! take a slot of it. The pools are in every library.
 
+use wz_test_panics as _;
+
 use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use wz_capi_pico::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_move,

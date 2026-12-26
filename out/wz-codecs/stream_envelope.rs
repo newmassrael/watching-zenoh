@@ -1,8 +1,16 @@
-// SCE-MAP: stream_envelope:64 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 7351ac3514b512878bd8f20e88f4f90f5a57f906aa3ee24c3d583d629d441a87
+// source: stream_envelope.scxml
+// SCE-MAP: stream_envelope.scxml:64 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x7351ac3514b51287;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -164,7 +172,7 @@ unsafe impl<S: StreamEnvelopeStated> ::sce_forge_runtime::table::TableType for S
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x7351ac3514b51287,
                 codec: "stream_envelope",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -516,7 +524,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for StreamEnvelopeParts<'a
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x7351ac3514b51287,
                 codec: "stream_envelope",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -617,8 +625,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for StreamEnvelopeWalk {
 
 impl<'f, H: StreamEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for StreamEnvelopeWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        StreamEnvelopeView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        StreamEnvelopeView::read_into_with(_r, _out, _h);
     }
 }
 

@@ -5,7 +5,7 @@
 //! `crates/wz-capi-pico/tests/no_heap_after_open.rs` counts the pico ABI's. The families that
 //! allocate nothing, sending among them, are held there; the others are only read.
 //!
-//! The sessions are a hub that listens and a client that dials it in the simulated world
+//! The sessions are two peers, a hub that listens and one that dials it, in the simulated world
 //! (`crate::sim_world`). One thread steps both, so what that thread takes is what a family takes at
 //! both ends, whatever the tests beside it take, and a round has ended when the world rests. The
 //! world's own blocks are none of a family's, and the payloads a program makes are families of their
@@ -173,16 +173,24 @@ unsafe fn reply_closure() -> z_owned_closure_reply_t {
 /// Entries of a config: each a key and its JSON5 value.
 type Entries = [(&'static str, String)];
 
-/// A hub that listens and a client that dialled it, in a world of their own.
+/// A hub that listens and a session that dialled it, in a world of their own.
 struct Pair {
     world: Arc<World>,
     hub: Node,
-    client: Node,
+    dialler: Node,
 }
 
 impl Pair {
-    /// The two met and at rest, the hub in `mode`, each with `given` among its entries.
-    fn met(mode: &str, given: &Entries) -> Self {
+    /// Two peers met and at rest, each with `given` among its entries. Neither is south of the
+    /// other, so neither becomes a node, whose router takes blocks for what it hands on
+    /// ([`count_nodes`]).
+    fn peers(given: &Entries) -> Self {
+        Self::met("peer", "peer", given)
+    }
+
+    /// The two met and at rest, the hub in `mode` and the one that dials it in `dials_as`, each
+    /// with `given` among its entries.
+    fn met(mode: &str, dials_as: &str, given: &Entries) -> Self {
         let world = World::new();
         // A put of any length is one call of the one thread that also reads it down.
         world.carries_all();
@@ -195,13 +203,17 @@ impl Pair {
             world.opened(&entries, mode)
         };
         let hub = opened(mode, "listen/endpoints");
-        let client = opened("client", "connect/endpoints");
+        let dialler = opened(dials_as, "connect/endpoints");
         world.turns_to_rest();
-        Self { world, hub, client }
+        Self {
+            world,
+            hub,
+            dialler,
+        }
     }
 
     fn end(self) {
-        self.world.end([self.client, self.hub]);
+        self.world.end([self.dialler, self.hub]);
     }
 }
 
@@ -240,7 +252,7 @@ unsafe fn serve(
     queryable
 }
 
-/// Put `bytes` on `key` from the client of `pair`, delivered whatever the link holds, with what
+/// Put `bytes` on `key` from the dialler of `pair`, delivered whatever the link holds, with what
 /// `given` states, and carry it to whoever hears it.
 unsafe fn put_heard(
     pair: &Pair,
@@ -249,14 +261,14 @@ unsafe fn put_heard(
     given: impl FnOnce(&mut z_put_options_t),
 ) {
     let heard = HEARD.get();
-    let client: &z_owned_session_t = &pair.client;
+    let dialler: &z_owned_session_t = &pair.dialler;
     let mut bytes = payload(bytes);
     let mut options: z_put_options_t = std::mem::zeroed();
     z_put_options_default(&mut options);
     options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
     given(&mut options);
     ok(z_put(
-        z_session_loan(client),
+        z_session_loan(dialler),
         key,
         mv(&mut bytes),
         &mut options,
@@ -280,13 +292,13 @@ unsafe fn get(
     parameters: *const std::ffi::c_char,
     given: impl FnOnce(&mut z_get_options_t),
 ) {
-    let client: &z_owned_session_t = &pair.client;
+    let dialler: &z_owned_session_t = &pair.dialler;
     let mut options: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut options);
     given(&mut options);
     asked(pair, |closure| {
         ok(z_get(
-            z_session_loan(client),
+            z_session_loan(dialler),
             z_view_keyexpr_loan(&view(key)),
             parameters,
             closure,
@@ -412,9 +424,9 @@ unsafe fn count_values(families: &mut Families) {
     });
 }
 
-/// Puts and deletes from the client to the hub.
+/// Puts and deletes from the dialler to the hub.
 unsafe fn count_puts(families: &mut Families, pair: &Pair) {
-    let client: &z_owned_session_t = &pair.client;
+    let dialler: &z_owned_session_t = &pair.dialler;
     let put = |bytes: &[u8], given: &mut dyn FnMut(&mut z_put_options_t)| {
         put_heard(pair, z_view_keyexpr_loan(&view(DATA)), bytes, given)
     };
@@ -439,14 +451,14 @@ unsafe fn count_puts(families: &mut Families, pair: &Pair) {
     });
     families.held("put-timestamped", || {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
-        ok(z_timestamp_new(&mut stamp, z_session_loan(client)));
+        ok(z_timestamp_new(&mut stamp, z_session_loan(dialler)));
         put(SMALL, &mut |options| {
             options.timestamp = (&raw const stamp).cast()
         });
     });
     let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
     ok(z_declare_keyexpr(
-        z_session_loan(client),
+        z_session_loan(dialler),
         &mut declared,
         z_view_keyexpr_loan(&view(DATA)),
     ));
@@ -454,7 +466,7 @@ unsafe fn count_puts(families: &mut Families, pair: &Pair) {
         put_heard(pair, z_keyexpr_loan(&declared), SMALL, |_| ())
     });
     ok(z_undeclare_keyexpr(
-        z_session_loan(client),
+        z_session_loan(dialler),
         mv(&mut declared),
     ));
     families.held("delete", || {
@@ -463,7 +475,7 @@ unsafe fn count_puts(families: &mut Families, pair: &Pair) {
         z_delete_options_default(&mut options);
         options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
         ok(z_delete(
-            z_session_loan(client),
+            z_session_loan(dialler),
             z_view_keyexpr_loan(&view(DATA)),
             &mut options,
         ));
@@ -476,7 +488,7 @@ unsafe fn count_puts(families: &mut Families, pair: &Pair) {
     z_publisher_options_default(&mut options);
     options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
     ok(z_declare_publisher(
-        z_session_loan(client),
+        z_session_loan(dialler),
         &mut publisher,
         z_view_keyexpr_loan(&view(DATA)),
         &mut options,
@@ -523,13 +535,13 @@ unsafe fn count_puts(families: &mut Families, pair: &Pair) {
 
 /// What a subscriber does with a sample, and the session's own subscriber.
 unsafe fn count_receives(families: &mut Families, pair: &Pair) {
-    let client: &z_owned_session_t = &pair.client;
-    let mut kept = subscribe(client, OWN, Some(keep_sample));
+    let dialler: &z_owned_session_t = &pair.dialler;
+    let mut kept = subscribe(dialler, OWN, Some(keep_sample));
     families.count("local-put-kept", || {
         put_heard(pair, z_view_keyexpr_loan(&view(OWN)), SMALL, |_| ())
     });
     ok(z_undeclare_subscriber(mv(&mut kept)));
-    let mut own = subscribe(client, OWN, Some(hear));
+    let mut own = subscribe(dialler, OWN, Some(hear));
     families.held("local-put", || {
         put_heard(pair, z_view_keyexpr_loan(&view(OWN)), SMALL, |_| ())
     });
@@ -540,7 +552,7 @@ unsafe fn count_receives(families: &mut Families, pair: &Pair) {
     z_ring_channel_sample_new(&mut closure, &mut handler, 4);
     let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
     ok(z_declare_subscriber(
-        z_session_loan(client),
+        z_session_loan(dialler),
         &mut subscriber,
         z_view_keyexpr_loan(&view(OWN)),
         mv(&mut closure),
@@ -549,7 +561,7 @@ unsafe fn count_receives(families: &mut Families, pair: &Pair) {
     families.count("sample-ring", || {
         let mut bytes = payload(SMALL);
         ok(z_put(
-            z_session_loan(client),
+            z_session_loan(dialler),
             z_view_keyexpr_loan(&view(OWN)),
             mv(&mut bytes),
             null_mut(),
@@ -566,10 +578,10 @@ unsafe fn count_receives(families: &mut Families, pair: &Pair) {
     z_ring_handler_sample_drop(mv(&mut handler));
 }
 
-/// Gets from the client that the hub answers.
+/// Gets from the dialler that the hub answers.
 unsafe fn count_gets(families: &mut Families, pair: &Pair) {
     let hub: &z_owned_session_t = &pair.hub;
-    let client: &z_owned_session_t = &pair.client;
+    let dialler: &z_owned_session_t = &pair.dialler;
     let mut answering = serve(hub, ASK, Some(answer));
     let mut refusing = serve(hub, ASK_ERR, Some(answer_err));
     pair.world.turns_to_rest();
@@ -587,7 +599,7 @@ unsafe fn count_gets(families: &mut Families, pair: &Pair) {
     families.count("get-err", || get(pair, ASK_ERR, null(), |_| ()));
     let mut querier: z_owned_querier_t = std::mem::zeroed();
     ok(z_declare_querier(
-        z_session_loan(client),
+        z_session_loan(dialler),
         &mut querier,
         z_view_keyexpr_loan(&view(ASK)),
         null_mut(),
@@ -608,7 +620,7 @@ unsafe fn count_gets(families: &mut Families, pair: &Pair) {
         let mut handler: z_owned_fifo_handler_reply_t = std::mem::zeroed();
         z_fifo_channel_reply_new(&mut closure, &mut handler, 4);
         ok(z_get(
-            z_session_loan(client),
+            z_session_loan(dialler),
             z_view_keyexpr_loan(&view(ASK)),
             null(),
             mv(&mut closure),
@@ -639,7 +651,7 @@ unsafe fn count_gets(families: &mut Families, pair: &Pair) {
     families.count("query-kept", || {
         asked(pair, |closure| {
             ok(z_get(
-                z_session_loan(client),
+                z_session_loan(dialler),
                 z_view_keyexpr_loan(&view(ASK_KEPT)),
                 null(),
                 closure,
@@ -665,15 +677,15 @@ unsafe fn count_gets(families: &mut Families, pair: &Pair) {
     ok(z_undeclare_queryable(mv(&mut queryable)));
     z_fifo_handler_query_drop(mv(&mut handler));
 
-    let mut own = serve(client, OWN, Some(answer));
+    let mut own = serve(dialler, OWN, Some(answer));
     families.count("local-get", || get(pair, OWN, null(), |_| ()));
     ok(z_undeclare_queryable(mv(&mut own)));
 }
 
 /// Each entity declared and undeclared.
 unsafe fn count_declarations(families: &mut Families, pair: &Pair) {
-    let client: &z_owned_session_t = &pair.client;
-    let session = z_session_loan(client);
+    let dialler: &z_owned_session_t = &pair.dialler;
+    let session = z_session_loan(dialler);
     families.count("keyexpr-declare", || {
         let mut key: z_owned_keyexpr_t = std::mem::zeroed();
         ok(z_declare_keyexpr(
@@ -704,11 +716,11 @@ unsafe fn count_declarations(families: &mut Families, pair: &Pair) {
         ok(z_undeclare_querier(mv(&mut querier)));
     });
     families.count("subscriber-declare", || {
-        let mut subscriber = subscribe(client, LATE, Some(hear));
+        let mut subscriber = subscribe(dialler, LATE, Some(hear));
         ok(z_undeclare_subscriber(mv(&mut subscriber)));
     });
     families.count("queryable-declare", || {
-        let mut queryable = serve(client, LATE, Some(answer));
+        let mut queryable = serve(dialler, LATE, Some(answer));
         ok(z_undeclare_queryable(mv(&mut queryable)));
     });
     let token = || {
@@ -738,10 +750,10 @@ unsafe fn count_declarations(families: &mut Families, pair: &Pair) {
     });
 }
 
-/// The client's get of the tokens the hub holds.
+/// The dialler's get of the tokens the hub holds.
 unsafe fn count_liveliness_get(families: &mut Families, pair: &Pair) {
     let hub: &z_owned_session_t = &pair.hub;
-    let client: &z_owned_session_t = &pair.client;
+    let dialler: &z_owned_session_t = &pair.dialler;
     let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
     ok(z_liveliness_declare_token(
         z_session_loan(hub),
@@ -753,7 +765,7 @@ unsafe fn count_liveliness_get(families: &mut Families, pair: &Pair) {
     families.count("liveliness-get", || {
         asked(pair, |closure| {
             ok(z_liveliness_get(
-                z_session_loan(client),
+                z_session_loan(dialler),
                 z_view_keyexpr_loan(&view(ALIVE)),
                 closure,
                 null_mut(),
@@ -765,8 +777,8 @@ unsafe fn count_liveliness_get(families: &mut Families, pair: &Pair) {
 
 /// What a session answers of itself.
 unsafe fn count_session_reads(families: &mut Families, pair: &Pair) {
-    let client: &z_owned_session_t = &pair.client;
-    let session = z_session_loan(client);
+    let dialler: &z_owned_session_t = &pair.dialler;
+    let session = z_session_loan(dialler);
     families.held("timestamp", || {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
         ok(z_timestamp_new(&mut stamp, session));
@@ -782,14 +794,14 @@ unsafe fn count_session_reads(families: &mut Families, pair: &Pair) {
         let mut closure: z_owned_closure_link_t = std::mem::zeroed();
         z_closure_link(&mut closure, Some(told_link), None, null_mut());
         ok(z_info_links(session, mv(&mut closure), null_mut()));
-        assert!(TOLD.get() > told, "the client has a link");
+        assert!(TOLD.get() > told, "the dialler has a link");
     });
     families.count("transports-list", || {
         let told = TOLD.get();
         let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
         z_closure_transport(&mut closure, Some(told_transport), None, null_mut());
         ok(z_info_transports(session, mv(&mut closure)));
-        assert!(TOLD.get() > told, "the client has a transport");
+        assert!(TOLD.get() > told, "the dialler has a transport");
     });
     families.count("link-events-listener", || {
         let mut closure: z_owned_closure_link_event_t = std::mem::zeroed();
@@ -821,7 +833,7 @@ unsafe fn count_session_reads(families: &mut Families, pair: &Pair) {
 #[cfg(feature = "advanced")]
 unsafe fn count_advanced(families: &mut Families, pair: &Pair) {
     let hub: &z_owned_session_t = &pair.hub;
-    let client: &z_owned_session_t = &pair.client;
+    let dialler: &z_owned_session_t = &pair.dialler;
     use crate::advanced::*;
     const ADVANCED: &CStr = c"noheap/advanced";
     let publisher = || {
@@ -833,7 +845,7 @@ unsafe fn count_advanced(families: &mut Families, pair: &Pair) {
         options.sample_miss_detection.is_enabled = true;
         let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
         ok(ze_declare_advanced_publisher(
-            z_session_loan(client),
+            z_session_loan(dialler),
             &mut publisher,
             z_view_keyexpr_loan(&view(ADVANCED)),
             &mut options,
@@ -884,7 +896,7 @@ unsafe fn count_advanced(families: &mut Families, pair: &Pair) {
 #[cfg(feature = "transport_compression")]
 unsafe fn count_compressed(families: &mut Families) {
     let on = [("transport/unicast/compression/enabled", "true".to_owned())];
-    let pair = Pair::met("peer", &on);
+    let pair = Pair::peers(&on);
     let mut subscriber = subscribe(&pair.hub, DATA, Some(hear));
     pair.world.turns_to_rest();
     families.count("link-compressed", || {
@@ -894,10 +906,20 @@ unsafe fn count_compressed(families: &mut Families) {
     pair.end();
 }
 
-/// A put a router passes from one client to another.
+/// A put to a node: one its own subscriber hears, the node a peer whose client dialled it, and one a
+/// router passes from one client to another.
 #[cfg(feature = "router-node")]
-unsafe fn count_transit(families: &mut Families) {
-    let pair = Pair::met("router", &[]);
+unsafe fn count_nodes(families: &mut Families) {
+    let pair = Pair::met("peer", "client", &[]);
+    let mut subscriber = subscribe(&pair.hub, DATA, Some(hear));
+    pair.world.turns_to_rest();
+    families.count("node-heard", || {
+        put_heard(&pair, z_view_keyexpr_loan(&view(DATA)), SMALL, |_| ())
+    });
+    ok(z_undeclare_subscriber(mv(&mut subscriber)));
+    pair.end();
+
+    let pair = Pair::met("router", "client", &[]);
     let receiver = pair.world.opened(
         &[
             ("mode", "\"client\"".to_owned()),
@@ -916,8 +938,8 @@ unsafe fn count_transit(families: &mut Families) {
     pair.end();
 }
 
-/// Sending allocates nothing after open, nor do the readers of what is there. Turned red by a round
-/// of a family held here that takes a block.
+/// Sending between peers allocates nothing after open, nor do the readers of what is there. Turned red
+/// by a round of a family held here that takes a block.
 #[test]
 fn sending_allocates_nothing_after_open() {
     read(Families::new(Whose::ThisThread, false));
@@ -936,7 +958,7 @@ fn read(mut families: Families) {
     unsafe {
         count_values(&mut families);
 
-        let pair = Pair::met("peer", &[]);
+        let pair = Pair::peers(&[]);
         let mut subscriber = subscribe(&pair.hub, DATA, Some(hear));
         pair.world.turns_to_rest();
         families.held("idle", || pair.world.turns_to_rest());
@@ -953,7 +975,7 @@ fn read(mut families: Families) {
 
         if families.wide() {
             #[cfg(feature = "router-node")]
-            count_transit(&mut families);
+            count_nodes(&mut families);
             #[cfg(feature = "transport_compression")]
             count_compressed(&mut families);
         }

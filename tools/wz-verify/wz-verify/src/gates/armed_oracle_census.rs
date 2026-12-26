@@ -29,6 +29,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Tracer};
+use wz_plan::lane_units::{self, Oracle};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
@@ -66,9 +67,6 @@ static NESTED: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 
-/// An oracle: its kind and its name.
-type Oracle = (&'static str, &'static str);
-
 /// `flag -> (test file, oracles)`.
 #[derive(Clone, Copy)]
 struct Row {
@@ -77,59 +75,19 @@ struct Row {
     oracles: &'static [Oracle],
 }
 
-const ROWS: &[Row] = &[
-    Row {
-        flag: "WZ_TCPDUMP_REQUIRE",
-        test: "bsd_af_tcpdump_adjudicator.rs",
-        oracles: &[("program", "tcpdump")],
-    },
-    Row {
-        flag: "WZ_DLT_HEADER_REQUIRE",
-        test: "pcap_dlt_header_adjudicator.rs",
-        oracles: &[("file", "/usr/include/pcap/dlt.h")],
-    },
-    Row {
-        flag: "WZ_PROTO_REGISTRY_REQUIRE",
-        test: "ip_protocol_opinion_split.rs",
-        oracles: &[("file", "/etc/protocols"), ("program", "tcpdump")],
-    },
-    Row {
-        flag: "WZ_PROTOC_REQUIRE",
-        test: "proto_door_protoc_oracle.rs",
-        oracles: &[
-            ("program", "protoc"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ],
-    },
-    Row {
-        flag: "WZ_DEPLOY_REPORT_REQUIRE",
-        test: "wz-session-core/tests/it/files/session_slot_pool_deploy.rs",
-        oracles: &[("program", "python3"), ("python-module", "yaml")],
-    },
-    Row {
-        flag: "WZ_NANOPB_REFERENCE_REQUIRE",
-        test: "wz-capture/src/proto_nanopb_tests.rs",
-        oracles: &[
-            ("program", "python3"),
-            ("python-module", "ensurepip"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ],
-    },
-];
+/// The armings of tools/wz-verify/wz-plan/lane_units.toml, whose text says the shape of each.
+static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    lane_units::ARMINGS
+        .iter()
+        .map(|row| Row {
+            flag: row.flag,
+            test: row.test,
+            oracles: &row.oracles,
+        })
+        .collect()
+});
 
 const KINDS: [&str; 3] = ["file", "program", "python-module"];
-
-/// The Debian package that provides each `file` and `python-module` oracle.
-const PROVIDED_BY: &[(Oracle, &str)] = &[
-    (("file", "/usr/include/pcap/dlt.h"), "libpcap-dev"),
-    (("file", "/etc/protocols"), "netbase"),
-    (
-        ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        "libprotobuf-dev",
-    ),
-    (("python-module", "yaml"), "python3-yaml"),
-    (("python-module", "ensurepip"), "python3-venv"),
-];
 
 /// The tables a check reads; the selftest swaps them.
 struct Tables<'a> {
@@ -137,10 +95,13 @@ struct Tables<'a> {
     provided: &'a [(Oracle, &'static str)],
 }
 
-const REAL: Tables<'static> = Tables {
-    rows: ROWS,
-    provided: PROVIDED_BY,
-};
+/// The tree's own.
+fn real() -> Tables<'static> {
+    Tables {
+        rows: &ROWS,
+        provided: &lane_units::PROVIDED,
+    }
+}
 
 impl Tables<'_> {
     /// The rows sorted by flag (`sorted(ROWS.items())`).
@@ -500,7 +461,7 @@ fn check_text(corpus: &Corpus, tables: &Tables, text: &str) -> Report {
 
 fn check(corpus: &Corpus) -> Report {
     match read(corpus, RUN_CI) {
-        Ok(text) => check_text(corpus, &REAL, &text),
+        Ok(text) => check_text(corpus, &real(), &text),
         Err(err) => {
             let mut report = Report::default();
             report.out(format!(
@@ -601,7 +562,10 @@ struct Case {
 }
 
 fn real_row(flag: &str) -> Row {
-    *REAL.row(flag).expect("a real row")
+    *ROWS
+        .iter()
+        .find(|row| row.flag == flag)
+        .expect("a real row")
 }
 
 fn cases() -> Vec<Case> {
@@ -703,7 +667,7 @@ fn providers_for(rows: &[Row]) -> Vec<(Oracle, &'static str)> {
         .iter()
         .flat_map(|row| row.oracles.iter().copied())
         .collect();
-    PROVIDED_BY
+    lane_units::PROVIDED
         .iter()
         .filter(|(key, _)| named.contains(key))
         .copied()
@@ -759,7 +723,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
     if report.code != 0 {
         failures.push(format!("the clean control was refused: {}", report.stdout));
     }
-    let (commands, packages) = requirements(&REAL, "WZ_PROTOC_REQUIRE");
+    let (commands, packages) = requirements(&real(), "WZ_PROTOC_REQUIRE");
     if commands != ["protoc"] || packages != ["libprotobuf-dev"] {
         failures.push(format!(
             "WZ_PROTOC_REQUIRE asks commands {} and packages {}; \
@@ -784,7 +748,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
     }
     let empty = Tables {
         rows: &[],
-        provided: PROVIDED_BY,
+        provided: &lane_units::PROVIDED,
     };
     if probe(corpus.tracer(), &empty, None).code == 0 {
         failures.push("an empty ROWS table reported the machine as ready".to_string());
@@ -855,7 +819,7 @@ impl Gate for ArmedOracle {
             return self.selftest(cx);
         }
         if args.flag("probe") {
-            probe(cx.tracer(), &REAL, host)
+            probe(cx.tracer(), &real(), host)
         } else {
             self.check(cx)
         }
@@ -906,8 +870,8 @@ impl Gate for ArmedOracle {
 #[cfg(test)]
 mod tests {
     use super::{
-        armings, cases, check_text, nested_armings, probe_command, providers_for, real_row,
-        selftest_failures, shlex_quote, unclassifiable, Tables, CONTROL, REAL,
+        armings, cases, check_text, nested_armings, probe_command, providers_for, real, real_row,
+        selftest_failures, shlex_quote, unclassifiable, Tables, CONTROL,
     };
     use wz_corpus::Corpus;
 
@@ -963,7 +927,7 @@ mod tests {
     #[test]
     fn armed_oracle_names_a_missing_test_and_every_case_its_needle() {
         let empty = Corpus::in_memory([("README.md", "")]);
-        let report = check_text(&empty, &REAL, "WZ_TCPDUMP_REQUIRE=1 cargo test\n");
+        let report = check_text(&empty, &real(), "WZ_TCPDUMP_REQUIRE=1 cargo test\n");
         assert_eq!(report.code, 1);
         assert!(report.stdout.contains(
             "`WZ_TCPDUMP_REQUIRE`'s row names `bsd_af_tcpdump_adjudicator.rs`, which is not a file"

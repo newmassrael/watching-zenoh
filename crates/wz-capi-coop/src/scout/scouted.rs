@@ -22,7 +22,7 @@ use wz_session_core::scouting_host::ScoutedHello;
 use wz_session_core::WhatAmI;
 
 use super::autoconnect::{AutoconnectSockets, Connecting};
-use crate::start_window::StartWindow;
+use crate::start_window::{ConnectTimedOut, StartWindow};
 use crate::{CoopLinks, EngineHold, Session};
 
 /// What of its plan a session's scouting reads once the session is open.
@@ -46,14 +46,22 @@ impl ScoutedPlan {
     }
 }
 
-/// Why what a session finds did not start, which fails its open: the system refused the thread it
-/// runs on, as zenoh's open fails on a scouting socket it cannot bind.
+/// Why the start of what a session finds, and the hold of its open, fail that open.
 #[derive(Debug)]
-pub struct NotStarted(pub std::io::Error);
+pub enum NotStarted {
+    /// The system refused the thread the session connects on, as zenoh's open fails on a scouting
+    /// socket it cannot bind.
+    Thread(std::io::Error),
+    /// The connect phase did not end in its time.
+    ConnectTimedOut,
+}
 
 impl core::fmt::Display for NotStarted {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.0.fmt(f)
+        match self {
+            Self::Thread(refused) => refused.fmt(f),
+            Self::ConnectTimedOut => f.write_str("the connect phase timed out"),
+        }
     }
 }
 
@@ -84,11 +92,13 @@ where
             plan.open_wait,
             engine,
         )
-        .map_err(NotStarted)?,
+        .map_err(NotStarted::Thread)?,
         None => None,
     };
-    plan.window.hold(engine);
-    Ok(connecting)
+    match plan.window.hold(engine) {
+        Ok(()) => Ok(connecting),
+        Err(ConnectTimedOut) => Err(NotStarted::ConnectTimedOut),
+    }
 }
 
 /// The faces to the nodes the scouting finds that its autoconnect admits, for a node that

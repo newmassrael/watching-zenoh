@@ -4,6 +4,8 @@
 //! The paths `benches/message_ir.rs` counts run to their ends: a count of a path that stopped
 //! early would read as a cheaper one.
 
+use wz_test_panics as _;
+
 #[path = "../benches/message_ir.rs"]
 mod message_ir;
 

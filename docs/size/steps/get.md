@@ -1122,3 +1122,28 @@ Ir of the three bodies in 10.9 are the most it can take. To settle first:
 - the link's generation, read inside the place as every send reads it (`FaceGate::link`), and the rule
   for a face whose link closes meanwhile;
 - the form with a send lock, where the try is of that lock.
+
+### 10.11 Closed
+
+The replacement is the five steps landed: GET-S1, GET-S2, GET-S4, GET-S4b and GET-S4c. A query costs
+fewer instructions than zenoh-pico's on main `705ac2c67ac`: 26,780 against 38,893 with one thread and
+28,542 against 43,155 with two. No reading of the cells before and after each step is kept, so no cell's
+move is claimed for one of them.
+
+What was left is given up, or is another row's:
+
+- GET-S1b, GET-S3 and GET-S5 take instructions off the entry and move no losing cell. Of GET-S3, the
+  defaults are written where a NULL options pointer states them, and no more under options or a
+  querier that state each of them.
+- GET-X is `l3-W2`'s and `PC-4`'s result. GET-T is LC-7's `send_on_place`, which landed.
+- The candidate of 10.10 is not built.
+
+The door's `COMPOSED` restated what `QueryParts::composed` rules and is deleted: the door asks
+`QueryParts::compose` where the query lies. `state_defaults` stays, twelve lines: an image of the
+defaults in its place was measured as GET-1 and withdrawn.
+
+**A get's request id.** It was the row's handle, whose generation lies above a 16-bit index: a row
+held again was named in three bytes from its second get and in four from its 33rd, and each reader of
+the id took the decode of a long ZInt. The generation now lies above the index's low byte
+(`wire_id::request_id_of_word`), two bytes until the row's 64th generation in a table of up to 255
+rows. The generation keeps its 16 bits, so an id is repeated no sooner than it was.

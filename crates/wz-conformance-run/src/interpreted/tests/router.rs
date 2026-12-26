@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A made router its clients dial, over the made implementation that writes its messages; and a made
+//! peer they dial, which routes nothing and keeps each of its links.
+
+use super::*;
+
+const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
+const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
+/// The id of the Requests it sends on, which is not the requester's.
+const OWN_REQUEST: u8 = 9;
+/// A quarter of the ten seconds its lease has.
+const KEEPS_EVERY: Instant = 2_500_000;
+
+/// What one client declared.
+#[derive(Default)]
+struct Face {
+    /// Its client ended the establishment.
+    open: bool,
+    /// The id and the key expression of each subscriber.
+    subscribed: Vec<(u8, String)>,
+    /// The key expression of each queryable, and whether it said that it is complete.
+    queryables: Vec<(String, bool)>,
+    /// When it sends its next KeepAlive on the link.
+    keeps: Option<Instant>,
+}
+
+pub(super) struct Router {
+    /// Its upper tester, and what writes its messages.
+    writer: Implementation,
+    faces: [Face; 4],
+    /// The face that sent the last Request, and its id there.
+    asker: (usize, u8),
+    /// How many faces have the Request to end.
+    owing: usize,
+    /// The face it took last.
+    last: usize,
+    /// The role its InitAck states: 0 a router's, 1 a peer's.
+    role: u8,
+}
+
+/// Whether one key is in both sets, of key expressions with no `$*`.
+fn intersect(one: &str, other: &str) -> bool {
+    fn meet(one: &[&str], other: &[&str]) -> bool {
+        match (one, other) {
+            ([], []) => true,
+            (["**", rest @ ..], _) => {
+                meet(rest, other) || (!other.is_empty() && meet(one, &other[1..]))
+            }
+            (_, ["**", ..]) => meet(other, one),
+            ([a, one @ ..], [b, other @ ..]) => {
+                (a == b || *a == "*" || *b == "*") && meet(one, other)
+            }
+            _ => false,
+        }
+    }
+    meet(&chunks(one), &chunks(other))
+}
+
+/// Whether every key of `part` is in `whole`, of key expressions with no `$*`.
+fn includes(whole: &str, part: &str) -> bool {
+    fn holds(whole: &[&str], part: &[&str]) -> bool {
+        match (whole, part) {
+            ([], []) => true,
+            (["**", rest @ ..], _) => {
+                holds(rest, part) || (!part.is_empty() && holds(whole, &part[1..]))
+            }
+            ([a, whole @ ..], [b, part @ ..]) => {
+                (a == b || (*a == "*" && *b != "**")) && holds(whole, part)
+            }
+            _ => false,
+        }
+    }
+    holds(&chunks(whole), &chunks(part))
+}
+
+fn chunks(key: &str) -> Vec<&str> {
+    key.split('/').collect()
+}
+
+/// The key expression written whole at the start of `octets`, and what follows it.
+fn whole(octets: &[u8]) -> (String, &[u8]) {
+    assert_eq!(octets[0], 0, "a key expression after no declared one");
+    let (key, rest) = octets[2..].split_at(usize::from(octets[1]));
+    (String::from_utf8(key.to_vec()).unwrap(), rest)
+}
+
+impl Router {
+    pub(super) fn above(writer: Implementation) -> Self {
+        Router {
+            writer,
+            faces: Default::default(),
+            asker: (0, 0),
+            owing: 0,
+            last: 0,
+            role: 0,
+        }
+    }
+
+    pub(super) fn peer_above(writer: Implementation) -> Self {
+        Router {
+            role: 1,
+            ..Self::above(writer)
+        }
+    }
+
+    /// Sends on the face `on` what keeps its link, and says when it next does.
+    fn keeps(&mut self, on: usize, now: Instant) {
+        self.faces[on].keeps = Some(now + KEEPS_EVERY);
+        self.writer.link = LINKS[on];
+        match self.writer.fault {
+            Fault::KeepsNothing => {}
+            Fault::KeepsOneLink if on != self.last => {}
+            // The final Interest of an id nothing has.
+            Fault::KeepsByFrames => self.writer.frames(now, &[0x19, 1]),
+            _ => self.writer.puts(now, &[0x04]),
+        }
+    }
+
+    /// Sends on the face `to` the message of `head`, the key expression `key` and `rest`.
+    fn sends(&mut self, to: usize, now: Instant, head: &[u8], key: &str, rest: &[u8]) {
+        self.writer.link = LINKS[to];
+        let (flags, key) = self.writer.names(now, key);
+        let message = [&[head[0] | flags], &head[1..], &key, rest].concat();
+        self.writer.frames(now, &message);
+    }
+
+    fn ends(&mut self, to: usize, now: Instant, request: u8) {
+        self.writer.link = LINKS[to];
+        self.writer.frames(now, &[0x1a, request]);
+    }
+
+    /// The end of a message with a payload, as it sends it on.
+    fn body(&self, body: &[u8]) -> Vec<u8> {
+        let mut body = body.to_vec();
+        if self.writer.fault == Fault::SendsOther {
+            *body.last_mut().unwrap() ^= 1;
+        }
+        body
+    }
+
+    fn receives(&mut self, from: usize, message: &[u8], now: Instant) {
+        const INIT_SYN: u8 = 0xc1;
+        const OPEN_SYN: u8 = 0x42;
+        const FRAME: u8 = 0x25;
+        self.writer.link = LINKS[from];
+        match message[0] {
+            INIT_SYN if self.writer.fault == Fault::Silent => {}
+            INIT_SYN => {
+                let client: [&[u8; 8]; 4] = [b"client-1", b"client-2", b"client-3", b"client-4"];
+                assert_eq!(message[1..3], [9, 0x72], "a client's");
+                assert_eq!(message[3..11], client[from][..]);
+                self.writer.peer_takes = usize::from(u16::from_le_bytes([SIZES[1], SIZES[2]]));
+                let ack: [&[u8]; 5] = [
+                    &[0x61, 9, 0x30 | self.role],
+                    &ZID,
+                    &SIZES,
+                    &[COOKIE as u8],
+                    &COOKIE_GIVEN,
+                ];
+                self.writer.puts(now, &ack.concat());
+            }
+            OPEN_SYN => {
+                assert_eq!(message[4..], COOKIE_GIVEN);
+                self.writer.puts(now, &[0x62, 0x0a, 0x05]);
+                self.faces[from].open = true;
+                if self.role == 1 {
+                    self.faces[from].keeps = Some(now + KEEPS_EVERY);
+                    self.last = from;
+                }
+            }
+            FRAME => self.routes(from, &message[2..], now),
+            other => panic!("{other} is not sent to a router"),
+        }
+    }
+
+    /// Takes one network message of the face `from`.
+    fn routes(&mut self, from: usize, message: &[u8], now: Instant) {
+        const DECLARE: u8 = 0x1e;
+        const INTEREST: u8 = 0x79;
+        const PUSH: u8 = 0x3d;
+        const REQUEST: u8 = 0xbc;
+        const RESPONSE: u8 = 0x3b;
+        const RESPONSE_FINAL: u8 = 0x1a;
+        let fault = self.writer.fault;
+        let others = (0..LINKS.len()).filter(|to| *to != from && self.faces[*to].open);
+        let others: Vec<usize> = others.collect();
+        match message[0] {
+            DECLARE => self.takes_declaration(from, &message[1..]),
+            INTEREST if fault == Fault::AnswersNoInterest => {}
+            INTEREST => {
+                // The options of a restricted Interest for subscribers.
+                let (key, rest) = whole(&message[3..]);
+                assert_eq!((message[2], rest), (0x32, &[][..]));
+                let told = match fault {
+                    Fault::EchoesOwn => (0..LINKS.len()).collect(),
+                    _ => others,
+                };
+                for of in told {
+                    let mut subscribed = self.faces[of].subscribed.clone();
+                    subscribed.retain(|(_, of)| intersect(of, &key));
+                    for (id, of) in subscribed {
+                        if fault == Fault::SendsNothing {
+                            continue;
+                        }
+                        self.writer.link = LINKS[from];
+                        let (flags, of) = self.writer.names(now, &of);
+                        let head = [0x3e, message[1], 0x02 | flags, id];
+                        self.writer.frames(now, &[&head[..], &of].concat());
+                    }
+                }
+                self.writer.link = LINKS[from];
+                self.writer.frames(now, &[0x3e, message[1], 0x1a]);
+            }
+            PUSH => {
+                let (key, body) = whole(&message[1..]);
+                let body = self.body(body);
+                let matches = |to: &usize| {
+                    let mut subscribed = self.faces[*to].subscribed.iter();
+                    subscribed.any(|(_, of)| intersect(of, &key))
+                };
+                let mut to: Vec<usize> = match fault {
+                    Fault::SendsNothing => Vec::new(),
+                    Fault::RoutesUnmatched => others,
+                    _ => others.into_iter().filter(matches).collect(),
+                };
+                match fault {
+                    Fault::RoutesBack => to.push(from),
+                    Fault::RoutesToOne => to.truncate(1),
+                    Fault::RoutesTwice => to.extend(to.clone()),
+                    _ => {}
+                }
+                for to in to {
+                    self.sends(to, now, &[0x1d], &key, &body);
+                }
+            }
+            REQUEST => {
+                let (key, rest) = whole(&message[2..]);
+                let [0x34, target @ (1 | 2), 0x03] = rest else {
+                    panic!("{rest:?} is no Query to all, or to all complete");
+                };
+                self.asker = (from, message[1]);
+                let matches = |to: &usize| {
+                    let mut queryables = self.faces[*to].queryables.iter();
+                    queryables.any(|(of, complete)| match target {
+                        2 if fault == Fault::TakesPartial => *complete && intersect(of, &key),
+                        2 if fault == Fault::TakesIncomplete => includes(of, &key),
+                        2 => *complete && includes(of, &key),
+                        _ => intersect(of, &key),
+                    })
+                };
+                let mut to: Vec<usize> = others.into_iter().filter(matches).collect();
+                match fault {
+                    Fault::SendsNothing => to.clear(),
+                    Fault::RoutesToOne => to.truncate(1),
+                    _ => {}
+                }
+                self.owing = to.len();
+                for to in to {
+                    self.sends(to, now, &[0x1c, OWN_REQUEST], &key, &[0x03]);
+                }
+                if fault == Fault::EndsFirst {
+                    self.ends(from, now, message[1]);
+                }
+            }
+            RESPONSE => {
+                assert_eq!(message[1], OWN_REQUEST);
+                let (key, body) = whole(&message[2..]);
+                let body = self.body(body);
+                let (to, request) = self.asker;
+                let request = match fault {
+                    Fault::AnswersOtherId => OWN_REQUEST,
+                    _ => request,
+                };
+                for _ in 0..1 + usize::from(fault == Fault::AnswersTwice) {
+                    self.sends(to, now, &[0x1b, request], &key, &body);
+                }
+            }
+            RESPONSE_FINAL => {
+                assert_eq!(message[1], OWN_REQUEST);
+                self.owing -= 1;
+                let times = match fault {
+                    Fault::NeverEnds | Fault::EndsFirst => 0,
+                    Fault::EndsAtOne => 1,
+                    _ if self.owing > 0 => 0,
+                    Fault::EndsTwice => 2,
+                    _ => 1,
+                };
+                let (to, request) = self.asker;
+                for _ in 0..times {
+                    self.ends(to, now, request);
+                }
+            }
+            other => panic!("{other} is no message of the cases"),
+        }
+    }
+
+    /// Takes the declaration of a subscriber, or of a queryable that says whether it is complete, of the face `from`, or the
+    /// undeclaration of a subscriber.
+    fn takes_declaration(&mut self, from: usize, declaration: &[u8]) {
+        const SUBSCRIBER: u8 = 0x22;
+        const QUERYABLE: u8 = 0xa4;
+        const UNDECLARED: u8 = 0x03;
+        const UNDECLARED_WITH_KEY: u8 = 0x83;
+        let (id, subscribed) = (declaration[1], &mut self.faces[from].subscribed);
+        match declaration[0] {
+            UNDECLARED | UNDECLARED_WITH_KEY if self.writer.fault == Fault::KeepsUndeclared => {}
+            UNDECLARED if self.writer.fault == Fault::NeedsUndeclaredKey => {}
+            UNDECLARED => subscribed.retain(|(of, _)| *of != id),
+            UNDECLARED_WITH_KEY => {
+                // The flag N, no scope and the text.
+                let [0x5f, length, 0x01, 0, key @ ..] = &declaration[2..] else {
+                    panic!("{declaration:?} has no wire expression written whole");
+                };
+                assert_eq!(usize::from(*length), key.len() + 2);
+                subscribed.retain(|(of, held)| *of != id || held.as_bytes() != key);
+            }
+            SUBSCRIBER => {
+                let (key, rest) = whole(&declaration[2..]);
+                assert_eq!(rest, []);
+                subscribed.push((id, key));
+            }
+            QUERYABLE => {
+                let (key, rest) = whole(&declaration[2..]);
+                let [0x21, complete @ (0 | 1)] = rest else {
+                    panic!("{rest:?} is no queryable info of the cases");
+                };
+                self.faces[from].queryables.push((key, *complete == 1));
+            }
+            other => panic!("{other} is no declaration of the cases"),
+        }
+    }
+}
+
+impl SystemAdapter for Router {
+    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+        let Some(from) = LINKS.iter().position(|link| *link == system_port) else {
+            return self.writer.send(system_port, crossing, now);
+        };
+        let Crossing::Octets { octets, .. } = crossing else {
+            panic!("a message of a codec crosses as its octets");
+        };
+        self.receives(from, &octets[2..], now);
+    }
+
+    fn next_input(&self) -> Option<Instant> {
+        let keeps = self.faces.iter().filter_map(|face| face.keeps);
+        keeps.chain(self.writer.next_input()).min()
+    }
+
+    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        for on in 0..LINKS.len() {
+            if self.faces[on].keeps.is_some_and(|at| at <= now) {
+                self.keeps(on, now);
+            }
+        }
+        self.writer.take_inputs_due(now)
+    }
+}

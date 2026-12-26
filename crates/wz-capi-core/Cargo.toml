@@ -522,7 +522,7 @@ query-replies-with-final = []
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
-# A session's close that tells the peer of each link with a Close (`wz-capi-pico/close-tells-peers`)
+# A link's Close kept behind a frame its stream took part of (`wz-capi-pico/close-tells-peers`)
 # and every peer link told the Final of the initial interest
 # (`wz-capi-pico/initial-final-every-peer-link`): what the pico ABI states to the cooperative
 # engine it opens its sessions on, which this engine is not, so each feature only carries the
@@ -849,13 +849,10 @@ access-acl-multicast = [
     "wz-runtime-tokio/access-acl-multicast",
     "wz-session-core/carries-access-acl-multicast",
 ]
-# The group membership plane (R2932): the face registry's `groups` slot and `group.rs`, over the
-# union and the port's host of a group the hosts share (`wz-ext-pubsub`'s `group-membership`).
-group = [
-    "wz-runtime-tokio/ext-pubsub-group-membership",
-    "dep:wz-ext-pubsub",
-    "wz-ext-pubsub/group-membership",
-]
+# zenoh-ext's group membership (`deploy/wz-config.toml`), which the zenoh-c ABI joins over the
+# cooperative engine; this model carries no group of its own. A feature here because every
+# capability is one of the core's.
+group = []
 # R3074 -- the gossip plane: a session that is told of a node by one it holds a link to dials
 # it, which is how two peers that each reached a third come to meet when multicast scouting
 # reaches nobody.
@@ -893,7 +890,7 @@ session-state = ["unstable-api"]
 # answers unread.
 link-loss-detail = ["link-facts"]
 # The link accessors answering each link's facts (`z_link_interfaces`, `z_link_auth_identifier`,
-# `z_link_priorities`, `z_link_group`, `z_link_reliability`): the name alone, as each engine keeps
+# `z_link_priorities`, `z_link_reliability`): the name alone, as each engine keeps
 # what its links said in a place of its own (the cooperative engine's `link-accessors`, which
 # turns on `wz-session-core`'s `row-said-at`), and the tokio engine names them whatever is named.
 link-accessors = []
@@ -1102,8 +1099,7 @@ getrandom = "0.2"
 # unconditional list here: a dependency that names a capability unconditionally makes it every
 # ABI's, however slim the ABI asks to be.
 # R311y539 — `scouting-active` is selected HERE, not only by the C-ABI crates,
-# because the scouting DRIVE moved into this crate (`scouting::run_scout`): both
-# ABIs' `z_scout` is a shim over one implementation, and the module names
+# because a node's own scouting is this crate's (`scouting_node`), and the module names
 # `wz_runtime_tokio::scouting_glue` directly, so its absence is a COMPILE error
 # rather than a silent no-op. Selecting it here also means `cargo test -p
 # wz-capi-core` alone builds, which feature UNIFICATION would otherwise hide —
@@ -1178,9 +1174,6 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", default-features = false, fea
 # scouts is built with, named here because the plan a host hands this crate carries it. A pure
 # host crate, already in the graph through `zenoh-config` (the `scout` feature's).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
-# The union a C session reads one group as and the host of a group over the port (`group`), which
-# the cooperative engine's C library runs too.
-wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true, default-features = false }
 # R311y529 — the `TimeSource` trait, so this crate can read the clock it already
 # holds (`SharedSession::now_monotonic_ms`, which `z_timestamp_new` stamps
 # from). Already in the graph via wz-runtime-tokio; named here because a trait
@@ -1262,6 +1255,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "publish-fallback",
     "link-report",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

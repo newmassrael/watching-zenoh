@@ -87,9 +87,11 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
                                                    their test-only items (`rust_scan`); and of a
                                                    package built itself, the tests, benches and
                                                    examples no build of it names (`untargeted`)
-    gated_off(tree, files, features, named) -> paths
+    gated_off(tree, files, features, named[, roots]) -> paths
                                                    of a package's sources, those a `cfg` of a
-                                                   feature a build does not turn on keeps out of it
+                                                   feature a build does not turn on keeps out of it;
+                                                   with its targets' roots, those never opened
+    target_roots(tree, directory) -> paths         the root of every target of a package
     rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
                                                    declarations, their `cfg`s and string literals
     scan_of(tree, path) -> RustScan                `rust_scan` of a commit's blob, made once and
@@ -2067,18 +2069,19 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
 
 
 def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tuple[str, ...],
-                 without: frozenset[str] = frozenset()) -> tuple[tuple[str, str | None], ...]:
+                 without: frozenset[str] = frozenset()) -> tuple[tuple[str, str | None, bool], ...]:
     """Each place of a file (`_raw_places`) not in `without` that names something of the tree, a
     tracked path at or below it or a gitlink of `links` it is or is inside of, sorted: (the
-    place, that gitlink or None)."""
-    def make() -> tuple[tuple[str, str | None], ...]:
+    place, that gitlink or None, whether a declared run-time read alone names it)."""
+    def make() -> tuple[tuple[str, str | None, bool], ...]:
         out = []
-        for place in sorted(_raw_places(tree, path, owner, narrowed)):
+        compiled = _raw_places(tree, path, owner, narrowed, declared=False)
+        for place in sorted(compiled | _raw_places(tree, path, owner, narrowed)):
             if place in without:
                 continue
             link = next((g for g in links if place == g or place.startswith(g + "/")), None)
             if link is not None or place in tree.entries or tree.under(place):
-                out.append((place, link))
+                out.append((place, link, place not in compiled))
         return tuple(out)
 
     entry = tree.entries.get(path)
@@ -2087,7 +2090,8 @@ def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tupl
     return git_tree.kept(_NAMED, (shape(tree), links, entry.oid, path, owner, narrowed, without), make)
 
 
-def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
+def _raw_places(tree, path: str, owner: str | None, narrowed: bool, declared: bool = True) -> set[str]:
+    """The places `path` names, without the ones its declared run-time reads name where not `declared`."""
     base = posixpath.dirname(path) if owner is None else owner
     out: set[str] = set()
     if path.endswith(".rs"):
@@ -2095,7 +2099,7 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
         for s in scan.kept_strings if narrowed else scan.strings:
             _string_places(path, base, s, out)
         # A declared run-time read is written from the tree's root, not from the source.
-        for s in scan.kept_data if narrowed else scan.data:
+        for s in (scan.kept_data if narrowed else scan.data) if declared else ():
             c = _norm(s)
             if c is not None:
                 out.add(c)
@@ -2103,11 +2107,26 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
             for name in scan.mods:
                 out.update(_mod_places(path, name, None))
     elif narrowed and posixpath.basename(path) == "Cargo.toml":
-        for s in _manifest_strings(tree.text(path) or ""):
+        text = tree.text(path) or ""
+        for s in _manifest_strings(text):
             _string_places(path, base, s, out)
+        out -= _target_roots(text, base)
     elif path.endswith(".py"):
         out.update(_join(posixpath.dirname(path), f"{name}.py") for name in _python_imports(tree.text(path) or ""))
     return out
+
+
+def _target_roots(text: str, d: str) -> set[str]:
+    """The roots below its own directory `d` that a manifest gives its tests, examples and benches and nothing
+    else: whether a build compiles such a target is its call's to say (`Ask.targets`, `test_free`), not the
+    manifest's, so naming one there reads no file. A root elsewhere is in no package's files, and stays named."""
+    tables = {f"[{one}]" for one, _ in TARGET_TABLES.values()}
+    roots: set[str] = set()
+    others: set[str] = set()
+    for header, body in _sections(text):
+        for s in _manifest_strings(body):
+            _string_places(_join(d, "Cargo.toml"), d, s, roots if header in tables else others)
+    return {p for p in roots - others if _held(p, {d})}
 
 
 _PYTHON_IMPORT = re.compile(r"[ \t]*(from|import)[ \t]+(.*)")
@@ -2366,12 +2385,14 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
             narrowed.setdefault(o, []).append(p)
     for d, files in narrowed.items():
         dropped |= untargeted(tree, d, files, chosen[d])
+    graph_dirs = _graph_dirs(level)
     kept = sorted(p for p in paths if p not in dropped)
     while kept and dropped:
         found: set[str] = set()
         for p in kept:
             o = owners[p]
-            found |= _places(tree, p, o, o is not None and level[o] == 1)
+            places = _places(tree, p, o, o is not None and level[o] == 1)
+            found |= places - graph_dirs if posixpath.basename(p) == "Cargo.toml" else places
             # A kept source of a narrowed package loads every module it declares, its tests'
             # included: the build compiles that source's tests.
             if o in narrowed and p.endswith(".rs"):
@@ -2392,22 +2413,29 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                     views[p] = TEST_FREE + free
     return dropped, views
 
+def _graph_dirs(packages: Iterable[str]) -> frozenset[str]:
+    """The directories of `packages` and those above them. A manifest's string that names one is a member or a path
+    dependency: an edge of the graph the lock holds, not a file the build reads."""
+    return frozenset("/".join(d.split("/")[:i]) for d in packages for i in range(1, d.count("/") + 2))
+
+
 def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict[str, str]
                 ) -> tuple[set[str], dict[str, str]]:
     """What the inputs `paths` of a build name outside themselves: every tracked file below a
     place a Rust source's string literal or a manifest's string may name, or a module a Python
     script imports from its own directory (`_raw_places`), and what those files name in turn,
     until nothing new is named. A source `views` lists without its
-    test-only items is a dependency's, read for its kept literals and `mod`s; any other source is
-    read for every literal, as a build of its tests compiles them. This is how
+    test-only items is a dependency's, read for its kept literals and `mod`s. So is a source that
+    only a declared run-time read names, which the run reads as text or hands to a build of its
+    own, and a source that such a source or a dependency's names: whoever runs their tests builds
+    them by a call of its own. Any other source is read for every literal, as a build of its tests
+    compiles them. This is how
     `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/", ..))`, an `include_str!` and a
     manifest's `build = ".."` reach a file no package holds. A manifest's string that names a
     package directory is an edge of the graph, not a read. A place inside a submodule is its
     gitlink. (the tracked paths not in `paths`, {gitlink: commit})."""
     level = {d: 0 for ws in spaces.values() for p in ws.packages.values() for d in p.dirs}
-    # A manifest's string that names a package's directory, or one holding packages, is a member or
-    # a path dependency: an edge of the graph the lock holds, not a file the build reads.
-    graph_dirs = frozenset("/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2))
+    graph_dirs = _graph_dirs(level)
     # One object for the directories every build of a tree asks about: `_named_files` keys by them.
     graph_dirs = _GRAPH_DIRS.take(graph_dirs, lambda: graph_dirs)
     gitlinks = tree.gitlinks()
@@ -2415,18 +2443,23 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     held = set(paths)
     found: set[str] = set()
     links: dict[str, str] = {}
-    followed: set[str] = set()
+    # Of `found`, the sources no build of this one compiles with their tests; each place followed,
+    # and whether so. One named both ways is followed again, its test-only items read then.
+    untested: set[str] = set()
+    followed: dict[str, bool] = {}
     queue = sorted(paths, reverse=True)
     while queue:
         path = queue.pop()
         manifest = posixpath.basename(path) == "Cargo.toml"
         if not (manifest or path.endswith((".rs", ".py"))):
             continue
-        for place, link in _named_files(tree, path, _owner(path, level), manifest or path in views, submodules,
-                                        graph_dirs if manifest else frozenset()):
-            if place in followed:
+        narrowed = path in views or path in untested
+        for place, link, at_run in _named_files(tree, path, _owner(path, level), manifest or narrowed, submodules,
+                                                graph_dirs if manifest else frozenset()):
+            apart = at_run or narrowed
+            if place in followed and (apart or not followed[place]):
                 continue
-            followed.add(place)
+            followed[place] = apart
             if link is not None:
                 links[link] = gitlinks[link]
                 continue
@@ -2436,6 +2469,11 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
                 elif named not in held:
                     held.add(named)
                     found.add(named)
+                    queue.append(named)
+                    if apart:
+                        untested.add(named)
+                elif named in untested and not apart:
+                    untested.remove(named)
                     queue.append(named)
     return found, links
 
@@ -2478,13 +2516,33 @@ def cfg_features(tree, files: list[str]) -> frozenset[str]:
     return frozenset(out)
 
 
-def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] | frozenset[str]) -> set[str]:
+def target_roots(tree, d: str) -> frozenset[str]:
+    """The root of every target of the package in `d`: those `package_targets_of` finds, and the library's, the
+    binaries' and the build script's where cargo looks for them or the manifest says."""
+    _, roots = package_targets_of(tree, d)
+    text = tree.text(_join(d, "Cargo.toml")) or ""
+    for header, body in _sections(text):
+        m = re.search(r'(?m)^\s*build\s*=\s*"([^"]+)"', body) if header == "package" else None
+        if m:
+            roots.update(_root_places(d, m.group(1))[:1])
+    base = _join(d, "src") + "/"
+    own = re.compile(re.escape(_join(d, "")) + r"(build|src/(lib|main|bin/[^/]+|bin/[^/]+/main))\.rs")
+    roots.update(p for p in (_join(d, "build.rs"), *tree.under(base[:-1])) if own.fullmatch(p) and p in tree.entries)
+    return frozenset(roots)
+
+
+def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] | frozenset[str],
+              roots: frozenset[str] | None = None) -> set[str]:
     """Of `files`, the Rust sources of one package a build reads, those it does not compile when
-    its features are among `features` (the section above), but the ones in `named`."""
+    its features are among `features` (the section above), but the ones in `named`.
+
+    With `roots`, the targets' (`target_roots`), those the compiler opens none of. That is fewer: a `#![cfg]` is read in
+    the file that holds it, so the root of a target and a module that a compiled source loads are opened whatever
+    they ask; what such a file loads is not."""
     held = set(files)
     scans = {p: _scan_of(tree, p) for p in files}
     closed = {p for p in files if not _needs_met(scans[p].own_cfg, features)}
-    off = set(closed)
+    off = set(closed) if roots is None else set()
     for p in files:
         for name, needs in scans[p].mod_cfgs:
             if _needs_met(needs, features):
@@ -2495,9 +2553,8 @@ def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] 
                      if f"{s}.rs" in held or f"{s}/mod.rs" in held]
             if len(stems) == 1:
                 off.update(q for q in files if q == stems[0] + ".rs" or q.startswith(stems[0] + "/"))
-    back = sorted(off & set(named))
-    off.difference_update(back)
-    work = [p for p in files if p not in off]
+    off.difference_update(set(named) | (roots or set()))
+    work = [p for p in files if p not in off and (roots is None or p not in closed)]
     while work:
         p = work.pop()
         for name, needs in scans[p].mod_cfgs:
@@ -2506,9 +2563,10 @@ def gated_off(tree, files: list[str], features: frozenset[str], named: set[str] 
             for base in (posixpath.dirname(p), p[:-3]):
                 stem = _join(base, name)
                 for q in (f"{stem}.rs", f"{stem}/mod.rs"):
-                    if q in off and q not in closed:
+                    if q in off and (roots is not None or q not in closed):
                         off.discard(q)
-                        work.append(q)
+                        if q not in closed:
+                            work.append(q)
     return off
 
 
@@ -3144,6 +3202,34 @@ def selftest() -> int:
     ]:
         got_off = gated_off(gated_tree, gated_files, features, {"g/src/said.rs"})
         expect(f"the sources {sorted(features)} leaves out", got_off == want, sorted(got_off))
+    opened_tree = MemoryTree({
+        "o/Cargo.toml": '[package]\nname = "o"\nbuild = "gen/make.rs"\n[[test]]\nname = "far"\npath = "far/root.rs"\n',
+        "o/gen/make.rs": '#![cfg(feature = "x")]\n', "o/far/root.rs": '#![cfg(feature = "x")]\n',
+        "o/src/lib.rs": '#[cfg(feature = "x")]\nmod bin;\n#[cfg(feature = "x")]\nmod gone;\nmod shut;\n'
+                        '#[cfg(feature = "x")]\nmod both;\n',
+        "o/src/bin.rs": "", "o/src/bin/tool.rs": "", "o/src/bin/big/main.rs": "", "o/src/bin/big/part.rs": "",
+        "o/src/gone.rs": '#![cfg(feature = "x")]\nmod under;\n', "o/src/gone/under.rs": "",
+        "o/src/shut.rs": '#![cfg(feature = "x")]\n#[cfg(feature = "x")]\nmod deep;\nmod both;\n',
+        "o/src/shut/deep.rs": "", "o/src/both.rs": "",
+        "o/tests/it.rs": '#![cfg(feature = "x")]\n#[cfg(feature = "x")]\nmod help;\n', "o/tests/help/mod.rs": "",
+        "o/tests/dir/main.rs": '#![cfg(feature = "x")]\n', "o/examples/e.rs": '#![cfg(feature = "x")]\n',
+        "o/benches/b.rs": '#![cfg(feature = "x")]\n',
+    })
+    o_roots = target_roots(opened_tree, "o")
+    # Red if a kind of target has a root that is not one, or a file of a target that is not its root is.
+    expect("the roots of a package's targets", o_roots == {
+        "o/gen/make.rs", "o/far/root.rs", "o/src/lib.rs", "o/src/bin/tool.rs", "o/src/bin/big/main.rs",
+        "o/tests/it.rs", "o/tests/dir/main.rs", "o/examples/e.rs", "o/benches/b.rs"}, sorted(o_roots))
+    o_files = sorted(p for p in opened_tree.entries if p.endswith(".rs"))
+    for features, want in [
+        (frozenset(), {"o/src/bin.rs", "o/src/bin/big/part.rs", "o/src/gone.rs", "o/src/gone/under.rs", "o/src/shut/deep.rs",
+                       "o/src/both.rs", "o/tests/help/mod.rs"}),
+        (frozenset({"x"}), set()),
+    ]:
+        got_off = gated_off(opened_tree, o_files, features, frozenset(), o_roots)
+        # Red if a root or a loaded module that a `#![cfg]` of its own turns off is said not to be opened, or if
+        # what such a file loads, or a module no kept source loads, is said to be.
+        expect(f"the sources a compile with {sorted(features)} opens none of", got_off == want, sorted(got_off))
     modules = MemoryTree({
         "t/it/main.rs": "mod files;\nmod gone;\n",
         "t/it/files.rs": "mod t;\nmod both;\nmod none;\n",
@@ -3221,7 +3307,14 @@ def selftest() -> int:
         "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
                              'const S: &str = include_str!("../../../share/data.txt");\n'
                              'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'
-                             'fn s() { wz_codegen_build::data("tool/run.py"); }\n'),
+                             'fn s() { wz_codegen_build::data("tool/run.py"); }\n'
+                             'fn t() { wz_codegen_build::data_dir("apart"); wz_codegen_build::data("both/late.rs"); }\n'),
+        "w/gen/src/z.rs": 'include!("../../../both/late.rs");\n',
+        "apart/x/src/lib.rs": ('const K: &str = include_str!("../kept.txt");\ninclude!("../../../next/n.rs");\n'
+                               '#[cfg(test)]\nmod t {\n    fn d() { data_dir("far/lib"); }\n}\n'),
+        "apart/x/kept.txt": "", "far/lib/f.txt": "", "far/next.txt": "", "far/late.txt": "",
+        "next/n.rs": '#[cfg(test)]\nconst N: &str = include_str!("../far/next.txt");\n',
+        "both/late.rs": '#[cfg(test)]\nconst L: &str = include_str!("../far/late.txt");\n',
         "tool/run.py": ("import json, one as o\nfrom two import f\nfrom . import five\n"
                         "def g():\n    import three.sub\n# import four\n"),
         "tool/one.py": "import deep\n", "tool/two.py": "", "tool/three.py": "", "tool/four.py": "",
@@ -3272,6 +3365,15 @@ def selftest() -> int:
     # Red if a dependency's test-only declaration is followed when its tests are not built.
     expect("a dependency's test-only declaration is not reached",
            "share/dep-tests/one.txt" not in files, sorted(files))
+    # Red if a source a test reads at run time, or one such a source names, is read as if its tests
+    # were built here (every test that reads a directory of crates would read what each one's tests
+    # name), or is not read at all.
+    expect("a source read at run time is followed outside its test-only items",
+           {"apart/x/src/lib.rs", "apart/x/kept.txt", "next/n.rs"} <= files
+           and not files & {"far/lib/f.txt", "far/next.txt"}, sorted(files))
+    # Red if a source the build includes, and a run-time read named before it did, keeps the narrower reading.
+    expect("a source the build compiles is read whole, whatever else reads it at run time",
+           {"both/late.rs", "far/late.txt"} <= files, sorted(files))
     # Red if a manifest's member or path dependency is read as a file the build reads: the
     # workspace manifest names every member, and none of them is in this build.
     expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),
@@ -3280,11 +3382,47 @@ def selftest() -> int:
     expect("a place inside a submodule is its gitlink", links == {"vendor/sub": "2" * 40}, links)
     # Red if what the closure holds itself is reported again.
     expect("the closure's own files are not reported", not (files & paths), sorted(files & paths))
+    chain = MemoryTree({
+        "c/Cargo.toml": '[workspace]\nmembers = ["x", "y", "z"]\n',
+        "c/Cargo.lock": ('version = 3\n\n[[package]]\nname = "x"\nversion = "0.1.0"\ndependencies = [\n "y",\n]\n\n'
+                         '[[package]]\nname = "y"\nversion = "0.1.0"\ndependencies = [\n "z",\n]\n\n'
+                         '[[package]]\nname = "z"\nversion = "0.1.0"\n'),
+        "c/x/Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\ny = { path = "../y" }\n',
+        "c/x/src/lib.rs": "",
+        "c/y/Cargo.toml": ('[package]\nname = "y"\nversion = "0.1.0"\n\n[dependencies]\nz = { path = "../z" }\n\n'
+                           '[[test]]\nname = "yt"\npath = "tests/yt/main.rs"\n\n[[example]]\nname = "far"\npath = "../../far.rs"\n'),
+        "c/y/src/lib.rs": "", "c/y/tests/yt/main.rs": "mod one;\n", "c/y/tests/yt/one.rs": "",
+        "c/z/Cargo.toml": '[package]\nname = "z"\nversion = "0.1.0"\nbuild = "tests/build.rs"\n',
+        "c/z/src/lib.rs": 'const D: &str = include_str!("../tests/d.txt");\n',
+        "c/z/tests/build.rs": "mod helper;\nfn main() {}\n", "c/z/tests/helper.rs": "", "c/z/tests/d.txt": "d\n",
+        "c/z/tests/zt.rs": "", "far.rs": "",
+    }, {})
+    cspaces = workspaces(chain)
+    ckey = cspaces["c"].find("x")
+    cpaths, _cl, _ck = inputs(chain, cspaces["c"], ckey, {ckey[0]: Ask(frozenset(), True)})
+    cdropped, cviews = test_free(chain, cspaces, {"c": set(ckey)}, cpaths)
+    cnamed, _cn = named_reach(chain, cspaces, cpaths - cdropped, cviews)
+    # Red if a path dependency, or a test target, a kept manifest names is read as the files below it: every test of
+    # the closure below its first package would come back.
+    expect("a dependency's tests stay out whatever manifest names their package or their root",
+           cdropped == {"c/y/tests/yt/main.rs", "c/y/tests/yt/one.rs", "c/z/tests/zt.rs"} and not cdropped & cnamed,
+           (sorted(cdropped), sorted(cnamed)))
+    # Red if a build script or a file a source includes is left out for lying below `tests`.
+    expect("a build script below tests, its module and an included file there stay in",
+           {"c/z/tests/build.rs", "c/z/tests/helper.rs", "c/z/tests/d.txt"} <= cpaths - cdropped, sorted(cdropped))
+    expect("a target's root outside every package is still named", "far.rs" in cnamed, sorted(cnamed))
     dep_paths, _l, _k = inputs(tree, ws, dep, {dep[0]: Ask(frozenset(), True)})
     dep_files, _dl = named_reach(tree, spaces, dep_paths, {})
     # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
     expect("a package built with its tests reaches what its tests name",
            "share/test-only.txt" in dep_files and "share/dep-tests/one.txt" in dep_files, sorted(dep_files))
+    # What a manifest names of a test: its root in the package is the target's, not a file read there; one
+    # elsewhere, or one the library or the build script is made of too, stays named.
+    roots = _target_roots('[package]\nname = "p"\nbuild = "tests/gen.rs"\n\n[lib]\npath = "tests/both.rs"\n\n'
+                          '[[test]]\nname = "it"\npath = "tests/it/main.rs"\n\n[[bench]]\npath = "tests/both.rs"\n\n'
+                          '[[example]]\npath = "../q/ex.rs"\n', "w/p")
+    expect("a manifest's test roots below its package are no reads of it, and nothing else it names is",
+           roots & {"w/p/tests/it/main.rs", "w/p/tests/gen.rs", "w/p/tests/both.rs", "w/q/ex.rs"} == {"w/p/tests/it/main.rs"}, roots)
     # A package a lane builds itself is read for the targets its builds compile (`untargeted`).
     target_files = {
         "t/Cargo.toml": '[workspace]\nmembers = ["tgt"]\n',

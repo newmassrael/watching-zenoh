@@ -1,0 +1,15 @@
+title = "what a session pays for the two settings it once ignored, where they are chosen at run time"
+design = "docs/size/steps/get.md"
+section = "7"
+status = "not-started"
+families = ["query"]
+cases = ["pico-peer-coop"]
+owner = "get-1222"
+# To repay: defects repaired (reply-auto-timestamp, QUERIER_MAX_PENDING_QUERIES), their bytes stated
+# and not judged. d1f734a1b91 over a17f8e64242: nostd 0, pdef +96, api -80, ship +48; RAM 0 in each.
+# Only a build whose policy may be on at run time compiles the stamp (STAMPS_REPLIES); one fixed off
+# keeps no byte of it.
+# In pdef: send_reply +171, less next_to_end -23 and a step of the session -46.
+# What can go: Session::reply_query copies all of AnswerParts to state one field of it, and calls
+# reply_stated from two places.
+estimate = [40, 100]

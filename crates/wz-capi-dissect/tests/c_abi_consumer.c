@@ -1989,8 +1989,8 @@ static int check_follow_door(void) {
         rc = wz_dissect_live_field_values_since(h, "demo/**=protobuf", "", "1", 0, &doc);
         CHECK(rc == WZ_DISSECT_OK && doc != NULL, "field_values_since rc=%d", rc);
         CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":8},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":8},")) ==
+                      "{\"document\":{\"name\":\"field_values\",\"revision\":10},",
+                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":10},")) ==
                   0,
               "the values document opens with its revision: %s", doc);
         wz_dissect_string_free(doc);
@@ -2019,8 +2019,8 @@ static int check_follow_door(void) {
         CHECK(rc == WZ_DISSECT_OK && doc != NULL,
               "field_values_since_window rc=%d", rc);
         CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":8},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":8},")) ==
+                      "{\"document\":{\"name\":\"field_values\",\"revision\":10},",
+                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":10},")) ==
                   0,
               "the windowed door writes the same document: %s", doc);
         wz_dissect_string_free(doc);
@@ -2056,7 +2056,7 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_field_values_asked(h, "demo/**=protobuf", "", ask, 2, 16,
                                                     0, 3, &doc);
             CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
-                      strstr(doc, "\"name\":\"field_values\",\"revision\":8}") != NULL,
+                      strstr(doc, "\"name\":\"field_values\",\"revision\":10}") != NULL,
                   "field_values_asked rc=%d", rc);
             wz_dissect_string_free(doc);
         }
@@ -2715,6 +2715,63 @@ static int check_proto_encode_door(void) {
           "a null root message rc=%d", rc);
     rc = wz_dissect_proto_encode("m.Root", files, 2, 0, "{}", NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "a null out rc=%d", rc);
+    return 0;
+}
+
+/* (ABI 75) -- THE SAME MESSAGE IN STEPS, driven from C the way a consumer that
+ * sends a large field will: one schema handle, a plan around a buffer it lends,
+ * and the bytes in a buffer of its own. */
+static int check_proto_plan_doors(void) {
+    static const char text[] =
+        "syntax = \"proto3\";\n"
+        "message Frame { int32 id = 1; bytes image = 2; }\n";
+    static const unsigned char want[] = {0x08, 0x07, 0x12, 0x03, 'a', 'b', 'c'};
+    wz_dissect_proto_file file;
+    wz_dissect_proto_schema *schema = NULL;
+    wz_dissect_proto_plan *plan = NULL;
+    wz_dissect_bytes image;
+    unsigned char out[sizeof want];
+    char *refusal = NULL;
+    size_t length = 0;
+    size_t needed = 0;
+    int rc;
+
+    CHECK(sizeof(wz_dissect_bytes) == 2 * sizeof(void *) &&
+              offsetof(wz_dissect_bytes, bytes) == 0 &&
+              offsetof(wz_dissect_bytes, len) == sizeof(void *),
+          "wz_dissect_bytes is not a pointer and a length");
+
+    file.name = "frame.proto";
+    file.text = (const unsigned char *)text;
+    file.text_len = sizeof text - 1;
+    rc = wz_dissect_proto_schema_open(&file, 1, 0, &schema, &refusal);
+    CHECK(rc == WZ_DISSECT_OK && schema != NULL && refusal == NULL,
+          "schema_open rc=%d", rc);
+
+    image.bytes = (const unsigned char *)"abc";
+    image.len = 3;
+    rc = wz_dissect_proto_plan_make(schema, "Frame",
+                                    "{\"id\":7,\"image\":{\"@lent\":0}}", &image, 1,
+                                    &plan, &length, &refusal);
+    CHECK(rc == WZ_DISSECT_OK && plan != NULL && refusal == NULL,
+          "plan_make rc=%d", rc);
+    CHECK(length == sizeof want, "the plan is %zu bytes", length);
+    rc = wz_dissect_proto_plan_write(plan, out, sizeof out, &needed);
+    CHECK(rc == WZ_DISSECT_OK && needed == sizeof want &&
+              memcmp(out, want, sizeof want) == 0,
+          "unexpected bytes, rc=%d needed=%zu", rc, needed);
+    wz_dissect_proto_plan_close(plan);
+
+    /* A refusal is OK with no plan and the encode function's document. */
+    rc = wz_dissect_proto_plan_make(schema, "Frame", "{\"id\":{\"@lent\":0}}",
+                                    &image, 1, &plan, &length, &refusal);
+    CHECK(rc == WZ_DISSECT_OK && plan == NULL && refusal != NULL && length == 0,
+          "a refused plan rc=%d", rc);
+    CHECK(strstr(refusal, "\"name\":\"proto_encode\",\"revision\":1") != NULL &&
+              strstr(refusal, "\"values_path\":\"/id\"") != NULL,
+          "unexpected refusal: %s", refusal);
+    wz_dissect_string_free(refusal);
+    wz_dissect_proto_schema_close(schema);
     return 0;
 }
 
@@ -5222,8 +5279,10 @@ int main(void) {
      * `stream_bytes` and `plaintext_bytes`, what went with them that is not a
      * message. Keys arrive; nothing retires.
      * 9: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
-     * nothing retires. */
-    revisioned[4].revision = 9;
+     * nothing retires.
+     * 10: `body_bytes` counts what a message leaves when its body goes, and a
+     * declaration. A value moves under a stationary key; nothing retires. */
+    revisioned[4].revision = 10;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;
@@ -5920,6 +5979,12 @@ int main(void) {
      * that schema's message, so a consumer that sends never writes the wire
      * format itself. */
     if (check_proto_encode_door() != 0) {
+        return 1;
+    }
+
+    /* (ABI 75) -- the same bytes, from a schema read once, around a buffer this
+     * program lends. */
+    if (check_proto_plan_doors() != 0) {
         return 1;
     }
 

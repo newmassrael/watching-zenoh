@@ -15,15 +15,12 @@ mod apfull_router_reconcile_pico_interop;
 mod apfull_storage_plane_pico_interop;
 mod close_answer_twice_and_diff;
 mod close_scope_zenohd_witness;
-mod conformance_upper_tester_on_wz_pico_library;
 mod coop_group_to_pico;
 mod coop_peer_to_pico;
 mod coop_sample_reliability;
 mod coop_storage_pico_put_then_get;
-mod droppable_twice_and_diff;
 mod empty_batch_twice_and_diff;
 mod fragment_rx_twice_and_diff;
-mod group_leave_twice_and_diff;
 mod hal_timer_routing;
 mod handshake_cookie_twice_and_diff;
 mod initial_push_remote_twice_and_diff;
@@ -73,9 +70,11 @@ mod query_consolidation_wire_byte_divergence;
 mod recorded_stalled_chains;
 mod recorded_zenohd_sessions;
 mod reply_err_qos_twice_and_diff;
-mod reply_ext_chain_twice_and_diff;
 mod reply_keyexpr_contract_zenoh_zget;
 mod reply_qos_zenohd_differential;
+// A helper of the system layer, whose modules here that use it still owe their move there.
+#[path = "../../system/files/router_events.rs"]
+mod router_events;
 mod usrpwd_zenohd_interop;
 mod wz_adminspace_query_zenohd_interop;
 mod wz_advanced_pubsub_zenoh_ext_interop;

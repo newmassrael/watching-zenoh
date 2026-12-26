@@ -1032,6 +1032,53 @@ pub struct PosixUdpSocket {
     fd: c_int,
 }
 
+/// Bind `fd` to the device `iface` names, so it sends and receives by that device alone. The kernel
+/// reads the name by the length passed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[inline]
+pub(crate) fn bind_device(fd: c_int, iface: &str) -> Result<(), PosixNetError> {
+    // SAFETY: the name's bytes are live for the call and the length passed is theirs.
+    unsafe {
+        set_option_bytes(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            iface.as_ptr().cast(),
+            iface.len() as libc::socklen_t,
+        )
+    }
+    .map_err(PosixNetError::BindDevice)
+}
+
+/// See the form of this function for Linux: this host binds no socket to a device, so the name is
+/// passed over and told.
+#[cfg(all(
+    feature = "link-socket-place",
+    not(any(target_os = "linux", target_os = "android"))
+))]
+pub(crate) fn bind_device(_fd: c_int, iface: &str) -> Result<(), PosixNetError> {
+    wz_runtime_coop::socket_place::tell_unbound(iface);
+    Ok(())
+}
+
+/// Mark what `fd`, an IPv4 socket where `ipv4` and an IPv6 one otherwise, sends with the traffic
+/// class `class`, as written: `IP_TOS` or `IPV6_TCLASS`. `Ok(false)` where the kernel's IPv6 socket
+/// is not marked here (Neutrino), and nothing is set.
+#[cfg(any(feature = "host-multicast", feature = "link-socket-place"))]
+pub(crate) fn set_traffic_class(fd: c_int, ipv4: bool, class: u32) -> Result<bool, PosixNetError> {
+    let (level, name) = if ipv4 {
+        (libc::IPPROTO_IP, libc::IP_TOS)
+    } else {
+        #[cfg(target_os = "nto")]
+        return Ok(false);
+        #[cfg(not(target_os = "nto"))]
+        (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+    };
+    set_option(fd, level, name, &(class as c_int))
+        .map(|()| true)
+        .map_err(PosixNetError::MulticastOption)
+}
+
 impl PosixUdpSocket {
     /// A socket of `at`'s family bound to `at`, opened by the host's own calls: what every stack
     /// of these sockets binds through ([`DatagramSocket::bind`]), whose network is the host's.
@@ -1060,21 +1107,11 @@ impl PosixUdpSocket {
 
     /// Bind this socket to the device `iface` names, so it sends and receives by that device
     /// alone, as zenoh's UDP link does on Linux and Android
-    /// (`commons/zenoh-util/src/net/mod.rs` @ `socket.bind_device(Some(iface.as_bytes()))?;`). The
-    /// kernel reads the name by the length passed, as that call passes it.
+    /// (`commons/zenoh-util/src/net/mod.rs` @ `socket.bind_device(Some(iface.as_bytes()))?;`), which
+    /// passes the name by its length too.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
-        // SAFETY: the name's bytes are live for the call and the length passed is theirs.
-        unsafe {
-            set_option_bytes(
-                self.fd,
-                libc::SOL_SOCKET,
-                libc::SO_BINDTODEVICE,
-                iface.as_ptr().cast(),
-                iface.len() as libc::socklen_t,
-            )
-        }
-        .map_err(PosixNetError::BindDevice)
+        bind_device(self.fd, iface)
     }
 
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
@@ -1303,6 +1340,23 @@ impl DatagramSocket for PosixUdpSocket {
         Self::bind_to_device(self, iface)
     }
 
+    #[cfg(all(
+        feature = "link-socket-place",
+        not(any(target_os = "linux", target_os = "android"))
+    ))]
+    fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
+        bind_device(self.fd, iface)
+    }
+
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, PosixNetError>> {
+        Some(set_traffic_class(
+            self.fd,
+            bound_at(self.fd).is_ipv4(),
+            class,
+        ))
+    }
+
     // The port a bind on port 0 was given, and, once the socket is connected, the address its
     // datagrams leave from, as upstream's UDP link names its end
     // (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let src_addr = socket`).
@@ -1374,7 +1428,7 @@ impl DatagramSocket for PosixUdpSocket {
         crate::hold_for(timeout_us)
     }
 
-    #[cfg(feature = "multicast-send-hold")]
+    #[cfg(any(feature = "multicast-send-hold", feature = "room-promises"))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         crate::measured(|| poll_writable(self.fd, timeout_us))
     }

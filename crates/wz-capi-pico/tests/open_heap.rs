@@ -24,6 +24,9 @@
 //! allocates nothing for the entities declared after it.
 
 #![cfg(feature = "link-tcp")]
+
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -378,20 +381,17 @@ impl Entities {
     }
 }
 
-/// Declare one entity of each kind on `session` as phase `phase`. Turned red, in a build whose
-/// tables take their memory at the open, by a declare that takes a row, a key or a handle of the
+/// Declare one entity of each kind on `session` as phase `phase`. Turned red by a declare that takes a row, a key or a handle of the
 /// allocator.
 unsafe fn measured_entities(phase: u8, session: &z_owned_session_t) -> Entities {
     let mut entities = None;
     let allocations = measured(phase, || {
         entities = Some(unsafe { Entities::declare(session) });
     });
-    if cfg!(not(feature = "tables-on-use")) {
-        assert_eq!(
-            allocations, 0,
-            "the session took its entities' memory at the open"
-        );
-    }
+    assert_eq!(
+        allocations, 0,
+        "the session took its entities' memory at the open"
+    );
     entities.expect("declared above")
 }
 

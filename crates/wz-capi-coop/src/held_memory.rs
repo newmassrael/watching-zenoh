@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a session's open took of memory, part by part ([`HeldMemory`]): the rows a C ABI reports
-//! (`memory-rows`, `Session::memory_rows`).
-//!
-//! # A session whose tables are placed at the open
+//! What a session's open took of memory, part by part ([`rows`]): the rows a C ABI reports
+//! (`memory-rows`, `Session::memory_rows`). A session keeps nothing for it but where its plan is
+//! read again from (`arena::PlanAgain`), so the open writes no row for a report that may never be
+//! asked.
 //!
 //! The open takes one block (`crate::image`): the state and the engine, the rows of the
 //! application's tables, whose number is the build's, and the arena its plan laid out. Each part is
@@ -16,14 +16,7 @@
 //! the link takes its row, those are the one row outside the block.
 //!
 //! Where that block's memory commits its pages in parts (`commit-rows`), the rows are what is reserved,
-//! and the bytes of them not committed yet are told apart ([`HeldMemory::waiting_bytes`]).
-//!
-//! # A session whose tables take their memory on use
-//!
-//! The open takes the block of the state and the engine alone, and the rest is taken as it is
-//! used: the report states the most each table, each link's buffers and each of the ABI's places
-//! take under the counts the open resolved. What a peer's declarations take is not among them, as
-//! it is the peer's doing and not of the session's own rows.
+//! and the bytes of them not committed yet are told apart (`Session::waiting_bytes`).
 
 use core::ffi::CStr;
 
@@ -31,7 +24,9 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::bounded::RowCount;
 use wz_session_core::session_memory::MemoryRow;
 
-use crate::arena::ArenaRow;
+use crate::arena::{ArenaPart, ArenaRow, OpenRows, ROWS_BESIDE};
+use crate::engine::{app_table, AfterArena};
+use wz_session_core::byte_cells::LentByteCells;
 
 /// The tables of the application's half of a session, each by the count its rows are lent under.
 const TABLES: [RowCount; 7] = [
@@ -98,228 +93,102 @@ const fn key_row(bytes: usize) -> MemoryRow {
     row_of((c"session keys", c"KEY_ARENA_BYTES"), bytes, 1)
 }
 
-#[cfg(not(wz_on_use))]
-pub(crate) use placed::HeldMemory;
-#[cfg(wz_on_use)]
-pub(crate) use taken_on_use::HeldMemory;
-
-/// What a session whose tables are placed at its open keeps of its block's layout.
-#[cfg(not(wz_on_use))]
-mod placed {
-    use super::*;
-    #[cfg(feature = "app-transport")]
-    use crate::arena::ArenaPart;
-    use crate::arena::{ListedRows, RegionPlan, ARENA_ROWS, ROWS_BESIDE};
-    use crate::engine::{app_table, AfterArena};
-    use core::ptr::addr_of_mut;
-    use wz_session_core::byte_cells::LentByteCells;
-
-    /// The rows of the block the build lays out whatever the open's config says: the tables of the
-    /// application's half of callback set `Abi`, none of a count or a size of zero where the build
-    /// keeps that table. A constant, so a report walks no description. The session's keys are
-    /// the open's limit's ([`key_row`]).
-    const fn build_rows<Abi: EngineCallbacks>() -> [MemoryRow; TABLES.len()] {
-        let mut rows = [row_of((c"", c""), 0, 0); TABLES.len()];
-        let mut at = 0;
-        while let (Some((_, [table, ..])), Some((_, [row, ..]))) =
-            (TABLES.split_at_checked(at), rows.split_at_mut_checked(at))
-        {
-            let (count, entry_bytes) = app_table::<Abi>(*table);
-            *row = row_of(table_names(*table), count, entry_bytes);
-            at = at.saturating_add(1);
-        }
-        rows
+/// The rows of the block the build lays out whatever the open's config says: the tables of the
+/// application's half of callback set `Abi`, none of a count or a size of zero where the build
+/// keeps that table. A constant, so a report walks no description. The session's keys are
+/// the open's limit's ([`key_row`]).
+const fn build_rows<Abi: EngineCallbacks>() -> [MemoryRow; TABLES.len()] {
+    let mut rows = [row_of((c"", c""), 0, 0); TABLES.len()];
+    let mut at = 0;
+    while let (Some((_, [table, ..])), Some((_, [row, ..]))) =
+        (TABLES.split_at_checked(at), rows.split_at_mut_checked(at))
+    {
+        let (count, entry_bytes) = app_table::<Abi>(*table);
+        *row = row_of(table_names(*table), count, entry_bytes);
+        at = at.saturating_add(1);
     }
+    rows
+}
 
-    /// The bytes of the session's block, and the rows of the plan its arena was laid out by, the
-    /// first `laid` of the list.
-    pub(crate) struct HeldMemory {
-        block: usize,
-        rows: ListedRows<ARENA_ROWS>,
-        laid: usize,
-        /// The bytes of the keys' blocks.
-        keys: usize,
-        /// The links whose queue lies outside the block and the bytes of one's, where the memory the
-        /// block came from gives each link past the first its own: none where the block holds them.
-        #[cfg(wz_queues_parted)]
-        queues_apart: (usize, usize),
-        /// The account of the block's pages, where its memory commits them in parts.
-        #[cfg(wz_rows_late)]
-        late: Option<wz_heap::late_commit::LateRef>,
-    }
+/// What a report reads of its session beside the plan.
+pub(crate) struct BlockTaken {
+    /// The bytes of the session's block.
+    pub(crate) bytes: usize,
+    /// The bytes of the keys' blocks among them.
+    pub(crate) keys: usize,
+    /// Whether the memory the block came from gives each link over a program's transport past the
+    /// first its queue apart from it.
+    #[cfg(wz_queues_parted)]
+    pub(crate) queues_apart: bool,
+}
 
-    impl HeldMemory {
-        /// Write at `at` what the open of a block of `block` bytes laid out by `plan` took, `keys` of
-        /// them the keys' blocks, the queues of the links over a program's transport taken apart from
-        /// it where `per_link`: the plan's list copied where it lies, so the open's frame holds no
-        /// table of the rows.
-        ///
-        /// # Safety
-        /// `at` is valid for writes of a `Self` and aligned for it; `late` is of the block the
-        /// session holds for as long as it holds this.
-        pub(crate) unsafe fn write_at(
-            at: *mut Self,
-            block: usize,
-            plan: &RegionPlan,
-            keys: usize,
-            #[cfg(wz_queues_parted)] apart: bool,
-            #[cfg(wz_rows_late)] late: Option<wz_heap::late_commit::LateRef>,
-        ) {
-            let (rows, laid) = plan.listed();
-            // The queues the block does not hold are the last row of the list, which it leaves out.
-            #[cfg(wz_queues_parted)]
-            let (laid, queues_apart) = match plan.places().program_links().further() {
-                further @ (1.., _) if apart => (laid.saturating_sub(1), further),
-                _ => (laid, (0, 0)),
-            };
-            // SAFETY: the caller's: each field is written once through a pointer to it, inside the
-            // value `at` is valid for, the list before it is read there.
-            unsafe {
-                addr_of_mut!((*at).block).write(block);
-                addr_of_mut!((*at).laid).write(laid);
-                addr_of_mut!((*at).keys).write(keys);
-                #[cfg(wz_rows_late)]
-                addr_of_mut!((*at).late).write(late);
-                addr_of_mut!((*at).rows).copy_from_nonoverlapping(rows, 1);
-                #[cfg(wz_queues_parted)]
-                addr_of_mut!((*at).queues_apart).write(queues_apart);
-            }
-        }
-
-        /// The bytes of the block reserved and not committed yet: the rows past each table's
-        /// guaranteed count no slot has reached. None where the block was committed whole.
-        pub(crate) fn waiting_bytes(&self) -> usize {
-            #[cfg(wz_rows_late)]
-            if let Some(late) = &self.late {
-                return late.block().waiting();
-            }
-            0
-        }
-
-        /// Hand `each` the parts of the block beside the state, in the order they lie in it: the
-        /// arena's, then the application's rows, those of tables that lie beside one another each
-        /// as if apart and the places they leave unused before them, and then the keys.
-        fn parts<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
-            // A table's links lie in its body beside its cells, which its row counts alone.
-            let mut links = 0usize;
-            for row in self.rows.in_place(self.laid) {
-                if row.name.is_table() {
-                    links = links.saturating_add(LentByteCells::links_bytes(row.count));
-                }
-                each(laid_row(&row));
-            }
-            if links != 0 {
-                each(row_of((c"table links", c""), links, 1));
-            }
-            if ROWS_BESIDE {
-                each(row_of(
-                    (c"places between tables", c""),
-                    AfterArena::<Abi>::UNUSED,
-                    1,
-                ));
-            }
-            let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
-            for row in built {
-                if row.count != 0 && row.entry_bytes != 0 {
-                    each(*row);
-                }
-            }
-            each(key_row(self.keys));
-        }
-
-        /// Hand `each` every row of the session's, the rows of its block first.
-        pub(crate) fn rows<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
-            let mut left = self.block;
-            self.parts::<Abi>(&mut |row| {
-                left = left.saturating_sub(row.total().unwrap_or(usize::MAX));
-            });
-            each(state_row(left));
-            self.parts::<Abi>(each);
-            #[cfg(wz_queues_parted)]
-            if let (links @ 1.., bytes) = self.queues_apart {
-                each(row_of(ArenaPart::FurtherLinkQueues.names(), links, bytes));
-            }
-        }
+/// Hand `each` every row of the session whose open took `taken` by `plan`: the rows of its block, the
+/// state's first, and then the queues that lie apart from it.
+pub(crate) fn rows<Abi: EngineCallbacks>(
+    plan: &OpenRows,
+    taken: &BlockTaken,
+    each: &mut dyn FnMut(MemoryRow),
+) {
+    #[cfg(wz_queues_parted)]
+    let (queue_links, queue_bytes) = if taken.queues_apart {
+        plan.places().program_links().further()
+    } else {
+        (0, 0)
+    };
+    // The row of the plan that lies outside the block.
+    #[cfg(wz_queues_parted)]
+    let outside = (queue_links != 0).then_some(ArenaPart::FurtherLinkQueues);
+    #[cfg(not(wz_queues_parted))]
+    let outside = None;
+    let mut left = taken.bytes;
+    parts::<Abi>(plan, taken.keys, outside, &mut |row| {
+        left = left.saturating_sub(row.total().unwrap_or(usize::MAX));
+    });
+    each(state_row(left));
+    parts::<Abi>(plan, taken.keys, outside, each);
+    #[cfg(wz_queues_parted)]
+    if queue_links != 0 {
+        each(row_of(
+            ArenaPart::FurtherLinkQueues.names(),
+            queue_links,
+            queue_bytes,
+        ));
     }
 }
 
-/// What a session whose tables take their memory on use keeps of the counts they take it under.
-#[cfg(wz_on_use)]
-mod taken_on_use {
-    use super::*;
-    use crate::arena::{ArenaPart, ArenaRefused, LentCounts, RegionPlan, TransportRows};
-    use crate::engine::{watcher_row_bytes, CoopTables};
-    use wz_capi_port::{AbiPlaces, KindRows};
-    use wz_session_core::bounded::RowCounts;
-    use wz_session_core::limits::SessionLimits;
-
-    /// The bytes of the session's block, and the counts its plan resolved.
-    pub(crate) struct HeldMemory {
-        block: usize,
-        tables: RowCounts,
-        kinds: KindRows,
-        key_bytes: usize,
-        transport: TransportRows,
-        faces: (usize, usize),
+/// Hand `each` the parts of the block beside the state, in the order they lie in it: the rows of
+/// `plan` but the one that lies `outside`, then the application's rows, those of tables that lie
+/// beside one another each as if apart and the places they leave unused before them, and then the
+/// `keys` bytes of the keys.
+fn parts<Abi: EngineCallbacks>(
+    plan: &OpenRows,
+    keys: usize,
+    outside: Option<ArenaPart>,
+    each: &mut dyn FnMut(MemoryRow),
+) {
+    // A table's links lie in its body beside its cells, which its row counts alone.
+    let mut links = 0usize;
+    for row in plan.rows().filter(|row| Some(row.name) != outside) {
+        if row.name.is_table() {
+            links = links.saturating_add(LentByteCells::links_bytes(row.count));
+        }
+        each(laid_row(&row));
     }
-
-    impl HeldMemory {
-        /// What the open of a block of `block` bytes counted by `plan` and, under its `limits`,
-        /// of its declarations and the ABI's places as `counts`: its lists of watchers
-        /// held to `watchers` rows each, and each face it holds kept in `face_bytes`.
-        pub(crate) fn of<Abi: EngineCallbacks>(
-            block: usize,
-            plan: &RegionPlan,
-            counts: LentCounts<'_>,
-            limits: &SessionLimits,
-            watchers: usize,
-            face_bytes: usize,
-        ) -> Result<Self, ArenaRefused> {
-            Ok(Self {
-                block,
-                tables: CoopTables::<Abi>::row_counts(counts.tables)
-                    .with(RowCount::DeclWatchers, watchers),
-                kinds: *counts.kinds,
-                key_bytes: crate::arena::key_bytes(limits)?,
-                transport: *plan.transport(),
-                faces: (plan.face_sets(), face_bytes),
-            })
-        }
-
-        /// No byte of the session's one block waits for a commit: it holds no table.
-        pub(crate) fn waiting_bytes(&self) -> usize {
-            0
-        }
-
-        /// Hand `each` every row of the session's, its block first.
-        pub(crate) fn rows<Abi: EngineCallbacks>(&self, each: &mut dyn FnMut(MemoryRow)) {
-            each(state_row(self.block));
-            let mut counted = |row: MemoryRow| {
-                if row.count != 0 && row.entry_bytes != 0 {
-                    each(row);
-                }
-            };
-            for table in TABLES {
-                // The one table of entities holds the subscribers' rows with the rest.
-                let bytes = match table {
-                    RowCount::Subscribers => 0,
-                    RowCount::DeclWatchers => watcher_row_bytes::<Abi>(),
-                    table => CoopTables::<Abi>::row_bytes(table),
-                };
-                counted(row_of(table_names(table), self.tables.rows(table), bytes));
-            }
-            counted(key_row(self.key_bytes));
-            self.transport
-                .taken_on_use(&mut |row| counted(laid_row(&row)));
-            let (faces, face_bytes) = self.faces;
-            counted(row_of(ArenaPart::FaceRows.names(), faces, face_bytes));
-            for places in <Abi::Places as AbiPlaces>::ROWS {
-                counted(row_of(
-                    ArenaPart::AbiPlaces(places.per).names(),
-                    places.count(&self.kinds),
-                    places.bytes(&self.kinds),
-                ));
-            }
+    if links != 0 {
+        each(row_of((c"table links", c""), links, 1));
+    }
+    if ROWS_BESIDE {
+        each(row_of(
+            (c"places between tables", c""),
+            AfterArena::<Abi>::UNUSED,
+            1,
+        ));
+    }
+    let built: &'static [MemoryRow] = const { &build_rows::<Abi>() };
+    for row in built {
+        if row.count != 0 && row.entry_bytes != 0 {
+            each(*row);
         }
     }
+    each(key_row(keys));
 }

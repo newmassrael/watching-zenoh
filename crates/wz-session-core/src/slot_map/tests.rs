@@ -96,11 +96,6 @@ impl<T, const N: usize> RegionMap<T, N> {
         self.table_mut().lend(lend)
     }
 
-    fn for_insert(&mut self) -> SlotsMut<'_, Test, T, InSlot> {
-        let lend = self.lend();
-        self.table_mut().lend_for_insert(lend)
-    }
-
     /// How many slots the table made, each a row's place among its rows.
     fn slots(&self) -> usize {
         self.table().cols.slots()
@@ -127,7 +122,10 @@ impl<T, const N: usize> RegionMap<T, N> {
     }
 
     fn insert(&mut self, value: T) -> Result<Handle<Test>, CapacityFull<T>> {
-        self.for_insert().insert(value)
+        match self.vacant() {
+            Some(vacant) => Ok(vacant.insert(value).0),
+            None => Err(CapacityFull(value)),
+        }
     }
 
     fn vacant(&mut self) -> Option<Vacant<'_, Test, T>> {
@@ -505,86 +503,32 @@ fn a_pinned_row_removed_leaves_every_lookup_and_comes_back_at_its_last_unpin() {
     assert_eq!(map.get(h), None);
 }
 
-/// A kept slot hands its row back as any removal does, and no row takes it while it is kept: its
-/// handle names no row, the table counts it, and a table it fills refuses the next row, until it
-/// is let go of, which frees it at a generation the old handle does not name. A row pinned as it
-/// goes is handed back by its last unpin, its slot kept. The CONTROL is the row's removal handing
-/// it back. Turned red by a kept slot put on the free list (the next insert takes it), by a
-/// let-go that leaves it off the list, or by a pinned row's slot freed at its last unpin.
+/// A place of a table names the row its slot holds, live or retired while a pin holds it, with its
+/// handle, and none once the slot is free or where none was made. The CONTROL is the live row
+/// beside it. Turned red by `SlotsRef::held_at` passing a retired row over, or answering a slot that
+/// was freed.
 #[test]
-fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
-    let mut map = Map::<2>::new();
-    map.limit_to(1);
-    let h = map.insert(7).unwrap();
-    assert!(map.raw().keep(h.erase()));
-    assert_eq!(map.remove(h), Some(Removal::Taken(7)), "CONTROL");
-    assert_eq!(map.get(h), None);
-    assert!(!map.holds_slot(h), "no row is in it");
-    assert_eq!(map.len(), 1, "the table counts it");
-    assert!(map.insert(8).is_err(), "the table is full to the next row");
-    assert!(
-        !map.raw().keep(h.erase()),
-        "a slot with no row is kept already"
-    );
-    assert!(map.raw().let_go_kept(h.erase()));
-    assert!(!map.raw().let_go_kept(h.erase()), "let go of once");
-    assert_eq!(map.len(), 0);
-    let next = map.insert(8).unwrap();
-    assert_eq!(next.place(), h.place());
-    assert_ne!(next, h, "a new generation");
-
-    let pinned = map.pin(next).unwrap();
-    assert!(
-        map.raw().keep(next.erase()),
-        "a pinned row's slot is kept too"
-    );
-    assert_eq!(map.remove(next), Some(Removal::AfterCalls));
-    assert_eq!(map.unpin(pinned), Some(8), "its last unpin hands it back");
-    assert!(map.insert(9).is_err(), "its slot is kept");
-    assert!(map.raw().let_go_kept(next.erase()));
-    assert!(map.insert(9).is_ok());
-}
-
-/// A table keeps and lets go of a slot in one call as its raw slots do, where its set lends it its
-/// rows and where it keeps them itself. The CONTROL is the slot freed with nothing kept. Turned red
-/// by a hold that keeps no slot, or by a let-go that leaves it kept.
-#[test]
-fn a_slot_is_held_in_one_call_of_its_table() {
-    let mut lent: RegionMap<u32, 2> = placed();
-    let h = lent.insert(7).expect("room");
-    let lend = lent.lend();
-    lent.table_mut().hold_slot(lend, h.erase(), true);
-    assert_eq!(lent.remove(h), Some(Removal::Taken(7)));
-    assert_eq!(lent.len(), 1, "the slot is kept");
-    lent.table_mut().hold_slot(lend, h.erase(), false);
-    assert_eq!(lent.len(), 0, "and let go of");
-    let next = lent.insert(8).expect("room");
-    assert_eq!(lent.remove(next), Some(Removal::Taken(8)));
-    assert_eq!(lent.len(), 0, "CONTROL");
-
-    let mut own = Map::<2>::new();
-    let h = own.insert(7).expect("room");
-    own.hold_slot((), h.erase(), true);
-    assert_eq!(own.remove(h), Some(Removal::Taken(7)));
-    assert_eq!(own.len(), 1, "the slot is kept");
-    own.hold_slot((), h.erase(), false);
-    assert_eq!(own.len(), 0, "and let go of");
-}
-
-/// A slot let go of while its row stands is freed by the row's removal as any slot is. The CONTROL
-/// is the keep taken. Turned red by a let-go of a live row's slot that frees it under the row, or
-/// that leaves it kept.
-#[test]
-fn a_slot_let_go_of_while_its_row_stands_is_freed_by_its_removal() {
-    let mut map = Map::<2>::new();
-    map.limit_to(1);
-    let h = map.insert(7).unwrap();
-    assert!(map.raw().keep(h.erase()), "CONTROL");
-    assert!(map.raw().let_go_kept(h.erase()));
-    assert_eq!(map.get(h), Some(&7), "the row stands");
-    assert_eq!(map.remove(h), Some(Removal::Taken(7)));
-    assert_eq!(map.len(), 0);
-    assert!(map.insert(8).is_ok(), "the slot was freed");
+fn a_place_names_the_row_its_slot_holds_until_its_last_pin() {
+    let mut map = Map::<4>::new();
+    let live = map.insert(7).unwrap();
+    let gone = map.insert(8).unwrap();
+    let held = |map: &Map<4>, at: usize| {
+        map.lend_ref(())
+            .held_at(at)
+            .map(|(handle, row, _)| (handle, *row))
+    };
+    assert_eq!(held(&map, gone.place()), Some((gone, 8)));
+    assert_eq!(held(&map, 2), None, "no slot made");
+    let mut entry = map.entry(gone).expect("the row");
+    assert!(entry.pin() && entry.pin());
+    assert_eq!(entry.remove(), Some(Removal::AfterCalls));
+    assert_eq!(map.get(gone), None, "gone from every lookup");
+    assert_eq!(held(&map, gone.place()), Some((gone, 8)), "held still");
+    assert_eq!(map.release(gone), None, "one pin left");
+    assert_eq!(held(&map, gone.place()), Some((gone, 8)));
+    assert_eq!(map.release(gone), Some(8));
+    assert_eq!(held(&map, gone.place()), None, "its slot is free");
+    assert_eq!(held(&map, live.place()), Some((live, 7)), "CONTROL");
 }
 
 #[test]
@@ -862,7 +806,7 @@ fn a_placed_table_adds_its_free_slots_by_its_rows_stride() {
 fn a_table_made_without_rows_on_the_lent_policy_refuses_every_insert() {
     let mut map = SlotMap::<Test, u32, 4, Lent>::new();
     assert!(map.is_full());
-    assert!(map.lend_for_insert(SetHandle::default()).insert(1).is_err());
+    assert!(map.vacant_in(SetHandle::default()).is_none());
 }
 
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
@@ -929,19 +873,6 @@ fn dropping_a_growable_table_drops_its_live_and_retired_rows_once() {
     let drops = Cell::new(0);
     drops_each_row_once(
         SlotMap::<Test, Counted<'_>, 4, crate::bounded::Heap>::new(),
-        &drops,
-    );
-}
-
-/// The on-use policy drops each of its rows once too, from the rows its first insert took. Turned
-/// red by a drop of `FirstUse` that skips a written row, drops a retired row twice, or drops a
-/// place no row was written to.
-#[cfg(feature = "alloc")]
-#[test]
-fn dropping_an_on_use_table_drops_its_live_and_retired_rows_once() {
-    let drops = Cell::new(0);
-    drops_each_row_once(
-        SlotMap::<Test, Counted<'_>, 4, crate::bounded::OnUse>::new(),
         &drops,
     );
 }
@@ -1221,6 +1152,31 @@ fn a_table_at_its_bound_adds_no_slot() {
     assert!(map.insert(2).is_err());
     assert_eq!(map.cols.meta.len(), 1, "no slot was added past the bound");
     assert_eq!(map.cols.rows.len(), 1, "nor a place for its row");
+}
+
+/// A slot added to a table whose set lends it its rows is the row's as it is added: named at the
+/// table's floor, on no free list, and free for the next insert, at its next generation, when it
+/// is dropped unwritten. The table's count and the slots made say so at each step. Turned red by
+/// `add_span_slot` naming the slot at another generation than the floor its metadata holds, linking
+/// it free, or counting it twice.
+#[test]
+fn a_slot_added_for_a_row_is_taken_with_no_turn_on_the_free_list() {
+    let mut map = placed::<u32, 2>();
+    let floor = 0xABCD_0007;
+    assert!(map.table_mut().seed_generations(floor));
+    let vacant = map.vacant().expect("a slot is added");
+    assert_eq!(vacant.raw.handle.place(), 0);
+    assert_eq!(vacant.raw.handle.generation(), 7);
+    assert_eq!(vacant.raw.core.free, NIL, "the slot is on no free list");
+    drop(vacant);
+    assert_eq!((map.slots(), map.len()), (1, 0));
+    let first = map.insert(1).expect("the slot dropped unwritten");
+    assert_eq!((first.place(), first.generation()), (0, 8));
+    let second = map.insert(2).expect("a second slot is added");
+    assert_eq!((second.place(), second.generation()), (1, 7));
+    assert_eq!((map.slots(), map.len()), (2, 2));
+    assert_eq!((map.get(first), map.get(second)), (Some(&1), Some(&2)));
+    assert!(map.vacant().is_none(), "no slot past the rows placed");
 }
 
 /// The untyped take hands the handle and the place of a free slot's row, which the caller writes
@@ -1616,10 +1572,7 @@ fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
     assert_eq!((map.slots(), map.capacity()), (0, 0));
     map.lend_rows();
     assert!(
-        map.table_mut()
-            .lend_for_insert(SetHandle::default())
-            .insert(9)
-            .is_err(),
+        map.table_mut().vacant_in(SetHandle::default()).is_none(),
         "a table its set lends no handle has no slot"
     );
     assert_eq!(map.slots(), 0);
@@ -1670,15 +1623,15 @@ fn a_fixed_id_map_of_zero_bytes_is_empty() {
 }
 
 /// The rows a table the contract is read on is made to hold: past the first pages of the growable
-/// and the on-use policies' columns, so the clause that a row stays where it was put spans the
+/// policy's column, so the clause that a row stays where it was put spans the
 /// inserts that make a page there.
 const CONTRACT_ROWS: usize = 40;
 
 #[cfg(feature = "alloc")]
 const _: () = assert!(
-    crate::on_use::page_of(
+    page_of(
         CONTRACT_ROWS - 1,
-        crate::on_use::page_shift(core::mem::size_of::<Option<u32>>())
+        page_shift(core::mem::size_of::<Option<u32>>())
     )
     .0 > 1
 );
@@ -1780,168 +1733,25 @@ fn a_region_table_keeps_the_table_contract() {
     keeps_the_table_contract(&mut placed::<u32, CONTRACT_ROWS>());
 }
 
-/// The on-use policy keeps the table contract, its metadata column taken from the allocator at its
-/// first insert and its rows a page at a time, and never moved. Turned red by a column of that
-/// policy that moves its rows, or that a count does not bound.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_table_keeps_the_table_contract() {
-    keeps_the_table_contract(&mut ContractMap::<crate::bounded::OnUse>::new());
-}
-
-/// An on-use table takes no memory until its first insert, a lookup, a walk and a question of room
-/// among what comes before it, and then holds the count it was made with and not the build's `N`.
-/// Turned red by a table that takes its rows when it is made or asked, or by one that a count does
-/// not bound.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_table_takes_its_rows_at_its_first_insert_and_holds_its_count() {
-    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(3);
-    assert_eq!(map.capacity(), 3);
-    assert!(map.is_empty() && !map.is_full());
-    assert_eq!(map.iter().count(), 0);
-    assert_eq!(map.nth_live(0), None);
-    assert!(!map.holds_rows(), "asking takes nothing");
-    let first = map.insert(1).expect("a row under the count");
-    assert!(map.holds_rows());
-    let first_at: *const u32 = map.get(first).expect("the row just put");
-    assert!(map.insert(2).is_ok());
-    assert!(map.insert(3).is_ok());
-    assert!(map.is_full());
-    match map.insert(4) {
-        Err(CapacityFull(back)) => assert_eq!(back, 4),
-        Ok(_) => panic!("a row went in past the count"),
-    }
-    assert!(core::ptr::eq(
-        map.get(first).expect("the first row stands"),
-        first_at
-    ));
-    let whole = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::new();
-    assert_eq!(whole.capacity(), 8);
-    assert!(!whole.holds_rows());
-}
-
-/// The one body that takes a slot for every on-use table takes the table's rows at its first slot,
-/// stops at the table's count, and takes back a slot let go of unwritten. Turned red by
-/// `take_first_use_slot` reading the columns before it added the slot (a slot of no metadata),
-/// taking one past the count, or leaving a slot let go of counted.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_tables_slot_taker_takes_its_rows_and_stops_at_its_count() {
-    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(2);
-    assert!(
-        !map.holds_rows(),
-        "CONTROL: nothing taken before the first slot"
-    );
-    let (first, row) = map.vacant().expect("a slot under the count").insert(1);
-    assert_eq!(*row, 1);
-    assert!(map.holds_rows(), "the first slot took the rows");
-    drop(map.vacant().expect("a second slot"));
-    assert_eq!(map.len(), 1, "a slot let go of unwritten is not counted");
-    let (second, _) = map.vacant().expect("the slot let go of").insert(2);
-    assert!(map.vacant().is_none(), "the count is reached");
-    assert_eq!((map.get(first), map.get(second)), (Some(&1), Some(&2)));
-}
-
-/// An on-use table whose allocator refuses the rows of its first insert hands the value back and
-/// takes neither column's rows, and takes them at the next insert the allocator gives them to.
-/// Turned red by a growth that counts a slot in one column whose other column was refused, or that
-/// marks a refused column's rows taken.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_table_refused_its_rows_takes_none_and_takes_them_after() {
-    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(3);
-    let refused = crate::test_heap::refused(|| map.insert(1));
-    match refused {
-        Err(CapacityFull(back)) => assert_eq!(back, 1),
-        Ok(_) => panic!("a row went in with its rows refused"),
-    }
-    assert!(!map.holds_rows(), "a refused insert takes no column's rows");
-    assert!(map.is_empty());
-    let first = map
-        .insert(2)
-        .expect("a row once the allocator gives its rows");
-    assert!(map.holds_rows());
-    assert_eq!(map.get(first), Some(&2));
-    assert_eq!(map.len(), 1);
-}
-
-/// Rows of more bytes and a wider alignment than a slot's metadata go in each at its own row's
-/// stride and alignment, through the one body every on-use table grows by, and read back as put:
-/// the two rows of the second page, of two rows, lie one row's stride apart. Turned red by a growth
-/// that writes a row at the metadata's stride or alignment, or by one that counts a slot it wrote
-/// no row for.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
-    #[derive(Debug, PartialEq)]
-    #[repr(align(16))]
-    struct Wide([u64; 3]);
-    let mut map = SlotMap::<Test, Wide, 4, crate::bounded::OnUse>::counted(4);
-    let handles = [0_u64, 1, 2, 3].map(|i| {
-        map.insert(Wide([i, i + 1, i + 2]))
-            .expect("a row under the count")
-    });
-    assert!(map.is_full());
-    let mut places = [0_usize; 4];
-    for (at, (handle, i)) in handles.iter().zip(0_u64..).enumerate() {
-        let row = map.get(*handle).expect("a row put");
-        assert_eq!(row, &Wide([i, i + 1, i + 2]));
-        assert_eq!(row as *const Wide as usize % 16, 0, "aligned for its row");
-        places[at] = row as *const Wide as usize;
-    }
-    let stride = core::mem::size_of::<Option<Wide>>();
-    assert_eq!(places[2] - places[1], stride, "one row's stride apart");
-}
-
-/// An on-use table of all zero bytes counted where it lies holds the count it was handed, as one
-/// `counted` made does, in both columns and in its bound, and refuses a row past it. Turned red by a
-/// `count_to` that leaves either column or the bound at the build's `N`.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_zeroed_on_use_table_counted_where_it_lies_holds_its_count() {
-    // SAFETY: an on-use `SlotMap` is `ZeroEmpty`: all zero bytes are a valid, empty table.
-    let mut map: SlotMap<Test, u32, 8, crate::bounded::OnUse> = unsafe { core::mem::zeroed() };
-    assert_eq!(
-        map.capacity(),
-        8,
-        "zero bytes are a table of the build's bound"
-    );
-    map.count_to(2);
-    assert_eq!(map.capacity(), 2);
-    assert!(!map.holds_rows(), "counting takes nothing");
-    assert!(map.insert(1).is_ok());
-    assert!(map.insert(2).is_ok());
-    assert!(map.is_full());
-    match map.insert(3) {
-        Err(CapacityFull(back)) => assert_eq!(back, 3),
-        Ok(_) => panic!("a row went in past the count"),
-    }
-}
-
-/// A row of an on-use table large enough that a page holds a few of them and not its whole count.
-#[cfg(feature = "alloc")]
+/// A row of a growable table large enough that a full page holds a few of them.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[derive(Debug, PartialEq)]
 struct Big([u64; 24]);
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl Big {
     fn of(i: u64) -> Self {
         Self([i; 24])
     }
 }
 
-/// The bound of the on-use tables of `Big` rows these tests make.
-#[cfg(feature = "alloc")]
-const BIG_ROWS: usize = 64;
+/// A growable table of `Big` rows.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+type BigMap = SlotMap<Test, Big, 2, crate::bounded::Heap>;
 
-/// An on-use table of `Big` rows.
-#[cfg(feature = "alloc")]
-type BigMap = SlotMap<Test, Big, BIG_ROWS, crate::bounded::OnUse>;
-
-/// The rows a full page of an on-use table holds, its rows `row` bytes each: the most a power of
+/// The rows a full page of a growable table holds, its rows `row` bytes each: the most a power of
 /// two counts that fit in one page of memory, 4,096 B, or one.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const fn rows_of_a_page(row: usize) -> usize {
     let rows = 4096 / row;
     if rows <= 1 {
@@ -1951,14 +1761,14 @@ const fn rows_of_a_page(row: usize) -> usize {
     }
 }
 
-/// The rows a full page of an on-use table of `Big` rows holds.
-#[cfg(feature = "alloc")]
+/// The rows a full page of a growable table of `Big` rows holds.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const BIG_PAGE: usize = rows_of_a_page(core::mem::size_of::<Option<Big>>());
 
-/// The first row of each page of an on-use table of `count` rows, full pages of `full` rows: the
+/// The first row of each page of a growable table of `count` rows, full pages of `full` rows: the
 /// first page of one row, each after it twice the one before up to a full page, as a walk of the
 /// pages in order lays them.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 fn page_starts(full: usize, count: usize) -> std::vec::Vec<usize> {
     let (mut starts, mut first, mut size) = (std::vec::Vec::new(), 0, 1);
     while first < count {
@@ -1969,61 +1779,30 @@ fn page_starts(full: usize, count: usize) -> std::vec::Vec<usize> {
     starts
 }
 
-/// The first row of the first full page of an on-use table of `Big` rows: the rows before it fill
+/// The first row of the first full page of a growable table of `Big` rows: the rows before it fill
 /// the pages that double up to it.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const BIG_FULL: usize = BIG_PAGE - 1;
 
-/// An on-use table's first insert takes its metadata column, the list of its rows' pages and its
-/// first page, of one row, not its whole count of rows nor a full page, in two blocks: the metadata
-/// column, and the list with the first page after it, so a table's first row costs the allocations
-/// it did when its rows were taken whole. Turned red by a rows' column that takes all of its count
-/// or a full page at the first row, or by a list taken apart from the first page.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_paged_table_takes_one_page_at_its_first_insert() {
-    let mut map = BigMap::counted(BIG_ROWS);
-    let (put, weight) = crate::test_heap::weighed(|| map.insert(Big::of(1)).is_ok());
-    assert!(put, "a row under the count");
-    let row = core::mem::size_of::<Option<Big>>();
-    let meta = BIG_ROWS * core::mem::size_of::<Meta>();
-    let list = page_starts(BIG_PAGE, BIG_ROWS).len() * core::mem::size_of::<usize>();
-    assert!(
-        BIG_PAGE > 1 && BIG_PAGE < BIG_ROWS && BIG_PAGE * row <= 4096,
-        "CONTROL: a full page holds some of the count's rows, within one page of memory"
-    );
-    assert_eq!(
-        weight.taken,
-        meta + list + row,
-        "the first page holds one row"
-    );
-    assert_eq!(
-        weight.blocks, 2,
-        "the metadata column, and the list with the first page"
-    );
-    assert!(
-        weight.taken < meta + BIG_ROWS * row,
-        "not the whole count of rows"
-    );
-    assert_eq!(weight.given_back, 0);
-}
-
-/// An on-use table reads, finds by address, removes and takes again rows on either side of its
+/// A growable table reads, finds by address, removes and takes again rows on either side of its
 /// pages' edges, in slot order: the edge of the pages that double and the first full page, and of
 /// two full pages. Turned red by a row found in the wrong page or at the wrong place in it
 /// (`Paged::run_of`), or by an address read back against one page only.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_paged_table_reads_and_changes_rows_across_its_pages() {
     assert_eq!(
-        page_starts(BIG_PAGE, BIG_ROWS)[BIG_PAGE.ilog2() as usize],
+        page_starts(BIG_PAGE, 2 * BIG_PAGE)[BIG_PAGE.ilog2() as usize],
         BIG_FULL,
         "CONTROL: the first full page"
     );
     let rows = BIG_FULL + BIG_PAGE + 2;
-    let mut map = BigMap::counted(rows);
+    let mut map = BigMap::new();
     let handles: std::vec::Vec<_> = (0..rows as u64)
-        .map(|i| map.insert(Big::of(i)).expect("a row under the count"))
+        .map(|i| {
+            map.insert(Big::of(i))
+                .expect("a growable table takes a row")
+        })
         .collect();
     for at in [
         BIG_FULL - 1,
@@ -2065,56 +1844,13 @@ fn a_paged_table_reads_and_changes_rows_across_its_pages() {
     }
 }
 
-/// An on-use table's rows stay where they were put as later rows take further pages, and the rows
-/// of a page lie one stride apart. Turned red by a column that moves its rows to grow, or that lays
-/// a page's rows at another stride.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_paged_tables_rows_stay_where_they_were_put_as_pages_are_taken() {
-    let mut map = BigMap::counted(BIG_ROWS);
-    let first = map.insert(Big::of(0)).expect("a row under the count");
-    let first_at: *const Big = map.get(first).expect("the row just put");
-    let later: std::vec::Vec<_> = (1..(3 * BIG_PAGE) as u64)
-        .map(|i| map.insert(Big::of(i)).expect("a row under the count"))
-        .collect();
-    assert!(core::ptr::eq(
-        map.get(first).expect("the first row stands"),
-        first_at
-    ));
-    // `later[i]` is the row `i + 1`: the first and the last row of the first full page.
-    let first_of_page: *const Big = map.get(later[BIG_FULL - 1]).expect("a row put");
-    let last_of_page: *const Big = map.get(later[BIG_FULL + BIG_PAGE - 2]).expect("a row put");
-    assert_eq!(
-        last_of_page as usize - first_of_page as usize,
-        (BIG_PAGE - 1) * core::mem::size_of::<Option<Big>>()
-    );
-}
-
-/// An on-use table holds its count of rows across its pages and refuses the next, handing it back.
-/// Turned red by a paged column that a count does not bound, or that takes a page past it.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_paged_table_refuses_a_row_past_its_count() {
-    let rows = BIG_PAGE + 1;
-    let mut map = BigMap::counted(rows);
-    for i in 0..rows as u64 {
-        assert!(map.insert(Big::of(i)).is_ok(), "a row under the count");
-    }
-    assert!(map.is_full());
-    match map.insert(Big::of(99)) {
-        Err(CapacityFull(back)) => assert_eq!(back, Big::of(99)),
-        Ok(_) => panic!("a row went in past the count"),
-    }
-    assert_eq!(map.len(), rows);
-}
-
-/// An on-use table whose allocator refuses the page of its next row hands the row back, keeps the
+/// A growable table whose allocator refuses the page of its next row hands the row back, keeps the
 /// rows it holds and makes no slot, and takes the page at the next insert the allocator gives it
 /// to. Turned red by a slot counted in the metadata column whose row's page was refused.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
-    let mut map = BigMap::counted(BIG_ROWS);
+    let mut map = BigMap::new();
     for i in 0..BIG_FULL as u64 {
         assert!(
             map.insert(Big::of(i)).is_ok(),
@@ -2140,56 +1876,20 @@ fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
     assert_eq!(map.len(), BIG_FULL + 1);
 }
 
-/// An on-use table whose allocator gives its metadata column but refuses the block of its rows'
-/// list and first page hands its first row back and keeps none of its rows' column, only the
-/// metadata column it was given; given those two blocks, it takes the row. Turned red by a list
-/// kept for a page that never came, or by a list taken apart from the first page, which a third
-/// allocation would have to give.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_paged_table_refused_its_list_and_first_page_keeps_no_rows() {
-    let meta = BIG_ROWS * core::mem::size_of::<Meta>();
-    let mut two = BigMap::counted(BIG_ROWS);
-    let put = crate::test_heap::refused_after(2, || two.insert(Big::of(4)).is_ok());
-    assert!(
-        put,
-        "the metadata column and the list with its first page hold the first row"
-    );
-    let mut map = BigMap::counted(BIG_ROWS);
-    let (handed_back, weight) = crate::test_heap::weighed(|| {
-        crate::test_heap::refused_after(1, || {
-            map.insert(Big::of(5)).err().map(|CapacityFull(back)| back)
-        })
-    });
-    assert_eq!(handed_back, Some(Big::of(5)), "one allocation given");
-    assert_eq!(
-        weight.taken,
-        weight.given_back + meta,
-        "the metadata column kept alone"
-    );
-    let after = map
-        .insert(Big::of(6))
-        .expect("a row once the allocator gives");
-    assert_eq!(map.get(after), Some(&Big::of(6)));
-}
-
-/// An on-use table's drop drops every row it holds and gives back its metadata column, the pages
-/// its rows took and their list, and nothing else was taken for them. Turned red by a drop that
-/// leaves a page or the list taken, drops a row twice or not at all, or by a column that took a
-/// page no row reached.
-#[cfg(feature = "alloc")]
+/// A growable table's drop drops every row it holds and gives back every byte it took. Turned red
+/// by a drop that leaves a page or a list taken, or drops a row twice or not at all.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_paged_table_gives_back_its_pages_and_drops_its_rows() {
     use std::rc::Rc;
-    const ROWS: usize = 1024;
     let page = rows_of_a_page(core::mem::size_of::<Option<Rc<()>>>());
     let held = Rc::new(());
     let (counted, weight) = crate::test_heap::weighed(|| {
-        let mut map = SlotMap::<Test, Rc<()>, ROWS, crate::bounded::OnUse>::counted(ROWS);
+        let mut map = SlotMap::<Test, Rc<()>, 2, crate::bounded::Heap>::new();
         for _ in 0..=page {
             assert!(
                 map.insert(Rc::clone(&held)).is_ok(),
-                "a row under the count"
+                "a growable table takes a row"
             );
         }
         let counted = Rc::strong_count(&held);
@@ -2197,24 +1897,61 @@ fn a_paged_table_gives_back_its_pages_and_drops_its_rows() {
         counted
     });
     assert!(
-        page < ROWS,
-        "CONTROL: the rows reach a second page of several"
+        page_starts(page, page + 1).len() > 1,
+        "CONTROL: the rows reach several pages"
     );
     assert_eq!(counted, page + 2, "every row put");
     assert_eq!(Rc::strong_count(&held), 1, "every row dropped once");
-    let row = core::mem::size_of::<Option<Rc<()>>>();
-    let starts = page_starts(page, ROWS);
-    let list = starts.len() * core::mem::size_of::<usize>();
-    // The pages the rows put reach, through the one their last row lies in: every row before the
-    // first of the next page.
-    let reached = starts.iter().filter(|&&first| first <= page).count();
-    let taken_rows = starts.get(reached).copied().unwrap_or(ROWS);
+    assert!(weight.taken > 0, "CONTROL: the pages are the heap's");
+    assert_eq!(weight.taken, weight.given_back, "every byte given back");
+}
+
+/// A full page holds the most rows a power of two counts that fit in one page of memory, one
+/// for a row as large or larger. Turned red by a page past `PAGE_BYTES`, or a shift that is not
+/// the most that fits.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_page_holds_the_most_rows_of_a_power_of_two_that_fit() {
+    assert_eq!(page_shift(1), 12);
+    assert_eq!(page_shift(184), 4, "22 fit, 16 are a power of two");
+    assert_eq!(page_shift(32), 7);
+    assert_eq!(page_shift(2048), 1);
+    assert_eq!(page_shift(4096), 0);
     assert_eq!(
-        weight.taken,
-        ROWS * core::mem::size_of::<Meta>() + list + taken_rows * row,
-        "the metadata column, the list and the pages the rows reached"
+        page_shift(5000),
+        0,
+        "a row past a page is a page of its own"
     );
-    assert_eq!(weight.taken, weight.given_back, "every one given back");
+    for size in 1..=3 * PAGE_BYTES {
+        let fit = PAGE_BYTES / size;
+        let most = if fit > 1 { fit.ilog2() } else { 0 };
+        assert_eq!(page_shift(size), most, "rows of {size} bytes");
+    }
+}
+
+/// A paged column's pages double from one row to a full page, and every page after is full: a
+/// row's page and its place in it are those a walk of the pages in order finds, for every full
+/// page a power of two counts. Turned red by a row read off the wrong page or the wrong place in it
+/// (`page_of`), or a page of the wrong size.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_columns_pages_double_from_one_row_to_a_full_page() {
+    for shift in 0..=12_u32 {
+        let (mut page, mut first, mut size) = (0_usize, 0_usize, 1_usize);
+        for at in 0..5_000_usize {
+            if at == first + size {
+                page += 1;
+                first = at;
+                size = (2 * size).min(1 << shift);
+            }
+            assert_eq!(
+                page_of(at, shift),
+                (page, at - first),
+                "row {at}, shift {shift}"
+            );
+            assert_eq!(page_size(page, shift), size, "page {page}, shift {shift}");
+        }
+    }
 }
 
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
@@ -2377,6 +2114,38 @@ fn a_change_finds_its_slot_once_and_an_empty_walk_none() {
     assert!(map.remove(row).is_none(), "nor is it there again");
 }
 
+/// A live row is found by its place and its whole generation in one look, in a table whose set lends
+/// it its rows as in one that keeps them: a generation that differs above the half a handle names, a
+/// place past the slots made and a row that went name none. The CONTROL is the row's own generation.
+/// Turned red by `standing_in_slots` comparing the low half alone or reading a slot's state as any.
+#[test]
+fn a_row_is_found_by_its_place_and_its_whole_generation() {
+    const SEED: u32 = 0xABCD_0007;
+    let mut lent: RegionMap<u32, 2> = placed();
+    assert!(lent.table_mut().seed_generations(SEED));
+    let row = lent.insert(7).expect("room");
+    let place = row.place();
+    let at = |map: &RegionMap<u32, 2>, place, generation| {
+        map.table()
+            .standing_in(map.lend(), place, generation)
+            .copied()
+    };
+    let (looks, found) = finds::of(|| at(&lent, place, SEED));
+    assert_eq!((looks, found), (1, Some(7)), "CONTROL");
+    assert_eq!(at(&lent, place, SEED & 0xFFFF), None, "the low half alone");
+    assert_eq!(at(&lent, 1, SEED), None, "a slot not made");
+    assert!(lent.remove(row).is_some());
+    assert_eq!(at(&lent, place, SEED), None, "a row gone");
+
+    let mut kept: Map<2> = Map::new();
+    assert!(kept.seed_generations(SEED));
+    let row = kept.insert(9).expect("room");
+    let place = row.place();
+    let found = |generation| kept.standing_in((), place, generation).copied();
+    assert_eq!(found(SEED), Some(9), "CONTROL");
+    assert_eq!(found(SEED & 0xFFFF), None, "the low half alone");
+}
+
 /// A chain table whose slots lie down from its first finds each at its place, a stride wider than its
 /// slot apart, and writes nothing between them. Turned red by a chain table that steps by its own
 /// slot, or up from the first.
@@ -2395,11 +2164,11 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
         ChainSlots::over(head, first, -(STEP as i32), 4)
     };
     for at in 0..4_u16 {
-        assert_eq!(chain.take(ROW), Some(at));
+        assert_eq!(chain.take(), Some(at));
         let place = rows + (3 - usize::from(at)) * STEP + MARK_BYTES;
         assert_eq!(chain.row(at, ROW).as_ptr() as usize, place, "row {at}");
     }
-    assert_eq!(chain.take(ROW), None, "its four rows are all it has");
+    assert_eq!(chain.take(), None, "its four rows are all it has");
     let (strides, []) = memory[CHAIN_HEAD_BYTES / 16..].as_chunks::<{ STEP / 16 }>() else {
         panic!("the rows are whole strides");
     };
@@ -2407,6 +2176,72 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
         .iter()
         .all(|stride| stride[SLOT / 16..].iter().all(|word| *word == 0));
     assert!(between, "the other tables' slots are theirs");
+}
+
+/// The run a chain's owner notes at a row it holds is that row's alone and goes with it: the slot
+/// is taken again with none, and its link and the rows beside it are as they were. Turned red by a
+/// release that leaves the run in the free slot.
+#[test]
+fn a_run_noted_at_a_chains_row_goes_with_the_row() {
+    const ROW: usize = 8;
+    let mut memory = std::vec![0_u128; (CHAIN_HEAD_BYTES + 2 * slot_stride(ROW)) / 16];
+    let head = NonNull::from(&mut *memory).cast::<u8>();
+    // SAFETY: the head and the two slots lie one after another in the memory, aligned, which this
+    // table alone reaches.
+    let chain = unsafe {
+        let first = head.add(CHAIN_HEAD_BYTES);
+        ChainSlots::over(head, first, slot_stride(ROW) as i32, 2)
+    };
+    let (first, second) = (chain.take().unwrap(), chain.take().unwrap());
+    chain.set_next(first, Some(second));
+    // SAFETY: the slot is held whenever this is asked.
+    let run = |at| unsafe { chain.run(at) };
+    assert_eq!(run(first), 0, "taken with none");
+    chain.set_run(first, 7);
+    assert_eq!((run(first), run(second)), (7, 0));
+    assert_eq!(
+        (chain.next(first), chain.next(second)),
+        (Some(second), None)
+    );
+    // SAFETY: the row is held, holds no item, and no chain links to it.
+    unsafe { chain.release(first) };
+    assert_eq!(chain.take(), Some(first), "the one free slot");
+    assert_eq!((run(first), chain.next(first)), (0, None));
+}
+
+/// A chain table that holds no row hands its slots out from the first again, in order, whatever
+/// order they were let go of in, and counts the slots it touched once: while it holds one, a slot is
+/// taken again after every other free one. Turned red by a table emptied that keeps its free list,
+/// or one that forgets the slots it touched.
+#[test]
+fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
+    const ROW: usize = 8;
+    let mut memory = std::vec![0_u128; (CHAIN_HEAD_BYTES + 6 * slot_stride(ROW)) / 16];
+    let head = NonNull::from(&mut *memory).cast::<u8>();
+    // SAFETY: as above, of six slots.
+    let chain = unsafe {
+        let first = head.add(CHAIN_HEAD_BYTES);
+        ChainSlots::over(head, first, slot_stride(ROW) as i32, 6)
+    };
+    let take = |rows: u16| {
+        (0..rows)
+            .map(|_| chain.take().expect("a slot"))
+            .collect::<std::vec::Vec<_>>()
+    };
+    let release = |at: u16| {
+        // SAFETY: the row is held, holds no item, and no chain links to it.
+        unsafe { chain.release(at) }
+    };
+    assert_eq!(take(4), [0, 1, 2, 3]);
+    [3, 0, 1].into_iter().for_each(release);
+    assert_eq!(take(2), [3, 0], "2 is held: the slot let go of longest ago");
+    [2, 3, 0].into_iter().for_each(release);
+    let counts = chain.counts();
+    assert_eq!((counts.used, counts.peak, counts.untouched), (0, 4, 2));
+    assert_eq!(take(3), [0, 1, 2], "emptied: from the first");
+    assert_eq!(chain.counts().untouched, 2, "touched before");
+    assert_eq!(take(3), [3, 4, 5]);
+    assert_eq!((chain.take(), chain.counts().untouched), (None, 0));
 }
 
 /// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every
@@ -2706,7 +2541,7 @@ fn a_placed_tables_lookup_finds_its_rows_by_their_stride() {
 /// An insert into a table whose rows lie apart takes its slot through the one body every such
 /// table shares: a freed slot before a new one, a new one added at the rows' stride while the rows
 /// placed last, and none past them or past the limit; a slot taken and dropped unwritten is the next one taken.
-/// `is_full` answers what the next insert does at each step. Turned red by `SlotMap::lend_for_insert`
+/// `is_full` answers what the next insert does at each step. Turned red by `take_span_slot`
 /// adding a slot while one is free, adding one past the rows placed or the limit, or by
 /// `SlotMap::is_full` answering other than the insert after it.
 #[test]
@@ -2895,7 +2730,7 @@ fn a_row_of_a_growable_table_is_found_from_an_address_inside_it() {
     }
 }
 
-/// A growable table's column takes its pages as an on-use table's are laid out: one row in the
+/// A growable table's column takes its pages as `page_of` lays them out: one row in the
 /// first, twice the rows of the one before in each after it, up to a full page of memory, which
 /// every page after holds; a page is taken when the first row that lies in it is made room for,
 /// and nothing for a row whose page stands. A page the allocator refuses is not listed, and the
@@ -3194,9 +3029,9 @@ fn a_column_takes_its_room_from_its_span() {
 /// word of the layout's own, for the tables a set lends their rows (the lent and the region
 /// policies'); one place, a word with no flag or list beside it, for the other tables whose rows
 /// follow one another (the fixed policy's, and the growable policy's in a build that refuses its
-/// tables), whatever else the build keeps; and with `alloc` the place of a list of pages, a word too, for the on-use policy's and
-/// the growable one's, the rows a page holds read off the bytes of a row every body is handed. The
-/// refused growable column has no room for a row. Turned red by a flag or a list carried by the
+/// tables), whatever else the build keeps; and with `alloc` the place of a list of pages, a
+/// word too, for the growable one's, the rows a page holds read off the bytes of a row every body
+/// is handed. The refused growable column has no room for a row. Turned red by a flag or a list carried by the
 /// flat layout, by a shift carried beside the list, by a policy read by the other layout than its
 /// columns lie in, or a refused column that takes a row.
 #[test]
@@ -3221,7 +3056,7 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
         assert_eq!(core::mem::size_of::<Paged>(), word);
         assert_eq!(
             TypeId::of::<<crate::bounded::OnUse as Storage>::Layout>(),
-            TypeId::of::<Paged>()
+            TypeId::of::<Flat>()
         );
         #[cfg(feature = "heap-tables-refused")]
         let heap = TypeId::of::<Flat>();
@@ -3367,7 +3202,8 @@ fn two_rows_of_one_walk_change_while_both_are_held(map: &mut impl Table<u32>) {
 
 /// A walk of a table hands two rows held at once, each changed while the other is held, on every
 /// layout: the fixed policy's rows inline in the table, found through one borrow of their whole
-/// column, the region policy's in its set's block, and the on-use and the growable policies' pages.
+/// column, the region policy's in its set's block, the on-use policy's in one allocation,
+/// and the growable policy's in pages.
 ///
 /// # Control
 ///
@@ -3395,9 +3231,9 @@ fn two_rows_of_one_walk_change_while_both_are_held_on_every_layout() {
 }
 
 /// A table keeps its rows apart from itself where its column keeps them behind a pointer: the
-/// region and the lent policies' rows in their set's block, the on-use and the growable policies'
-/// in pages that never move; the fixed policy keeps them inline, where every borrow of the table
-/// to change reaches them.
+/// region and the lent policies' rows in their set's block, the on-use policy's in one allocation
+/// and the growable policy's in pages, none of which move; the fixed policy keeps them inline,
+/// where every borrow of the table to change reaches them.
 ///
 /// # Control
 ///
@@ -3428,26 +3264,32 @@ fn a_table_keeps_its_rows_apart_where_its_column_does() {
 /// A head a holder keeps past the table's borrows, of a table whose rows lie apart from it: a row
 /// put beside it, a walk that changes every row and the removal of the row beside leave it reaching
 /// its slot, where its word is read and written and its row read back by it.
-#[cfg(feature = "alloc")]
-fn a_head_kept_past_the_tables_borrows_reaches_its_slot<P: Storage>() {
+///
+/// # Control
+///
+/// A put, a walk or a removal that reaches the kept head's slot through an exclusive borrow of
+/// the slot's whole cell, or of every cell of the column, ends what the kept address reaches: the
+/// interpreter reds its next read.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
+    use crate::bounded::Heap;
     use core::sync::atomic::Ordering::Relaxed;
-    assert!(
-        SlotMap::<Test, u64, 4, P, TestHead>::ROWS_STAY_APART,
-        "CONTROL: a table whose rows lie apart from it"
-    );
-    let mut map = SlotMap::<Test, u64, 4, P, TestHead>::new();
-    let vacant = map.vacant_in(Default::default()).expect("a free slot");
+    // CONTROL: a table whose rows lie apart from it.
+    const { assert!(SlotMap::<Test, u64, 4, Heap, TestHead>::ROWS_STAY_APART) };
+    let mut map = SlotMap::<Test, u64, 4, Heap, TestHead>::new();
+    let vacant = map.vacant_in(()).expect("a free slot");
     let held = vacant.head();
     let (kept, _) = vacant.insert(10);
     let beside = map
-        .lend_for_insert(Default::default())
+        .lend_for_insert(())
         .insert(20)
         .expect("room for a second row");
-    for (_, row) in map.lend(Default::default()).into_iter_mut() {
+    for (_, row) in map.lend(()).into_iter_mut() {
         *row += 1;
     }
     assert!(matches!(
-        map.lend(Default::default()).remove(beside),
+        map.lend(()).remove(beside),
         Some(Removal::Taken(21))
     ));
     // SAFETY: the head of a standing slot of a table whose rows lie apart from it, which stands;
@@ -3465,28 +3307,7 @@ fn a_head_kept_past_the_tables_borrows_reaches_its_slot<P: Storage>() {
         Some(&11),
         "the row the walk changed, read back by the kept head"
     );
-    assert_eq!(map.head_in(Default::default(), kept), Some(held));
+    assert_eq!(map.head_in((), kept), Some(held));
     // SAFETY: the head of the live row the table hands, read while the table is not changed.
     assert_eq!(unsafe { held.as_ref() }.word.load(Relaxed), 9);
-}
-
-/// [`a_head_kept_past_the_tables_borrows_reaches_its_slot`] on the on-use policy's pages.
-///
-/// # Control
-///
-/// A put, a walk or a removal that reaches the kept head's slot through an exclusive borrow of
-/// the slot's whole cell, or of every cell of the column, ends what the kept address reaches: the
-/// interpreter reds its next read.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_on_use_tables_head_kept_past_its_borrows_reaches_its_slot() {
-    a_head_kept_past_the_tables_borrows_reaches_its_slot::<crate::bounded::OnUse>();
-}
-
-/// [`a_head_kept_past_the_tables_borrows_reaches_its_slot`] on the growable policy's pages, as
-/// [`an_on_use_tables_head_kept_past_its_borrows_reaches_its_slot`].
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-#[test]
-fn a_growable_tables_head_kept_past_its_borrows_reaches_its_slot() {
-    a_head_kept_past_the_tables_borrows_reaches_its_slot::<crate::bounded::Heap>();
 }

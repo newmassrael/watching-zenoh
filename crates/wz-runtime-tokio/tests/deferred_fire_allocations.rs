@@ -9,6 +9,8 @@
 //! test thread's alone (a thread-local switch), so a thread of the harness that allocates while
 //! the window is open moves nothing.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

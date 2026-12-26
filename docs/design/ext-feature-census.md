@@ -47,8 +47,8 @@ The first of these the reading found, and how many tests of that kind:
   capability alone, M under it or another), and `held` where the capability has
   a door. `scripts/lib/capi_abi_baseline_gate.py` holds the baseline to the
   headers, and
-  `crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs:620`
-  holds the default library's `zext_*` exports to the baseline's declarations
+  `crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs:629`
+  holds the default library's exports to the baseline's declarations
   (section 4).
 - *Behaviour*: `not`, a `#[test]` of the ABI crate compiled only without the
   capability; `branch`, as in (a); `policy`, the capability's line of
@@ -217,9 +217,9 @@ the register `docs/abi/capi-c/register.toml` has no `[[capability]]` row.
   `zext_version_info`, `zext_session_set_history_queryables` (under
   `Z_FEATURE_QUERYABLE`) and 82 inline helpers of the handle types.
 - **Nothing exported** (`wz-capi-pico`).
-  `crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs:620`
-  (`the_default_library_exports_no_door_its_headers_leave_out`), with its
-  control at `:587`, added with this census: the `zext_*` symbols of the
+  `crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs:629`
+  (`the_default_library_exports_no_door_undeclared_and_lacks_none`), with its
+  control at `:593`: the symbols of the
   default library are among the functions that baseline declares. It reads the
   built library, so it runs in the lane that builds it
   (`scripts/run-ci.sh:20403`). Before it, the reading found the exports of a
@@ -309,7 +309,7 @@ it so), so the count and the note describe the build it was before.
 ## 6. How the cells were read, and what the reading misses
 
 The doors of `wz-capi-pico` are the `zext_*` functions declared in
-`crates/wz-capi-core/include/zext.h`, `zext/*.h`, `zext_spi.h` and
+`crates/wz-capi-port/include/zext.h`, `zext/*.h`, `zext_spi.h` and
 `zext_testing.h`, each with the preprocessor conditions it stands under; a
 condition names a capability by `ZEXT_FEATURE_<ID>` or by the upstream switch
 the declaration maps to it. Those of `wz-capi-c` are the `#[no_mangle]`

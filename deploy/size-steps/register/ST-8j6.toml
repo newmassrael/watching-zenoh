@@ -1,0 +1,22 @@
+title = "the open's values where its first link reads, its links where the engine keeps them"
+design = "docs/size/steps/open-in-place.md"
+section = "4.4"
+status = "branch"
+branch = "open-values-1225"
+change = "I90965fb540aeced82bc859c1c54ced6dbecfd4a3"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# Measured at 783108bfb0f against its merge base 4a2f91890ec: nostd +80, api +224, pdef +288, static
+# RAM 0. The estimate holds for nostd alone. It is stack bought with code: the reading answered in
+# place, the room's place counted at the open, and the zeros written over it. nostd is owed 96 over
+# ST-8j4 to ST-8j6, the 16 of the first two among them, before the three are judged complete.
+# On main since 0db17f6ad93. Read there, the deepest place of session 1's open on one thread is the
+# reading of the config document and no longer the open's own stages.
+estimate = [0, 160]
+deletes = [
+    "the reading's answer, the endpoints, the engine's input and the links' parts in place_in's frame",
+    "the links made in session_links' frame and moved into the engine",
+    "the links' builders that take and answer them by value",
+]
+after = ["ST-8j5"]

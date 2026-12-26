@@ -76,6 +76,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 // The engine is the session shell's heap profile: a build that unified the per-session slot
@@ -163,27 +166,14 @@ mod held_memory;
 // The one block a session's open takes: its state, its engine's place and, where the build fixes
 // the session's shape, its arena, kept by a count of their holders.
 mod image;
-// The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
-// session whose tables take their memory on use holds a state of its own instead.
-#[cfg(not(wz_on_use))]
+// The state of a session whose shape the build fixes, one struct the allocator hands zeroed.
 pub mod region;
-// Three facts of a build choose the session's tables: where they lie (fields of the region the
-// build lays out, with the faces' sets lent from the session's arena where faces come and go), when
-// they take their memory (at the open, or at each table's first row, `tables-on-use`), and when
-// their counts are laid out (when the build is compiled, or at the open from the config,
-// `runtime-plan`). The policy that answers the first two is stated once, by the build script
-// (`build.rs`, `TablePolicy`), as the cfg of its name: `wz_on_use` where the tables take their
-// memory on use, and none where the region the build lays out places them. Every item that differs
-// by the policy reads its name, and every item that differs by when the counts are laid out reads
-// `runtime-plan`, so the facts are read apart.
+// The session's tables lie in the region the build lays out, with the faces' sets lent from the
+// session's arena where faces come and go. Their counts are laid out when the build is compiled, or
+// at the open from the config (`runtime-plan`).
 /// The storage policy of the session's registry, named once so every table of it and the rows each
-/// is given agree on it: placed in the region the build lays out (`region`), or taken from the
-/// allocator at each table's first row where the tables take their memory on use (`wz_on_use`).
-#[cfg(not(wz_on_use))]
+/// is given agree on it: placed in the region the build lays out (`region`).
 pub(crate) type RowPolicy = wz_session_core::bounded::Region;
-/// See the form of a build whose region places its tables.
-#[cfg(wz_on_use)]
-pub(crate) type RowPolicy = wz_session_core::bounded::OnUse;
 /// The storage policy of the faces' sets: the lent policy wherever their rows lie in spans of the
 /// session's arena and what their peers write in its pools (`wz_face_spans`: a region whose faces
 /// come and go), the registry's otherwise.
@@ -193,10 +183,8 @@ pub(crate) type FacePolicy = wz_session_core::bounded::Lent;
 #[cfg(not(wz_face_spans))]
 pub(crate) type FacePolicy = RowPolicy;
 // The session takes the memory of its tables when it opens and none after (docs/upstream-parity.md,
-// D12): the moment this engine lays its tables out at, which every form above but the on-use one
-// answers. A policy that takes its memory at another moment is a form of its own, chosen with the
-// moment, so no form builds whose policy disagrees with its moment.
-#[cfg(not(wz_on_use))]
+// D12): the moment this engine lays its tables out at, which a policy that takes its memory at
+// another does not answer.
 const _: () = assert!(
     matches!(
         <RowPolicy as wz_session_core::bounded::Storage>::TAKEN,
@@ -204,22 +192,10 @@ const _: () = assert!(
     ),
     "the session's tables take their memory at its open"
 );
-#[cfg(wz_on_use)]
-const _: () = assert!(
-    matches!(
-        <RowPolicy as wz_session_core::bounded::Storage>::TAKEN,
-        wz_session_core::bounded::Taken::AtFirstUse
-    ),
-    "the session's tables take their memory at their first row"
-);
 // A session that takes faces beside its dial role's lends its faces' sets their rows from its
 // arena and what their peers write from its pools, its tables in the region whether its plan is
 // laid out when the build is compiled or at the open, held by name.
-#[cfg(all(
-    test,
-    any(feature = "listen", feature = "group"),
-    not(feature = "tables-on-use")
-))]
+#[cfg(all(test, any(feature = "listen", feature = "group")))]
 mod faces_lend_tests {
     use core::any::TypeId;
 
@@ -239,43 +215,13 @@ mod faces_lend_tests {
         );
     }
 }
-// The policy of a build that names both features, held by name: where the counts come from and
-// when the memory is taken are two facts, and the second is `tables-on-use`'s (`build.rs`).
-#[cfg(all(test, feature = "tables-on-use", feature = "runtime-plan"))]
-mod form_precedence_tests {
-    use core::any::TypeId;
-
-    use wz_session_core::bounded::{Storage, Taken};
-
-    use crate::RowPolicy;
-
-    /// A build with `tables-on-use` and `runtime-plan` takes its tables' memory on use, their
-    /// counts laid out from its config, whatever faces its session takes beside its dial role's
-    /// (`listen`, `group`, which `--all-features` names): its policy is `OnUse`, whose memory is
-    /// taken at each table's first row. Turned red by a build script that lets `runtime-plan`
-    /// choose the policy (`TablePolicy::Lent` for a build of both in `build.rs`), or that keeps a
-    /// session which takes faces lent, either of which names `Lent`, taken at the open.
-    #[test]
-    fn a_build_of_both_forms_takes_its_tables_memory_on_use() {
-        assert_eq!(
-            TypeId::of::<RowPolicy>(),
-            TypeId::of::<wz_session_core::bounded::OnUse>()
-        );
-        assert_eq!(<RowPolicy as Storage>::TAKEN, Taken::AtFirstUse);
-    }
-}
 /// The storage policy of the tables the session core's queries' plane keeps for the engine (the
 /// Finals its queryables hold and the requests they refused, the publishes it keeps for its other
 /// faces) and of the texts of its
 /// endpoints (`wz_runtime_coop::transport::TransportFaces::Policy`): lent, where the open lends
-/// them from its arena or the region places them, whichever policy the registry's tables are of;
-/// and taken at each table's first row where the tables take their memory on use. A get's rows
-/// are the registry's, of its policy (`RowPolicy`).
-#[cfg(not(wz_on_use))]
+/// them from its arena or the region places them, whichever policy the registry's tables are of. A
+/// get's rows are the registry's, of its policy (`RowPolicy`).
 pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
-/// See the form of a build whose tables take their memory at the open.
-#[cfg(wz_on_use)]
-pub(crate) type StatePolicy = wz_session_core::bounded::OnUse;
 /// How what a remote peer adds to the session is held past the rows the build fixes: a peer past
 /// them refused; or, with `grow-with-peers`, rows grown on the allocator past them up to the bound
 /// the session states, whatever policy the tables are of.
@@ -289,13 +235,7 @@ type GrowthPastRows = wz_session_core::table_growth::GrowingTable;
 /// and a group's members with their fragments' buffers and their rows among the faces' peers. One
 /// choice for all of them, as the peers add them all: the rows the build fixes laid out with each
 /// table, and past them as [`GrowthPastRows`] holds them.
-#[cfg(not(wz_on_use))]
 pub(crate) type PeerGrowth = GrowthPastRows;
-/// See the form of a build whose tables take their memory at the open. Where they take it on use,
-/// a group's member rows up to the build's are taken as each member first reaches its own, in the
-/// pages the session's other on-use tables keep their rows in.
-#[cfg(wz_on_use)]
-pub(crate) type PeerGrowth = wz_session_core::table_growth::OnUseTable<GrowthPastRows>;
 
 /// Where the session's reassembly chains take their buffers
 /// (`wz_runtime_coop::reassembly_rx::ChainStore`), as [`PeerGrowth`] holds them.
@@ -319,11 +259,6 @@ impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
     type Policy = wz_session_core::bounded::OnUse;
 }
 
-/// Rows taken on use change where the member rows lie, not where the chains take their buffers.
-#[cfg(wz_on_use)]
-impl<G: ChainGrowth> ChainGrowth for wz_session_core::table_growth::OnUseTable<G> {
-    type Policy = G::Policy;
-}
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
@@ -340,20 +275,12 @@ mod dep_statements;
 /// a link's parts so. Each part made of the tables the open lent and of nothing else: the open
 /// lends them before any link opens, so no stack of the engine names the heap for a link's cell or
 /// buffers.
-#[cfg(all(feature = "threads", not(wz_one_lock), not(wz_on_use)))]
+#[cfg(all(feature = "threads", not(wz_one_lock)))]
 type LinkCells = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
 /// each part made of the tables the open lent.
-#[cfg(all(not(all(feature = "threads", not(wz_one_lock))), not(wz_on_use)))]
+#[cfg(not(all(feature = "threads", not(wz_one_lock))))]
 type LinkCells = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
-/// How the handles on the parts of one link of the engine's sessions are counted where the tables
-/// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
-/// and no transport of the session names a table of cells.
-#[cfg(all(feature = "threads", not(wz_one_lock), wz_on_use))]
-type LinkCells = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
-/// One task's, each part made on the heap as its link opens.
-#[cfg(all(not(all(feature = "threads", not(wz_one_lock))), wz_on_use))]
-type LinkCells = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted, and where its
 /// buffers are taken: as `LinkCells` says, of the tables the open lent or of the heap.
 #[cfg(not(wz_link_pipeline))]
@@ -445,14 +372,15 @@ pub use wz_runtime_coop::either_links;
 pub use wz_runtime_coop::erased_socket::{OneDatagram, OneOf, OneStream};
 pub mod held_sockets;
 /// What an ABI composes the links of its system's sockets of, by the links its build carries: the
-/// IP stack's links over a datagram socket and a stream dial (`IpLinks`), the datagram socket of
-/// a build that links no `udp/` link (`NoDatagramOf`), the dial of one that links no stream
-/// (`NoDial`), and the joiner of no group (`NoGroups`).
+/// IP stack's links over a datagram socket and a stream dial (`IpLinks`) and what they are made of
+/// where they are kept (`IpMaking`), the datagram socket of a build that links no `udp/` link
+/// (`NoDatagramOf`), the dial of one that links no stream (`NoDial`), and the joiner of no group
+/// (`NoGroups`).
 pub mod ip_links {
     pub use wz_runtime_coop::group_transport::NoGroups;
-    pub use wz_runtime_coop::ip_stack::IpLinks;
+    pub use wz_runtime_coop::ip_stack::{IpLinks, IpMaking};
     pub use wz_runtime_coop::stream_link::NoDial;
-    pub use wz_runtime_coop::udp_link::NoDatagramOf;
+    pub use wz_runtime_coop::udp_link::{DatagramSocket, NoDatagramOf};
 }
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.
@@ -534,20 +462,21 @@ pub use engine::RuntimeVariableRefused;
 pub use engine::SessionPhase;
 #[cfg(feature = "task-attributes")]
 pub use engine::TaskAttributesRefused;
-/// What a session's transport is, which the doors a program steps answer by.
-pub use engine::TransportHeld;
 #[cfg(feature = "query")]
 pub use engine::{get_row_fits, GetRowReading};
+/// A callback's mark that it is about to wait, and why one is refused.
+#[cfg(any(test, feature = "callback-waits"))]
+pub use engine::{mark_wait_in_callback, BlockedOwner, CallbackWait, CallbackWaitRefused};
 pub use engine::{
-    AfterStart, BatchStepped, BlockedOwner, BuiltCallback, BuiltCallbacks, ClockMovesWord,
+    AfterStart, Assembled, BatchStepped, BuiltCallback, BuiltCallbacks, ClockMovesWord,
     CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
     EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal, InterestTimeout,
     KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf, MadeLinks, NodeAsk,
-    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
+    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Prepared,
     Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer,
-    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion, SessionSampleJudge,
-    SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StartRefused,
-    StepReport,
+    SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey, SessionRegion,
+    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
+    SessionUsrPwd, StartRefused, StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

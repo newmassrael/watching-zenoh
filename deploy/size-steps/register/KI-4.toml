@@ -1,0 +1,15 @@
+title = "a dictionary of key ids in one counted block, in a place of the library's own"
+design = "docs/size/steps/key-ids-one-block.md"
+section = "2"
+status = "branch"
+branch = "dictionary-block-1226"
+change = "Idc5917e72ab84e427fcf4b5b807214d9b6aebd5b"
+families = ["open-close"]
+cases = ["*"]
+owner = "fix-replay-1223"
+# A dictionary of 24 entries whose list is 745 bytes, MEASURED by a weighed test: 4 blocks of 1,183 bytes to 1 of
+# 1,097, and none of the heap in the pico library, whose region has a place of 12,352 bytes for it.
+# At the profile's 24 rows and 762 bytes of text the same layout COMPUTES to 1,186 before and 1,114 after: 72 bytes
+# less, once for each dictionary a process holds. The sessions opened from one document share one, so a second
+# session saves none of them again.
+deletes = ["Arc<KeyIds> and its alias SharedKeyIds", "LinkKeys::shared_ids", "a dictionary's text, rows and order by key in blocks of their own", "the weak reference to the live dictionary and Drop for KeyIds"]

@@ -167,6 +167,8 @@ struct Host {
     listeners: RefCell<BTreeMap<SocketAddr, Accepting>>,
     dialled: RefCell<Vec<(QuicCarriage, String)>>,
     listened: RefCell<Vec<QuicCarriage>>,
+    /// The endpoint each listen was for.
+    listened_for: RefCell<Vec<String>>,
     written: Lanes,
     sent_apart: Apart,
     full: Rc<Cell<bool>>,
@@ -292,8 +294,13 @@ impl QuicOpen for TestOpen {
         &self,
         at: SocketAddr,
         carriage: QuicCarriage,
+        endpoint: &str,
     ) -> Result<TestListener, LinkOpenError> {
         self.0.listened.borrow_mut().push(carriage);
+        self.0
+            .listened_for
+            .borrow_mut()
+            .push(String::from(endpoint));
         let mut listeners = self.0.listeners.borrow_mut();
         if listeners.contains_key(&at) {
             return Err(LinkOpenError::AddressInUse);
@@ -568,6 +575,27 @@ fn a_locator_s_streams_reach_the_host_as_written() {
             (asked.into(), String::from("quic/host.example:7447")),
             (required.into(), String::new()),
         ]
+    );
+}
+
+/// A listener hands the host the endpoint it listens on, which states where its socket is placed,
+/// and none for a port no text names. Turned red by a listener that drops its endpoint.
+#[test]
+fn a_listener_hands_the_host_its_endpoint() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let named = "quic/192.0.2.1:7447#dscp=8";
+    let listener = links
+        .open_listener_for(quic(QuicStreams::DEFAULT), named)
+        .expect("a listener");
+    assert_eq!(listener.local(), quic(QuicStreams::DEFAULT));
+    assert!(matches!(
+        links.open_listener(quic(QuicStreams::DEFAULT)),
+        Err(LinkOpenError::AddressInUse)
+    ));
+    assert_eq!(
+        open.0.listened_for.borrow().as_slice(),
+        [String::from(named), String::new()]
     );
 }
 

@@ -388,37 +388,13 @@ NIC does not (`tests::access_rules_host`,
   (`wz-capi-coop`, `tests::scouting_clock`, on the session's clock).
 
 **Z8 on this engine.** The test bridge of `scripts/lib/z8_upstream_suite.py` builds upstream's
-tests over `wz-zenoh` with its default features, which is the tokio engine. An engine arm reads
-the same files on the cooperative one:
-
-- `--engine coop`, an argument of `measure` as it is of the host comparison's examples, so one
-  script has one switch for its engine. The generated manifest names `zenoh` without its default
-  features and with `engine-coop` and the two transports the default gives (`transport_tcp`,
-  `transport_udp`). The control of upstream's own crates (`Z8_STOCK`) has no such arm.
-- A build that selects both engines runs the tokio one (`wz-zenoh`'s `build.rs`), and one
-  dependency on `zenoh` with its default features anywhere in the graph selects it. So every
-  member that names `zenoh` states the arm's features or none (the ecosystem crate's rows, the
-  helper `zenoh-test`, which upstream's workspace gives none). On either arm the bridge reads the
-  graph of every row (`cargo tree`, the package and features the row is built with) before it
-  compiles the first, and one whose `zenoh` does not resolve with the arm's engine alone stops
-  the measurement with no report: a report of one engine is never a reading of the other.
-- The arm writes under a directory of its own (`target/z8-suite-coop`) and is graded against a
-  table of its own, `docs/z8-expected-coop.tsv`, by `z8_expectation_gate.py --engine coop --check`.
-  The report names its engine in its first line, and the gate grades none of a report that names
-  another, or none. The table has the rows of `docs/z8-expected.tsv`, each `unmeasured`: the gate
-  reads a measurement of such a row as a note that says what to set, never a failure, so the
-  first run of the lane is the reading and the rows are set from it.
-- The lane is its own, Layer Z8c, under Layer Z8's opt-in and dealt into the same shards
-  (`WZ_Z8C_PART`; hosted, the job `z8c-upstream` of `nightly.yml`). As legs of Layer Z8 the arm
-  would have shared that lane's key, verdict and time: a row set here would run the tokio arm again,
-  and a red here would read as a red of the arm the swap is compared with.
-
-The rows that open a router are the reading the swap waits for; the rest are row 13 of T7's table
-(the cooperative variants before the default moves), read by the same arm.
+tests over `wz-zenoh` with its default features, which is this engine, and Layer Z8 holds what they
+do to `docs/z8-expected.tsv`. While the default was the tokio engine this engine had an arm, a table
+and a lane of its own; its rows are that table's now, as they were read on this engine.
 
 **Accepted when.** The tests above pass by name in the leg's build, in place of the test that held
-the refusal by the mode; both Z8 modules' selftests pass with the arm; the lane's first reading of
-the arm is recorded in its table. The swap itself stays decision 5's.
+the refusal by the mode; the lane's first reading of this engine
+is recorded in its table. The swap itself stays decision 5's.
 
 ### R10: a leg waits for a face's place
 
@@ -460,10 +436,8 @@ The swap moves every zenoh-c build with `router-node` onto `os-host`: the `[engi
 `capic-router-node`, `capic-default`, `capic-default-ext` and `statement-capic-shm-arm` are
 graded there; `capic-router-node-coop`, the build beside `capic-router-node` until then, goes;
 `engine-tokio` leaves `wz-capi-c` with the code under `cfg(wz_tokio_node)` (row S2 below). It
-waits for the router swap of `deploy/engine_swap_perf.json` read whole, every cell
-won (decision 5 of `docs/design/tokio-engine-exit.md`); `engine_swap_perf_gate.py` fails a router
-build on the cooperative engine while a cell is neither read nor marked `unread`, and holds the
-swap short of WINNING while one is marked.
+is judged by decision 5 of `docs/design/tokio-engine-exit.md`, which `engine_swap_perf_gate.py`
+holds: what a cell not won does to a build that moved, and what one not measured does.
 
 The cells, as the table holds them (`bx --checks router-engines --source coop=<commit>`: the tokio
 arm built from c2bb188628, the last commit with the tokio engine, and the cooperative arm from the
@@ -474,26 +448,27 @@ commit named, in one run, two arms alternating on one host, the sides placed by
 |---|---|---|
 | fan-out to 1 subscriber, router 8 B, multi-hop | won (pc5, 5 repetitions) | the plan's smallest tier: client, server and router a core each, beside the system's core |
 | heap peak | won (pc5) | the same |
-| core scaling, 1 core | not read | the same |
-| fan-out to 16 subscribers, throughput and CPU per message | not read | the subscribers' side 3 CPUs at the least, in whole cores (`fanout_floor(16)`): 5 physical cores with two threads a core (system 1, client 1, server 2, router 1), 8 without SMT |
-| core scaling, 2 cores | not read | a router side of 2 physical cores (`scaling_cpus`, one CPU a core): 5 physical cores with SMT, 7 without (a role of one thread takes a second core, `MIN_ROLE_CPUS`) |
-| core scaling, 4 cores | not read | the tier `(2, 2, 4)`: 9 physical cores |
-| core scaling, 8 cores | not read | the tier `(2, 2, 8)`: 13 physical cores, the system's among them |
+| core scaling, 1 core | won | the same |
+| fan-out to 16 subscribers, throughput and CPU per message | not read, a debt | the subscribers' side 3 CPUs at the least, in whole cores (`fanout_floor(16)`): 5 physical cores with two threads a core (system 1, client 1, server 2, router 1), 8 without SMT |
+| core scaling, 2 cores | not read, a debt | a router side of 2 physical cores (`scaling_cpus`, one CPU a core): 5 physical cores with SMT, 7 without (a role of one thread takes a second core, `MIN_ROLE_CPUS`) |
+| core scaling, 4 cores | not read, a debt | the tier `(2, 2, 4)`: 9 physical cores |
+| core scaling, 8 cores | not read, a debt | the tier `(2, 2, 8)`: 13 physical cores, the system's among them |
 
 So one run reads every cell on a host of 13 physical cores or more (a fan-out cell is placed on
 its own, in the first tier that holds its floor), none of them busy with another run, under the
 command's `only_on = ["measure"]` and `quiet-measurement`. The hosts that measured the first
 reading gave the router's side one physical core, so they read the first three rows alone. Each
-cell not read is marked `unmeasured` in the table with why, so the swap does not move before it is. Cells may come from different runs, each on one host with its layout
-recorded; a scaling cell of `N` cores from a host of fewer is skipped, never read short.
+cell not read is marked `unmeasured` in the table with why and,
+for the five that hold no moved build, the debt it is (the same decision). Cells may come from
+different runs, each on one host with its layout recorded; a scaling cell of `N` cores from a host of fewer is skipped, never read short.
 
 The cooperative router reads its faces on the pool of owners (decision 6), which is two
 owners wide (`READ_TEAM`) unless the program or `ZENOH_RUNTIME` names a width, up to 16
 (`crates/wz-capi-coop/src/engine/owners.rs`, `width`). A scaling cell of `N`
 cores names `N` to either engine's router (`ENGINE_WIDTH_OF_ARM`, `scripts/host-bench/ap_matrix.py`), so it
 reads what each makes of `N` cores; every other cell reads each engine at its default of two. The fan-out to 16 and the scaling cells are the ones decision 6
-names as lost by construction on one engine thread; read on the pool, they decide whether the swap
-is T5's or waits for T8.
+names as lost by construction on one engine thread; read on the pool, they say which cell, if
+any, T8 owes a design.
 
 ### What the router's swap still owes
 

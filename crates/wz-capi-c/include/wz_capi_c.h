@@ -896,6 +896,20 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
                                                size_t *out);
 
 /* ------------------------------------------------------------------ *
+ * A timestamp stated by a publisher's write (revision
+ * @abi-revision(timed-put-c)).
+ *
+ * On a session whose policy entity-timestamp-opt-in is on, a
+ * z_publisher_put or z_publisher_delete whose options state a timestamp
+ * is refused with Z_EUNAVAILABLE BEFORE anything leaves: the policy lets
+ * a publisher write with a time only where it was declared to stamp, and
+ * zenoh-c declares none that is. One that states no timestamp is sent,
+ * and z_put and z_delete of the session are not asked. The policy is off
+ * where nothing turns it on, and then the time stated is the one sent,
+ * as zenoh-c sends it.
+ * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ *
  * Group membership: zenoh-ext's Group / Member / GroupEvent. Revision
  * @abi-revision(group-membership). Present only where
  * Z_FEATURE_UNSTABLE_API is, as every ze_ function is: upstream marks zenoh-ext's group unstable; and only in a
@@ -1551,9 +1565,11 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * owned fields of the options are consumed on a refusal as on a
  * success, which is what the z_* twins do on every path.
  *
- * A session opened as a router (the `router-node` role) routes
- * between its own faces and carries these statements as any session
- * does.
+ * A session opened as a router (the `router-node` role) sends by its
+ * router's tables on every link they name. It carries a target node as
+ * any session does and refuses the other statements with
+ * Z_EUNAVAILABLE, whatever the policies: a set of links, a retry and
+ * the all-or-none form. Nothing is sent or declared.
  * ------------------------------------------------------------------ */
 
 /* A call stated something this build's policy does not allow. Nothing
@@ -1568,8 +1584,8 @@ typedef struct wz_capi_c_entity_ext_t {
 
 /* What a put, a delete or a publisher declaration states. `attempts` zero
  * states no retry; `all_or_none` non-zero states the all-or-none form: the
- * publish begins once every link it may use has room for it, or for as much of
- * it as the link's queue holds, and is dropped on all of them while one has
+ * publish begins once every link it may use, a multicast group among them, has
+ * room for it, or for as much of it as the link's queue holds, and is dropped on all of them while one has
  * not. Once begun it goes on to its end on every link, however long that takes.
  * A link lost on the way is a lost link as any other, as one lost with a short
  * publish still in its stack is: the code does not count it, and the node at
@@ -2253,7 +2269,8 @@ typedef uint8_t wz_capi_c_transfer_end_t;
 #define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_end_t)2)
-/* it refused the message */
+/* it refused the message: the offer of it, or the message once every piece
+ * was sent (its answer to the end was not that it has it) */
 #define WZ_CAPI_C_TRANSFER_END_REFUSED ((wz_capi_c_transfer_end_t)3)
 /* it never answered the offer */
 #define WZ_CAPI_C_TRANSFER_END_UNANSWERED ((wz_capi_c_transfer_end_t)4)
@@ -2594,6 +2611,12 @@ z_result_t wz_capi_c_transfer_endpoint_send_keyed(
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
+ * Each receiver that may hold some of it is owed that word, a sample put as
+ * any other is (wz_capi_c_transfer_endpoint_next_put): the message's
+ * WZ_CAPI_C_TRANSFER_EVENT_OVER comes once none is owed one, and at once
+ * where nothing of the message was put or the word cannot be (the protocol
+ * has none, the receiver's node is not known, reason does not fit its
+ * place).
  * Z_OK; Z_ENULL for a NULL or dropped endpoint; WZ_CAPI_C_E_NOT_FOUND for
  * no message of that number, or one that is over. */
 z_result_t wz_capi_c_transfer_endpoint_cancel(

@@ -267,15 +267,9 @@ pub unsafe extern "C" fn z_time_now() -> z_time_t {
     os::wall_now()
 }
 
-/// Render the current LOCAL time into `buf` as `%Y-%m-%dT%H:%M:%SZ` (pico
-/// `z_time_now_as_str`), returning `buf`.
-///
-/// The host's own zone rules do the conversion rather than a Rust reimplementation:
-/// the format string is upstream's, but the VALUE depends on the process's timezone
-/// database, so a Rust-side formatter would agree with upstream only until the first
-/// non-UTC machine — and this is a log-line helper, where the mismatch would be
-/// silent. (Upstream's trailing `Z` on a LOCAL time is upstream's; reproducing it is
-/// fidelity, not endorsement.)
+/// Render the current time into `buf` as `%Y-%m-%dT%H:%M:%SZ` (pico `z_time_now_as_str`),
+/// returning `buf`. The time is UTC, as the `Z` it ends in says; zenoh-pico writes the local
+/// time before that `Z`: the cell `z_time_now_as_str 0 scene-away-from-utc`.
 ///
 /// # Safety
 /// `buf` must be null or point at `buflen` writable bytes.
@@ -292,7 +286,7 @@ pub unsafe extern "C" fn z_time_now_as_str(
         // A time that did not render or did not fit leaves the buffer's contents
         // unspecified; NUL-terminating keeps the returned pointer safe to pass to
         // `printf`, which is what the caller does.
-        if !os::wall_render_local(&now, buf, buflen as usize) {
+        if !os::wall_render_utc(&now, buf, buflen as usize) {
             *buf = 0;
         }
         buf

@@ -78,7 +78,6 @@ use crate::abi::{z_loaned_string_t, z_view_string_t};
 #[cfg(test)]
 use crate::bytes::{try_box, NoRoom};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
-use crate::config_policy::PolicyStatements;
 use crate::result::ZResult;
 #[cfg(test)]
 use crate::string_array::HeldArray;
@@ -117,6 +116,7 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 mod window {
     use wz_capi_port::ScoutAsk;
 
+    use wz_session_core::placed::ValueWritten;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::hello_table::HelloTable;
 
@@ -168,12 +168,13 @@ mod window {
     }
 
     /// A window over the clock the scout's call runs it on
-    /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by, and
-    /// the table it records the peers that answered in.
+    /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by,
+    /// the table it records the peers that answered in, and whether it had a socket to ask from.
     pub(super) struct Window<'a, 't> {
         pub(super) ask: ScoutAsk,
         pub(super) leaving: Leaving<'a>,
         pub(super) table: &'a mut HelloTable<'t>,
+        pub(super) asked: &'a mut bool,
     }
 
     // SAFETY: the window reads the clock within `links` alone and answers nothing that holds it.
@@ -191,13 +192,19 @@ mod window {
             Ok(())
         }
 
-        fn links(window: Self, clock: &Clock, _place: &mut core::mem::MaybeUninit<()>) {
+        fn links(
+            window: ValueWritten<'_, Self>,
+            clock: &Clock,
+            _place: &mut core::mem::MaybeUninit<()>,
+        ) {
+            let window = window.take();
             // A test that stands up a scouting group of its own scouts there.
             #[cfg(test)]
             if crate::scout_world::stands() {
-                return crate::scout_world::window(clock, window.ask, window.table);
+                *window.asked = crate::scout_world::window(clock, window.ask, window.table);
+                return;
             }
-            host_window(clock, window.ask, window.leaving, window.table);
+            *window.asked = host_window(clock, window.ask, window.leaving, window.table);
         }
     }
 
@@ -231,17 +238,17 @@ mod window {
 
     /// One window of the host's for the whole budget of `ask`, recording the peers that answered in
     /// `table` ([`storage::lay`]): over a socket for each interface the window `leaving` asks by
-    /// with `scout`.
+    /// with `scout`. Whether one opened.
     #[cfg(feature = "scout")]
     pub(super) fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
         leaving: Leaving<'_>,
         table: &mut HelloTable<'_>,
-    ) {
+    ) -> bool {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
             clock, ask, leaving, table,
-        );
+        )
     }
 
     /// Over one datagram socket of the stack the links run on with `scout-mcu` alone ([`Leaving`]).
@@ -251,8 +258,8 @@ mod window {
         ask: ScoutAsk,
         _leaving: Leaving<'_>,
         table: &mut HelloTable<'_>,
-    ) {
-        crate::coop_host::scout_window(clock, ask, table);
+    ) -> bool {
+        crate::coop_host::scout_window(clock, ask, table)
     }
 }
 
@@ -515,8 +522,9 @@ pub unsafe extern "C" fn z_hello_locators(
     if out.is_null() {
         return;
     }
-    let items = hello_state(hello).map_or_else(StringArrayState::empty, |s| s.locators().copied());
-    *out = z_owned_string_array_t::or_null(items);
+    *out = hello_state(hello).map_or_else(z_owned_string_array_t::null_value, |s| {
+        z_owned_string_array_t::or_null(s.locators().copied())
+    });
 }
 
 /// Keep a copy of the loaned hello at `src` and write its handle at `dst`, as
@@ -815,10 +823,10 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
 /// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
 /// (`wz_session_core::group_locator::read_udp_endpoint`), or `None` for one the reader refuses,
-/// the refusal named in the log. A refused locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
-/// locator sends nothing and returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
-/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`): its callers answer what zenoh-pico's
-/// answer for no Hello, never a code of their own.
+/// the refusal named in the log. `z_scout` answers it with `Z_ERR_CONFIG_LOCATOR_INVALID`; an
+/// open's lookup answers as zenoh-pico's, whose scout that cannot open a link on its locator
+/// returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
+/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`).
 fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
     read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
         .map_err(|refused| {
@@ -905,7 +913,10 @@ pub(crate) fn look_ask<'p>(
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
 /// would refuse is refused here with the same `Z_EINVAL`, and so is a config key read for the
-/// `what` or the `timeout_ms` whose text is no number (`config_number`).
+/// `what` or the `timeout_ms` whose text is no number (`config_number`). A group locator no scout
+/// can ask on, one that is no `udp/` address or names an interface that opens no socket, is
+/// refused with `Z_ERR_CONFIG_LOCATOR_INVALID`, nothing sent, and a scout of every interface of a
+/// host that has none to ask by with `Z_ERR_TRANSPORT_OPEN_FAILED`.
 ///
 /// The window's table of Hellos, which it reads each datagram into, lies in
 /// this call's frame (`WindowFrame`), where zenoh-pico keeps its Hellos on the
@@ -935,10 +946,8 @@ const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::A
 
 /// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
 /// Hellos, which it reads each datagram into, the build's `SCOUT_RECORD_BYTES` and the table's
-/// marks. `Z_OK`;
-/// `Z_ERR_NULL` for a null `out` or `config`; the open's code for a config whose policies or
-/// limits the build refuses, resolved as `z_open` resolves them, as the scout refuses it. `out`
-/// is 0 on each error. The config is read, not consumed.
+/// marks. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`, with 0 in `out`. The config is read,
+/// not consumed.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `out` is null or writable.
@@ -955,18 +964,13 @@ pub unsafe extern "C" fn zext_scout_storage_size(
         // SAFETY: the caller's: `out` is writable and `config` null or live.
         unsafe {
             out.write(0);
-            let Some(cfg) =
-                crate::abi::handle_ref::<crate::abi::z_loaned_config_t, ConfigState>(config)
-            else {
+            if crate::abi::handle_ref::<crate::abi::z_loaned_config_t, ConfigState>(config)
+                .is_none()
+            {
                 return crate::result::Z_ERR_NULL;
-            };
-            match crate::session::resolve_snapshots(&cfg.policies) {
-                Ok(_) => {
-                    out.write(window::storage::BYTES);
-                    crate::result::Z_OK
-                }
-                Err(code) => code,
             }
+            out.write(window::storage::BYTES);
+            crate::result::Z_OK
         }
     })
 }
@@ -1068,15 +1072,9 @@ unsafe fn scout_for(
         Ok(read) => read,
         Err(code) => return code,
     };
-    // The scout's two snapshots, resolved as `z_open` resolves them from its config: a scout
-    // handed no config reads pico's defaults, the empty config, and one whose policies or limits
-    // the build refuses is refused with the open's code.
-    let unstated = PolicyStatements::none();
-    let policy = match crate::session::resolve_snapshots(cfg.map_or(&unstated, |cfg| &cfg.policies))
-    {
-        Ok((policy, _)) => policy,
-        Err(code) => return code,
-    };
+    // The policies `z_open` opens the config under; a scout handed no config reads pico's
+    // defaults, as one of a config that states nothing.
+    let policy = cfg.map_or(&crate::session::OPENING_POLICY, |cfg| cfg.policies.policy());
     let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };
@@ -1085,20 +1083,20 @@ unsafe fn scout_for(
         Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
         Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
-    // zenoh-pico's `z_scout` answers `Z_OK` whatever its scout found, a scout whose locator opens
-    // no link included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`), and returns at
-    // once, its window never opened.
+    // A scout that asks nobody was not triggered, which is what the header has the code say;
+    // zenoh-pico's answers `Z_OK` for it: the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
     let Some(scouting) = scouting_locator(locator) else {
-        return crate::result::Z_OK;
+        return crate::result::Z_ERR_CONFIG_LOCATOR_INVALID;
     };
-    let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, &policy);
-    let leaving = window::leaving(scouting.iface(), &policy);
+    let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, policy);
+    let leaving = window::leaving(scouting.iface(), policy);
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     let Some(mut table) = HelloTable::over(bytes) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
+    let mut asked = false;
     // The window runs on the clock of the time base the config names, which `cfg` holds and the
     // caller keeps for this call, or on the system's.
     match (wz_capi_coop::session_time::TimedLinks {
@@ -1108,12 +1106,24 @@ unsafe fn scout_for(
             ask,
             leaving,
             table: &mut table,
+            asked: &mut asked,
         },
     })
     .within_call()
     {
         Ok(()) => {}
         Err(never) => match never {},
+    }
+    // A window with no socket asked nobody either. The interface the program named is its locator's
+    // fault; a host with none to ask by is the code zenoh-pico's scout has for it and drops
+    // (`vendor/zenoh-pico/src/session/scout.c` @
+    // `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`):
+    // the cell `z_scout 0 scene-no-interface-to-ask-by`.
+    if !asked {
+        return match scouting.iface() {
+            Some(_) => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
+            None => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+        };
     }
     // SAFETY: the caller's.
     unsafe { deliver(&table, closure) };
@@ -1667,13 +1677,12 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on finds nobody and answers `Z_OK`, as
-    /// zenoh-pico's `z_scout` answers whatever its scout found, one whose locator opens no link
-    /// included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`): the closure is never
-    /// called and its drop runs once. Turned red by a code zenoh-pico's `z_scout` never answers, a
-    /// refusal that skips the closure's drop, or one that scouts the default group instead.
+    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_CONFIG_LOCATOR_INVALID`:
+    /// the closure is never called and its drop runs once. Turned red by an answer of `Z_OK` for a
+    /// scout that asked nobody, a refusal that skips the closure's drop, or one that scouts the
+    /// default group instead.
     #[test]
-    fn a_scout_of_a_group_it_cannot_scout_on_finds_nobody() {
+    fn a_scout_of_a_group_it_cannot_scout_on_is_refused() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         struct Seen {
@@ -1714,7 +1723,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_OK);
+        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,
@@ -1723,52 +1732,6 @@ mod tests {
         assert_eq!(seen.drops.load(Ordering::SeqCst), 1, "the drop ran once");
         assert!(config._this.handle.is_null(), "the config was consumed");
         assert!(closure._this.drop.is_none(), "the closure was consumed");
-    }
-
-    /// `z_scout` with a config whose policies the build refuses answers the open's
-    /// `Z_ERR_CONFIG_INVALID_VALUE` before it scouts, and runs the closure's drop once. Only a
-    /// build with the policy doors holds a statement to refuse.
-    #[cfg(feature = "config-policy")]
-    #[test]
-    fn a_scout_refuses_a_config_whose_policies_the_open_refuses() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        unsafe extern "C" fn count_drop(context: *mut c_void) {
-            (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-        }
-
-        use crate::config_policy::Against;
-        let policies = match PolicyStatements::against_the_resolution() {
-            Against::Refused(refused) => refused,
-            // A build whose every value the resolution admits refuses no statement to a scout.
-            Against::Admitted(admitted) => {
-                assert!(crate::session::resolve_policy(&admitted).is_ok());
-                return;
-            }
-        };
-        let cfg = ConfigState {
-            policies,
-            ..ConfigState::default()
-        };
-        let mut config = crate::abi::z_moved_config_t {
-            _this: crate::abi::z_owned_config_t {
-                handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
-                _pad: [core::ptr::null_mut(); 3],
-            },
-        };
-        let drops = AtomicUsize::new(0);
-        let mut closure = z_moved_closure_hello_t {
-            _this: z_owned_closure_hello_t {
-                context: &drops as *const AtomicUsize as *mut c_void,
-                call: None,
-                drop: Some(count_drop),
-            },
-        };
-        // SAFETY: both values are live locals, and `z_scout` consumes them.
-        let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(drops.load(Ordering::SeqCst), 1, "the drop ran once");
-        assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
     /// A hello lends its locator array by POINTER, so the array handle must
@@ -2105,34 +2068,6 @@ mod tests {
             (MARKS_BYTES + caps::SCOUT_RECORD_BYTES).div_ceil(window::storage::ALIGN)
                 * window::storage::ALIGN
         );
-    }
-
-    /// `zext_scout_storage_size` of a config whose policies the build refuses answers the open's
-    /// `Z_ERR_CONFIG_INVALID_VALUE` with 0 in `out`, as `z_scout` refuses that config. Only a
-    /// build with the policy doors holds a statement to refuse. Turned red by a size answered for
-    /// a config no scout runs.
-    #[cfg(all(feature = "scout-storage", feature = "config-policy"))]
-    #[test]
-    fn the_storage_size_of_a_config_the_open_refuses_is_refused() {
-        use crate::config_policy::Against;
-        let policies = match PolicyStatements::against_the_resolution() {
-            Against::Refused(refused) => refused,
-            // A build whose every value the resolution admits refuses no statement to a scout.
-            Against::Admitted(admitted) => {
-                assert!(crate::session::resolve_policy(&admitted).is_ok());
-                return;
-            }
-        };
-        let cfg = ConfigState {
-            policies,
-            ..ConfigState::default()
-        };
-        let config = loaned(&cfg);
-        let mut out = 7usize;
-        // SAFETY: the loaned config and `out` are live locals.
-        let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
-        assert_eq!(answered, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(out, 0);
     }
 
     /// `zext_scout_in` over a byte less than `zext_scout_storage_size` answers is refused with

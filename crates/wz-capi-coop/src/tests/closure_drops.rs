@@ -246,6 +246,44 @@ fn a_subscribers_key_past_the_close_is_kept_until_its_undeclaration() {
     });
 }
 
+/// The close leaves a write filter's row where it lies, its key's text with it, until its entity's
+/// own undeclaration: a put made through the filter reads the text past the take that decided it,
+/// so a close on another thread must not let it go under the put. Turned red by a close whose walk
+/// (`Session::let_go_of_rows`) took the filters' rows too.
+#[cfg(feature = "zenoh-session-rules")]
+#[test]
+fn a_write_filters_row_stands_past_the_close() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let mut policy = crate::engine::resolve_policy(&config);
+        // The value under which a filter's row is read past the close at all.
+        policy
+            .select_closed_entity_key(wz_session_core::policy::ClosedEntityKey::Keep)
+            .expect("a build carrying zenoh's session rules admits keep");
+        let engine = sim.open_ip_under(config, policy);
+        let (row, _) = engine
+            .declare_row(
+                "demo/drop/filter",
+                super::filter_key(None),
+                wz_session_core::link_restriction::EntityLinks::ANY,
+                super::publisher_ask(super::levels_to(Locality::Any), false),
+            )
+            .expect("a row is free");
+        let filter = row.row_id();
+        let lent = engine
+            .filter_key_loan(filter)
+            .expect("a standing filter lends its key");
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.filter_key_loan(filter),
+            Some(lent),
+            "the row stays where it lay"
+        );
+    });
+}
+
 /// A matching listener's sink, and what tells whether it is still held: the sink holds the one
 /// strong count of the value the weak one reads.
 #[cfg(feature = "key-matching-listener")]
@@ -582,7 +620,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                         .reply_query(
                             row,
                             key,
-                            &AnswerParts::keyed(key, b"one").into(),
+                            &(&AnswerParts::keyed(key, b"one")).into(),
                             wz_session_core::query_sink::ReplyFrom::default(),
                         )
                         .expect("a reply on the query's own key");

@@ -243,17 +243,6 @@ impl PlainCondvar {
     }
 }
 
-/// The clock the deadline of a [`PlainCondvar::wait_timeout`] is reckoned on: the host's, and in a
-/// test the one the test's waits move (`stand_in`).
-#[inline]
-pub(crate) fn now() -> std::time::Instant {
-    #[cfg(test)]
-    let now = stand_in::now();
-    #[cfg(not(test))]
-    let now = std::time::Instant::now();
-    now
-}
-
 #[cfg(test)]
 pub(crate) mod stand_in;
 
@@ -499,64 +488,6 @@ impl<T> core::fmt::Debug for PlainMutex<T> {
 /// future call sites; existing `std::sync::RwLock<T>` references are
 /// progressively replaced in R311z+ rounds.
 pub type RwLock<T> = std::sync::RwLock<T>;
-
-/// A small `Copy` value that is read and replaced as a whole from any thread: what a `Cell<T>` was
-/// for single-threaded state, behind a [`PlainMutex`]'s lock.
-///
-/// For a setting a builder or an operator sets and the data path reads (the policy of autoconnect,
-/// the query timeout, whether multicast is governed), not for a count: a count is a `Counter` or
-/// a `Gauge` (`counter.rs`), whose updates are one atomic instruction and do not lose a
-/// concurrent addition.
-pub struct PlainCell<T: Copy>(PlainMutex<T>);
-
-impl<T: Copy> PlainCell<T> {
-    /// A cell holding `value`.
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub const fn new(value: T) -> Self {
-        Self(PlainMutex::new(value))
-    }
-
-    /// The value now.
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn get(&self) -> T {
-        *self.0.guard()
-    }
-
-    /// Replace the value.
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn set(&self, value: T) {
-        *self.0.guard() = value;
-    }
-
-    /// Replace the value, answering the one it had: a flag that is read and cleared in one step.
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn replace(&self, value: T) -> T {
-        core::mem::replace(&mut *self.0.guard(), value)
-    }
-
-    /// Replace the value with what `f` makes of it, under the one lock, and answer the new value:
-    /// a read and a write that no other thread's write can come between, for a value that is a
-    /// successor of the last (a version, a generation).
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn update(&self, f: impl FnOnce(T) -> T) -> T {
-        let mut value = self.0.guard();
-        *value = f(*value);
-        *value
-    }
-}
-
-impl<T: Copy + Default> Default for PlainCell<T> {
-    #[cfg_attr(debug_assertions, track_caller)]
-    fn default() -> Self {
-        Self::new(T::default())
-    }
-}
-
-impl<T: Copy> core::fmt::Debug for PlainCell<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("PlainCell")
-    }
-}
 
 /// The reader-writer lock a table that many threads read and few write sits behind: [`PlainMutex`]'s
 /// counterpart, `parking_lot`'s, not poisoned by a panic in a holder.

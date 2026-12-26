@@ -25,7 +25,6 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_heap::late_commit::{commit_span, LateBlock, LateRef};
 use wz_own::RetiresFirst;
 use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
-#[cfg(not(wz_on_use))]
 use wz_session_core::bounded::Arena;
 use wz_session_core::bounded::{ZeroEmpty, ARENA_ALIGN};
 
@@ -122,14 +121,28 @@ fn reserve_block(
     let refused = ArenaRefused::NoMemory { bytes: ask.bytes };
     // The head holds the count, so the layout is never of no bytes, which the memory's contract
     // asks.
+    let reserve = || {
+        #[cfg(not(wz_rows_late))]
+        {
+            memory.reserve(ask.layout)
+        }
+        #[cfg(wz_rows_late)]
+        match rows_late {
+            Some(_) => memory.reserve_late(ask.layout),
+            None => memory.reserve(ask.layout).map(|base| (base, None)),
+        }
+    };
+    let reserved = reserve();
+    // The sessions whose links are still read to their peers' ends hold theirs until then.
+    #[cfg(wz_reads_out_beside)]
+    let reserved = match reserved {
+        None if wz_runtime_coop::reading_out::wait_for_all() => reserve(),
+        reserved => reserved,
+    };
     #[cfg(not(wz_rows_late))]
-    let base = memory.reserve(ask.layout).ok_or(refused)?;
+    let base = reserved.ok_or(refused)?;
     #[cfg(wz_rows_late)]
-    let (base, door) = match rows_late {
-        Some(_) => memory.reserve_late(ask.layout),
-        None => memory.reserve(ask.layout).map(|base| (base, None)),
-    }
-    .ok_or(refused)?;
+    let (base, door) = reserved.ok_or(refused)?;
     #[cfg(wz_rows_late)]
     if let (Some(door), Some(rows_at)) = (door, rows_late) {
         debug_assert!(
@@ -231,6 +244,16 @@ impl AheadBlock {
         self.another.get()
     }
 
+    /// The byte `at` bytes into the block.
+    ///
+    /// # Safety
+    /// The block is longer than `at`.
+    #[cfg(wz_links_lent)]
+    pub(crate) unsafe fn byte_at(&self, at: usize) -> NonNull<u8> {
+        // SAFETY: the caller's.
+        unsafe { self.hold.kept().cast::<u8>().add(at) }
+    }
+
     /// Where the engine of an image of `S` and `E` taken in this block is written
     /// ([`Taken::engine`]).
     pub(crate) fn engine_at<S: ZeroEmpty, E: RetiresFirst>(&self) -> NonNull<E> {
@@ -295,14 +318,12 @@ pub(crate) struct Taken<S: ZeroEmpty, E> {
 
 /// What `take_with_arena` answers: the image as it was taken, where its rows start, and the arena
 /// before them.
-#[cfg(not(wz_on_use))]
 type TakenWithArena<S, E> = (Taken<S, E>, NonNull<u8>, ImageTail);
 
 /// The image of the state `S` and the engine `E` taken from `memory`, its state and its engine's
-/// value zero, so the open counts what lies there in place: the one block of a session whose
-/// tables take their memory on use. Refused, having taken nothing, when the memory has no room for
-/// it.
-#[cfg(any(wz_on_use, test))]
+/// value zero, with no arena past them. Refused, having taken nothing, when the memory has no room
+/// for it.
+#[cfg(test)]
 pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
     memory: &'static dyn ArenaMemory,
 ) -> Result<Taken<S, E>, ArenaRefused> {
@@ -347,7 +368,6 @@ pub(crate) fn parts_of<S: ZeroEmpty, E: RetiresFirst>() -> (usize, usize, usize)
 /// With `late`, a memory that commits its pages in parts leaves the rows' to the owner, who walks
 /// them before it writes one (`ImageState::late`). With `ahead`, the image lies in that block where
 /// it is the one asked here ([`take_block`]).
-#[cfg(not(wz_on_use))]
 #[inline(always)]
 pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
     rows: usize,
@@ -389,7 +409,6 @@ pub(crate) const fn arena_at<S, E>() -> usize {
 /// of rows after an arena of `bytes`, laid as `take_block` lays it: what a memory that lays its
 /// blocks out when the build is compiled (`crate::arena::StaticBlocks`) sizes a block by. `None`
 /// past the address space.
-#[cfg(not(wz_on_use))]
 pub(crate) const fn block_layout<S, E>(rows: usize, bytes: usize) -> Option<Layout> {
     let head = Layout::new::<ImageHead<S, E>>();
     let Some(at) = Arena::span(head.size()) else {
@@ -421,7 +440,6 @@ pub(crate) const fn block_layout<S, E>(rows: usize, bytes: usize) -> Option<Layo
 /// A block of `head`'s layout, an arena of `bytes` after it and `rows` bytes past that
 /// ([`take_block`]), and the arena with a count of the block of its own. Out of line, as
 /// `reserve_block` is.
-#[cfg(not(wz_on_use))]
 #[inline(never)]
 fn take_tail(
     head: Layout,
@@ -512,6 +530,26 @@ impl<S: ZeroEmpty> ImageState<S> {
         }
     }
 
+    /// Whether the memory the block came from gives each link over a program's transport past the
+    /// first its queue apart from it ([`ArenaMemory::link_queues`]).
+    #[cfg(all(feature = "memory-rows", wz_queues_parted))]
+    pub(crate) fn queues_apart(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.link_queues().is_some()
+    }
+
+    /// Whether the program uses the block again as its last holder lets go
+    /// ([`ArenaMemory::goes_back_at_the_drop`]).
+    #[cfg(wz_reads_out_beside)]
+    pub(crate) fn goes_back_at_the_drop(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.goes_back_at_the_drop()
+    }
+
     /// The first byte of the block and the account of its pages, for an owner that asked to commit
     /// its rows itself (`take_with_arena`): `None` for a block committed whole. The account stands
     /// while the block does.
@@ -552,7 +590,6 @@ impl<S: ZeroEmpty> Drop for ImageState<S> {
 
 /// The arena after a session's image ([`take_with_arena`]): where it starts, its bytes, whether
 /// the memory gave them zero, and the count of the block it holds.
-#[cfg(not(wz_on_use))]
 pub(crate) struct ImageTail {
     at: NonNull<u8>,
     bytes: usize,
@@ -560,7 +597,6 @@ pub(crate) struct ImageTail {
     hold: KeptHold,
 }
 
-#[cfg(not(wz_on_use))]
 impl ImageTail {
     /// Where the arena starts.
     #[cfg(test)]
@@ -593,10 +629,10 @@ impl ImageTail {
 
 /// An engine of no children, which its last holder retires nothing of: what a test of the image
 /// alone, or of an arena after it, places in the engine's place.
-#[cfg(all(test, any(feature = "std", not(wz_on_use))))]
+#[cfg(test)]
 pub(crate) struct NoChildren;
 
-#[cfg(all(test, any(feature = "std", not(wz_on_use))))]
+#[cfg(test)]
 impl RetiresFirst for NoChildren {
     fn retire_children(&self) {}
 }
@@ -610,7 +646,6 @@ mod tests {
     use crate::arena::AllocatorMemory;
 
     /// The image and the arena of [`take_with_arena`], every page the memory's to commit.
-    #[cfg(not(wz_on_use))]
     fn rowed<S: ZeroEmpty, E: RetiresFirst>(
         rows: usize,
         bytes: usize,
@@ -898,9 +933,8 @@ mod tests {
     }
 
     /// The engine's value in an image of a memory that marks its blocks is zero, as the state is,
-    /// the claim having written its head alone: what the on-use open counts the application's
-    /// tables in place over. Turned red by a take that zeroes the state alone, or a claim that
-    /// writes over its value's place.
+    /// the claim having written its head alone. Turned red by a take that zeroes the state alone,
+    /// or a claim that writes over its value's place.
     #[test]
     fn an_images_engine_value_is_zero_where_its_claim_lies() {
         static PLAIN: Marking = Marking::new(false);
@@ -986,34 +1020,28 @@ mod tests {
             take::<State, Engine>(&NoMemory).err(),
             Some(ArenaRefused::NoMemory { bytes: head })
         );
-        #[cfg(not(wz_on_use))]
-        {
-            let span = Arena::span(head).expect("a head within the address space");
-            assert_eq!(
-                rowed::<State, Engine>(0, 100, &NoMemory).err(),
-                Some(ArenaRefused::NoMemory { bytes: span + 100 })
-            );
-            assert_eq!(
-                rowed::<State, Engine>(40, 96, &NoMemory).err(),
-                Some(ArenaRefused::NoMemory {
-                    bytes: span + 96 + 40
-                })
-            );
-            assert_eq!(
-                rowed::<State, Engine>(0, usize::MAX, &NoMemory).err(),
-                Some(ArenaRefused::TooLarge)
-            );
-            assert_eq!(
-                rowed::<State, Engine>(usize::MAX, 96, &NoMemory).err(),
-                Some(ArenaRefused::TooLarge)
-            );
-        }
-        #[cfg(wz_on_use)]
-        let _ = Arena::span;
+        let span = Arena::span(head).expect("a head within the address space");
+        assert_eq!(
+            rowed::<State, Engine>(0, 100, &NoMemory).err(),
+            Some(ArenaRefused::NoMemory { bytes: span + 100 })
+        );
+        assert_eq!(
+            rowed::<State, Engine>(40, 96, &NoMemory).err(),
+            Some(ArenaRefused::NoMemory {
+                bytes: span + 96 + 40
+            })
+        );
+        assert_eq!(
+            rowed::<State, Engine>(0, usize::MAX, &NoMemory).err(),
+            Some(ArenaRefused::TooLarge)
+        );
+        assert_eq!(
+            rowed::<State, Engine>(usize::MAX, 96, &NoMemory).err(),
+            Some(ArenaRefused::TooLarge)
+        );
     }
 
     /// The bytes of the tail from `at`, `bytes` long, read while its block stands.
-    #[cfg(not(wz_on_use))]
     fn tail_bytes(at: NonNull<u8>, bytes: usize) -> &'static [u8] {
         // SAFETY: the caller reads them while the block stands and nothing writes them.
         unsafe { core::slice::from_raw_parts(at.as_ptr(), bytes) }
@@ -1026,7 +1054,6 @@ mod tests {
     /// arena reserved apart, by a tail that starts off a span or inside the head, by rows inside
     /// the arena, by a take that writes the arena or the rows, by an arena over the rows' bytes, or
     /// by one that holds no count.
-    #[cfg(not(wz_on_use))]
     #[test]
     fn an_arena_follows_its_image_in_one_block_and_keeps_it() {
         static PLAIN: Marking = Marking::new(false);
@@ -1076,7 +1103,6 @@ mod tests {
     /// for, whatever its rows and arena, an arena of fewer bytes than a span among them. Turned red
     /// by a size that leaves out the rows or the head's padding, or the span an arena takes at
     /// least.
-    #[cfg(not(wz_on_use))]
     #[test]
     fn the_block_a_build_sizes_for_an_image_is_the_block_its_take_asks() {
         static PLAIN: Marking = Marking::new(false);
@@ -1097,7 +1123,6 @@ mod tests {
     /// them, writing a table's record alone, and the image's state is not written either. Turned
     /// red by an arena that zeroes memory said zero as it is taken (`ImageTail::into_arena`), or
     /// whose tables are written as they are made.
-    #[cfg(not(wz_on_use))]
     #[test]
     fn an_arena_of_zeroed_memory_is_written_by_none_of_its_take_or_its_lend() {
         static SAID_ZERO: Marking = Marking::new(true);
@@ -1134,7 +1159,6 @@ mod tests {
     /// free and none past its count. CONTROL: the take left the arena as the memory wrote it.
     /// Turned red by an arena over the tail as the memory gave it (`ImageTail::into_arena`),
     /// whose table's links are the memory's marks, so its cells are not free.
-    #[cfg(not(wz_on_use))]
     #[test]
     fn an_arena_of_memory_not_said_zero_is_zeroed_whole_as_it_is_taken() {
         static NOT_ZERO: Marking = Marking::new(false);

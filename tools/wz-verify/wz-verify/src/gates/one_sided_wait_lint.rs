@@ -335,8 +335,7 @@ fn in_corpus(rel: &str) -> bool {
 
 fn scan(corpus: &Corpus) -> Result<(usize, Vec<Finding>), String> {
     let mut paths: Vec<&String> = corpus
-        .entries()
-        .iter()
+        .entries_in(&["crates/**/*.rs"])
         .filter(|(rel, entry)| entry.is_blob() && in_corpus(rel))
         .map(|(rel, _)| rel)
         .collect();

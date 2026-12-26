@@ -4,7 +4,7 @@ section = "4.1"
 status = "not-started"
 change = "I3bdc5935ad2bc8575caf01c7dc0f372c09bc4579"
 families = ["lease"]
-cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "lease-one"
 estimate = [60, 220]
 # Read whole with LO-2 to LO-4 (the landed rows' reason): this step's bodies are read_due -183

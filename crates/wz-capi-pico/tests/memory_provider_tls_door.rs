@@ -10,6 +10,8 @@
 
 #![cfg(all(feature = "memory-provider", feature = "tls-mbedtls"))]
 
+use wz_test_panics as _;
+
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -10,6 +10,8 @@
 //! features a file requires) stay in `tests/`. A file that required features carries them as an
 //! inner `cfg` attribute at its top. See `scripts/lib/merge_tests.py`.
 
+use wz_test_panics as _;
+
 mod files;
 
 // The owner of a session a test opened, which every file of `files/` that opens one holds it in:

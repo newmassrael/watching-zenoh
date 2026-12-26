@@ -41,8 +41,8 @@ use super::port::{
     TimeBaseLoan, POLICY_OFF,
 };
 use super::{
-    behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_refusal,
-    z_owned_string_t, zid_of, Binding, SizedIn, State,
+    behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
+    write_refusal, z_owned_string_t, zid_of, Binding, SizedIn, State,
 };
 use crate::option_defaults::{defaults, Defaults};
 
@@ -315,7 +315,7 @@ pub(super) unsafe fn bind(
         let (channels, to_node) = {
             let state = locked(state);
             if state.bound.is_bound() {
-                write_refusal(refusal, "the endpoint is bound to a session already");
+                tell_refusal(refusal, c"the endpoint is bound to a session already");
                 return INVALID;
             }
             let protocol = state.held.protocol();
@@ -370,7 +370,7 @@ pub(super) unsafe fn bind(
             let mut view: z_view_keyexpr_t = core::mem::zeroed();
             let made = z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len());
             if made != OK {
-                write_refusal(refusal, "a key is not a key expression");
+                tell_refusal(refusal, c"a key is not a key expression");
                 return INVALID;
             }
             views.push(view);

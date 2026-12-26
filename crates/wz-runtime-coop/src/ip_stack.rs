@@ -135,7 +135,7 @@ impl<U, N, F: HoldsSocket<U>> HoldsDatagram<U, N> for F {}
 /// See the form of a build that does not listen on `udp/`.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub trait HoldsDatagram<U: DatagramSocket, N: CountKind>:
-    HoldsSocket<LinkSocket<U, N::Shared, N::Ports>>
+    HoldsSocket<LinkSocket<U, N::Shared>>
 {
 }
 
@@ -144,7 +144,7 @@ impl<U, N, F> HoldsDatagram<U, N> for F
 where
     U: DatagramSocket,
     N: CountKind,
-    F: HoldsSocket<LinkSocket<U, N::Shared, N::Ports>>,
+    F: HoldsSocket<LinkSocket<U, N::Shared>>,
 {
 }
 
@@ -177,7 +177,7 @@ impl<U: DatagramSocket, N: CountKind> HeldDatagram<U> for N {
     #[cfg(not(feature = "udp-listen"))]
     type Socket = U;
     #[cfg(feature = "udp-listen")]
-    type Socket = LinkSocket<U, N::Shared, N::Ports>;
+    type Socket = LinkSocket<U, N::Shared>;
 }
 
 /// The place a link of a stack of the slot profile holds its socket in: the longest and most
@@ -261,10 +261,10 @@ pub struct IpLinks<
     groups: G,
     shape: LinkShape<N>,
     /// The book every udp port of these links keeps its peers in and makes its reads through,
-    /// over what the session gave its ports ([`SessionLinks::lend_ports`]): the rows and slots it
-    /// lent, or the heap's memory counted to what it stated. Links given nothing open no port.
+    /// over the rows and slots the session lent its ports ([`SessionLinks::lend_ports`]). Links
+    /// lent nothing open no port.
     #[cfg(feature = "udp-listen")]
-    ports: Option<crate::udp_link::SharedBook<N::Shared, N::Ports>>,
+    ports: Option<crate::udp_link::SharedBook<N::Shared>>,
     /// Where the buffers of the groups these links join come from, each group's receive buffer and
     /// its link's ring, as the session gave it ([`SessionLinks::lend_groups`]): tables it lent, or
     /// the lengths of each group's own; a group of links given none has the transport's own buffer.
@@ -273,6 +273,26 @@ pub struct IpLinks<
     /// The kind the composer holds, the place the links' sockets are held in, and the entropy
     /// source the sessions over these links draw from ([`LinksEntropy`]).
     added: Added<X, P, E>,
+}
+
+/// What a stack of [`IpLinks`] is made of beside its secure channel where it is kept
+/// ([`IpLinks::make_in`]): what the builders of [`IpLinks`] set one by one.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct IpMaking<U: DatagramSocket, D, G> {
+    /// The network every datagram socket of the links is bound in ([`DatagramSocket::Net`]).
+    pub net: U::Net,
+    /// The node's own address the links are bound on ([`IpLinks::new`]).
+    pub local: IpAddr,
+    /// The dial of the `tcp/` links.
+    pub dial: D,
+    /// The joiner of the links' groups ([`IpLinks::with_groups`]).
+    pub groups: G,
+    /// Where a `udp/` socket whose endpoint names a NIC is bound ([`IpLinks::binding_interfaces`]).
+    pub interface_bind: UdpInterfaceBind,
+    /// The length of each datagram link's receive buffer ([`IpLinks::with_rx_capacity`]).
+    pub rx_capacity: usize,
+    /// Whether the links' owner waits for their input ([`IpLinks::waited_by_owner`]).
+    pub owner_waits: bool,
 }
 
 /// The longest a dial of [`IpLinks`] made in one call waits for its stream, in microseconds: ten
@@ -475,7 +495,7 @@ where
 {
     socket.kept_by(|socket| {
         #[cfg(feature = "udp-listen")]
-        let socket = LinkSocket::<U, N::Shared, N::Ports>::Own(socket);
+        let socket = LinkSocket::<U, N::Shared>::Own(socket);
         Opening::datagram(socket, peer)
     })
 }
@@ -616,6 +636,61 @@ where
     X: HeldKind,
     P: PlacedSockets,
 {
+    /// Make links where they lie, at `at`, set as `making` says, their secure channel moved there
+    /// from where `tls` lies: the links [`Self::in_net`] then the builders make, each field written
+    /// once where it stays, so the links are never a value on the stack of what makes them, however
+    /// long the channel is. A place that does not hold every socket of these links ([`IpSockets`])
+    /// does not compile.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self`, aligned for it and apart from where `tls` lies.
+    #[inline(always)]
+    pub unsafe fn make_in(
+        at: core::ptr::NonNull<Self>,
+        making: IpMaking<U, D, G>,
+        tls: wz_session_core::placed::ValueWritten<'_, L>,
+    ) {
+        const {
+            assert!(
+                ErasedSocket::<P>::fits::<IpSockets<U, D, L, N>>(),
+                "the place does not hold every socket of the links"
+            );
+        }
+        let IpMaking {
+            net,
+            local,
+            dial,
+            groups,
+            interface_bind,
+            rx_capacity,
+            owner_waits,
+        } = making;
+        wz_session_core::write_fields!(at.as_ptr(), IpLinks {
+            net: net,
+            local: local,
+            dial: dial,
+            groups: groups,
+            shape: LinkShape {
+                datagram_rx: rx_capacity.clamp(1, DEFAULT_LINK_MTU),
+                place: LinkPlace {
+                    owner_waits,
+                    ..LinkPlace::default()
+                },
+                interface_bind,
+                ..LinkShape::default()
+            },
+            #[cfg(feature = "udp-listen")]
+            ports: None,
+            group_rx: Default::default(),
+            datagrams: core::marker::PhantomData,
+            added: core::marker::PhantomData,
+        } in_place {
+            // SAFETY: the field's own place, which holds nothing yet; the caller answers that the
+            // channel lies apart from it.
+            tls => |field| unsafe { tls.move_to(field) },
+        });
+    }
+
     /// The same links, for sessions that count the handles on a link as `M` does
     /// ([`SessionLinks`]'s `N`): asked before a session is opened over them, which is when it
     /// lends them its cells. Their sockets are held in the place of the sockets they count so
@@ -1022,7 +1097,7 @@ where
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
         CellRc::<IpLink<N, P, X>>::cell_bytes(),
-        CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
+        CellRc::<UdpPort<U, N::Shared>, N::Shared>::cell_bytes_of(),
     );
 
     // Each link is written whole in its holder's place (`PlacesStream::place`): only a `udp/`
@@ -1063,12 +1138,11 @@ where
     }
 
     /// Every udp port these links listen on from now on keeps its peers and their datagrams in
-    /// what `ports` gives, which the ports share through one book on the heap: the bytes of its
-    /// cell when the heap refuses it, and the links open no port. A source that gives nothing (a
-    /// session that lent its ports nothing, or sized nothing) leaves the links with no port.
+    /// what `ports` lends, which the ports share through one book on the heap: the bytes of its
+    /// cell when the heap refuses it, and the links open no port.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
-        self.ports = crate::udp_link::shared_book::<N::Shared, N::Ports>(ports)?;
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
+        self.ports = Some(crate::udp_link::shared_book::<N::Shared>(ports)?);
         Ok(())
     }
 
@@ -1253,8 +1327,7 @@ where
     /// these whose datagrams cross a layer of its own (a `dtls/` port's).
     ///
     /// A port's memory is what its session gave the links' ports: links given none have no port,
-    /// and a port its book has no memory for (a lent table with no slot free to read into, a heap
-    /// with no room for its read buffer) is not opened. Its cell is one of the links'
+    /// and a port its book has no slot free for to read into is not opened. Its cell is one of the links'
     /// (`LinkPlace::cells`), whose table the session sized for its ports as well, so a port
     /// listened on again after the open takes nothing of the heap; one with no cell free is not
     /// opened, as a stack with no port left opens none. Both are asked before the socket is bound,
@@ -1267,9 +1340,8 @@ where
         Q: DatagramSocket + 'static,
     {
         let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
-        let cell = CellRc::<UdpPort<Q, N::Shared, N::Ports>, N::Shared>::try_claim_of(
-            &self.shape.place.cells,
-        )?;
+        let cell =
+            CellRc::<UdpPort<Q, N::Shared>, N::Shared>::try_claim_of(&self.shape.place.cells)?;
         let socket = bind()?;
         let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
         Ok(DatagramPort {
@@ -1493,7 +1565,7 @@ impl<S: StreamSocket + 'static> PendingStream<S> {
 pub struct DatagramPort<U: DatagramSocket, P, N: CountKind, X> {
     /// The port, shared by the listener and every peer's link, which may be held by faces on
     /// several threads: counted as what the links share is.
-    port: CellRc<UdpPort<U, N::Shared, N::Ports>, N::Shared>,
+    port: CellRc<UdpPort<U, N::Shared>, N::Shared>,
     shape: LinkShape<N>,
     /// The kind the links' composer holds, and the place their sockets are held in.
     added: core::marker::PhantomData<fn() -> (X, P)>,
@@ -1530,7 +1602,7 @@ where
         // the start, as a dialled link's is; the session over it still runs as the acceptor.
         let peer = share.peer();
         // Held as the stack's own socket is (`over_own`), so every datagram link is one driver.
-        let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
+        let share = LinkSocket::<U, N::Shared>::Port(share);
         // As a stream port's: the source is off the port before the buffers are claimed, so one
         // the session's tables have none left for is let go of, not left waiting.
         let (rx, tx) = match self.shape.datagram_buffers::<U>() {
@@ -3813,101 +3885,6 @@ mod tests {
         assert_eq!(lent[1], lent[0], "the next group claims the same cell");
     }
 
-    /// Links whose kind takes their memory on use hand each group the length of its own buffer
-    /// their session sized, the session's group batch, and lend it no buffer; given none, the
-    /// widest. Turned red by links that hand the joiner no length, which leaves each group the
-    /// widest datagram's buffer, or by links of that kind that claim a table.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn on_use_links_hand_each_group_the_length_its_session_sized() {
-        use crate::group_transport::{GroupBuffer, HeapGroups, RxBytes};
-        use crate::link_cells::{OnHeap, OneTask};
-        use alloc::vec::Vec;
-        use core::cell::RefCell;
-
-        /// A group that carries nothing, for the joiner below to hand out.
-        struct Quiet;
-        impl GroupTransport for Quiet {
-            fn open(&mut self) -> bool {
-                true
-            }
-            fn close(&mut self) {}
-            fn service(&self) {}
-            fn carrier_up(&self) -> bool {
-                true
-            }
-            fn send_to_group(&mut self, _datagram: &[u8]) {}
-            fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-                false
-            }
-        }
-        impl<U> GroupSocket<U> for Quiet {
-            fn open_link<O: OverGroup<U>>(
-                self,
-                _holds: bool,
-                _over: O,
-            ) -> Result<(), LinkOpenError> {
-                Err(LinkOpenError::Unsupported)
-            }
-        }
-        impl crate::group_transport::SplitGroup for Quiet {
-            type Receive = NoInput;
-        }
-
-        /// Joins every group, and records the length of each buffer it was handed, `None` for
-        /// the widest: the links' kind lends its groups none.
-        struct Sizes {
-            seen: RefCell<Vec<Option<usize>>>,
-        }
-        impl<L: RxBytes> GroupJoiner<L> for Sizes {
-            type Transport = Quiet;
-
-            fn join(
-                &self,
-                _group: &wz_session_core::group_locator::GroupLocator,
-                _options: GroupOptions,
-                rx: GroupBuffer<L>,
-                _joined: &crate::group_transport::JoinedGroup<'_>,
-            ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
-                let sized = match rx {
-                    GroupBuffer::Sized(bytes) => Some(bytes),
-                    _ => None,
-                };
-                self.seen.borrow_mut().push(sized);
-                Ok(crate::group_transport::GroupHalves {
-                    transport: Quiet,
-                    receive: NoInput,
-                })
-            }
-        }
-
-        const GROUP: &str = "udp/239.1.2.3:7447#iface=lo";
-        let group = group_of(GROUP);
-        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
-            .with_groups(Sizes {
-                seen: RefCell::new(Vec::new()),
-            })
-            .counted_by::<OnHeap<OneTask>>();
-        let _widest = links
-            .open_group(
-                GROUP,
-                &group,
-                crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
-            )
-            .expect("CONTROL: a group given no length");
-        links.lend_groups(HeapGroups::sized(48, 48));
-        let _sized = links
-            .open_group(
-                GROUP,
-                &group,
-                crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
-            )
-            .expect("a group of the session's batch");
-        assert_eq!(*links.groups.seen.borrow(), [None, Some(48)]);
-    }
-
     /// Links given a joiner hand it the group as the transport read it and the session's rows of
     /// its groups, and answer what it answers: the group it joined, or its refusal. The secure
     /// channel given after it keeps it.
@@ -4038,6 +4015,61 @@ mod tests {
     /// the datagram link binds the unspecified IPv6 address and names its ends in brackets, the
     /// stream link names its peer the same way. A stack without IPv6 refuses the datagram dial as
     /// unsupported, permanent for the locator, and not as a socket it has none of now.
+    /// Links made where they are kept are the ones the builders make: bound in the network and on
+    /// the address they were given, over their two dials, their datagram links' receive buffer held
+    /// to the largest batch and the binding and the waiting as stated, the channel moved to them
+    /// and let go of by nothing else. Turned red by a statement of the making left at the
+    /// builders' default, or a channel dropped where it lay.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn links_made_in_their_place_are_the_ones_the_builders_make() {
+        use wz_session_core::placed::ValuePlace;
+        type Links = IpLinks<Netted, Dial, ChannelDial>;
+        let binding = match UdpInterfaceBind::DEFAULT {
+            UdpInterfaceBind::Address => UdpInterfaceBind::Device,
+            UdpInterfaceBind::Device => UdpInterfaceBind::Address,
+        };
+        let mut place = core::mem::MaybeUninit::<Links>::uninit();
+        let mut channel = core::mem::MaybeUninit::uninit();
+        // SAFETY: the place is this frame's and apart from the channel's; the links are whole once
+        // made, and read out once.
+        let links = unsafe {
+            Links::make_in(
+                core::ptr::NonNull::from(&mut place).cast(),
+                IpMaking {
+                    net: 40_123,
+                    local: NODE,
+                    dial: Dial,
+                    groups: NoGroups,
+                    interface_bind: binding,
+                    rx_capacity: usize::MAX,
+                    owner_waits: true,
+                },
+                ValuePlace::new(&mut channel).write(ChannelDial),
+            );
+            place.assume_init()
+        };
+        assert_eq!((links.net, links.local), (40_123, NODE));
+        assert_eq!(links.datagram_rx_capacity(), DEFAULT_LINK_MTU);
+        assert_eq!(links.shape.interface_bind, binding);
+        assert!(links.shape.place.owner_waits);
+        assert!(
+            !LinkPlace::<OneTask>::default().owner_waits,
+            "CONTROL: the builders' links wait in their own loop"
+        );
+        #[cfg(feature = "udp-listen")]
+        assert!(links.ports.is_none(), "no port before a session gives one");
+        let udp = links
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link")
+            .into_sink();
+        assert_eq!(
+            udp.link_endpoints().as_ref().map(|ends| ends.src.as_str()),
+            Some("udp/10.0.0.2:40123"),
+            "bound in the network and on the address the making named"
+        );
+    }
+
     /// Links bind each datagram socket in the network they hold, through every change of their
     /// kind (a count, a secure channel). The CONTROL is links of another network, whose socket is
     /// that one's. Turned red by a bind handed any network but the links' own.
@@ -5117,7 +5149,15 @@ mod tests {
         impl SessionDatagramLink for Added {
             fn service(&self) {}
 
-            fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+                None
+            }
+
+            fn unit_over(
+                &self,
+                _unit: crate::session_drive::HeldUnit,
+                _after: crate::session_drive::AfterUnit,
+            ) -> bool {
                 false
             }
         }
@@ -5364,47 +5404,6 @@ mod tests {
             drop(opened);
             assert_eq!(cells.in_use(), 0, "the link that went gave its cell back");
         }
-    }
-
-    /// Links counted by a kind whose cells and buffers are the heap's hold sources that name no
-    /// table and open each link in a block of the heap of its own over buffers of its own, none
-    /// refused for want of a cell or a buffer, of the stack's shape until a session sizes the
-    /// source and of the session's batch after. Turned red by a stack whose links' cells or buffers
-    /// are made otherwise than its kind's sources say.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn links_whose_cells_are_the_heaps_open_each_link_on_the_heap() {
-        use crate::link_cells::{HeapCells, OnHeap};
-        use crate::link_storage::HeapBuffers;
-
-        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).counted_by::<OnHeap<OneTask>>();
-        // The kind's sources are the heap's: no table could be lent to these links.
-        links.lend_cells(HeapCells);
-        links.lend_buffers(HeapBuffers::default());
-        let stream = links
-            .open_initiator(Locator::tcp(ROUTER))
-            .expect("a stream link on the heap");
-        let datagram = links
-            .open_initiator(Locator::udp(ROUTER))
-            .expect("a datagram link on the heap beside it");
-        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
-        assert!(
-            crate::link_cells::CellRef::owner_lives(&unsafe { datagram.pump().reference() }),
-            "a link's pump reads the one cell its sink owns"
-        );
-        assert_eq!(
-            datagram.sink().link_rx_capacity(),
-            UDP_RX_CAPACITY,
-            "a datagram link receives into a buffer of its own of the largest datagram"
-        );
-        drop((stream, datagram));
-
-        // Sized by its session, a link receives into a buffer of the session's batch.
-        links.lend_buffers(HeapBuffers::sized(512, 1));
-        let sized = links
-            .open_initiator(Locator::udp(ROUTER))
-            .expect("a datagram link of the session's batch");
-        assert_eq!(sized.sink().link_rx_capacity(), 512);
     }
 
     /// Links counted as several threads count a link's handles place each link in a cell of a
@@ -5841,7 +5840,7 @@ mod tests {
             };
             let (ports, _slots) =
                 crate::udp_link::leaked_ports(2, crate::udp_link::PORT_PEER_BACKLOG + 2, 64);
-            let port = UdpPort::new(socket, Some(ports)).expect("a book and a slot to read into");
+            let port = UdpPort::new(socket, ports).expect("a book and a slot to read into");
             let listener = DatagramPort {
                 port: CellRc::try_on_heap(port).expect("the heap has room"),
                 shape: LinkShape::default(),
@@ -6135,7 +6134,7 @@ mod tests {
             let (ports, slots) = crate::udp_link::leaked_ports(1, 1, 64);
             let mut lent = IpLinks::<Datagrams<true>, Dial>::new(NODE, Dial);
             assert!(
-                lent.lend_ports(Some(ports)).is_ok(),
+                lent.lend_ports(ports).is_ok(),
                 "the heap has room for the book"
             );
             let first = lent.open_listener(at);
@@ -6157,7 +6156,7 @@ mod tests {
             let mut links = IpLinks::<Datagrams<true>, Dial>::new(NODE, Dial);
             let (ports, _slots) = crate::udp_link::leaked_ports(1, 1, 64);
             assert!(
-                links.lend_ports(Some(ports)).is_ok(),
+                links.lend_ports(ports).is_ok(),
                 "the heap has room for the book"
             );
             let listener = links
@@ -6173,33 +6172,6 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
         }
-    }
-
-    /// A stack whose links take their memory on use opens a `udp/` listener over the rows and
-    /// buffers of the heap its session sized, and refuses it as exhausted while no session sized
-    /// them. Turned red by a port of the heap's memory no session counted, which would open in the
-    /// refused case. The CONTROL is the same links once sized.
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-    #[test]
-    fn an_on_use_stack_listens_on_udp_over_the_ports_its_session_sized_alone() {
-        use crate::link_cells::{OnHeap, OneTask};
-        use crate::udp_link::HeapPorts;
-
-        let at = Locator::udp(SocketAddr::new(NODE, 0));
-        let mut links =
-            IpLinks::<Datagrams<true>, Dial>::new(NODE, Dial).counted_by::<OnHeap<OneTask>>();
-        assert!(
-            matches!(links.open_listener(at), Err(LinkOpenError::Exhausted)),
-            "no session sized the ports"
-        );
-        assert!(
-            links.lend_ports(HeapPorts::sized(2, 4, 64)).is_ok(),
-            "the heap has room for the book"
-        );
-        assert!(
-            links.open_listener(at).is_ok(),
-            "CONTROL: a port over the memory the session sized"
-        );
     }
 
     /// The port a stack listens on is the variant its locator names, and answers as that
@@ -6240,7 +6212,7 @@ mod tests {
         let mut links = IpLinks::<Datagrams<true>, Ports>::new(NODE, Ports);
         let (ports, _slots) = crate::udp_link::leaked_ports(1, 1, 64);
         assert!(
-            links.lend_ports(Some(ports)).is_ok(),
+            links.lend_ports(ports).is_ok(),
             "the heap has room for the book"
         );
         let tcp = links

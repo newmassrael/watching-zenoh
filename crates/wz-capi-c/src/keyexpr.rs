@@ -1137,7 +1137,19 @@ pub(crate) unsafe fn keyexpr_wire(
 ///
 /// # Safety
 /// `ke` must be null or a valid loaned keyexpr whose handle is live.
-#[cfg(all(test, feature = "peer"))]
+// The tests that call it are those of a lone peer and those of the simulated world.
+#[cfg(all(
+    test,
+    feature = "peer",
+    any(
+        feature = "listen-in-background",
+        all(
+            feature = "app-transport",
+            feature = "config-drive",
+            feature = "session-step"
+        )
+    )
+))]
 pub(crate) unsafe fn keyexpr_mapping(
     ke: *const z_loaned_keyexpr_t,
     engine: &crate::session::Engine,
@@ -1562,7 +1574,7 @@ mod tests {
     /// declaration made holds its own text and names no id, and a declaration the closed session
     /// refuses leaves a gravestone. Turned red by a declared key read as no text or no id
     /// (`KeyexprState::text`, `KeyexprState::wire`), or one that keeps a copy of its own.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -1662,7 +1674,7 @@ mod tests {
     ///
     /// # Safety
     /// `key` is a live key `z_declare_keyexpr` made.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe fn row_of(key: &z_owned_keyexpr_t) -> wz_session_core::session_tables::KeyexprHandle {
         let KeyexprState::Declared(declaration) = &*(key.handle as *const KeyexprState) else {
             panic!("a declared key holds its declaration and no text of its own");
@@ -1677,7 +1689,7 @@ mod tests {
     ///
     /// # Safety
     /// `session` is an open session.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe fn declared(
         session: &crate::abi::z_owned_session_t,
         text: &std::ffi::CStr,
@@ -1697,7 +1709,7 @@ mod tests {
     }
 
     /// `key` moved into the door that consumes it.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     fn moved(key: &mut z_owned_keyexpr_t) -> *mut z_moved_keyexpr_t {
         (key as *mut z_owned_keyexpr_t).cast()
     }
@@ -1710,7 +1722,7 @@ mod tests {
     /// in part is not one to undeclare. CONTROL: a view's copy holds none, and neither does a join
     /// whose canonical form no longer begins with the declared key. Turned red by a made key kept
     /// as its text alone, or by an undeclaration that retracts what another key still names.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -1837,7 +1849,7 @@ mod tests {
     /// `let _ = self.undeclare();`): a key dropped, and one an undeclaration on another session
     /// refused, which consumes it all the same. CONTROL: each declaration stands before. Turned red
     /// by a key let go of without its hold, whose declaration no one could retract any more.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -1886,7 +1898,7 @@ mod tests {
     /// last holder alone (`zenoh/src/api/key_expr.rs` @
     /// `Arc::get_mut(&mut d).map(|d| d.undeclare()).unwrap_or(Ok(()))`). Turned red by an
     /// undeclaration that asks the closed session whoever else holds the declaration.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,

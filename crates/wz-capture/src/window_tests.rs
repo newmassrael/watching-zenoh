@@ -27,7 +27,7 @@ use crate::link::FlowKey;
 
 /// A numbering that numbers every list and every row by its produced-index plus
 /// one, as a handle's would.
-struct Numbered;
+pub(crate) struct Numbered;
 
 impl RowCoordinates for Numbered {
     fn list_id(&self, list: usize) -> Option<u64> {

@@ -145,6 +145,170 @@ fn a_chunk_crosses_two_sessions_as_a_chunk() {
     });
 }
 
+/// An advanced publisher gated on each link by its cache (`link-history-gate`), its samples put as
+/// bytes and as chunks: an advanced publisher has a door of the session for each.
+#[cfg(all(
+    feature = "advanced",
+    feature = "link-history-gate",
+    feature = "query",
+    feature = "queryable",
+    feature = "time-base"
+))]
+mod link_gate {
+    use super::*;
+    use crate::advanced::*;
+
+    /// The wait of the gated publisher: longer than anything here takes, and the world's time
+    /// stands still but where the test moves it.
+    const GATE_MS: u32 = 2_000;
+
+    /// What three peers of a gated advanced publisher are handed of its three puts, each a chunk of
+    /// shared memory where `chunk` says so and bytes where not: how many samples each peer was
+    /// handed after each put, the one that stood at the declaration first, and whether every sample
+    /// was handed as it was put. The second peer asks the history between the first two puts, and
+    /// the wait passes before the third.
+    fn handed_through_a_gate(chunk: bool) -> ([[usize; 3]; 3], bool) {
+        let world = World::new();
+        let writer = listens(&world, None);
+        let joins = |what| {
+            world.opened(
+                &[
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", format!("[\"{}\"]", World::locator(0))),
+                ],
+                what,
+            )
+        };
+        let before = joins("a client opens before the gate");
+        world.turns_to_rest();
+        let mut publisher = on_key(ON, |ke| {
+            // SAFETY: the options, the extension and the publisher are locals; the session and the
+            // key stand for the call.
+            unsafe {
+                let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+                ze_advanced_publisher_options_default(&mut options);
+                options.cache.is_enabled = true;
+                options.cache.max_samples = 4;
+                options.sample_miss_detection.is_enabled = true;
+                let ext = wz_capi_c_advanced_publisher_ext_t {
+                    struct_size: std::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+                    link_history_ms: GATE_MS,
+                    reserved: [0; 4],
+                };
+                let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+                assert_eq!(
+                    wz_capi_c_declare_advanced_publisher_ext(
+                        z_session_loan(&*writer),
+                        &mut publisher,
+                        ke,
+                        &mut options,
+                        &ext,
+                    ),
+                    Z_OK
+                );
+                publisher
+            }
+        });
+        let asking = joins("a client opens after the gate");
+        let waiting = joins("another client opens after the gate");
+        let (subscribers, handed): (Vec<_>, Vec<_>) = [&before, &asking, &waiting]
+            .into_iter()
+            .map(|node| noting(node))
+            .unzip();
+        world.turns_to_rest();
+        assert_eq!(world.streams(), (3, 3), "CONTROL: three links are up");
+        let counts = || {
+            world.turns_to_rest();
+            std::array::from_fn(|at| handed[at].lock().unwrap().len())
+        };
+
+        let mut seen = [[0; 3]; 3];
+        let mut as_put = false;
+        with_a_provider(|provider| {
+            let put = || {
+                let mut payload = if chunk {
+                    // SAFETY: the provider's loan, live for the call.
+                    unsafe { chunk_of(provider) }
+                } else {
+                    payload_of(CHUNK)
+                };
+                // SAFETY: the publisher is live; the payload is a local moved in.
+                let put = unsafe {
+                    ze_advanced_publisher_put(
+                        ze_advanced_publisher_loan(&publisher),
+                        (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                };
+                assert_eq!(put, Z_OK);
+            };
+            put();
+            seen[0] = counts();
+
+            on_key("wz/coop/shm/@adv/**", |ke| {
+                // SAFETY: the options and the closure are locals, the closure moved in; the session
+                // and the key stand for the call.
+                unsafe {
+                    let mut replies: crate::abi::z_owned_closure_reply_t = std::mem::zeroed();
+                    crate::get::z_closure_reply(&mut replies, None, None, std::ptr::null_mut());
+                    let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+                    crate::get::z_get_options_default(&mut options);
+                    assert_eq!(
+                        crate::get::z_get(
+                            z_session_loan(&*asking),
+                            ke,
+                            std::ptr::null(),
+                            (&mut replies as *mut crate::abi::z_owned_closure_reply_t)
+                                .cast::<crate::abi::z_moved_closure_reply_t>(),
+                            &mut options,
+                        ),
+                        Z_OK
+                    );
+                }
+            });
+            world.turns_to_rest();
+            put();
+            seen[1] = counts();
+
+            world.run_ms(2 * u64::from(GATE_MS));
+            put();
+            seen[2] = counts();
+            as_put = handed
+                .iter()
+                .flat_map(|handed| handed.lock().unwrap().clone())
+                .all(|sample| sample == (CHUNK, chunk));
+        });
+        // SAFETY: the publisher declared above, moved in.
+        let undeclared = unsafe {
+            ze_undeclare_advanced_publisher(
+                (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                    .cast::<ze_moved_advanced_publisher_t>(),
+            )
+        };
+        assert_eq!(undeclared, Z_OK);
+        for subscriber in subscribers {
+            undeclare_subscriber(subscriber);
+        }
+        world.end([waiting, asking, before, writer]);
+        (seen, as_put)
+    }
+
+    /// A link that comes up after a gated advanced publisher's declaration takes none of its puts,
+    /// of bytes or of a chunk, until the cache answered a query that came over it, which opens that
+    /// link's gate alone, or until the wait passed. The CONTROL is the link that stood at the
+    /// declaration, which takes every put. Turned red by a put that does not name the publisher's
+    /// write filter (`CPlane::publish`, `CPlane::publish_shm`), which no gate is read for.
+    #[test]
+    fn a_gated_advanced_publishers_put_waits_for_the_history_as_bytes_or_a_chunk() {
+        let opened_one_by_one = ([[1, 0, 0], [2, 1, 0], [3, 2, 1]], true);
+        assert_eq!(
+            [false, true].map(handed_through_a_gate),
+            [opened_one_by_one, opened_one_by_one],
+            "bytes, then a chunk"
+        );
+    }
+}
+
 /// As [`a_chunk_crosses_two_sessions_as_a_chunk`], through an advanced publisher. Turned red by one
 /// that reaches no descriptor (`CPlane::publish_shm`).
 #[cfg(feature = "advanced")]

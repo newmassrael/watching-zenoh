@@ -21,10 +21,15 @@ struct Dials {
     reached_before: bool,
     /// The instant of the clock the node comes up, once a dial that brings it up is made.
     up_at_us: Cell<Option<u64>>,
+    /// When each dial that brings the node up ends, by its number.
+    ends_at_us: RefCell<Vec<(u64, u64)>>,
     /// Each dial asked, with the instant it was asked at.
     dialled: RefCell<Vec<(String, u64)>>,
     /// The node each dial was asked for, in the order of `dialled`.
     nodes: RefCell<Vec<Option<NodeZid>>>,
+    /// The locators a link is wanted at once the node is reached: none in a session that holds one
+    /// link to a peer.
+    beside: Vec<&'static str>,
 }
 
 impl Dials {
@@ -34,8 +39,10 @@ impl Dials {
             takes,
             reached_before: false,
             up_at_us: Cell::new(None),
+            ends_at_us: RefCell::new(Vec::new()),
             dialled: RefCell::new(Vec::new()),
             nodes: RefCell::new(Vec::new()),
+            beside: Vec::new(),
         }
     }
 
@@ -45,19 +52,30 @@ impl Dials {
 }
 
 impl DialHost for Dials {
-    fn attach(&self, locator: &str, node: Option<NodeZid>) -> bool {
+    fn attach(&self, locator: &str, node: Option<NodeZid>) -> Option<u64> {
         let now = self.now_us.get();
         self.dialled.borrow_mut().push((locator.to_owned(), now));
         self.nodes.borrow_mut().push(node);
-        match self.takes.iter().find(|(taken, _)| *taken == locator) {
-            None => false,
-            Some((_, up)) => {
-                if let Some(after) = up {
-                    self.up_at_us.set(Some(now + after));
-                }
-                true
+        let at = self.takes.iter().position(|(taken, _)| *taken == locator)?;
+        if let Some(after) = self.takes[at].1 {
+            let up = now + after;
+            self.ends_at_us.borrow_mut().push((at as u64, up));
+            let first = self.up_at_us.get().is_none_or(|at| up < at);
+            if first {
+                self.up_at_us.set(Some(up));
             }
         }
+        Some(at as u64)
+    }
+
+    fn under_way(&self, dial: u64) -> bool {
+        let ends = self.ends_at_us.borrow();
+        let end = ends.iter().find(|(of, _)| *of == dial);
+        end.is_none_or(|(_, at)| self.now_us.get() < *at)
+    }
+
+    fn wants(&self, zid: &[u8], locator: &str) -> bool {
+        !self.reaches(zid) || self.beside.contains(&locator)
     }
 
     fn reaches(&self, _zid: &[u8]) -> bool {
@@ -166,6 +184,41 @@ fn a_refused_dial_is_passed_over_at_once() {
         ]
     );
     assert_eq!(dials.now_us(), 0, "no rest");
+}
+
+/// The walk goes on past the locator the node is reached at to each one after it a link is wanted
+/// at, one dial after the other ended, and answers the node reached though the last came to
+/// nothing. The CONTROL is the same Hello in a session that wants no link beside the first. Turned
+/// red by a walk that ends as the node is reached, or one that dials a locator no link is wanted at.
+#[test]
+fn a_walk_goes_on_to_each_locator_a_link_is_wanted_at() {
+    let [one, two, three, four] = [
+        "tcp/10.0.0.1:7447?prio=0-3",
+        "tcp/10.0.0.2:7447?prio=0-3",
+        "tcp/10.0.0.1:7448?prio=4-7",
+        "tcp/10.0.0.1:7449?rel=0",
+    ];
+    let walked = |beside: Vec<&'static str>| {
+        let mut dials = Dials::new(vec![
+            (one, Some(20_000)),
+            (two, Some(0)),
+            (three, Some(10_000)),
+            (four, None),
+        ]);
+        dials.beside = beside;
+        let told = hello(&[one, two, three, four]);
+        assert!(connect(&dials, &told, Duration::from_millis(50), &going));
+        dials.dialled()
+    };
+    assert_eq!(walked(Vec::new()), [(one.to_owned(), 0)], "CONTROL");
+    assert_eq!(
+        walked(vec![three, four]),
+        [
+            (one.to_owned(), 0),
+            (three.to_owned(), 20_000),
+            (four.to_owned(), 30_000)
+        ]
+    );
 }
 
 /// A node the caller's policy refuses is not dialled and counts as none reached, though its

@@ -57,14 +57,14 @@ linear in the files plus the declared paths, not their product.
 * a reap larger than the share of the tree the caller allows: an artefact log
   that covers only part of a gate condemns everything the rest of it built.
 
-## Eviction: the test units one runner built (`evict`, `run-tests`)
+## Eviction: the test units one runner built (`evict`, `run_tests`)
 
 A runner of many feature sets (`nondefault-tests-gate.sh`) links a test
 executable per test target and feature set, each the whole dependency tree, so
 it gives back what it linked once it has run it. It evicts a UNIT, never a
 file: every entry of the hash the executable's path carries, the hash being the
 unit id cargo writes in each (`Metadata::unit_id`). And it evicts only
-the test units its own build compiled: `run-tests` appends that build's
+the test units its own build compiled: `run_tests` appends that build's
 messages to a file and `evict` reads the executables of the test units it did
 not find current (`artifact_filenames.built_executables`). A unit another
 command made is that command's, and a bin unit the build compiled for its
@@ -79,9 +79,9 @@ cargo's order, and the run lock. Cargo's own locks are not enough: cargo 1.97
 lets go of them before it runs a test binary (`BuildRunner::compile` consumes
 the layout that holds them, and cargo's `ops::run_tests` executes the binaries
 after it returns), so a cargo holds no lock between finding a unit current and
-executing it. `run-tests` holds the run lock shared from its build to its
+executing it. `run_tests` holds the run lock shared from its build to its
 last test and a removal holds it exclusive, which is what keeps an eviction
-off a binary a runner is about to execute. A cargo outside `run-tests` that
+off a binary a runner is about to execute. A cargo outside `run_tests` that
 runs a test of the same unit is not covered; it is the residue.
 
 A removal first MOVES each entry out of cargo's sight, into `.wz-reaped` of the
@@ -108,6 +108,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402
+# lane-digest: builds in . -- it runs the test command of a leg, and its probe is a package it writes
 
 #: A per-unit name: `<16 hex>`, alone or after a stem, with an optional extension.
 HASH_RE = re.compile(r"(?:^|-)([0-9a-f]{16})(?:\.|$)")
@@ -119,7 +120,7 @@ ENTRY_DEPTH = 3
 #: directory's, exclusive. Holding the three exclusive excludes every cargo building there. A
 #: directory cargo built in holds one of them, whatever its layout.
 CARGO_LOCKS = (".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock")
-#: Held shared by `run-tests` from its build to its last test, exclusive by a removal.
+#: Held shared by `run_tests` from its build to its last test, exclusive by a removal.
 RUN_LOCK = ".wz-test-run-lock"
 #: Where a removal moves what it deletes, in the same profile directory.
 REAPED_DIR = ".wz-reaped"
@@ -494,7 +495,7 @@ def run_tests(profile: Path, messages: Path, cargo_args: list[str]) -> int:
         a == "--no-run" or a.startswith("--message-format") for a in head
     ):
         print(
-            "artifact-reap: run-tests takes a `cargo test` command without --no-run or "
+            "artifact-reap: run_tests takes a `cargo test` command without --no-run or "
             "--message-format, which its build step adds",
             file=sys.stderr,
         )
@@ -966,22 +967,6 @@ def main(argv: list[str]) -> int:
         ev.add_argument("messages", nargs="+", type=Path)
         eargs = ev.parse_args(argv[1:])
         return evict(eargs.profile, eargs.messages, eargs.wait)
-    if argv[:1] == ["run-tests"]:
-        if "--" not in argv:
-            print(
-                "usage: artifact_reap.py run-tests --profile DIR --messages FILE -- test ...",
-                file=sys.stderr,
-            )
-            return 2
-        cut = argv.index("--")
-        rt = argparse.ArgumentParser(
-            prog="artifact_reap.py run-tests",
-            description="build and run a cargo test under the run lock, keeping its messages",
-        )
-        rt.add_argument("--profile", required=True, type=Path)
-        rt.add_argument("--messages", required=True, type=Path)
-        rargs = rt.parse_args(argv[1:cut])
-        return run_tests(rargs.profile, rargs.messages, argv[cut + 1 :])
     ap = argparse.ArgumentParser(description="the exact reap of sweep-target.sh")
     ap.add_argument("--target", required=True, type=Path)
     ap.add_argument("--log", required=True, type=Path)

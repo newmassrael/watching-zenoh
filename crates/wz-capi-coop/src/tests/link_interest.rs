@@ -242,6 +242,54 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
     });
 }
 
+/// zenoh-pico in peer mode answers no Interest on a unicast link
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`):
+/// it pushes what it declared as it accepts the link instead, each declaration stamped with
+/// interest id 0 and the push closed by the Final of that id. A matching listener counts what the
+/// peer declared once, whether the listener was declared before the declaration arrived or after,
+/// and whether it came as that push or on its own. The CONTROL is the listener declared first,
+/// told nothing before the peer declares. Turned red by a listener that reads no table of its
+/// faces as it is declared, or a declaration stamped with an interest nobody asked passed over.
+#[cfg(all(feature = "key-matching-listener", feature = "push"))]
+#[test]
+fn a_matching_listener_counts_what_a_pico_peer_pushes_on_accept() {
+    const KEY: &str = "demo/pushed/a";
+    each_seed(|seed| {
+        for (listens_first, stamped) in [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let case = format!("listens first {listens_first}, stamped {stamped}");
+            let sim = Sim::new(seed);
+            let (listener, peer, _heard) =
+                a_client_dials_the_listener(&sim, SessionPolicy::defaults(), |_| {});
+            let listen = || {
+                let (sink, log) = super::heard();
+                listener
+                    .declare_matching_listener(
+                        wz_capi_port::FilterPlane::Subscribers,
+                        KEY,
+                        sink,
+                        false,
+                    )
+                    .expect("a session with rows left declares");
+                log
+            };
+            let before = listens_first.then(&listen);
+            if let Some(log) = &before {
+                assert!(log.lock().unwrap().is_empty(), "CONTROL: {case}");
+            }
+            if stamped {
+                peer.send(Command::AnswerSubscriber(0, 1, "demo/pushed/**"));
+                peer.send(Command::FinishInitial);
+            } else {
+                peer.send(Command::DeclareSubscriber(1, "demo/pushed/**"));
+            }
+            sim.turns_to_rest();
+            let log = before.unwrap_or_else(&listen);
+            assert_eq!(*log.lock().unwrap(), [true], "{case}");
+        }
+    });
+}
+
 /// A coop client's two queriers on `demo/listener/a`, one counting any queryable and one only a
 /// complete one, against a coop listener that holds an incomplete queryable on
 /// `demo/listener/**`: each querier's write filter asks its aggregated Interest of the listener,
@@ -908,21 +956,45 @@ fn declare_mixed(session: &HandedSession) {
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_queryable(zn, id, NULL, restr_key_opt);`). Turned red by an
 /// answer that walks the one table of entities in its slot order, the order declared
-/// (`entity_pass` read by no step of `SessionTables::next_declared`).
+/// (`told_pass` read by no step of `SessionTables::next_declared`). One for some of the kinds is
+/// answered with those alone, whole or as an AGGREGATE, which is told once for each kind asked.
+/// Turned red by a kind the answer's walk reads though it was not asked for (`answer_link`).
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
     feature = "liveliness"
 ))]
 #[test]
-fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_it() {
-    const ASKED: u64 = 7;
-    let every_kind = InterestAsk {
-        kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS,
-        current: true,
-        future: false,
-        aggregate: false,
-    };
+fn a_current_interest_is_answered_by_the_kinds_it_asks_one_after_another_as_zenoh_pico_answers_it()
+{
+    let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+    let asks: [(InterestKinds, bool, &[&str]); 6] = [
+        (
+            kinds,
+            false,
+            &[
+                "subscriber",
+                "subscriber",
+                "queryable",
+                "queryable",
+                "token",
+                "final",
+            ],
+        ),
+        (InterestKinds::TOKENS, false, &["token", "final"]),
+        (
+            InterestKinds::QUERYABLES,
+            false,
+            &["queryable", "queryable", "final"],
+        ),
+        (
+            InterestKinds::SUBSCRIBERS | InterestKinds::TOKENS,
+            false,
+            &["subscriber", "subscriber", "token", "final"],
+        ),
+        (kinds, true, &["subscriber", "queryable", "token", "final"]),
+        (InterestKinds::QUERYABLES, true, &["queryable", "final"]),
+    ];
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let asker = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc6, WhatAmI::Peer, CatchAll::None);
@@ -943,23 +1015,25 @@ fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_i
         });
         declare_mixed(&session);
         sim.turns_to_rest();
-        let before = asker.seen(|s| s.declaration_order.len());
-        asker.send(Command::Ask(ASKED, every_kind, "mixed/*"));
-        sim.turns_until("the DeclareFinal of the Interest", || {
-            asker.seen(|s| s.interest_finals.contains(&ASKED))
-        });
-        assert_eq!(
-            asker.seen(|s| s.declaration_order[before..].to_vec()),
-            [
-                "subscriber",
-                "subscriber",
-                "queryable",
-                "queryable",
-                "token",
-                "final"
-            ],
-            "the kinds of the answer, in the order they reached the wire"
-        );
+        for (asked, (kinds, aggregate, answered)) in (7u64..).zip(asks) {
+            let ask = InterestAsk {
+                kinds,
+                current: true,
+                future: false,
+                aggregate,
+            };
+            let before = asker.seen(|s| s.declaration_order.len());
+            asker.send(Command::Ask(asked, ask, "mixed/*"));
+            sim.turns_until("the DeclareFinal of the Interest", || {
+                asker.seen(|s| s.interest_finals.contains(&asked))
+            });
+            assert_eq!(
+                asker.seen(|s| s.declaration_order[before..].to_vec()),
+                answered,
+                "the kinds of the answer to {kinds:?}, an AGGREGATE {aggregate}, in the order they \
+                 reached the wire"
+            );
+        }
     });
 }
 
@@ -969,7 +1043,7 @@ fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_i
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`), by the one walk an
 /// Interest's answer takes. Turned red by a push that walks the one table of entities in its slot
-/// order, the order declared (`entity_pass` read by no step of `SessionTables::next_declared`).
+/// order, the order declared (`told_pass` read by no step of `SessionTables::next_declared`).
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -1382,45 +1456,50 @@ mod searches {
         );
     }
 
-    /// Another thread declares a subscriber beside `reads`, reads of the listener on the search's
-    /// own thread, and joins it: the peer hears the declaration, whatever of the link the read held
-    /// as the declaration came to write it.
+    /// Another thread declares a subscriber on each of `keys`, one after the other, beside `reads`,
+    /// reads of the listener on the search's own thread, and joins it: the peer hears each
+    /// declaration, whatever of the link the read held as it came to write it.
     fn a_declaration_beside(
         sim: &Sim,
         listener: &EngineHold<IpEngine>,
         peer: &StandIn,
+        keys: &[&str],
         reads: impl FnOnce(&IpEngine),
     ) {
         let engine: &IpEngine = listener;
         let before = peer.seen(|s| s.subscribers.len());
         scope(|threads| {
             let declaring = threads.spawn(|| {
-                engine
-                    .declare_entity_on_wire(
-                        "demo/beside",
-                        WireKey::literal(),
-                        None,
-                        wz_capi_port::ListenerAsk::subscriber(
-                            Locality::Remote,
-                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                        ),
-                    )
-                    .expect("the session declares the subscriber");
+                for key in keys {
+                    engine
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::subscriber(
+                                Locality::Remote,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("the session declares the subscriber");
+                }
             });
             reads(engine);
             declaring.join();
         });
         assert_eq!(listener.faces_up(), 1, "CONTROL: the peer's link stands");
         let _turned = sim.beside(listener);
-        sim.turns_until("the peer to hear the declaration", || {
-            peer.seen(|s| s.subscribers.len()) > before
+        sim.turns_until("the peer to hear each declaration", || {
+            peer.seen(|s| s.subscribers.len()) >= before + keys.len()
         });
     }
 
-    /// The program declares a subscriber while the read answers the peer's Interest: the peer hears
-    /// both. Turned red, where the faces share the session's send lock, by an answer that takes the
-    /// face's place without that lock (`DirectSink::answer_under_place`): the declaration, which
-    /// holds the lock, finds the place held, and is written to the peer by nobody.
+    /// The program declares two subscribers while the read answers the peer's Interest: the peer
+    /// hears all three. Turned red, where the faces share the session's send lock, by a read that
+    /// takes the face's place without that lock: a declaration, which holds the lock, finds the
+    /// place held, and is written to the peer by nobody. The first declaration may leave the answer
+    /// owed, so the second comes as the read asks what it waits for (`Session::waits_holder`,
+    /// turned red by a try of the place there); the answer itself is `DirectSink::answer_under_place`'s.
     #[test]
     fn a_declaration_made_while_the_read_answers_an_interest_reaches_the_peer() {
         every_schedule(|sim| {
@@ -1433,11 +1512,17 @@ mod searches {
                 FILTER_INTEREST,
                 InterestKinds::SUBSCRIBERS,
             );
-            a_declaration_beside(sim, &listener, &peer, |engine| {
-                reads_until(sim, engine, "the answer heard by the peer", || {
-                    peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
-                });
-            });
+            a_declaration_beside(
+                sim,
+                &listener,
+                &peer,
+                &["demo/first", "demo/second"],
+                |engine| {
+                    reads_until(sim, engine, "the answer heard by the peer", || {
+                        peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST))
+                    });
+                },
+            );
         });
     }
 
@@ -1460,7 +1545,7 @@ mod searches {
             }
             sim.advance_ms(TICK_MS);
             let due_us = sim.clock().now_us();
-            a_declaration_beside(sim, &listener, &peer, |engine| {
+            a_declaration_beside(sim, &listener, &peer, &["demo/beside"], |engine| {
                 let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
                 let before = sent();
                 reads_until(sim, engine, "the KeepAlive sent by the read", || {

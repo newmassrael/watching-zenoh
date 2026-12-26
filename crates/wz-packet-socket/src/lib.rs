@@ -36,6 +36,9 @@
 //!
 //! [`wz-analyze`]: https://docs.rs/wz-analyze
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The raweth (L2) link's TRANSPORT: an `AF_PACKET` socket, and the
 // [`RawEthIo`](raweth_socket::RawEthIo) seam that lets the framing above it be
 // driven without `CAP_NET_RAW`. Framing SSOT is

@@ -55,10 +55,6 @@ pub(crate) const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
 /// later (`1` it does).
 pub(crate) const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
-/// The session core's statement of whether a link's walk hands the engine the records it knows by
-/// their bytes (`1` it does): where it does not, no run of Pushes is ever kept.
-pub(crate) const WALK_REPEATS: &str = "DEP_WZ_SESSION_CORE_WALK_REPEATS";
-
 /// The runtime's statement of whether a link may be left owing its stack the rest of what it was
 /// handed (`1` it may): where it may not, nothing counts, tells or waits for a write owed.
 pub(crate) const LINK_OWES: &str = "DEP_WZ_RUNTIME_COOP_LINK_OWES";
@@ -128,6 +124,13 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
             "CARGO_FEATURE_READER_NEVER_WAITS",
             "CARGO_FEATURE_APP_TRANSPORT",
         ]),
+    },
+    // The session's reader asks a link its stack's own timer before it waits, where a link of the
+    // runtime keeps one: under the send lock, where the faces share it.
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_LINK_STEPS",
+        cfg: Some("wz_runtime_link_steps"),
+        asked_by: Asker::Nobody,
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
@@ -260,14 +263,6 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
         var: INTEREST_FUTURE,
         cfg: None,
         asked_by: Asker::Feature(&["CARGO_FEATURE_INTEREST_FUTURE"]),
-    },
-    // Read by the rule of the runs of Pushes, which asks more of the build than the statement, and
-    // written as a cfg of this crate for that rule's test to read. `push-runs` asks for no feature of
-    // the core: a core that counts each record hands no run, and the engine keeps none then.
-    Statement {
-        var: WALK_REPEATS,
-        cfg: Some("wz_core_walk_repeats"),
-        asked_by: Asker::Nobody,
     },
     Statement {
         var: "DEP_WZ_OPEN_PLAN_ACCESS_ACL",

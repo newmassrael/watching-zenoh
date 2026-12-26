@@ -18,8 +18,11 @@
 //! binary and a foreign querier binary, read from the resolver call sites; every spawn of the
 //! querier must sit under a bounded retry of the whole one-shot, either
 //! `run_query_until_answered(...)` or a `for <v> in 1..=<N>` loop whose span holds the spawn, and
-//! the form found is printed per file. A deny leg passes `attempts = 1` through the helper. An
-//! empty population is a failure.
+//! the form found is printed per file. A deny leg passes `attempts = 1` through the helper. A
+//! querier may also ask once where the race is over: the router was asked first, by
+//! `until_queryable(...)` earlier in the same function, whether it holds the declaration. A
+//! function that spawns the querier for others passes when each of its callers in the file asked.
+//! An empty population is a failure.
 //!
 //! # Differences from the script
 //! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
@@ -68,6 +71,8 @@ static BIND_RE: LazyLock<Re> = LazyLock::new(|| {
 static RETRY_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+1\.\.=", pyre::NONE));
 const HELPER: &str = "run_query_until_answered";
+/// The wait that ends when the router itself says it routes a query on the key.
+const ROUTER_KNOWS: &str = "until_queryable(";
 static STRING_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r##"r#*"(?:[^"]|"(?!#))*"#*|"(?:\\.|[^"\\])*""##, pyre::NONE));
 static FN_RE: LazyLock<Re> = LazyLock::new(|| {
@@ -85,8 +90,7 @@ static SPAWN_RE: LazyLock<Re> =
 fn tracked_tests(corpus: &Corpus) -> Vec<String> {
     let specs = test_sources::tracked_pathspecs("wz-integration-tests");
     let mut out: Vec<String> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/wz-integration-tests/tests/**/*.rs"])
         .map(|f| f.path())
         .filter(|p| specs.iter().any(|spec| fnmatch(spec, p)))
         .map(str::to_string)
@@ -170,6 +174,25 @@ fn helper_calls(lines: &[&str]) -> (BTreeSet<String>, Vec<(usize, usize)>) {
     (named, spans)
 }
 
+/// Whether the function line `i` sits in asked the router, on an earlier line, for the declaration.
+fn router_asked(lines: &[&str], i: usize) -> bool {
+    let scope = enclosing_fn(lines, i);
+    scope.is_some()
+        && (0..i)
+            .any(|j| code_only(lines[j]).contains(ROUTER_KNOWS) && enclosing_fn(lines, j) == scope)
+}
+
+/// Whether `name` is called in the file, and each call of it by a function that asked the router.
+fn each_caller_asked(lines: &[&str], name: &str) -> bool {
+    let call = Re::new(&format!(r"\b{}\s*\(", pyre::escape(name)), pyre::NONE);
+    let mut callers = (0..lines.len())
+        .filter(|&i| {
+            FN_RE.match_(lines[i]).is_none() && call.search(&code_only(lines[i])).is_some()
+        })
+        .peekable();
+    callers.peek().is_some() && callers.all(|i| router_asked(lines, i))
+}
+
 /// (in the population, the 1-based lines of the offending spawns, the verdict word).
 fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
     let lines = py::splitlines(text);
@@ -191,6 +214,11 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
     }
     let verdict = if lines.iter().any(|line| code_only(line).contains(HELPER)) {
         "helper"
+    } else if lines
+        .iter()
+        .any(|line| code_only(line).contains(ROUTER_KNOWS))
+    {
+        "router asked"
     } else {
         "inline"
     };
@@ -213,13 +241,16 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
         if scope.is_some_and(|s| helper_named.contains(s)) {
             continue;
         }
+        if router_asked(&lines, i) || scope.is_some_and(|s| each_caller_asked(&lines, s)) {
+            continue;
+        }
         offenders.push(i + 1);
     }
     (true, offenders, verdict)
 }
 
 /// The fixtures: name, whether a finding is wanted, the source.
-const SELFTEST: [(&str, bool, &str); 7] = [
+const SELFTEST: [(&str, bool, &str); 11] = [
     (
         "plain one-shot",
         true,
@@ -316,6 +347,64 @@ fn other() {
 fn t() {
     let z_get = zenoh_core_example_binary("z_get");
     let c = Command::new("stdbuf").arg(&z_get).spawn();
+}
+"#,
+    ),
+    (
+        "asked once after the router said it holds the declaration",
+        false,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    until_queryable(&endpoint, key, &mut [&mut router]);
+    let c = Command::new("stdbuf").arg(&z_get).spawn();
+}
+"#,
+    ),
+    (
+        "the router asked after the query",
+        true,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    let c = Command::new("stdbuf").arg(&z_get).spawn();
+    until_queryable(&endpoint, key, &mut [&mut router]);
+}
+"#,
+    ),
+    (
+        "a named factory each caller of which asked the router",
+        false,
+        r#"
+fn get(z_get: &Path) -> String {
+    let c = Command::new("stdbuf").arg(z_get).spawn();
+}
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    until_queryable(&endpoint, key, &mut [&mut router]);
+    get(&z_get);
+}
+"#,
+    ),
+    (
+        "a named factory one caller of which did not ask the router",
+        true,
+        r#"
+fn get(z_get: &Path) -> String {
+    let c = Command::new("stdbuf").arg(z_get).spawn();
+}
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    until_queryable(&endpoint, key, &mut [&mut router]);
+    get(&z_get);
+}
+fn u() {
+    let z_get = zenoh_core_example_binary("z_get");
+    get(&z_get);
 }
 "#,
     ),

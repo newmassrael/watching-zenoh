@@ -23,7 +23,7 @@ use crate::handle_word::{adopt_in, behind, bytes_arg, free_held, locked, utf8_ar
 use crate::option_defaults::write_defaults;
 use crate::result::ZResult;
 use crate::sized::{read_in, Out, SizedIn, SizedOut};
-use crate::string::{clear_refusal, write_refusal};
+use crate::string::{clear_refusal, tell_refusal, write_refusal};
 use crate::zid::z_id_t;
 
 #[path = "../../wz-capi-pico/src/transfer_endpoint/body.rs"]

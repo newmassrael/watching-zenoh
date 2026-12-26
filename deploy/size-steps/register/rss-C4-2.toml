@@ -9,6 +9,6 @@ cases = ["*"]
 owner = "c42-runtext-1221"
 # C4-2, the release half of L4-2. The size gate keeps the first link (step a); the matrix's tool
 # gives the package its plan (step b, the matrix lane's); the package links by it and the Linux
-# readers of crates/wz-capi-pico/link/run-text.ld go (step c). The list stays, read by the Windows
-# build alone (pico_windows_package.RUN_TEXT_LIST); C4-5 deletes it with the Windows order.
+# readers of the committed list go (step c). It stayed for the Windows build alone, until C4-5 laid
+# that build out by its own plan too (docs/design/rss-parity.md section 7.7).
 deletes = ["crates/.cargo/capi-run-text.toml", "capability_cost_gate.first_link", "capability_cost_gate.RUN_TEXT_SCRIPT", "wz_cdylib_build::PICO_LINK_SCRIPTS run-text entry"]

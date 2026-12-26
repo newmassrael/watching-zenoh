@@ -71,7 +71,8 @@ use std::time::Duration;
 
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::{
-    AdvancedPublisherError, AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
+    AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions, MissDetectionConfig,
+    Sequencing,
 };
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
@@ -365,7 +366,7 @@ pub struct ze_advanced_publisher_put_options_t {
 /// which is `{ const z_timestamp_t* timestamp; }`.
 #[repr(C)]
 pub struct ze_advanced_publisher_delete_options_t {
-    /// Timestamp for the delete. Accepted for ABI compatibility; not read.
+    /// The timestamp of the delete, null for the publisher's own.
     pub timestamp: *const c_void,
 }
 
@@ -556,29 +557,6 @@ impl AdvPubState {
     /// The publisher's entity id.
     fn eid(&self) -> u32 {
         self.publisher.eid()
-    }
-
-    /// Publish `bytes`; what the publisher answered.
-    fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
-        self.publisher.put(bytes)
-    }
-
-    /// Publish a chunk of shared memory; what the publisher answered.
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    fn put_chunk(
-        &self,
-        chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
-    ) -> Result<usize, PublishError> {
-        let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
-        self.publisher.put_shm_with(chunk, options)
-    }
-
-    /// Publish a delete; whether the plane took it.
-    fn delete(&self) -> bool {
-        self.publisher.delete().is_ok()
     }
 }
 
@@ -935,9 +913,14 @@ unsafe fn declare_advanced_publisher(
 /// Publish through an advanced publisher (zenoh-c
 /// `ze_advanced_publisher_put`, `zenoh_commons.h:5799-5801`).
 ///
-/// The payload — and the attachment inside `options` — are CONSUMED on every
-/// path, as upstream specifies, so an error return still invalidates the
-/// caller's values rather than leaving them a double-free.
+/// The payload — and the encoding and the attachment inside `options` — are
+/// CONSUMED on every path, as upstream specifies, so an error return still
+/// invalidates the caller's values rather than leaving them a double-free.
+/// The sample is sent and kept with them and with the timestamp `options` state,
+/// the publisher's own stamp where they state none, as zenoh-ext's builder takes it
+/// (`zenoh-ext/src/advanced_publisher.rs` @
+/// `builder: self.builder.timestamp(timestamp),`). The source info is the
+/// publisher's number, which its subscribers order and recover by, and no caller's.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned advanced publisher; `payload` must be
@@ -954,16 +937,14 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         // sends it, and goes out as the descriptor to a peer that negotiated shared memory.
         // SAFETY: the caller's contract.
         let buf = unsafe { take_outbound(payload) };
-        if !options.is_null() {
-            // SAFETY: the caller's contract.
-            drop(unsafe { take_payload((*options).put_options.attachment) });
-        }
+        // SAFETY: the caller's contract, delegated.
+        let stated = unsafe { taken_put_options(options) };
         // SAFETY: the caller's contract.
         let (Some(state), Some(buf)) = (unsafe { adv_pub_state(this_) }, buf) else {
             return Z_ENULL;
         };
         let sent = match buf {
-            Outbound::Bytes(bytes) => state.put(&bytes),
+            Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -973,11 +954,43 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
                 // the descriptor, and the cache holds the chunk so a recovery reply replays it
                 // as shared memory.
                 let chunk: Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk> = chunk;
-                state.put_chunk(&chunk)
+                state.publisher.put_shm_with(&chunk, stated)
             }
         };
         advanced_put_code(sent)
     })
+}
+
+/// What `options` state of a put: the encoding and the attachment are taken out of them, the
+/// timestamp read where the program keeps it.
+///
+/// # Safety
+/// `options` must be null or a valid put-options struct whose `encoding` and `attachment` are
+/// null or valid moved values and whose `timestamp` is null or a live one.
+unsafe fn taken_put_options(
+    options: *mut ze_advanced_publisher_put_options_t,
+) -> AdvancedPutOptions<'static> {
+    let mut stated = AdvancedPutOptions::default();
+    if options.is_null() {
+        return stated;
+    }
+    // SAFETY: the caller's contract, for the three.
+    let (encoding, attachment, timestamp) = unsafe {
+        let put = &(*options).put_options;
+        (
+            crate::encoding::take_moved_encoding(put.encoding),
+            take_payload(put.attachment),
+            crate::timestamp::timestamp_hint(put.timestamp),
+        )
+    };
+    if let Some(encoding) = encoding {
+        stated = stated.with_encoding(encoding);
+    }
+    if let Some(attachment) = attachment {
+        stated = stated.with_attachment(attachment);
+    }
+    stated.timestamp = timestamp;
+    stated
 }
 
 /// What `ze_advanced_publisher_put` answers for what the publisher did with the sample.
@@ -1066,37 +1079,30 @@ pub unsafe extern "C" fn ze_advanced_publisher_keyexpr(
 /// declared QoS and the same sequencing — the sample-miss detection a subscriber
 /// runs counts both, which is why a Del must not bypass the counter.
 ///
-/// ## The options' `timestamp` is ACCEPTED and NOT USED, and that is FAITHFUL
-///
-/// `ze_advanced_publisher_delete_options_t` embeds a
-/// `z_publisher_delete_options_t`, whose only field is a timestamp — and the
-/// base-plane [`crate::publisher::z_publisher_delete`] honours it. Here it is
-/// deliberately ignored, because upstream ignores it too: an advanced publisher
-/// OVERWRITES `put_options.timestamp` and `put_options.source_info` with its own
-/// sequencing values (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`),
-/// which is the same reason
-/// [`PublisherBlock::delete`](wz_ext_pubsub::advanced_publisher::PublisherBlock::delete)
-/// takes no timestamp parameter. Honouring the caller's value here would let a C
-/// program stamp a Del out of order with the Puts its own subscribers use to
-/// detect misses.
+/// The Del carries the timestamp `options` state, as a Put does, and the
+/// publisher's own stamp where they state none.
 ///
 /// # Safety
-/// `this_` must be null or a valid loaned advanced publisher; `_options` must be
-/// null or a valid delete-options struct.
+/// `this_` must be null or a valid loaned advanced publisher; `options` must be
+/// null or a valid delete-options struct, whose timestamp is null or a live one.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_delete(
     this_: *const ze_loaned_advanced_publisher_t,
-    _options: *mut ze_advanced_publisher_delete_options_t,
+    options: *mut ze_advanced_publisher_delete_options_t,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
         let Some(state) = (unsafe { adv_pub_state(this_) }) else {
             return Z_ENULL;
         };
-        if state.delete() {
-            Z_OK
-        } else {
-            Z_EINVAL
+        let timestamp = match options.is_null() {
+            true => None,
+            // SAFETY: the caller's contract, borrowed as a put's is.
+            false => unsafe { crate::timestamp::timestamp_hint((*options).timestamp) },
+        };
+        match state.publisher.delete_at(timestamp) {
+            Ok(_) => Z_OK,
+            Err(_) => Z_EINVAL,
         }
     })
 }
@@ -2299,7 +2305,7 @@ mod tests {
         /// declared. CONTROL: the same options with no gate are declared. Turned red by the wait not
         /// handed to the host (the cacheless form would declare), or the cache check missing
         /// (`Z_EGENERIC` or a declaration).
-        #[cfg(feature = "peer")]
+        #[cfg(all(feature = "peer", feature = "listen-in-background"))]
         #[test]
         #[cfg_attr(
             miri,
@@ -2367,10 +2373,10 @@ mod tests {
 
     /// A miss closure that does nothing — only its MEMBERSHIP in the set is
     /// graded below, never a call.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn ignore_miss(_miss: *const ze_miss_t, _ctx: *mut c_void) {}
 
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     fn moved_miss_closure() -> ze_moved_closure_miss_t {
         ze_moved_closure_miss_t {
             _this: ze_owned_closure_miss_t {
@@ -2390,8 +2396,8 @@ mod tests {
     ///
     /// Making `ListenerSet::insert` clear the map first (the one-slot shape
     /// this replaced) reds the count after the second owned listener.
-    // The test opens a peer that listens, which a build does with `peer`.
-    #[cfg(feature = "peer")]
+    // The test opens a peer with nothing to open, which only `listen-in-background` starts.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -2478,13 +2484,13 @@ mod tests {
     }
 
     /// How many detections and drops the detection closure below saw.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     static DETECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     static DETECTION_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A detection callback that counts the tokens it is told of.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn count_detection(
         _sample: *const crate::abi::z_loaned_sample_t,
         _context: *mut c_void,
@@ -2493,7 +2499,7 @@ mod tests {
     }
 
     /// A detection closure's drop that counts its runs.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn count_detection_drop(_context: *mut c_void) {
         DETECTION_DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -2507,7 +2513,7 @@ mod tests {
     /// but the engine's row.
     // The test opens a peer that listens, which a build does with `peer`;
     // a session opened by the doors tells its own subscribers of its own tokens.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,

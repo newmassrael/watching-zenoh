@@ -49,7 +49,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -57,7 +57,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_root  # noqa: E402
 import oracle_store  # noqa: E402
 import plan_store  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from jobserver import without_jobserver  # noqa: E402
 
 #: The checkout this file belongs to.
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -122,13 +123,16 @@ ARM_READS = {
         "scripts/install-zenoh-c-arm.sh",
         "scripts/install-zenoh-c.sh",
         "scripts/lib/artifact-root.sh",
+        "scripts/lib/decl_toml.py",
         "scripts/lib/ensure_zenohd_at_pin.py",
         "scripts/lib/lane-forms.sh",
+        "scripts/lib/lane_forms.py",
         "scripts/lib/netns-topology.sh",
         "scripts/lib/oracle_pin_gate.py",
         "scripts/lib/oracle_store.py",
         "scripts/lib/row_table.py",
         "scripts/lib/sce-codegen-oracle.sh",
+        "scripts/lib/sce-codegen-store.sh",
         "scripts/lib/upstream_release_distance.py",
         "scripts/lib/vendored-oracle.sh",
         "scripts/lib/wz-builds.sh",
@@ -457,17 +461,23 @@ class Host(Protocol):
         """Lets `seconds` pass, between two tries of a lock another process holds."""
 
 
+def child_env(env: dict[str, str] | None) -> dict[str, str]:
+    """What a program is started with: `env`, else this process's, without a jobserver it is not handed. A test
+    asks for its fixture under a cargo that names one, and the recipe's cargo is not that one's child."""
+    return without_jobserver(os.environ if env is None else env)
+
+
 class SystemHost:
     """The machine's programs and clock."""
 
     def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
-        return subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+        return subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=child_env(env),
                               stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
 
     def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
                 timeout: float | None = None) -> Captured:
         try:
-            run = subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+            run = subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=child_env(env),
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                  timeout=timeout)
         except subprocess.TimeoutExpired as e:
@@ -1045,6 +1055,8 @@ def selftest() -> int:
         if not ok:
             failures.append(what)
 
+    expect(child_env({"MAKEFLAGS": " -j --jobserver-auth=3,4", "CARGO_MAKEFLAGS": "x", "PATH": "/bin"}) == {"PATH": "/bin"},
+           "a recipe is told of a jobserver whose descriptors it is not handed")
     quiet = open(os.devnull, "w", encoding="utf-8")
     messages: list[str] = []
     host = _SelftestHost()
@@ -1565,7 +1577,7 @@ def selftest() -> int:
         # not one.
         quiet_fx = Fixture(name="q", store="fixtures", requires=(), recipe=("bash", "q.sh"), inputs=(),
                            sources=(), tools=(), env=(), passes=(), products=("target/q",))
-        loud_fx = Fixture(**{**quiet_fx.__dict__, "fetches": True})
+        loud_fx = replace(quiet_fx, fetches=True)
         clone = "set -e\nif ! curl -sSLf https://example.invalid/x -o x; then exit 1; fi\n"
         told = 'say "  git clone --depth 1 <the source>"\n'
         expect(fetch_problem(quiet_fx, {"q.sh": clone}) is not None,

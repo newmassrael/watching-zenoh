@@ -54,6 +54,7 @@
 
 use wz_capi_port::EngineCallbacks;
 
+#[cfg(feature = "group")]
 use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
@@ -68,10 +69,8 @@ use super::{DynSink, SinkOf};
 use wz_runtime_coop::faces::LinkWire;
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 use wz_runtime_coop::ClockSource;
-#[cfg(all(not(feature = "replay-cache"), not(wz_told_at_once)))]
-use wz_session_control::owed::write_owed as write_face;
 #[cfg(not(wz_told_at_once))]
-use wz_session_control::owed::{WriteEnd, Wrote};
+use wz_session_control::owed::{KeyMessage, OwedWalk, WriteEnd, Wrote};
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_control::Texts;
 use wz_session_control::{Change, ControlMsg};
@@ -87,6 +86,7 @@ use wz_session_core::lent_control::LentDeclaration;
 use wz_session_core::link_life::LinkPhase;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::link_restriction::FaceLink;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::link_restriction::RowLinks;
 #[cfg(feature = "group")]
 use wz_session_core::locality::Locality;
@@ -105,24 +105,28 @@ use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
-use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside};
 #[cfg(not(wz_told_at_once))]
-use wz_session_core::session_tables::told::Owed;
-use wz_session_core::session_tables::told::Telling;
+use wz_session_core::response_sink::ResponseSink;
+use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside};
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+use wz_session_core::session_tables::told::ToldPasses;
+#[cfg(not(wz_told_at_once))]
+use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
+use wz_session_core::session_tables::told::{Telling, ToldOn};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
-#[cfg(any(feature = "interest-answer", feature = "group", feature = "liveliness"))]
-use wz_session_core::wire_id::EntityId;
 #[cfg(any(
     feature = "interest-answer",
     feature = "group",
-    feature = "push",
-    feature = "query"
+    feature = "liveliness",
+    all(feature = "gossip", not(wz_told_at_once))
 ))]
+use wz_session_core::wire_id::EntityId;
+#[cfg(any(feature = "group", feature = "push", feature = "query"))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
 #[cfg(all(wz_plans, feature = "group"))]
-use super::plan::{Plan, Span};
+use super::plan::{HeldPlan, Span};
 use super::{EngineHalf, EngineState};
 
 #[cfg(wz_told_at_once)]
@@ -154,25 +158,6 @@ pub(crate) fn rows_read_for_groups() -> usize {
     ROWS_READ_FOR_GROUPS.get()
 }
 
-/// The one walk of what a face is owed (`wz_session_control::owed::write_owed`), out of line where
-/// a row is also written ahead of a replay's turns: the two writes share one body of it.
-#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
-#[inline(never)]
-fn write_face<
-    F: wz_session_core::session_tables::RowCallbacks,
-    P: wz_session_core::bounded::Storage,
->(
-    tables: &mut wz_session_core::session_tables::SessionTables<F, P>,
-    at: usize,
-    link: wz_session_core::link_restriction::FaceLink,
-    telling: Telling,
-    budget: usize,
-    ahead: Option<DeclaredRow>,
-    sink: &mut wz_session_control::owed::OwedSink<'_, F, P>,
-) -> WriteEnd {
-    wz_session_control::owed::write_owed(tables, at, link, telling, budget, ahead, sink)
-}
-
 /// What a turn of a replay leaves of the link it was told over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TurnEnd {
@@ -182,6 +167,18 @@ pub(super) enum TurnEnd {
     /// pace said so: the link is to end, and the session tells everything again over the next one.
     /// Never for a stream whose sends had ended under the turn, which its receive ends.
     EndsLink,
+}
+
+/// What came of a message for a face that its link was asked to take ([`Reach::send`]).
+#[cfg(not(wz_told_at_once))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// The link took it.
+    Wrote,
+    /// The link is told nothing of it, and holds it as told ([`tells_nothing`]).
+    Nothing,
+    /// The link refused it.
+    Refused,
 }
 
 /// How a write of what a face is owed reaches the face's link ([`Replays::tell_owed`]).
@@ -202,7 +199,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
 #[cfg(not(wz_told_at_once))]
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     /// Send the face whose link is `wire` what `said` says, asking for room once where nothing
-    /// waits: whether the link took it, `None` while the face holds no wire or its link no room.
+    /// waits: what came of it, `None` while the face holds no wire or its link no room.
     /// `ended` is set where a stream refused it with its sends ended ([`ended_stream`]): nothing
     /// more is told over it, and its receive ends it. `beside` is the key expression's message that
     /// goes in the change's frame ([`Beside`]).
@@ -214,7 +211,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         said: Said<'_, '_>,
         beside: Option<Beside<'_, '_>>,
         ended: &mut bool,
-    ) -> Option<bool> {
+    ) -> Option<Told> {
         let send = OwedSend {
             said,
             beside,
@@ -223,14 +220,69 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
                 .then_some(wz_session_core::session_actions::RoomAsk::Tries),
             no_room: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(false),
+            untold: core::cell::Cell::new(false),
         };
-        let took = match self {
-            Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
-            #[cfg(all(wz_send_waits, wz_plans))]
-            Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
-        };
+        let took = self.over(wire, &send);
         *ended |= send.ended.get();
-        took.filter(|_| !send.no_room.get())
+        took.filter(|_| !send.no_room.get()).map(|took| match took {
+            true if send.told_nothing() => Told::Nothing,
+            true => Told::Wrote,
+            false => Told::Refused,
+        })
+    }
+
+    /// Hand the link of the face whose link is `wire` to `send`: what it answered, `None` while
+    /// the face holds no wire or its place is not lent.
+    fn over<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        send: &dyn SendTo<C, SinkOf<L>>,
+    ) -> Option<bool> {
+        match self {
+            Self::Held { tx, .. } => super::send_through(wire, *tx, send),
+            #[cfg(all(wz_send_waits, wz_plans))]
+            Self::Lent(actions) => Some(send.send_to(actions)),
+        }
+    }
+
+    /// Have what the face whose link is `wire` is sent from now on leave together, until
+    /// [`Self::scatter`]: whether this call opened the window it gathers in. The window of the
+    /// program, or of the link's writer, gathers it where one is open. None is opened where another
+    /// thread may take the face's place before the end, which would then not close it.
+    fn gather<Abi: EngineCallbacks>(&self, wire: &super::FaceLink<'_, C, L, Abi>) -> bool {
+        let keeps_place = match self {
+            Self::Held { tx, .. } => {
+                cfg!(any(
+                    not(feature = "threads"),
+                    wz_one_lock,
+                    wz_one_send_place
+                )) || tx.held_wire(wire).is_some()
+            }
+            #[cfg(all(wz_send_waits, wz_plans))]
+            Self::Lent(_) => true,
+        };
+        let open = |actions: &LinkActions<C, SinkOf<L>>| actions.begin_burst();
+        keeps_place && self.over(wire, &open) == Some(true)
+    }
+
+    /// Send what [`Self::gather`] gathered for the face whose link is `wire`: whether its link
+    /// took it, `ended` as [`Self::send`] sets it. What a frame the link failed held was answered
+    /// as taken by the send that joined it, and a link whose writer that frame found gone takes
+    /// no send after it, whatever the session answers a lost write.
+    fn scatter<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        ended: &mut bool,
+    ) -> bool {
+        let stream_ended = core::cell::Cell::new(false);
+        let close = |actions: &LinkActions<C, SinkOf<L>>| {
+            let took = actions.close_burst(true).is_ok() && actions.sends_open();
+            stream_ended.set(!took && ended_stream(actions));
+            took
+        };
+        let took = self.over(wire, &close) != Some(false);
+        *ended |= stream_ended.get();
+        took
     }
 
     /// Send the face `face`, whose link is `wire`, the topology list `gossip` owes it, `ended` as
@@ -247,6 +299,27 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     ) -> bool {
         gossip.tell(face, |list| {
             self.send(wire, Said::List(list), None, ended).is_some() || *ended
+        })
+    }
+
+    /// Ask the face `face`, whose link is `wire` and which was told what the session declares, whether
+    /// it holds it, where `gossip` asks it, under an entity id `number` takes: whether the face is
+    /// owed the question still.
+    #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+    #[inline(never)]
+    fn ask_gateway<Abi: EngineCallbacks>(
+        &self,
+        gossip: &mut super::gossip::SessionGossip,
+        face: super::FaceId,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        number: impl FnOnce() -> Option<EntityId>,
+    ) -> bool {
+        gossip.ask_gateway(face, number, |id| {
+            // A stream whose sends ended is told nothing more: its receive ends the face.
+            let mut ended = false;
+            let told = self.send(wire, Said::AskGateway(id), None, &mut ended);
+            told.map(|told| told != Told::Refused)
+                .or(ended.then_some(false))
         })
     }
 }
@@ -313,32 +386,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) ->
 {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         self(actions)
-    }
-}
-
-/// An answer to a query as the operation's own message, which reaches the query's link or the
-/// group it came in on: `link` sends it over the link's actions, `group` through the group's
-/// send part.
-#[cfg(all(feature = "group", feature = "queryable"))]
-pub(super) struct Answer<F, G> {
-    pub(super) link: F,
-    pub(super) group: G,
-}
-
-#[cfg(all(feature = "group", feature = "queryable"))]
-impl<
-        C: ClockSource + 'static,
-        D: ?Sized + DynSink,
-        F: Fn(&LinkActions<C, D>) -> bool,
-        G: Fn(&super::group::GroupTx<D, C>),
-    > SendTo<C, D> for Answer<F, G>
-{
-    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        (self.link)(actions)
-    }
-
-    fn answer_group(&self, push: &super::group::GroupTx<D, C>) {
-        (self.group)(push)
     }
 }
 
@@ -612,14 +659,11 @@ impl Replay {
     }
 
     /// The end of the transfer, taken once by the write that leaves nothing owed
-    /// ([`Replays::tell_owed`]): the `DeclareFinal` of the initial interest when the link owes it.
-    #[cfg(any(not(wz_told_at_once), wz_initial_final))]
-    fn take_end(&mut self) -> Option<Delta<'static>> {
-        #[cfg(wz_initial_final)]
-        if core::mem::take(&mut self.initial_final) {
-            return Some(Delta::Final(INITIAL_INTEREST_ID));
-        }
-        None
+    /// ([`Replays::tell_owed`]): whether the link owes the `DeclareFinal` of the initial interest
+    /// ([`Said::Change`]).
+    #[cfg(wz_initial_final)]
+    fn take_end(&mut self) -> bool {
+        core::mem::take(&mut self.initial_final)
     }
 
     /// Whether the link is owed the end of its transfer (`Self::take_end`) still.
@@ -636,12 +680,9 @@ impl Replay {
     }
 
     /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
-    #[cfg(not(wz_told_at_once))]
+    #[cfg(all(not(wz_told_at_once), wz_initial_final))]
     fn owe_end_again(&mut self) {
-        #[cfg(wz_initial_final)]
-        {
-            self.initial_final = true;
-        }
+        self.initial_final = true;
     }
 
     /// The time a write of what the face is owed is paced at: `now_ms`, or the session's clock
@@ -874,10 +915,62 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// the declaration standing where it was told before.
     fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
-    /// Every face may be owed the declaration `declared` names, written by the one writer of what
-    /// a face is owed ([`Self::tell_owed`]).
+    /// Hand the declaration `declared` names to the operation's rows (`Legs::makes`), which each
+    /// face is written straight ([`Self::tell_made_faces`]); where the operation keeps none, or no
+    /// more, every face is marked as owed it. Whether a face is told it: one that tells none
+    /// ([`Self::tells_no_face`]) is no row of the operation's, and no face is walked for it.
     #[cfg(not(wz_told_at_once))]
-    fn owe_declared(&mut self, declared: DeclaredRow);
+    fn hand_declared(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
+
+    /// Hand the retraction of `row`, which the operation let go of, to its rows as
+    /// [`Self::hand_declared`] hands a declaration: nothing of a row no face was told. What each
+    /// row's going ends with, whatever else tells of it.
+    #[cfg(not(wz_told_at_once))]
+    fn hand_gone(&mut self, row: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+
+    /// Every row that went was handed ([`Self::hand_gone`]): no face marked as owed nothing was told
+    /// a row whose retraction it has not taken. Asked once an operation told its rows.
+    #[cfg(all(test, not(wz_told_at_once)))]
+    fn assert_goings_handed(&self);
+
+    /// Whether the declaration `declared` names, of a key expression or a write filter, tells none
+    /// of the faces that are up anything: a filter that asks the peers nothing, and a key every
+    /// node holds the id of where each of those faces names keys by such ids. A face that comes up
+    /// later is asked in its replay.
+    #[cfg(not(wz_told_at_once))]
+    fn tells_no_face(&self, declared: DeclaredRow) -> bool;
+
+    /// Tell each face that came up the rows of `made`, which hold none after: straight where the
+    /// face takes changes, its replay is done and it is owed nothing, so nothing it was not told
+    /// goes ahead of them, through the link `lend` lends for a call of [`Self::tell_made`]; any
+    /// other face, and one `lend` answers `None` for, is marked as owed them. A row is told to a
+    /// face, or marked owed to it, before the session's lock is let go of, so a link that ends
+    /// later leaves none told that its peer never took. Whether a link refused the declaration the
+    /// operation fails whole.
+    #[cfg(not(wz_told_at_once))]
+    fn tell_made_faces(
+        &mut self,
+        made: &mut Made,
+        lend: impl FnMut(&mut Self, usize, &Made) -> Option<bool>,
+    ) -> bool;
+
+    /// Tell the face at `at` the rows of `made` over its link, in their order, each change asked for
+    /// room once: a key expression and the entity made on it in one frame where the link holds
+    /// both, and so an entity's retraction and that of the key expression that went with it. A
+    /// retraction is told a face that was told its row. The rows its link did not take are marked owed. Whether the link refused one of a
+    /// declaration the operation fails whole.
+    #[cfg(not(wz_told_at_once))]
+    fn tell_made(&mut self, at: usize, made: &Made, reach: &Reach<'_, C, L>) -> bool;
+
+    /// Mark the face at `at` as owed the rows of `made` from the `from`th on.
+    #[cfg(not(wz_told_at_once))]
+    fn owe_made(&mut self, at: usize, made: &Made, from: usize);
+
+    /// Whether a declaration made now is told to anyone: a face is up or a group is joined. While
+    /// none is, a declaration is its row alone, which the replay tells each face as its link comes
+    /// up and each group as it is joined. A build that tells each change as it is made keeps no set
+    /// of the faces up, and finds them as it tells.
+    fn hears_declarations(&self) -> bool;
 
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
     #[cfg(not(wz_told_at_once))]
@@ -910,16 +1003,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> Result<(), wz_capi_port::RedeclareRefusal>;
 
     /// The declaration `row` named was removed: tell `gone`, its retraction when there is one, to
-    /// each group `links` (the declaration's, read while it stood) reaches, through `legs`. The
-    /// faces told it are owed its retraction off the row's going, written by the one writer of what
-    /// a face is owed ([`Self::tell_owed`]), but in a build that keeps nothing of what its face was
-    /// told (`at_once`), which tells the face here. Call it once, after the row went: a send then
+    /// each group the links of `on` (the declaration's, read while it stood) reach, through `legs`. The
+    /// faces told it are told its retraction with what the operation declares ([`Self::hand_gone`]),
+    /// but in a build that keeps nothing of what its face was told (`at_once`), which tells the face
+    /// here. Call it once, after the row went: a send then
     /// finds none of the session's tables borrowed.
     fn retract(
         &mut self,
         row: DeclaredRow,
         gone: Option<Delta<'_>>,
-        links: RowLinks,
+        on: ToldOn,
         legs: &mut Legs<'_, C, L, Abi>,
     );
 
@@ -951,6 +1044,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// and gossips (`EngineHalf::speaks_on_faces`).
     #[cfg(feature = "router")]
     fn quiet_replays(&mut self);
+
+    /// What the peer of the face at `at` holds of the session, as it was told it: the entities, the
+    /// interests asked of it, and whether it was told the end of the session's initial
+    /// declarations, for the router that goes on from it (`FaceRouter::go_on_from`).
+    #[cfg(feature = "router")]
+    fn held_by_peer(&self, at: usize) -> wz_router_core::router_forward::HeldByPeer;
 
     /// The link of the face at `at` has been established: begin to tell its peer what the session
     /// holds, and send the first turn of it through `legs` ([`Self::transfer`]); what that turn
@@ -1020,12 +1119,17 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
+    /// Tell every face the operation's rows ([`Self::tell_made_faces`]), through `legs`: whether a
+    /// link refused the declaration the operation fails whole.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    fn tell_rows(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool;
+
     /// [`Self::tell_owed`] of every face, through `legs`: whether a link refused the declaration the
     /// operation fails whole. A face the operation's own message was held back from (`Legs::own`)
     /// is written what it is owed waiting for its link's room, as the message waits, then the
     /// message.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: Option<u64>) -> bool;
+    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
     /// The faces that are up and owed something still, but for those whose replay waits for the time
     /// of its next turn: what the session's reader writes once their links have room.
@@ -1038,6 +1142,11 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// alone, with no reach of a face to change it.
     #[cfg(not(wz_told_at_once))]
     fn owes_changes(&self, at: usize) -> bool;
+
+    /// Whether the face at `at` is up and takes changes of the declarations
+    /// ([`Self::owes_changes`]), and, of such a face, whether it is owed something.
+    #[cfg(not(wz_told_at_once))]
+    fn takes_changes(&self, at: usize) -> Option<bool>;
 
     /// Whether a message to the face at `at` may name the key expression declaration `id`: the
     /// face's link was told that declaration, or tells none of it. `0` names the key whole, and a
@@ -1097,6 +1206,15 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn paced_turn_ms(&self) -> Option<u64>;
 }
 
+/// Whether the session whose table `faces` is joined a group.
+#[cfg(all(feature = "group", not(wz_told_at_once)))]
+#[inline(always)]
+fn joins_a_group<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    faces: &super::FaceTable<super::FaceRec<C, L, Abi>>,
+) -> bool {
+    crate::engine::groups_of(faces).joins().next().is_some()
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Replays<L, C, Abi> for EngineState<L, C, Abi>
 {
@@ -1141,12 +1259,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(change) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) else {
             return false;
         };
-        let links = tables.links_of(declared);
-        let refused = at_once::tell(self, declared, links, &change, legs);
+        let refused = tables
+            .told_on(declared)
+            .is_some_and(|on| at_once::tell(self, declared, on, &change, legs));
         let failed = whole && fails_whole(refused, self.engine.config.whatami);
         #[cfg(feature = "group")]
         if !failed {
-            self.tell_groups(&change, links, legs);
+            self.tell_groups(&change, tables.links_of(declared), legs);
         }
         failed
     }
@@ -1161,14 +1280,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        self.owe_declared(declared);
-        if fails_whole(whole, self.engine.config.whatami) {
+        let handed = self.hand_declared(declared, legs);
+        // One no face is told is refused by none, and what the operation declared before it is
+        // written before the operation ends.
+        if (handed || legs.made_some()) && fails_whole(whole, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
             // Written now where the sends are made under the take, so its refusal takes it back
             // under the same take: left to a later one, the row would stand owed, and a write that
             // fails no declaration whole would be refused it and exclude the face.
             #[cfg(not(wz_plans))]
-            if self.tell_owed_faces(legs, None) {
+            if self.tell_rows(legs) || self.tell_owed_faces(legs) {
                 return true;
             }
         }
@@ -1187,13 +1308,247 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(not(wz_told_at_once))]
-    fn owe_declared(&mut self, declared: DeclaredRow) {
+    fn hand_declared(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         // The router tells the faces' peers what the session declares.
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
-            return;
+            return false;
         }
-        super::tables_mut(&mut self.app).owe_declared(declared);
+        if self.tells_no_face(declared) {
+            return false;
+        }
+        if legs.makes(Owed::Declared(declared)) {
+            return true;
+        }
+        // A face owed one of the operation's rows is written none of them straight, so they still
+        // go out in their order.
+        let tables = super::tables_mut(&mut self.app);
+        let up = tables.up_faces();
+        tables.owe(Owed::Declared(declared), &up);
+        true
+    }
+
+    #[cfg(all(test, not(wz_told_at_once)))]
+    fn assert_goings_handed(&self) {
+        let tables = super::tables(&self.app);
+        for (at, face) in self.faces.placed() {
+            if self.takes_changes(at) != Some(false) {
+                continue;
+            }
+            let face = super::FaceRec::told_face(face);
+            let mut said: Option<Delta<'_>> = None;
+            let owed = tables.next_owed(at, face, Telling::AsMade, &mut 0, &mut said);
+            assert!(
+                !matches!(owed, Some(Owed::Retraction(_))),
+                "the face at {at} is marked as owed nothing, and was told a row that went: {owed:?}"
+            );
+        }
+    }
+
+    // Out of line: a row's going and that of the key expression it let go of hand theirs by it.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    fn hand_gone(&mut self, row: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
+        let tables = super::tables_mut(&mut self.app);
+        let gone = Owed::Retraction(row);
+        if tables.owes_retraction(row) && !legs.makes(gone) {
+            let told = tables.told_to(row);
+            tables.owe(gone, &told);
+        }
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    fn tells_no_face(&self, declared: DeclaredRow) -> bool {
+        let may = match declared.table {
+            // A session that holds no dictionary has declared no key of one.
+            #[cfg(feature = "shared-key-ids")]
+            DeclaredTable::Keyexprs => self.key_ids.is_some(),
+            DeclaredTable::Interests => true,
+            // An entity's links are asked of each face as it is told it.
+            _ => false,
+        };
+        if !may {
+            return false;
+        }
+        let tables = super::tables(&self.app);
+        tables.told_on(declared).is_none_or(|on| {
+            on.held_by_all()
+                && !tables.up_faces().places().any(|at| {
+                    self.faces
+                        .face(at)
+                        .is_some_and(|face| super::FaceRec::told_face(face).hears(on))
+                })
+        })
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    fn tell_made_faces(
+        &mut self,
+        made: &mut Made,
+        mut lend: impl FnMut(&mut Self, usize, &Made) -> Option<bool>,
+    ) -> bool {
+        if made.is_empty() {
+            return false;
+        }
+        let mut refused = false;
+        for at in super::tables(&self.app).up_faces().places() {
+            let lent = match self.takes_changes(at) {
+                Some(false) => lend(self, at, made),
+                _ => None,
+            };
+            match lent {
+                Some(whole) => refused |= whole,
+                None => self.owe_made(at, made, 0),
+            }
+        }
+        made.take_rows();
+        refused
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    fn tell_made(&mut self, at: usize, made: &Made, reach: &Reach<'_, C, L>) -> bool {
+        #[cfg(feature = "interest-answer")]
+        let asks = self.engine.asks_faces();
+        let tables = super::tables_mut(&mut self.app);
+        let Some(face) = self.faces.face_mut(at) else {
+            return false;
+        };
+        let Some(wire) = face.link.wire() else {
+            return false;
+        };
+        let told_face = super::FaceRec::told_face(face);
+        #[cfg(feature = "link-loss-detail")]
+        face.facts.declare_to();
+        let peer_asks = face.replay.asks();
+        let mut offer = Offer {
+            reach,
+            wire: &wire,
+            push_id: PushId::NONE,
+            #[cfg(feature = "interest-answer")]
+            asked: asked_by(asks, face.facts.get(), &mut face.row),
+            sends_ended: false,
+        };
+        let mut from = 0_usize;
+        let mut pairs = KEY_BESIDE;
+        // The key the row at `from` declares, held as its message while the entity made on it is
+        // read, which goes in the key's frame: one whole change is held at a time, and a key whose
+        // entity goes apart is read again to go alone.
+        let mut key: Option<KeyMessage<'_>> = None;
+        let (ended, whole) = loop {
+            let next = from.saturating_add(1);
+            let Some(row) = made.row(from) else {
+                return false;
+            };
+            let told = match key {
+                Some(_) => made.row(next).unwrap_or(row),
+                None => row,
+            };
+            let (Owed::Declared(named) | Owed::Retraction(named)) = told;
+            // The declaration the operation fails whole where the link refuses it: a retraction a
+            // link refuses is told by none, whatever the operation declares.
+            let whole = made.whole.filter(|_| told == Owed::Declared(named));
+            let read: &super::CoopTables<Abi> = tables;
+            let change = read.owed_as::<Delta<'_>>(at, told, told_face, Telling::AsMade);
+            let Some(change) = change else {
+                // A row that tells this face nothing is no row it is held as told.
+                match key.take() {
+                    Some(_) => pairs = false,
+                    None => from = next,
+                }
+                continue;
+            };
+            if key.is_none() && pairs {
+                match (&change, made.row(next)) {
+                    (Delta::Keyexpr(id, text), Some(Owed::Declared(_))) => {
+                        key = Some(KeyMessage::Declared(*id, text));
+                        continue;
+                    }
+                    (
+                        Delta::EntityGone { .. } | Delta::InterestEnds { .. },
+                        Some(Owed::Retraction(gone)),
+                    ) => key = read.key_gone(at, gone).map(KeyMessage::Retracted),
+                    _ => {}
+                }
+            }
+            let paired = key.is_some();
+            let wrote = match (&change, peer_asks.asked(named, &change)) {
+                _ if matches!(key, Some(KeyMessage::Declared(..)))
+                    && !change.goes_with_its_key() =>
+                {
+                    Wrote::Apart
+                }
+                (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
+                (Delta::Unnamed, _) | (_, false) => Wrote::Untold,
+                _ => offer.change(read, &change, key.as_ref()),
+            };
+            key = None;
+            match wrote {
+                Wrote::Took | Wrote::Untold => {}
+                Wrote::Apart if paired => {
+                    pairs = false;
+                    continue;
+                }
+                Wrote::NoRoom => break (wrote, whole),
+                // A refusal is the refusing face's miss alone where nothing takes it back, as
+                // zenoh-pico's peer reads no peer's refusal: the face is held to hold it.
+                _ if whole.is_none()
+                    && !offer.sends_ended
+                    && !cfg!(feature = "declaration-refusal-excludes") => {}
+                _ => break (wrote, whole),
+            }
+            tables.settle_owed(at, row);
+            from = next;
+            if let Some(beside) = made.row(next).filter(|_| paired) {
+                tables.settle_owed(at, beside);
+                from = next.saturating_add(1);
+            }
+            pairs = KEY_BESIDE;
+        };
+        // What the link did not take is the reader's to write once the link has room, or to end.
+        self.engine.transport.links.moved();
+        let sends_ended = offer.sends_ended;
+        let refused = ended != Wrote::NoRoom;
+        // A stream whose sends ended is told nothing more, and its receive ends it.
+        if sends_ended {
+            face.replay.discard(&mut self.engine.replays_under_way);
+            return made.whole.is_some();
+        }
+        #[cfg(feature = "declaration-refusal-excludes")]
+        if refused && whole.is_none() {
+            exclude_refusing(&face.replay, &wire);
+        }
+        self.owe_made(at, made, from);
+        refused && whole.is_some()
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[cold]
+    #[inline(never)]
+    fn owe_made(&mut self, at: usize, made: &Made, from: usize) {
+        let mut face = super::ToldFaces::NONE;
+        face.set(at);
+        for row in (from..).map_while(|place| made.row(place)) {
+            super::tables_mut(&mut self.app).owe(row, &face);
+        }
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    fn hears_declarations(&self) -> bool {
+        #[cfg(feature = "group")]
+        if joins_a_group(&self.faces) {
+            return true;
+        }
+        !super::tables(&self.app).up_faces().is_empty()
+    }
+
+    #[cfg(wz_told_at_once)]
+    #[inline(always)]
+    fn hears_declarations(&self) -> bool {
+        true
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1201,11 +1556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         {
             // The row is read for a group's words alone: a session that joined none reads it not.
-            if crate::engine::groups_of(&self.faces)
-                .joins()
-                .next()
-                .is_none()
-            {
+            if !joins_a_group(&self.faces) {
                 return;
             }
             #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
@@ -1252,7 +1603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     !place.replay.finished()
                         && super::tables(&self.app).owes_row(
                             at,
-                            link_sets::face_link(&place.row),
+                            super::FaceRec::told_face(place),
                             row,
                         )
                 });
@@ -1267,27 +1618,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
-        #[cfg(not(wz_told_at_once))]
-        let _ = legs;
-        let links = super::tables(&self.app).links_of(declared);
+        let on = super::tables(&self.app).told_on(declared);
         #[cfg(wz_told_at_once)]
-        if let Some(change) =
-            super::tables(&self.app).declared_as::<Delta<'_>>(declared, Telling::AsMade)
-        {
-            at_once::tell(self, declared, links, &change, legs);
+        if let (Some(on), Some(change)) = (
+            on,
+            super::tables(&self.app).declared_as::<Delta<'_>>(declared, Telling::AsMade),
+        ) {
+            at_once::tell(self, declared, on, &change, legs);
         }
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             return 0;
         }
-        // Every face is owed it again, written by the one writer of what a face is owed: the faces
-        // it will reach are counted.
-        super::tables_mut(&mut self.app).tell_again(declared);
+        // Every face is told it again, as one whose peer holds none of it: the faces it will reach
+        // are counted.
+        super::tables_mut(&mut self.app).untell(declared);
+        #[cfg(not(wz_told_at_once))]
+        self.hand_declared(declared, legs);
         self.faces
             .placed()
             .filter(|(_, place)| {
                 super::FaceRec::up_wire(place).is_some()
-                    && links.admits(link_sets::face_link(&place.row))
+                    && on.is_some_and(|on| super::FaceRec::told_face(place).hears(on))
             })
             .count()
     }
@@ -1296,21 +1648,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         row: DeclaredRow,
         gone: Option<Delta<'_>>,
-        links: RowLinks,
+        on: ToldOn,
         legs: &mut Legs<'_, C, L, Abi>,
     ) {
         #[cfg(feature = "group")]
         if let Some(gone) = &gone {
-            self.tell_groups(gone, links, legs);
+            self.tell_groups(gone, on.links(), legs);
         }
         #[cfg(wz_told_at_once)]
         if let Some(gone) = &gone {
             // The row went: a retraction a link refuses is told by none, and one a client's one
             // link did not take answers the undeclaration as zenoh-pico's whose send failed.
-            legs.unsent |= at_once::tell(self, row, links, gone, legs);
+            legs.unsent |= at_once::tell(self, row, on, gone, legs);
         }
         #[cfg(not(any(feature = "group", wz_told_at_once)))]
-        let _ = (&gone, links, &legs);
+        let _ = (&gone, on, &legs);
         #[cfg(not(wz_told_at_once))]
         let _ = row;
     }
@@ -1347,6 +1699,97 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "router")]
+    fn held_by_peer(&self, at: usize) -> wz_router_core::router_forward::HeldByPeer {
+        use wz_router_core::router_forward::{HeldByPeer, ToldBefore};
+        let mut held = HeldByPeer::default();
+        let Some(place) = self.faces.face(at) else {
+            return held;
+        };
+        held.ended = !place.replay.owes_end();
+        #[cfg(feature = "gossip")]
+        if let Some(gossip) = &self.engine.gossip {
+            held.handover = gossip.handover(place.id);
+            // The answer to come does not speak of what was numbered since: the router asks anew.
+            let next = super::tables(&self.app).next_entity_id();
+            if super::gossip::numbered_after(held.handover.question(), next) {
+                held.handover.ask(0);
+            }
+        }
+        let asks = place.replay.asks();
+        #[cfg(feature = "interest-answer")]
+        let as_asked = told_as_asked(self.engine.asks_faces(), place.facts.get())
+            .then(|| place.row.peer.subscribers());
+        // Whether the peer was told the subscriber itself on this key, or its end is owed it.
+        #[cfg(feature = "interest-answer")]
+        let was_told = |kind: DeclaredKind, key: Option<&str>| {
+            kind != DeclaredKind::Subscriber
+                || as_asked.is_none_or(|peer| key.is_some_and(|key| peer.tells_itself(key)))
+        };
+        #[cfg(feature = "interest-answer")]
+        if let Some(peer) = as_asked {
+            peer.each_aggregate_told(&mut |id, key| {
+                held.declared.push(ToldBefore {
+                    kind: DeclaredKind::Subscriber.entity(),
+                    complete: false,
+                    id: u64::from(id),
+                    keyexpr: Some(key.to_owned()),
+                });
+            });
+        }
+        super::tables(&self.app).each_told_to::<Delta<'_>>(at, &mut |row, said| {
+            if !asks.asked(row, &said) {
+                return;
+            }
+            #[cfg(feature = "interest-answer")]
+            let told = match &said {
+                Change::Entity { kind, key, .. } => was_told(*kind, Some(key.text())),
+                Change::EntityGone { kind, key, .. } => was_told(*kind, *key),
+                _ => true,
+            };
+            #[cfg(feature = "interest-answer")]
+            if !told {
+                return;
+            }
+            match said {
+                Change::Entity {
+                    kind,
+                    id,
+                    key,
+                    complete,
+                    ..
+                } => held.declared.push(ToldBefore {
+                    kind: kind.entity(),
+                    complete,
+                    id: u64::from(id),
+                    keyexpr: Some(key.text().to_owned()),
+                }),
+                Change::EntityGone { kind, id, .. } => held.declared.push(ToldBefore {
+                    kind: kind.entity(),
+                    complete: false,
+                    id: u64::from(id),
+                    keyexpr: None,
+                }),
+                #[cfg(not(feature = "group"))]
+                Change::Interest(asked) => held.asked.push(u64::from(asked.id)),
+                #[cfg(feature = "group")]
+                Change::Filter { links, .. } => {
+                    held.asked.extend(links.map(|asked| u64::from(asked.id)));
+                }
+                #[cfg(feature = "liveliness")]
+                Change::Ask { id, .. } => held.asked.push(u64::from(id)),
+                #[cfg(not(feature = "group"))]
+                Change::InterestEnds { id } => held.asked.push(id),
+                #[cfg(feature = "group")]
+                Change::InterestEnds { id, links, .. } => held.asked.extend(links.then_some(id)),
+                Change::Keyexpr(id, key) => held.named.push((id, key.to_owned())),
+                Change::KeyexprGone(id) => held.unnamed.push(id),
+                Change::Unnamed => {}
+            }
+        });
+        held
+    }
+
+    #[cfg(feature = "router")]
     fn quiet_replays(&mut self) {
         let faces = self.engine.transport.links.places_mut(&mut self.faces);
         for (_, held) in faces.placed_mut() {
@@ -1372,7 +1815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn started_replay(&mut self, at: usize, now_ms: u64) -> Option<&mut Replay> {
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
+        if !self.engine.tells_faces() {
             // The router tells the peer what it declares for the session from here on.
             #[cfg(feature = "link-loss-detail")]
             if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
@@ -1395,7 +1838,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg_attr(wz_told_at_once, inline(never))]
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd {
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
+        if !self.engine.tells_faces() {
             return TurnEnd::Kept;
         }
         // A turn writes what the face is owed.
@@ -1471,7 +1914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(wire) = face.link.wire() else {
             return out;
         };
-        // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
+        // Whether a stream refused a list or a change with its sends ended: they stay so.
         let mut sends_ended = false;
         // The topology list first, and nothing else while its link has no room for it: the peer
         // judges what this session forwards by the links the list names, so a message that came
@@ -1489,7 +1932,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return out;
             }
         }
-        let link = link_sets::face_link(&face.row);
+        let told_face = super::FaceRec::told_face(face);
         let replay = &mut face.replay;
         let turn = !replay.finished();
         // The next turn, or the end, moves with this one.
@@ -1497,124 +1940,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.engine.transport.links.moved();
         }
         let push_id = replay.push_id();
-        #[cfg(feature = "interest-answer")]
-        let mut asked = asked_by(asks, face.facts.get(), &mut face.row);
+        let mut offer = Offer {
+            reach,
+            wire: &wire,
+            push_id,
+            #[cfg(feature = "interest-answer")]
+            asked: asked_by(asks, face.facts.get(), &mut face.row),
+            sends_ended,
+        };
         let mut told = false;
         // How many changes the link took this turn, counted only where a pace of the build can
         // count the end in its burst: what that burst was spent by.
         let mut sent = 0usize;
-        // Whether the write is of the row told ahead of the replay's turns, whose refusal is the
-        // turn's to answer and whose telling is no progress of the turn.
-        #[cfg(feature = "replay-cache")]
-        let ahead = core::cell::Cell::new(false);
-        // Read apart from the replay, which the writes below hold mutably while the sink tells.
+        // Read apart from the replay, which the writes below hold mutably.
         let peer_asks = replay.asks();
-        // The one sink of both writes, so the link is told through one body.
-        let sink: &mut wz_session_control::owed::OwedSink<'_, _, _> =
-            &mut |read, owed, change, key| {
-                let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
-                // What the peer is not asked it holds as told, with nothing written.
-                if !peer_asks.asked(row, change) {
-                    return if key.is_some() {
-                        Wrote::Apart
-                    } else {
-                        Wrote::Took
-                    };
-                }
-                // A peer told of its own Interests' keys is told each by the change's own walk.
-                #[cfg(feature = "interest-answer")]
-                if key.is_some() && asked.is_some() {
-                    return Wrote::Apart;
-                }
-                let apart = core::cell::Cell::new(false);
-                let beside = key.map(|key| Beside { key, apart: &apart });
-                #[cfg(feature = "interest-answer")]
-                let took = tell_face_by(
-                    &mut |delta| {
-                        reach.send(
-                            &wire,
-                            Said::Change(delta, push_id),
-                            beside,
-                            &mut sends_ended,
-                        )
-                    },
-                    change,
-                    asked.as_mut().map(|peer| (peer.reborrow(), read)),
-                );
-                #[cfg(not(feature = "interest-answer"))]
-                let took = {
-                    let _ = read;
-                    reach.send(
-                        &wire,
-                        Said::Change(change, push_id),
-                        beside,
-                        &mut sends_ended,
-                    )
-                };
-                if apart.get() {
-                    return Wrote::Apart;
-                }
-                #[cfg(feature = "replay-cache")]
-                if ahead.get() {
-                    return match took {
-                        Some(true) => Wrote::Took,
-                        Some(false) => Wrote::Refused,
-                        None => Wrote::NoRoom,
-                    };
-                }
-                match took {
-                    Some(true) => {
-                        told = true;
-                        if ReplayPacing::FINAL_IN_BURST_REACHABLE {
-                            sent = sent
-                                .saturating_add(1)
-                                .saturating_add(usize::from(key.is_some()));
-                        }
-                        return Wrote::Took;
-                    }
-                    None => return Wrote::NoRoom,
-                    Some(false) => {}
-                }
-                out.whole_refused = whole.map(Owed::Declared) == Some(owed);
-                // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
-                // reads no peer's refusal: the face is held to hold it, and told the rest.
-                if sends_ended
-                    || cfg!(feature = "declaration-refusal-excludes")
-                    || turn
-                    || out.whole_refused
-                {
-                    Wrote::Refused
-                } else {
-                    Wrote::Took
-                }
-            };
         let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
-        #[cfg(feature = "replay-cache")]
-        if let Ahead::Row(row) = replay.ahead {
-            #[cfg(feature = "link-loss-detail")]
-            face.facts.declare_to();
-            ahead.set(true);
-            let ended = write_face(
-                tables,
-                at,
-                link,
-                Telling::Again,
-                usize::MAX,
-                Some(row),
-                sink,
-            );
-            if ended == WriteEnd::NoRoom {
-                return out;
-            }
-            ahead.set(false);
-            // One its link refused is the replay's, whose turn tells it and answers the refusal.
-            replay.ahead = Ahead::Nothing;
-        }
-        let Some(budget) = replay.budget(now_ms, pacing) else {
-            return out;
-        };
-        #[cfg(feature = "link-loss-detail")]
-        face.facts.declare_to();
         // A turn of the link's replay tells each row again, as zenoh-pico's push to a new peer
         // does; past it, each declaration is told as it is made.
         let telling = if turn {
@@ -1622,7 +1962,100 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             Telling::AsMade
         };
-        let ended = write_face(tables, at, link, telling, budget, None, sink);
+        let mut gathered = false;
+        // The walk of the row told ahead of the replay's turns, where one is, and then the walk of
+        // what the face is owed, each change written here, over the walk's own frame, by one body.
+        let ended = loop {
+            #[cfg(feature = "replay-cache")]
+            let ahead = match replay.ahead {
+                Ahead::Row(row) => Some(row),
+                Ahead::Nothing | Ahead::Everything => None,
+            };
+            #[cfg(not(feature = "replay-cache"))]
+            let ahead = None::<DeclaredRow>;
+            let walk = match ahead {
+                Some(row) => OwedWalk::ahead(tables, at, told_face, Telling::Again, row),
+                None => {
+                    let Some(budget) = replay.budget(now_ms, pacing) else {
+                        return out;
+                    };
+                    // The declarations of a replay of one turn, and its end, leave together: in as
+                    // few frames as hold them, in the order they are told. A paced turn's leave one
+                    // by one, as what its link refused is tried again and what a frame lost held was
+                    // answered as taken.
+                    gathered = turn && pacing.is_none() && reach.gather(&wire);
+                    Some(OwedWalk::new(at, told_face, telling, budget))
+                }
+            };
+            #[cfg(feature = "link-loss-detail")]
+            face.facts.declare_to();
+            let ended = match walk {
+                None => WriteEnd::Done,
+                Some(mut walk) => loop {
+                    let read: &super::CoopTables<Abi> = tables;
+                    let mut change = None;
+                    let (owed, key) = match walk.next(read, &mut change) {
+                        Ok(next) => next,
+                        Err(end) => break walk.ends(tables, end),
+                    };
+                    let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
+                    let wrote = match &change {
+                        None | Some(Delta::Unnamed) => Wrote::Untold,
+                        // What the peer is not asked it holds as told, with nothing written.
+                        Some(change) if !peer_asks.asked(row, change) => match key {
+                            Some(_) => Wrote::Apart,
+                            None => Wrote::Untold,
+                        },
+                        Some(change) => offer.change(read, change, key.as_ref()),
+                    };
+                    let wrote = match wrote {
+                        // A refusal of the row told ahead is the turn's to answer, and its telling
+                        // is no progress of the turn.
+                        _ if ahead.is_some() => wrote,
+                        Wrote::Took => {
+                            told = true;
+                            if ReplayPacing::FINAL_IN_BURST_REACHABLE {
+                                sent = sent
+                                    .saturating_add(1)
+                                    .saturating_add(usize::from(key.is_some()));
+                            }
+                            wrote
+                        }
+                        Wrote::Refused => {
+                            out.whole_refused = whole.map(Owed::Declared) == Some(owed);
+                            // A refusal outside a turn is the refusing face's miss alone, as
+                            // zenoh-pico's peer reads no peer's refusal: the face is held to hold
+                            // it, and told the rest.
+                            if offer.sends_ended
+                                || cfg!(feature = "declaration-refusal-excludes")
+                                || turn
+                                || out.whole_refused
+                            {
+                                wrote
+                            } else {
+                                Wrote::Took
+                            }
+                        }
+                        Wrote::Untold | Wrote::NoRoom | Wrote::Apart => wrote,
+                    };
+                    if let Some(end) = walk.wrote(tables, wrote) {
+                        break end;
+                    }
+                },
+            };
+            if ahead.is_none() {
+                break ended;
+            }
+            if ended == WriteEnd::NoRoom {
+                return out;
+            }
+            // One its link refused is the replay's, whose turn tells it and answers the refusal.
+            #[cfg(feature = "replay-cache")]
+            {
+                replay.ahead = Ahead::Nothing;
+            }
+        };
+        sends_ended = offer.sends_ended;
         #[cfg(not(wz_initial_final))]
         let _ = sent;
         // What the link did not take is the reader's to write once the link has room, or to end.
@@ -1638,12 +2071,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             WriteEnd::Done => {
                 face.replay.finish(&mut self.engine.replays_under_way);
-                if let Some(end) = face.replay.take_end() {
-                    if reach.send(&wire, Said::Change(&end, push_id), None, &mut sends_ended)
-                        != Some(true)
-                    {
-                        face.replay.owe_end_again();
-                    }
+                #[cfg(wz_initial_final)]
+                if face.replay.take_end()
+                    && reach.send(&wire, Said::Change(None, push_id), None, &mut sends_ended)
+                        != Some(Told::Wrote)
+                {
+                    face.replay.owe_end_again();
                 }
             }
             WriteEnd::Refused if !out.whole_refused => {
@@ -1654,9 +2087,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         pacing,
                         &mut self.engine.replays_under_way,
                     );
-                    if out.end == TurnEnd::EndsLink {
-                        wz_runtime_coop::faces::FaceWire::abort(&wire);
-                    }
                 }
                 #[cfg(feature = "declaration-refusal-excludes")]
                 exclude_refusing(&face.replay, &wire);
@@ -1667,27 +2097,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        // A frame the link failed is a refusal of what it held, the operation's declaration too.
+        let lost = gathered && !reach.scatter(&wire, &mut sends_ended);
+        if lost && !sends_ended {
+            out.whole_refused |= whole.is_some_and(|row| tables.tells(row, told_face));
+            out.end = face
+                .replay
+                .refused(told, now_ms, pacing, &mut self.engine.replays_under_way);
+            #[cfg(feature = "declaration-refusal-excludes")]
+            exclude_refusing(&face.replay, &wire);
+        }
+        if out.end == TurnEnd::EndsLink {
+            wz_runtime_coop::faces::FaceWire::abort(&wire);
+        }
         // A stream whose sends ended under the write is told nothing more, and is not ended here: its
         // receive ends it once it has read what its peer sent before its end, which an end asked
         // of it now would lose. It refuses the declaration the operation fails whole with the
         // rest, whichever change it refused first.
         if sends_ended {
-            out.whole_refused =
-                whole.is_some_and(|row| tables.tells(row, link) && !tables.told_to(row).has(at));
+            out.whole_refused = whole.is_some_and(|row| {
+                tables.tells(row, told_face) && (lost || !tables.told_to(row).has(at))
+            });
             face.replay.discard(&mut self.engine.replays_under_way);
             tables.owes_nothing(at);
             return out;
         }
         // The write settles the tables' mark of the face by the declarations alone: a replay that
         // still owes a turn or its end keeps the face marked, so the next walk reaches it.
-        if !face.replay.finished() || face.replay.owes_end() {
+        let whole = face.replay.finished() && !face.replay.owes_end();
+        // A new gateway is asked behind all of them.
+        #[cfg(feature = "gossip")]
+        let whole = whole
+            && (ended != WriteEnd::Done
+                || out.end == TurnEnd::EndsLink
+                || !self.engine.gossip.as_mut().is_some_and(|gossip| {
+                    let number = || tables.take_entity_id();
+                    reach.ask_gateway(gossip, face.id, &wire, number)
+                }));
+        if !whole {
             tables.owe_face(at);
         }
         out
     }
 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: Option<u64>) -> bool {
+    fn tell_rows(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool {
+        let lends = !legs.lends_no_link();
+        let reach = legs.reach();
+        legs.made.as_deref_mut().is_some_and(|made| {
+            self.tell_made_faces(made, |core, at, made| {
+                lends.then(|| core.tell_made(at, made, &reach))
+            })
+        })
+    }
+
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         if legs.lends_no_link() {
             return false;
         }
@@ -1705,7 +2170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tx: legs.tx,
                     waits: held.has(at),
                 };
-                refused |= self.tell_owing(at, now_ms, &reach, whole).whole_refused;
+                refused |= self.tell_owing(at, None, &reach, whole).whole_refused;
             }
             if !held.has(at) {
                 continue;
@@ -1722,28 +2187,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
     fn owes_changes(&self, at: usize) -> bool {
-        // The router speaks for the session on its faces, so the session owes their peers nothing.
+        self.takes_changes(at) == Some(true)
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    fn takes_changes(&self, at: usize) -> Option<bool> {
+        // The router tells the faces' peers for the session, so the session owes them nothing.
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
-            return false;
+        if !self.engine.tells_faces() {
+            return None;
         }
-        let Some(place) = self.faces.face(at) else {
-            return false;
-        };
+        let place = self.faces.face(at)?;
         let replay = &place.replay;
         // A face whose session is over, its link draining its Close, is owed nothing: it is told
         // nothing more, and a change made now is the next link's to tell.
-        place.life.phase() == LinkPhase::Up
+        (place.life.phase() == LinkPhase::Up
             && super::FaceRec::facts(place).is_some()
             && place.link.wire().is_some()
-            && replay.admits_changes()
-            && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
+            && replay.admits_changes())
+        .then(|| !replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }
 
     #[cfg(all(not(wz_told_at_once), any(feature = "push", feature = "query")))]
     fn names_on(&self, at: usize, id: ExprId) -> bool {
-        if id == 0 || !self.owes_changes(at) {
+        // While the session's router is made the faces' peers are told nothing more, and the session
+        // writes to them still: what each was told is read of any of them.
+        #[cfg(feature = "router")]
+        let stands_still = self.engine.hushed;
+        #[cfg(not(feature = "router"))]
+        let stands_still = false;
+        if id == 0 || !(stands_still || self.owes_changes(at)) {
             return true;
         }
         let Some(place) = self.faces.face(at) else {
@@ -1755,7 +2230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         };
         let row = DeclaredRow::of(handle);
-        !tables.tells(row, link_sets::face_link(&place.row)) || tables.told_to(row).has(at)
+        !tables.tells(row, super::FaceRec::told_face(place)) || tables.told_to(row).has(at)
     }
 
     // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
@@ -1881,15 +2356,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn asks_faces(&self) -> bool {
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
     }
-
-    /// Whether the FUTURE Interests of a face whose peer is a client south of the session are kept
-    /// where it answers none (its policy `interest-answer` off), for the router the session may make to
-    /// hold with the face (`keeps-client-interests`): in a session that is no client itself, as
-    /// only a router or a peer has clients south of it.
-    #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keeps_client_interests(&self) -> bool {
-        self.config.whatami != WhatAmI::Client
-    }
 }
 
 /// Whether a change some destination `refused` failed whole in a session that is `whatami`:
@@ -1903,20 +2369,25 @@ pub(super) fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
 
 /// A change of the session's declarations as a link is told it, its texts borrowed from the
 /// tables ([`Change`]): a declaration, read off its row while the tables hold it, or a retraction,
-/// read before its row went and borrowing nothing of the tables, or the end of a transfer. One send
-/// for all of them ([`ControlMsg`]'s `SendTo`), so a change fanned out to the faces and a turn of a
-/// transfer build each kind's message there alone.
+/// read before its row went and borrowing nothing of the tables. One send for all of them
+/// ([`ControlMsg`]'s `SendTo`), so a change fanned out to the faces and a turn of a transfer build
+/// each kind's message there alone.
 pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 
 /// What a face owed something is written.
 #[derive(Clone, Copy)]
 enum Said<'d, 't> {
-    /// A change of the declarations, and the interest id the envelope of a declaration carries
-    /// (`Replay::push_id`).
-    Change(&'d Delta<'t>, PushId),
+    /// A change of the declarations, or with none the end of the link's transfer, the
+    /// `DeclareFinal` of the initial interest; and the interest id the envelope of a declaration
+    /// carries (`Replay::push_id`).
+    Change(Option<&'d Delta<'t>>, PushId),
     /// A topology list of the session's gossip.
     #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
     List(&'d [u8]),
+    /// The question under this Interest id whether the peer holds the declarations before it
+    /// (`wz_router_core::gateway_handover`).
+    #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+    AskGateway(u64),
 }
 
 impl Said<'_, '_> {
@@ -1938,8 +2409,21 @@ impl Said<'_, '_> {
                 actions.set_chain_sender(sender);
                 took
             }
+            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+            Self::AskGateway(id) => ask_gateway(id, actions),
         }
     }
+}
+
+/// Ask the peer behind `actions`, under the Interest `id`, whether it holds the declarations it was
+/// told: whether the link took the question. One it never takes is none the peer is waited for on.
+#[cfg(feature = "gossip")]
+fn ask_gateway<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    id: u64,
+    actions: &LinkActions<C, D>,
+) -> bool {
+    let key = Some(wz_session_core::wz_root::LINK_BARRIER_KEY);
+    actions.send_interest_liveliness_get(id, 0, key).is_ok()
 }
 
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
@@ -1957,6 +2441,37 @@ struct OwedSend<'d, 't> {
     ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
+    /// Set where the link is told nothing of the change ([`tells_nothing`]), which it answers as
+    /// taken.
+    untold: core::cell::Cell<bool>,
+}
+
+impl OwedSend<'_, '_> {
+    /// Whether the send answered as taken what its link is told nothing of: what a paced replay
+    /// spends no part of a turn's burst on. A build that paces no replay reads none.
+    fn told_nothing(&self) -> bool {
+        ReplayPacing::REACHABLE && self.untold.get()
+    }
+}
+
+/// Whether the link of `actions` is told nothing of `change`, which it holds as told all the same: a
+/// key expression's declaration under `on-use`, told only before the first message that names a key
+/// by it (`key_on_link`), and what is the groups' alone ([`Delta::tells_links`]).
+#[inline(always)]
+fn tells_nothing<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: &Delta<'_>,
+    actions: &LinkActions<C, D>,
+) -> bool {
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    let nothing = matches!(change, Delta::Keyexpr(..)) && actions.declares_on_use();
+    #[cfg(not(feature = "keyexpr-declare-on-use"))]
+    let nothing = {
+        let _ = (change, actions);
+        false
+    };
+    #[cfg(feature = "group")]
+    let nothing = nothing || !change.tells_links();
+    nothing
 }
 
 /// The key expression's message a face is owed next to a change (`wz_session_control::owed`), to
@@ -1964,7 +2479,7 @@ struct OwedSend<'d, 't> {
 #[cfg(not(wz_told_at_once))]
 #[derive(Clone, Copy)]
 struct Beside<'d, 't> {
-    key: &'d Delta<'t>,
+    key: &'d KeyMessage<'t>,
     /// Set where the link holds the two in no frame of its own: neither was sent.
     apart: &'d core::cell::Cell<bool>,
 }
@@ -1981,9 +2496,10 @@ impl<'d> Beside<'d, '_> {
         actions: &LinkActions<C, D>,
     ) -> Option<KeyBeside<'d>> {
         let (key, declared) = match self.key {
-            Delta::Keyexpr(id, key) => (KeyBeside::declared(*id, key, push_id.get())?, key.len()),
-            Delta::KeyexprGone(id) => (KeyBeside::retracted(*id)?, 0),
-            _ => return None,
+            KeyMessage::Declared(id, key) => {
+                (KeyBeside::declared(*id, key, push_id.get())?, key.len())
+            }
+            KeyMessage::Retracted(id) => (KeyBeside::retracted(*id)?, 0),
         };
         let rest = |suffix: Option<&str>| suffix.map_or(0, str::len);
         let named = match change {
@@ -2010,7 +2526,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         let beside = None;
         #[cfg(not(wz_told_at_once))]
         let beside = match (self.beside, self.said) {
-            (Some(beside), Said::Change(change, push_id)) => {
+            (Some(beside), Said::Change(Some(change), push_id)) => {
                 match beside.on(change, push_id, actions) {
                     None => {
                         beside.apart.set(true);
@@ -2021,6 +2537,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
             }
             _ => None,
         };
+        if let Said::Change(Some(change), _) = self.said {
+            if tells_nothing(change, actions) {
+                self.untold.set(true);
+                return true;
+            }
+        }
         #[cfg(not(any(wz_plans, wz_told_at_once)))]
         let ask = self.ask;
         // A change sent as it is made where the reader waits for no room asks once and waits for
@@ -2035,9 +2557,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
-        // The list is what the link's other sends are held behind.
+        // The list and the question behind it are what the link's other sends are held behind.
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-        let list = matches!(self.said, Said::List(_));
+        let list = matches!(self.said, Said::List(_) | Said::AskGateway(_));
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
         if list {
             actions.hold_sends(false);
@@ -2092,24 +2614,36 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
                     .is_ok()
             }
         };
-        send_change(change, None, PushId::NONE, actions)
+        tells_nothing(change, actions) || send_change(Some(change), None, PushId::NONE, actions)
     }
 }
 
-/// Send `change` over `actions`, a declaration in the envelope of the interest `push_id` names
-/// (`SessionLinkActions::send_declare_entity_in`): whether the link took it, by the session's one
+/// Send `change`, which its link is told ([`tells_nothing`]), over `actions`, a declaration in the
+/// envelope of the interest `push_id` names (`SessionLinkActions::send_declare_entity_in`): whether the link took it, by the session's one
 /// send of each kind. `beside` is the key expression's message that goes in its frame, which only a
-/// change made on a key has ([`Beside::on`]). Out of line: a change of the fan-out's and the transfer's alike is sent by
-/// this one body.
+/// change made on a key has ([`Beside::on`]). With no change it is the end of the link's transfer, the
+/// `DeclareFinal` of the initial interest. Out of line: a change of the fan-out's and the transfer's
+/// alike, and its end, is sent by this one body.
 #[inline(never)]
 fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    change: &Delta<'_>,
+    change: Option<&Delta<'_>>,
     beside: Option<KeyBeside<'_>>,
     push_id: PushId,
     actions: &LinkActions<C, D>,
 ) -> bool {
+    let Some(change) = change else {
+        #[cfg(wz_initial_final)]
+        return actions
+            .send_declare_final_reply(INITIAL_INTEREST_ID)
+            .is_ok();
+        // A build that owes no face the Final ends no transfer with one.
+        #[cfg(not(wz_initial_final))]
+        return false;
+    };
     match *change {
-        Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key, push_id.get()),
+        Delta::Keyexpr(id, key) => actions
+            .send_declare_keyexpr_in(id, key, push_id.get())
+            .is_ok(),
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => super::send_interest(interest.into(), beside, actions),
         #[cfg(feature = "group")]
@@ -2140,11 +2674,6 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
             history,
         } => super::liveliness::ask(actions, id, key, form.into(), history, beside),
         Delta::Unnamed => false,
-        #[cfg(wz_initial_final)]
-        Delta::Final(id) => actions.send_declare_final_reply(id).is_ok(),
-        // A build that owes no face the Final makes none.
-        #[cfg(not(wz_initial_final))]
-        Delta::Final(_) => false,
         Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
         Delta::InterestEnds { id, .. } => actions
             .send_interest(id, InterestAsk::FINAL, 0, None, beside)
@@ -2211,15 +2740,6 @@ impl MemberAsk<'_> {
             queryables: false,
             tokens: false,
             ..self
-        }
-    }
-
-    /// Whether it asks for the entities a group is told as `what`.
-    fn names(&self, what: GroupDeclaration) -> bool {
-        match what {
-            GroupDeclaration::Subscriber => self.subscribers,
-            GroupDeclaration::Queryable { .. } => self.queryables,
-            GroupDeclaration::Token => self.tokens,
         }
     }
 
@@ -2295,9 +2815,10 @@ wz_session_core::thin_fn_mut! {
 
 /// Answer an Interest from the session's tables through `to`, which goes where `reach` says: the
 /// one walk of what a peer is told of the rows that stand (`SessionTables::next_declared`), from
-/// the place `from`, the key expressions first, since an entity's answer may name one, then the entities one kind after
-/// another, each row `to` reaches handed to it in that order, then its end; the write filters'
-/// Interests answer none. So an answer and a face's replay reach the wire in one order, as
+/// the place `from`, over the tables `asked` names alone: the key expressions first, since an
+/// entity's answer may name one, then the entities one kind after another, each row `to` reaches
+/// handed to it in that order, then its end. The write filters' Interests answer none, so no ask
+/// names them. So an answer and a face's replay reach the wire in one order, as
 /// zenoh-pico's answer and its push to a new peer do. An entity numbered `made_from` or later was
 /// declared after the Interest was read and is passed over: the answer tells what the session held
 /// when it read the Interest, as a whole answer written there does, and the FUTURE half of the
@@ -2311,19 +2832,20 @@ fn answer_interest<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     reach: AnswerReach,
     mut to: InterestAnswer<'_>,
+    asked: ToldPasses,
     from: usize,
     made_from: Option<EntityId>,
 ) -> Option<usize> {
-    use wz_session_core::session_tables::told::ToldTable;
     let mut at = from;
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
         let found = tables.next_declared(
             &mut at,
-            |links| reach.reaches(links),
+            asked,
+            |on| reach.reaches(on.links()),
             Telling::AsMade,
-            |table, _| table != ToldTable::Filters,
+            |_, _| true,
             &mut said,
         );
         if found.is_none() {
@@ -2398,7 +2920,13 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     };
     let reach = AnswerReach::Group(answering.row);
     let to = InterestAnswer::over(&mut answer, MemberAnswer::step);
-    match answer_interest(tables, reach, to, progress.from, progress.made_from) {
+    let tells_keyexprs = asked.keyexprs && answering.told.declares_keyexprs();
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Keyexprs, tells_keyexprs)
+        .with(DeclaredTable::Subscribers, asked.subscribers)
+        .with(DeclaredTable::Queryables, asked.queryables)
+        .with(DeclaredTable::Tokens, asked.tokens);
+    match answer_interest(tables, reach, to, read, progress.from, progress.made_from) {
         Some(from) => {
             progress.from = from;
             false
@@ -2455,10 +2983,9 @@ impl MemberAnswer<'_, '_> {
 
     fn keyexpr(&mut self, id: ExprId, key: &str) {
         let form = self.answering.form.get();
-        let asks = self.asked.keyexprs && self.answering.told.declares_keyexprs();
         // A keyexpr the wire cannot carry is answered with nothing, as it was announced
         // (`Self::reply`).
-        let asked = core::num::NonZero::new(id).filter(|_| asks && self.asked.meets(key));
+        let asked = core::num::NonZero::new(id).filter(|_| self.asked.meets(key));
         if let Some(mapping_id) = asked {
             self.reply(MulticastReply::Declaration(
                 LentDeclaration::KeyexprReply {
@@ -2473,9 +3000,6 @@ impl MemberAnswer<'_, '_> {
 
     fn entity(&mut self, met: Met<'_>) {
         let what = met.kind.on_group(met.complete);
-        if !self.asked.names(what) {
-            return;
-        }
         let reply = self
             .answering
             .told
@@ -2582,7 +3106,12 @@ pub(super) fn answer_link<
     };
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
-    let from = answer_interest(tables, reach, to, progress.from, progress.made_from)
+    // A linked peer's answer carries each entity's key whole, so it is told no key expression.
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Subscribers, asked.subscribers)
+        .with(DeclaredTable::Queryables, asked.queryables)
+        .with(DeclaredTable::Tokens, asked.tokens);
+    let from = answer_interest(tables, reach, to, read, progress.from, progress.made_from)
         .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
     (
         answer.told_kept,
@@ -2748,13 +3277,16 @@ pub(super) struct OwedAnswer {
 /// (`TableViewMut::owe_link_interest`), hold their quota (`full`). The read goes on past an
 /// Interest while one is owed, and stops only where one more could not be kept: the peer's
 /// Interests do not stop its data.
+///
+/// Laid out as declared (`repr(C)`), the two marks each step reads first (`peer_row`, "Lines").
 #[cfg(feature = "interest-answer")]
 #[derive(Default)]
+#[repr(C)]
 pub(super) struct OwedAnswers {
-    pub(super) head: Option<OwedAnswer>,
     pub(super) full: bool,
     /// Whether the frame the face reads put off answers its end writes ([`PutOff`]).
     pub(super) put_off: PutOff,
+    pub(super) head: Option<OwedAnswer>,
 }
 
 #[cfg(feature = "interest-answer")]
@@ -3015,8 +3547,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
 
 #[cfg(feature = "interest-answer")]
 impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_, '_, S> {
-    /// Tell `step` ([`InterestAnswer`]). A linked peer's Interest is answered with no key
-    /// expression: each entity's answer carries its key whole.
+    /// Tell `step` ([`InterestAnswer`]): no key expression is one of them (`answer_link`).
     fn step(&mut self, step: AnswerStep<'_>) -> bool {
         match step {
             #[cfg(feature = "group")]
@@ -3043,7 +3574,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
         let asked = self.asked;
         let (id, key) = (u64::from(met.id), met.key);
         match met.kind {
-            DeclaredKind::Subscriber if asked.subscribers => {
+            DeclaredKind::Subscriber => {
                 if asked.aggregate {
                     self.met.subscribers = true;
                 } else {
@@ -3052,7 +3583,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
                 }
             }
             #[cfg(feature = "queryable")]
-            DeclaredKind::Queryable if asked.queryables => {
+            DeclaredKind::Queryable => {
                 if asked.aggregate {
                     self.met.queryables = Some(met.complete || self.met.queryables == Some(true));
                 } else {
@@ -3063,7 +3594,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
                 }
             }
             #[cfg(feature = "liveliness")]
-            DeclaredKind::Token if asked.tokens => {
+            DeclaredKind::Token => {
                 if asked.aggregate {
                     self.met.tokens = true;
                 } else {
@@ -3071,6 +3602,8 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
                     let _ = self.took(sent);
                 }
             }
+            // A build without one of these kinds holds no row of it.
+            #[allow(unreachable_patterns)]
             _ => {}
         }
     }
@@ -3123,9 +3656,98 @@ fn asked_by<'r>(
     facts: Option<&super::UpFacts>,
     row: &'r mut super::registry::FaceRow,
 ) -> Option<wz_session_core::table_view::TableViewMut<'r, SubscriberPeer<crate::FacePolicy>>> {
-    let client = facts.is_some_and(|facts| facts.client_south);
-    (asks && client).then(|| row.peer.subscribers_mut())
+    told_as_asked(asks, facts).then(|| row.peer.subscribers_mut())
 }
+
+/// Whether the peer of a face is told a subscriber only where a FUTURE Interest its row keeps asks
+/// for it ([`asked_by`]). What it is not told counts as told in the tables, which owe it nothing
+/// of it, so what its peer holds is read through its Interests ([`Replays::held_by_peer`]).
+#[cfg(feature = "interest-answer")]
+fn told_as_asked(asks: bool, facts: Option<&super::UpFacts>) -> bool {
+    asks && facts.is_some_and(|facts| facts.client_south)
+}
+
+/// A change of the declarations offered a face's link, by the writer of what a face is owed
+/// (`Replays::tell_owed`) and by that of the rows an operation declares (`Replays::tell_made`).
+#[cfg(not(wz_told_at_once))]
+struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
+    reach: &'f Reach<'r, C, L>,
+    wire: &'f super::FaceLink<'f, C, L, Abi>,
+    /// The interest id a declaration's envelope carries (`Replay::push_id`).
+    push_id: PushId,
+    /// The Interests a peer told what it asked for alone is asked by ([`asked_by`]).
+    #[cfg(feature = "interest-answer")]
+    asked: Option<wz_session_core::table_view::TableViewMut<'f, SubscriberPeer<crate::FacePolicy>>>,
+    /// Whether a stream refused a change with its sends ended: they stay so, so the write stops.
+    sends_ended: bool,
+}
+
+#[cfg(not(wz_told_at_once))]
+impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
+    Offer<'_, '_, C, L, Abi>
+{
+    /// Send `change`, read off `read`, with the key expression's message `key` in its frame: what
+    /// the link did with it, [`Wrote::Apart`] where one frame does not hold the two.
+    fn change(
+        &mut self,
+        read: &super::CoopTables<Abi>,
+        change: &Delta<'_>,
+        key: Option<&KeyMessage<'_>>,
+    ) -> Wrote {
+        // A peer told of its own Interests' keys is told each by the change's own walk.
+        #[cfg(feature = "interest-answer")]
+        if key.is_some() && self.asked.is_some() {
+            return Wrote::Apart;
+        }
+        let apart = core::cell::Cell::new(false);
+        let beside = key.map(|key| Beside { key, apart: &apart });
+        let (reach, wire, push_id) = (self.reach, self.wire, self.push_id);
+        let sends_ended = &mut self.sends_ended;
+        // Whether a message of the change went over the link, which may be told several.
+        let wrote = core::cell::Cell::new(false);
+        let mut tell = |delta: &Delta<'_>| {
+            let told = reach.send(
+                wire,
+                Said::Change(Some(delta), push_id),
+                beside,
+                sends_ended,
+            )?;
+            if told == Told::Wrote {
+                wrote.set(true);
+            }
+            Some(told != Told::Refused)
+        };
+        #[cfg(feature = "interest-answer")]
+        let took = tell_face_by(
+            &mut tell,
+            change,
+            self.asked.as_mut().map(|peer| (peer.reborrow(), read)),
+        );
+        #[cfg(not(feature = "interest-answer"))]
+        let took = {
+            let _ = read;
+            tell(change)
+        };
+        if apart.get() {
+            return Wrote::Apart;
+        }
+        match took {
+            // Where no replay is paced nothing reads the two apart.
+            Some(true) if ReplayPacing::REACHABLE && !wrote.get() => Wrote::Untold,
+            Some(true) => Wrote::Took,
+            Some(false) => Wrote::Refused,
+            None => Wrote::NoRoom,
+        }
+    }
+}
+
+/// The rows an operation declares and those it let go of, which it hands the writer of its faces
+/// (`Replays::tell_made_faces`) once it has decided: at most a key expression told again, the two of
+/// an entity's key (`own_key::Made::told`), the entity, and the aggregate it stands on. One past
+/// them is marked owed (`Replays::hand_declared`, `Replays::hand_gone`).
+#[cfg(not(wz_told_at_once))]
+pub(super) type Made =
+    wz_session_core::session_tables::told::MadeRows<{ 4 + cfg!(feature = "open-plan") as usize }>;
 
 /// One message told to a face ([`tell_face_by`]): what its link answered, as [`Legs::tell`] answers.
 #[cfg(feature = "interest-answer")]
@@ -3263,9 +3885,9 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     behind: super::ToldFaces,
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     held_own: super::ToldFaces,
-    /// The declaration the operation fails whole where a face's link refuses it.
-    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    whole: Option<DeclaredRow>,
+    /// The rows the operation declares, which its caller keeps (`Self::making`).
+    #[cfg(not(wz_told_at_once))]
+    made: Option<&'a mut Made>,
     /// The faces whose links made no room within the wait the operation made before its take
     /// (`Session::wait_links_room`): a change waits for none of them again.
     #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
@@ -3299,8 +3921,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             behind: super::ToldFaces::NONE,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             held_own: super::ToldFaces::NONE,
-            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-            whole: None,
+            #[cfg(not(wz_told_at_once))]
+            made: None,
             #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
             spent: super::FacesSpent::NONE,
             #[cfg(all(wz_told_at_once, not(wz_in_place)))]
@@ -3343,8 +3965,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             behind: super::ToldFaces::NONE,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             held_own: super::ToldFaces::NONE,
-            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-            whole: None,
+            #[cfg(not(wz_told_at_once))]
+            made: None,
             #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
             spent: super::FacesSpent::NONE,
             #[cfg(all(wz_told_at_once, not(wz_in_place)))]
@@ -3365,6 +3987,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(not(wz_dial_alone))]
             tells: true,
+            #[cfg(not(wz_told_at_once))]
+            made: None,
             #[cfg(wz_told_at_once)]
             unsent: false,
         }
@@ -3382,7 +4006,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     ) -> Option<bool> {
         #[cfg(wz_plans)]
         if let Some(draft) = self.draft.as_mut() {
-            let index = (*entry.get_or_insert_with(|| draft.entry(|_| Some(Told::Own))))?;
+            let index = (*entry.get_or_insert_with(|| draft.own()))?;
             draft.leg(at, index);
             return Some(true);
         }
@@ -3423,7 +4047,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             if group.has_ended() || !delta.tells_groups() {
                 return;
             }
-            let made = entry.get_or_insert_with(|| draft.entry(|plan| told_of(plan, delta)));
+            let made = entry.get_or_insert_with(|| draft.change(|plan| told_of(plan, delta)));
             if let Some(index) = *made {
                 draft.leg(group.at(), index);
             }
@@ -3463,18 +4087,38 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         super::lends_no_link(self.tx)
     }
 
-    /// Mark `row` as the declaration the operation fails whole where a plan's write refuses it
-    /// ([`Replays::announce`]). Sends made now find a refusal as they are made, and mark nothing.
+    /// Mark `row` as the declaration the operation fails whole where a link refuses it
+    /// ([`Replays::announce`]).
     #[cfg(not(wz_told_at_once))]
     fn fails_whole_at_write(&mut self, row: DeclaredRow) {
-        #[cfg(wz_plans)]
-        if let Some(draft) = self.draft.as_mut() {
-            draft.fails_whole(row);
+        if let Some(made) = self.made.as_deref_mut() {
+            made.whole = Some(row);
         }
-        #[cfg(not(wz_plans))]
-        {
-            self.whole = Some(row);
-        }
+    }
+
+    /// Keep the rows the operation declares in `made`, which it tells once it has decided
+    /// (`Replays::tell_made_faces`).
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn make_in(&mut self, made: &'a mut Made) {
+        self.made = Some(made);
+    }
+
+    /// Whether the operation declares no row and let go of none its peers were told.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    pub(super) fn declares_nothing(&self) -> bool {
+        !self.made_some()
+    }
+
+    /// Whether the operation declares a row, or let go of one, it tells once it has decided.
+    #[cfg(not(wz_told_at_once))]
+    fn made_some(&self) -> bool {
+        self.made.as_deref().is_some_and(|made| !made.is_empty())
+    }
+
+    /// Keep `row` as one the operation declares or let go of: whether it has room for it.
+    #[cfg(not(wz_told_at_once))]
+    fn makes(&mut self, row: Owed) -> bool {
+        self.made.as_deref_mut().is_some_and(|made| made.push(row))
     }
 
     /// The faces still owed changes of the declarations as the operation decides: no message of
@@ -3491,6 +4135,24 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         super::send_through(wire, self.tx, &ControlMsg::LinkState(list))
     }
 
+    /// Ask the face whose link is `wire`, under the Interest `id`, whether it holds the declarations it
+    /// was told, as [`Self::list`] sends one: whether the link took it, `None` where it was not lent.
+    #[cfg(all(feature = "gossip", wz_told_at_once))]
+    pub(super) fn ask_gateway(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        id: u64,
+    ) -> Option<bool> {
+        let ask = |actions: &LinkActions<C, SinkOf<L>>| ask_gateway(id, actions);
+        super::send_through(wire, self.tx, &ask)
+    }
+
+    /// Whether the operation's own message was held back from no face (`Self::own`).
+    #[cfg(all(test, not(wz_plans), not(wz_told_at_once)))]
+    pub(super) fn holds_back_none(&self) -> bool {
+        self.held_own.is_empty()
+    }
+
     /// The faces the operation's own message was held back from (`Self::own`), which stand behind
     /// nothing from here on: what the operation writes them once they were told what they are owed.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
@@ -3503,7 +4165,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// (`Self::fails_whole_at_write`).
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     pub(super) fn whole(&self) -> Option<DeclaredRow> {
-        self.whole
+        self.made.as_deref()?.whole
     }
 
     /// Whether a retraction the operation told was taken by no link of a session that is
@@ -3538,23 +4200,9 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 #[cfg(all(wz_plans, feature = "group"))]
 pub(super) type Kept = Change<Span, (Span, KeyShape)>;
 
-/// One message of a plan ([`super::plan::Plan`]): a change the groups are told, its texts copied
-/// into the plan so it borrows nothing of the session's state, or the operation's own message.
-#[cfg(wz_plans)]
-#[derive(Clone, Copy)]
-pub(super) enum Told {
-    /// A change, as a group is told it.
-    #[cfg(feature = "group")]
-    Change(Kept),
-    /// The operation's own message, which its caller hands the plan's write and which borrows
-    /// nothing of the session's state (a keep-alive, a lease's message): written as the caller
-    /// made it, its link's forms resolved at the write.
-    Own,
-}
-
 /// A change's texts copied into a plan: `None` where the plan has no room for one.
 #[cfg(all(wz_plans, feature = "group"))]
-struct Copying<'p>(&'p mut Plan);
+struct Copying<'p>(&'p mut HeldPlan);
 
 #[cfg(all(wz_plans, feature = "group"))]
 impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
@@ -3580,7 +4228,7 @@ impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
 
 /// A change's texts read back off the plan that copied them.
 #[cfg(all(wz_plans, feature = "group"))]
-struct Reading<'p>(&'p Plan);
+struct Reading<'p>(&'p HeldPlan);
 
 #[cfg(all(wz_plans, feature = "group"))]
 impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
@@ -3608,24 +4256,15 @@ impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
 /// the tables name no more, or where the plan has no room for its texts. One entry is told to
 /// every group (`Legs::tell_group`).
 #[cfg(all(wz_plans, feature = "group"))]
-fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
-    delta.in_form(&mut Copying(plan)).map(Told::Change)
+fn told_of(plan: &mut HeldPlan, delta: &Delta<'_>) -> Option<Kept> {
+    delta.in_form(&mut Copying(plan))
 }
 
+/// The change `kept` tells a group, read off `plan`, which copied it: [`Change::Unnamed`] for a key
+/// its copy names no more.
 #[cfg(all(wz_plans, feature = "group"))]
-impl Told {
-    /// The change it tells a group, read off `plan`, which copied it: `None` for the
-    /// operation's own message, and [`Change::Unnamed`] for a key its copy names no more.
-    pub(super) fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
-        match self {
-            Self::Change(change) => Some(
-                change
-                    .in_form(&mut Reading(plan))
-                    .unwrap_or(Change::Unnamed),
-            ),
-            Self::Own => None,
-        }
-    }
+pub(super) fn told_back<'p>(kept: &Kept, plan: &'p HeldPlan) -> Delta<'p> {
+    kept.in_form(&mut Reading(plan)).unwrap_or(Change::Unnamed)
 }
 
 /// The faces owed changes of the declarations, read in one walk (`Replays::owing_changes`) and
@@ -3650,6 +4289,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|&at| core.owes_changes(at))
             .collect();
         (walked, each)
+    }
+
+    /// For each face whose link came up, its place and the places marked owed once the entity `row`
+    /// was offered to every face as one an operation declares (`Replays::tell_made_faces`), the
+    /// link of that face alone not lent. The marks are let go of between, each peer having been
+    /// told the entity already.
+    // Read by `tests::congestion::stalled_link` alone, so compiled where that module is.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "threads",
+        wz_held_waits,
+        not(wz_in_place)
+    ))]
+    pub(crate) fn owed_where_not_lent(
+        &self,
+        row: wz_capi_port::EntityRow,
+    ) -> Vec<(usize, Vec<usize>)> {
+        let Some(mut live) = self.live() else {
+            return Vec::new();
+        };
+        let core = &mut live.0;
+        let row = Self::told_row(core, row).expect("the entity stands");
+        let up: Vec<usize> = super::tables(&core.app).up_faces().places().collect();
+        up.into_iter()
+            .map(|refuses| {
+                let mut made = Made::NONE;
+                assert!(
+                    made.push(Owed::Declared(row)),
+                    "an operation has room for one row"
+                );
+                let refused =
+                    core.tell_made_faces(&mut made, |_, at, _| (at != refuses).then_some(false));
+                assert!(!refused, "no link refused the row");
+                let tables = super::tables_mut(&mut core.app);
+                let marked: Vec<usize> = (0..core.faces.places())
+                    .filter(|&at| tables.owes_face(at))
+                    .collect();
+                for &at in &marked {
+                    tables.owes_nothing(at);
+                }
+                (refuses, marked)
+            })
+            .collect()
     }
 
     /// The places the tables mark as owed (`SessionTables::owes_face`), and how many places the
@@ -3946,7 +4629,6 @@ mod tests {
     /// key whole, the form the peers were told it by and the traffic the entity took. The CONTROL
     /// is the kind and the id. Turned red by `retraction_of` dropping the names or the group's
     /// facts, or by `end_entity` reading them after the declaration went.
-    #[cfg(not(wz_on_use))]
     #[test]
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::SubscriberSink;
@@ -4067,7 +4749,7 @@ mod tests {
     /// and an entity's retraction, read back off the plan, tell a group what the change told it,
     /// and an ask of the groups alone takes an entry that tells the links nothing. The CONTROL is
     /// the links' part of the filter read back. Turned red by an entry that keeps the links' part
-    /// alone (`told_of`, `Told::delta`), which tells a group nothing of a change decided into a
+    /// alone (`told_of`, `told_back`), which tells a group nothing of a change decided into a
     /// plan.
     #[cfg(all(wz_plans, feature = "group"))]
     #[test]
@@ -4153,8 +4835,8 @@ mod tests {
             },
         )
         .expect("room for the retraction");
-        let asked_back = |told: Told| match told.delta(plan) {
-            Some(Delta::Filter { links, groups }) => (links.map(|links| links.key), groups),
+        let asked_back = |told: Kept| match told_back(&told, plan) {
+            Delta::Filter { links, groups } => (links.map(|links| links.key), groups),
             _ => panic!("a filter's entry reads back as a filter"),
         };
         let (links, groups) = asked_back(filter);
@@ -4171,19 +4853,19 @@ mod tests {
             "an ask of the groups alone tells the links nothing"
         );
         assert_eq!(groups.map(|ask| ask.id), Some(9), "the groups are asked it");
-        match ends.delta(plan) {
-            Some(Delta::InterestEnds { id, links, groups }) => {
+        match told_back(&ends, plan) {
+            Delta::InterestEnds { id, links, groups } => {
                 assert_eq!((id, links), (9, false), "an end the links were not asked");
                 assert_eq!(groups, Some(Asked::Filter), "the groups are told its end");
             }
             _ => panic!("an end reads back as an end"),
         }
-        match retracted.delta(plan) {
-            Some(Delta::EntityGone {
+        match told_back(&retracted, plan) {
+            Delta::EntityGone {
                 names,
                 groups: Some(group),
                 ..
-            }) => {
+            } => {
                 assert_eq!(
                     names,
                     Some((3, "/x")),
@@ -4281,7 +4963,7 @@ mod tests {
     /// link's answer, which names every subscriber in the order declared. Turned red by either
     /// answer's scan skipping, adding or reordering a row the other hands on, as two bodies of
     /// the scan could.
-    #[cfg(all(feature = "group", feature = "interest-answer", not(wz_on_use)))]
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
     #[test]
     fn a_link_and_a_group_asked_the_same_interest_are_answered_the_same_rows_in_order() {
         use alloc::string::{String, ToString};
@@ -4401,7 +5083,7 @@ mod tests {
     /// stop. Turned red by a member's answer that goes on from its first row or tells a row
     /// declared after the Interest (`answer_member`'s progress), or by either going on from
     /// another row than the one it stopped at (`answer_interest`'s place).
-    #[cfg(all(feature = "group", feature = "interest-answer", not(wz_on_use)))]
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
     #[test]
     fn a_link_and_a_member_answer_go_on_alike_past_rows_that_came_and_went() {
         use alloc::string::String;
@@ -4605,7 +5287,7 @@ mod tests {
     /// answer with room. Turned red by a send the link refused taken as told
     /// (`LinkAnswer::took`), by an answer that goes on from another row than the one it stopped
     /// at (`answer_interest`'s place), or by an end that tells its gathered declaration again.
-    #[cfg(all(feature = "interest-answer", not(wz_on_use)))]
+    #[cfg(feature = "interest-answer")]
     #[test]
     fn a_link_answer_stopped_for_room_goes_on_where_it_stopped() {
         use alloc::string::String;
@@ -4768,7 +5450,7 @@ mod tests {
     /// held as told by its kept row's id. The CONTROL is the same answers refused for want of room,
     /// kept to go on. Turned red by a refusal passed over (`LinkAnswer::took`), or one kept as if
     /// for room (`answer_link`).
-    #[cfg(all(feature = "interest-answer", not(wz_on_use)))]
+    #[cfg(feature = "interest-answer")]
     #[test]
     fn a_link_answer_refused_a_declaration_ends_without_its_final() {
         use alloc::string::String;
@@ -4902,7 +5584,7 @@ mod tests {
 
     /// The line a test writes for an answer's reply: a subscriber's declaration, the Final, or
     /// another kind.
-    #[cfg(all(feature = "group", not(wz_on_use)))]
+    #[cfg(feature = "group")]
     fn answer_line(reply: MulticastReply<'_>) -> alloc::string::String {
         match reply {
             MulticastReply::Declaration(
@@ -4928,7 +5610,7 @@ mod tests {
     /// (`MemberAnswer::step`), by one that goes on from its first row or past the refused
     /// reply (`answer_member`'s progress), or by a kept ask that asks another key or other kinds
     /// (`OwedAnswer::member_ask`).
-    #[cfg(all(feature = "group", not(wz_on_use)))]
+    #[cfg(feature = "group")]
     #[test]
     fn a_member_answer_stops_at_a_refusal_and_goes_on_where_it_stopped() {
         use alloc::string::String;
@@ -5138,7 +5820,6 @@ mod tests {
     }
 
     /// The bytes of the rows a session's tables' description lays out.
-    #[cfg(not(wz_on_use))]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
         false,
@@ -5148,7 +5829,6 @@ mod tests {
     };
 
     /// The writes of a region's open over a `OneTables`, folded from its tables' description.
-    #[cfg(not(wz_on_use))]
     const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
         match wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines()) {
             Ok(laid) => laid,
@@ -5157,14 +5837,12 @@ mod tests {
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
-    #[cfg(not(wz_on_use))]
     struct OneTables {
         tables: super::super::CoopTables<wz_capi_port::PortCallbacks>,
         rows: wz_session_core::bounded::LaidRows<ONE_TABLE_BYTES>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
-    #[cfg(not(wz_on_use))]
     impl OneTables {
         /// The lines of its tables' description.
         const LINES: wz_session_core::bounded::RegionLines<
@@ -5176,7 +5854,6 @@ mod tests {
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
     /// region's set lends them, dropped in place and given back after.
-    #[cfg(not(wz_on_use))]
     fn with_placed_tables(
         test: impl FnOnce(&mut super::super::CoopTables<wz_capi_port::PortCallbacks>),
     ) {
@@ -5222,7 +5899,6 @@ mod tests {
 
     /// Does nothing with what it is handed: the callback of a row whose calls this module never
     /// makes.
-    #[cfg(not(wz_on_use))]
     unsafe fn hears_nothing(
         _context: *mut core::ffi::c_void,
         _sample: &wz_session_core::sink::SampleRef<'_>,
@@ -5234,7 +5910,6 @@ mod tests {
     /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
     /// it stands. Turned red by an arm of `SessionTables::declared_as` that reads another table's
     /// row, drops the row's id or kind, or reads a row the tables hold no more.
-    #[cfg(not(wz_on_use))]
     #[test]
     fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
         use wz_capi_port::SubscriberSink;
@@ -5292,7 +5967,7 @@ mod tests {
 
     /// Hears nothing of a token it is handed: the callback of a liveliness subscriber whose calls
     /// this module never makes.
-    #[cfg(all(feature = "liveliness", not(wz_on_use)))]
+    #[cfg(feature = "liveliness")]
     unsafe fn hears_no_token(
         _context: *mut core::ffi::c_void,
         _sample: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
@@ -5302,7 +5977,7 @@ mod tests {
     /// A liveliness subscriber's row is a row of the subscribers' one table: read through a word
     /// of either table it is its Interest, with its history. Turned red by
     /// `SessionTables::declared_as` reading the row as a subscriber's declaration.
-    #[cfg(all(feature = "liveliness", not(wz_on_use)))]
+    #[cfg(feature = "liveliness")]
     #[test]
     fn a_liveliness_subscribers_row_is_told_as_its_interest() {
         use wz_capi_port::LivelinessSink;
@@ -5513,36 +6188,33 @@ mod tests {
     #[cfg(wz_initial_final)]
     #[test]
     fn the_initial_final_is_taken_once_and_gone_with_its_link() {
-        let takes_final = |replay: &mut Replay| {
-            matches!(replay.take_end(), Some(Delta::Final(INITIAL_INTEREST_ID)))
-        };
         let mut replay = Replay::default();
         let mut under_way = ReplaysUnderWay::NONE;
         replay.owe_initial_final(false, PushId::NONE);
         replay.start(0, &mut under_way);
-        assert!(!takes_final(&mut replay), "CONTROL: none was owed");
+        assert!(!replay.take_end(), "CONTROL: none was owed");
         replay.owe_initial_final(true, PushId::NONE);
         replay.start(0, &mut under_way);
         #[cfg(not(wz_told_at_once))]
         assert!(replay.owes_end(), "a replay begun anew keeps it");
-        assert!(takes_final(&mut replay), "a replay begun anew keeps it");
-        assert!(!takes_final(&mut replay), "and only once");
+        assert!(replay.take_end(), "a replay begun anew keeps it");
+        assert!(!replay.take_end(), "and only once");
         // A build that keeps what each face was told keeps an end not sent too.
         #[cfg(not(wz_told_at_once))]
         {
             assert!(!replay.owes_end());
             replay.owe_end_again();
-            assert!(takes_final(&mut replay), "one not sent is owed again");
+            assert!(replay.take_end(), "one not sent is owed again");
         }
         replay.owe_initial_final(true, PushId::NONE);
         assert_eq!(
             replay.refused(false, 0, None, &mut under_way),
             TurnEnd::EndsLink
         );
-        assert!(!takes_final(&mut replay), "given up with the link");
+        assert!(!replay.take_end(), "given up with the link");
         replay.owe_initial_final(true, PushId::NONE);
         replay.discard(&mut under_way);
-        assert!(!takes_final(&mut replay), "gone with the link");
+        assert!(!replay.take_end(), "gone with the link");
     }
 
     /// The push's interest id is the one settled as the link came up, while the replay is under
@@ -5563,7 +6235,7 @@ mod tests {
             Some(INITIAL_INTEREST_ID),
             "CONTROL: the push under way"
         );
-        assert!(matches!(replay.take_end(), Some(Delta::Final(_))));
+        assert!(replay.take_end());
         assert_eq!(replay.push_id().get(), None, "once the Final is taken");
         let mut unowed = Replay::default();
         unowed.owe_initial_final(false, pushed);

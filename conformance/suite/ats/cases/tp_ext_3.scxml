@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-EXT-3 (purposes/transport.toml): the implementation reads past extensions it does not know on an
+  OpenAck, a Frame, a Push and a Put.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_ext_3"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_ext_3_configuration.scxml"
+              as="Configuration"/>
+</scxml>

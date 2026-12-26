@@ -35,7 +35,7 @@ some paths, the presence of every one. It runs on `REV`'s projection onto that d
 commit of its own, every path present alone holding the empty blob, its objects kept beside the
 clone's under the cache's `objects`), held to it (`git_tree.guarded`: a read outside it ends
 the derivation), so it is a function of the projection and of the running reader (every module of
-`scripts/lib` beside this file, `reader_hash`). It is kept under `$XDG_CACHE_HOME/wz-dll-lanes`
+`scripts/lib` beside this file and the tables they bring, `reader_hash`). It is kept under `$XDG_CACHE_HOME/wz-dll-lanes`
 (default `~/.cache`) as `<key>.json`, the key `<projection tree id>-<first 16 digits of the
 reader hash>` (`--key` prints it; a pinning repository's watcher reads a derivation by it), written
 by a rename, so every clone of the machine derives a projection once, and a commit that moves only
@@ -219,6 +219,9 @@ WORKFLOW = "ci.yml"
 WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
 #: This file, as a tree holds it.
 SELF = "scripts/lib/dll_lanes.py"
+#: The tables a reader reads of the checkout it runs from and never of the tree it plans (`lane_units.py`): the reader's
+#: as its modules are, though they stand outside `scripts`.
+READER_TABLES = ("tools/wz-verify/wz-plan/lane_units.toml",)
 #: The mode of a receipt `--judge` keeps (`gate_ledger.record`).
 JUDGE_MODE = "dll-judge"
 #: The lock, in a worktree's own git directory, that one judging moving that worktree holds
@@ -251,7 +254,7 @@ ANSWERED, UNJUDGED, USAGE, BUSY = 0, 1, 2, 5
 #: The directory under the user's cache that keeps derivations (`derivation`).
 CACHE = "wz-dll-lanes"
 #: The store, in the planner's store (`plan_store.py`), of each unit's digest by its commit's own reader
-#: (`own_digests`): one record a unit, named by the reader (the commit's `scripts` tree), the commit,
+#: (`own_digests`): one record a unit, named by the reader (`reader_tree`), the commit,
 #: the unit and what this machine reports, so a reader runs once for what it was asked.
 OWN_DIGESTS_STORE = "dll-lanes/own-digests"
 #: The variable a held tool gives what it runs (`tool_memory.HELD_ENV`), and whether this process
@@ -347,24 +350,32 @@ def reader_files(lib: Path) -> list[Path]:
     return sorted(p for p in lib.rglob("*.py") if "__pycache__" not in p.relative_to(lib).parts)
 
 
+def reader_tables(lib: Path) -> dict[str, Path]:
+    """Of `READER_TABLES`, those of the reader at `lib`, a checkout's `scripts/lib`, by the path each has in it."""
+    return {path: lib.parents[1] / path for path in READER_TABLES if (lib.parents[1] / path).is_file()}
+
+
 def reader_hash(lib: Path) -> str:
-    """The hash of the reader at `lib`: each module's path below it and its content."""
+    """The hash of the reader at `lib`: each module's path below it and its content, and its tables' (`reader_tables`)."""
     whole = hashlib.sha256()
     for path in reader_files(lib):
         whole.update(f"{path.relative_to(lib).as_posix()}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    for name, path in reader_tables(lib).items():
+        whole.update(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
     return whole.hexdigest()
 
 
 def overlay(lib: Path, tree: Path) -> int:
     """The reader at `lib` written over the `scripts/lib` of the unpacked `tree`, module by module:
-    the code that runs is the reader's, what it reads (each file that is not a module) the tree's.
-    The count written."""
+    the code that runs is the reader's and so are its tables (`reader_tables`), what else it reads (each
+    file that is not a module) the tree's. The count written."""
     into = tree / Path(SELF).parent
-    for path in reader_files(lib):
-        dest = into / path.relative_to(lib)
+    laid = {into / path.relative_to(lib): path for path in reader_files(lib)}
+    laid.update({tree / name: path for name, path in reader_tables(lib).items()})
+    for dest, path in laid.items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(path.read_bytes())
-    return len(reader_files(lib))
+    return len(laid)
 
 
 def _projector():
@@ -886,7 +897,7 @@ OWN_DIGESTS = (
 
 def own_digests(root: Path, commit: str, ids: list[str]) -> dict[str, object]:
     """The digest of each unit of `ids` at `commit`, made by the commit's own `lane_digest` (its
-    `scripts`, unpacked) over this clone's objects: the function that keyed the receipts a run at
+    reader, `unpack_reader`) over this clone's objects: the function that keyed the receipts a run at
     that commit wrote, which a later reader's `lane_digest` need not compute alike. Each is a
     digest, or {"error": why} for a unit that reader cannot digest. Its analyses and digests are
     kept in this reader's plan store, by that reader's version. A reader that cannot run is a Refusal."""
@@ -894,7 +905,7 @@ def own_digests(root: Path, commit: str, ids: list[str]) -> dict[str, object]:
         return {}
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-digest-") as tmp:
         tree = Path(tmp)
-        unpack(root, commit, tree, paths=("scripts",))
+        unpack_reader(root, commit, tree)
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import plan_store  # noqa: E402
 
@@ -935,7 +946,7 @@ def own_standings(root: Path, commit: str, pairs: list[tuple[str, str]]) -> dict
         return {}
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-meaning-") as tmp:
         tree = Path(tmp)
-        unpack(root, commit, tree, paths=("scripts",))
+        unpack_reader(root, commit, tree)
         status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_STANDINGS, str(root.resolve()),
                                             json.dumps([list(p) for p in pairs])], tree, apart(os.environ))
     if status != 0:
@@ -949,23 +960,34 @@ def own_standings(root: Path, commit: str, pairs: list[tuple[str, str]]) -> dict
     return got
 
 
+def tables_at(root: Path, commit: str) -> dict[str, str]:
+    """Of `READER_TABLES`, those `commit` holds, each with its blob."""
+    rows = (row.split() for row in git(root, "ls-tree", "--full-tree", commit, "--", *READER_TABLES).splitlines())
+    return {path: oid for _mode, _kind, oid, path in rows}
+
+
+def unpack_reader(root: Path, commit: str, into: Path) -> None:
+    """The reader a commit holds, written into `into`: its `scripts` and its tables (`tables_at`)."""
+    unpack(root, commit, into, paths=("scripts", *tables_at(root, commit)))
+
+
 def reader_tree(root: Path, commit: str) -> str | None:
-    """The reader a commit holds: its `scripts` tree, which `own_digests` runs; None for a
-    commit with none."""
+    """The reader a commit holds (`unpack_reader`), which `own_digests` runs: its `scripts` tree and the blob of each
+    table it holds; None for a commit with no `scripts`."""
     try:
-        return git(root, "rev-parse", "--verify", "--quiet", f"{commit}:scripts")
+        return " ".join([git(root, "rev-parse", "--verify", "--quiet", f"{commit}:scripts"), *tables_at(root, commit).values()])
     except Refusal:
         return None
 
 
 def running_reader() -> str | None:
-    """The `scripts` tree the running reader is, where its checkout holds it as committed; None
+    """The reader the running one is (`reader_tree`), where its checkout holds it as committed; None
     where it has changes of its own or is no checkout (a derivation's unpacked tree)."""
     top = running_lib().parents[1]
     try:
-        if git(top, "status", "--porcelain", "--untracked-files=all", "--", "scripts"):
+        if git(top, "status", "--porcelain", "--untracked-files=all", "--", "scripts", *READER_TABLES):
             return None
-        return git(top, "rev-parse", "--verify", "--quiet", "HEAD:scripts")
+        return reader_tree(top, "HEAD")
     except Refusal:
         return None
 
@@ -2528,11 +2550,13 @@ def _selftest() -> int:
         unpack(old, past, unpacked)
         written = overlay(running_lib(), unpacked)
         expect("an old tree is read by the running reader, its own data kept",
-               written == len(reader_files(running_lib())) and (unpacked / SELF).is_file()
+               written == len(reader_files(running_lib())) + len(READER_TABLES) and (unpacked / SELF).is_file()
+               and all((unpacked / t).read_bytes() == (running_lib().parents[1] / t).read_bytes() for t in READER_TABLES)
                and (unpacked / "scripts" / "lib" / "lanes.toml").read_text(encoding="utf-8") == "old\n")
     # A commit is derived by a reader younger than it, whose modules are imported in the commit's tree:
     # red if one a derivation reaches reads a file of the tree as it is imported, for the tree of a
-    # commit older than the file does not hold it. The commit here is older than every file of wz, so
+    # commit older than the file does not hold it, but one of the reader's own tables, which it brings; or if a table
+    # named here is read by none. The commit here is older than every file of wz, so
     # its derivation ends where the derivation itself first reads one, the build declaration.
     with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
         eldest = fx.commit({"README.md": "eldest\n"})
@@ -2550,8 +2574,9 @@ def _selftest() -> int:
         reached = reached_modules(running_lib(), Path(SELF).stem)
         status, stdout, stderr = run_whole([sys.executable, "-I", "-c", IMPORT_READS, *reached], eldest_tree, _git_env())
         import_reads = json.loads(stdout) if status == 0 else {"": stderr}
-        expect("no module a derivation reaches reads a file of the tree as it is imported",
-               {"pico_windows_package", "lane_digest", "wz_package"} <= set(reached) and import_reads == {}, import_reads)
+        expect("no module a derivation reaches reads a file of the tree as it is imported but the reader's own tables",
+               {"pico_windows_package", "lane_digest", "wz_package"} <= set(reached)
+               and {w for said_ in import_reads.values() for w in said_} == {f"read {t}" for t in READER_TABLES}, import_reads)
     # A unit's digest at a commit, its receipts' key, is the commit's own reader's: red if the running
     # reader's lane_digest keys a commit another wrote the receipts of, a unit that reader cannot
     # digest is given a digest or run, or a reader that cannot run is read as giving one.
@@ -2566,6 +2591,15 @@ def _selftest() -> int:
                own_digests(fx.root, first, ["L", "X"]) == {"L": f"old-L-{first[:7]}", "X": {"error": "no X here"}}
                and own_digests(fx.root, second, ["L"]) == {"L": f"new-L-{second[:7]}"}
                and own_digests(fx.root, broken, []) == {})
+        # Red if the reader a commit holds is run without the table it reads of its own checkout, or is named alike when that
+        # table alone moved.
+        reads_table = ("import pathlib\n\nTABLE = pathlib.Path('" + READER_TABLES[0] + "').read_text()\n\n\n"
+                       "def digest(root, rev, unit):\n    return TABLE.strip() + '-' + unit\n")
+        tabled = fx.commit({"scripts/lib/lane_digest.py": reads_table, READER_TABLES[0]: "one\n"})
+        retabled = fx.commit({READER_TABLES[0]: "two\n"})
+        expect("a commit's own reader is run beside its own table, and one of another table is another reader",
+               own_digests(fx.root, tabled, ["L"]) == {"L": "one-L"} and own_digests(fx.root, retabled, ["L"]) == {"L": "two-L"}
+               and len({reader_tree(fx.root, c) for c in (first, tabled, retabled)}) == 3)
         provider = provider_of(fx.root, ["L"])
         provider.lanes = lambda rev, **_kw: [{"id": "L", "class": "D", "unit": {"name": "L"}},
                                               {"id": "X", "class": "D", "unit": {"name": "X"}}]

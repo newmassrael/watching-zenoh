@@ -18,7 +18,7 @@
 //! Topology (three separate processes; the ONLY shared medium between the router
 //! and pico is the UDP group):
 //!
-//!   wz publisher  --TCP `--connect`-->  wz `--router-hat`  --UDP mcast 224.0.0.225:7452-->  pico `z_sub -m peer`
+//!   wz publisher  --TCP `--connect`-->  wz `--router-hat`  --UDP mcast 224.0.0.248:7464-->  pico `z_sub -m peer`
 //!
 //! The wz publisher dials the router over TCP as a `WhatAmI::Client`; pico is a
 //! UDP multicast peer that NEVER connects to the router's TCP port and NEVER
@@ -86,9 +86,8 @@
 //! never receiving, never as a bind error. Thus this is opt-in like the sibling
 //! multicast interop lanes (Layer M, `WZ_RUN_LAYER_M=1` / `--layer M`), never a
 //! required gate. pico's multicast peer needs an explicit `#iface=<dev>`; the
-//! test asks the kernel which interface it routes the group through, which is the
-//! interface wz's `INADDR_ANY` multicast egress selects, so both peers meet on the same
-//! link. z_sub's stdout is line-buffered via `stdbuf -oL` (glibc block-buffers a
+//! test asks the kernel which interface it routes the group through and tells the router and
+//! pico that one, so both peers meet on the same link. z_sub's stdout is line-buffered via `stdbuf -oL` (glibc block-buffers a
 //! piped fd, hiding the Received line until exit otherwise).
 //!
 //! Requires: wz-ap-demo built with `--features router-multicast-faces` (the
@@ -114,14 +113,9 @@ use wz_integration_tests::common::{
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
 const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
-// The demo's default data-plane router multicast group + port, HARDCODED in
-// `run_router_hat` under `#[cfg(feature="router-multicast-faces")]`
-// (`runner.rs:2105-2106`). Distinct from the 224.0.0.224 group every other
-// multicast interop test uses (scouting / pubsub-loopback / publisher-interop),
-// so this lane never contends on the group+port. The port is NOT CLI-configurable
-// — the pico locator must match the demo hardcode exactly.
-const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
-const PORT: u16 = 7452;
+// This test's own group, which the router is told by `--multicast-locator` and pico joins.
+const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 248);
+const PORT: u16 = 7464;
 // Publisher keyexpr (literal); the router re-literalizes the aliased push to this
 // before the group broadcast. z_sub subscribes to the wildcard so pico's local
 // matcher accepts the literal keyexpr the reliteralized Push carries.
@@ -170,7 +164,12 @@ fn wz_router_hat_multicast_egress_reaches_pico_zsub() {
     let router_stderr = tempfile::tempfile().expect("tempfile for router stderr");
     let (mut r_guard, mut r_reader, port) = spawn_on_ephemeral_port(
         &demo,
-        &["--router-hat", "127.0.0.1:0"],
+        &[
+            "--router-hat",
+            "127.0.0.1:0",
+            "--multicast-locator",
+            &locator,
+        ],
         "router-hat: listening on 127.0.0.1:",
         "router-hat",
         router_stderr,

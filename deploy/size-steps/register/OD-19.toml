@@ -1,0 +1,11 @@
+title = "the config's half of the assembly returns before the engine's"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The deepest chain of a first session's prepare in one thread, 3,144 B, to about 2,216, estimated.
+estimate = [-100, 200]
+deletes = ["the config's half of assemble_read under prepare_over"]
+after = ["OD-9"]

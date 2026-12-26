@@ -10,6 +10,9 @@
 //! every profile and answer a feature the build left out with a refusal, so the probe makes them
 //! in every profile and links what each profile keeps of them.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::any::Any;
 use std::process::ExitCode;
 use std::sync::Arc;

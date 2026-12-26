@@ -1,0 +1,16 @@
+title = "a composite's part handed only what it differs by, its session read by the body that declares it"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "branch"
+branch = "composite-door-1226"
+change = "I4f93efe17ddfab133fb3eeed17ee69b1ad730d02"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 6 of 6 of the replacement ODT, read at 05d0c10c166 over df0f89d222a, static RAM 0 in each. api and
+# ship still owe 272 and 128 of what ODT-4 cost them. The door's body declaring a part too was built and
+# taken back: api grew by 416.
+estimate = [-460, 0]
+measured = ["nostd=+0", "pdef=+0", "api=-24", "ship=-280"]
+deletes = ["the engine, the policy, the role, the rule and the owner each composite handed for each part"]
+after = ["ODT-5"]

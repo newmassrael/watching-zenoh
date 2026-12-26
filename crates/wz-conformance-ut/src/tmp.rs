@@ -39,8 +39,8 @@ generated!(
     tmp_ind_sample,
     tmp_ind_sample_sample_kind,
     tmp_lower,
-    tmp_lower_message,
-    tmp_lower_message_kind,
+    tmp_lower_pdu,
+    tmp_lower_pdu_kind,
     tmp_msg_command,
     tmp_msg_confirm,
     tmp_msg_hello,
@@ -66,6 +66,7 @@ generated!(
     tmp_req_publisher_undeclare,
     tmp_req_query_end,
     tmp_req_query_reply,
+    tmp_req_query_reply_sample_kind,
     tmp_req_queryable_declare,
     tmp_req_queryable_undeclare,
     tmp_req_session_close,
@@ -78,6 +79,7 @@ generated!(
     tmp_req_subscriber_declare,
     tmp_req_subscriber_declare_locality,
     tmp_req_subscriber_undeclare,
+    tmp_req_timestamp_new,
     tmp_req_token_declare,
     tmp_req_token_undeclare,
     tmp_request,
@@ -85,8 +87,8 @@ generated!(
     tmp_result,
     tmp_stream_frame,
     tmp_upper,
-    tmp_upper_message,
-    tmp_upper_message_kind,
+    tmp_upper_pdu,
+    tmp_upper_pdu_kind,
 );
 
 #[cfg(test)]
@@ -99,7 +101,7 @@ mod tests {
     use sce_forge_runtime::codec::{CodecError, SceCursor};
 
     use super::tmp_lower::TmpLower;
-    use super::tmp_lower_message::TmpLowerMessage;
+    use super::tmp_lower_pdu::TmpLowerPdu;
     use super::tmp_msg_reset::TmpMsgResetPayload;
     use super::STEMS;
 
@@ -125,7 +127,7 @@ mod tests {
     #[test]
     fn a_reset_is_written_as_the_protocol_states_and_read_back() {
         let reset = TmpLower {
-            pdu: TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 7 }),
+            pdu: TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 7 }),
         };
         let bytes = reset.encode_to_vec().expect("encode");
         let mut want = std::vec![0xa1, 0x00, 0xa1, 0x65];

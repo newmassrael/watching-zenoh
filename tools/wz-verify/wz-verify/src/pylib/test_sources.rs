@@ -73,7 +73,8 @@ fn is_rs(name: &str) -> bool {
 pub fn files(corpus: &Corpus, tests_dir: &str) -> Vec<String> {
     let prefix = format!("{}/", tests_dir.trim_end_matches('/'));
     let mut found: Vec<String> = Vec::new();
-    for file in corpus.files() {
+    let globs = ["*.rs", "*/files/*.rs"].map(|own| format!("{prefix}{own}"));
+    for file in corpus.files_in(&globs) {
         let Some(rest) = file.path().strip_prefix(&prefix) else {
             continue;
         };
@@ -106,8 +107,7 @@ fn sort_by_crate(found: &mut [String]) {
 /// The test sources of every crate under `crates/` (a crate is a folder holding `tests/`).
 pub fn workspace_files(corpus: &Corpus) -> Vec<String> {
     let crates: BTreeSet<&str> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/*/tests/**/*.rs"])
         .filter_map(|file| {
             let rest = file.path().strip_prefix("crates/")?;
             let (krate, below) = rest.split_once('/')?;
@@ -149,8 +149,7 @@ pub fn canonical(rel_posix: &str) -> String {
 pub fn under(corpus: &Corpus, tests_glob: &str) -> Result<Vec<String>, String> {
     let pattern = glob_regex(tests_glob)?;
     let directories: BTreeSet<&str> = corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{tests_glob}/**/*.rs")])
         .flat_map(|file| {
             let path = file.path();
             path.match_indices('/').map(move |(at, _)| &path[..at])

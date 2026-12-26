@@ -16,6 +16,9 @@
 //! buffer either sends is a buffer either reads. The session's half (the wire, the handshake's
 //! states, the receive state) is the core's, and this crate is built on it and never named by it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod shm_buffer;
 pub mod shm_reader;
 

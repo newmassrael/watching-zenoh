@@ -45,6 +45,7 @@ tempfile = "3"
 # The certificate the two certificate links hand to the router and to the demo, from the
 # fixtures that name no engine.
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

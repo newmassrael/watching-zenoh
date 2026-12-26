@@ -87,7 +87,8 @@ CLASSES = {
     "target": "it serves one comparison target alone and is owed a move to a package",
     "target-candidate": "read as a general use, its default and its words held until it is decided",
 }
-#: The manifests whose capability features `wz_config.py --check` holds to the capability graph.
+#: The manifests whose feature of a capability's name is that capability: the ABI crates', and the
+#: tokio engine's until that crate is deleted.
 CAPABILITY_MANIFESTS = ("crates/wz-capi-core/Cargo.toml", "crates/wz-capi-pico/Cargo.toml",
                         "crates/wz-capi-c/Cargo.toml")
 #: The citations an `upstream:` basis may stand on: the anchored forms, each resolved at the pin.
@@ -145,7 +146,7 @@ class Item:
     derived: str | None = None
     #: The words a reader is given of it: its help and what it says upstream does.
     text: str = ""
-    #: False where it is on by default and zenoh-pico does not run it.
+    #: False where it is on by default and zenoh-pico does not run it, but for a judged defect of its own.
     pico_default: bool = True
 
 
@@ -281,7 +282,8 @@ def decl_items(data: dict) -> list[Item]:
             on = value == pol.get("default")
             items.append(Item(f"policy {pid} {value}", f"[[policy]] {pid}", stated.get(value),
                               "original_default " + ",".join(runs) if runs else None, _words(pol),
-                              not on or (isinstance(own, dict) and own.get("zenoh-pico") == value)))
+                              not on or wz_config.DEFECT_KEY in pol
+                              or (isinstance(own, dict) and own.get("zenoh-pico") == value)))
     for lim in data.get("limit", []):
         up = lim.get("upstream", {})
         pico = lim.get("pico", {})

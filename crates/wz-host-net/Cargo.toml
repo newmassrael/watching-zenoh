@@ -75,6 +75,7 @@ path = "tests/system/main.rs"
 # The network a group test enters for itself (`enter_network`): a join on no interface needs a
 # multicast route, which a network of its own gives it wherever it runs.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

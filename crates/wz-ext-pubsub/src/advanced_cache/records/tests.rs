@@ -3,13 +3,19 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::sample::{EncodingRef, SampleKind, SourceRef};
+use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, SourceRef};
 
 use super::*;
 
-/// The block a sample of one byte under [`stamps`] takes: the head past the arena's word, its
-/// source, its time, the time's id and the byte.
-const BLOCK: usize = (TAIL + size_of::<SourceInfo>() + 8 + 2 + 1).next_multiple_of(GRANULE);
+/// The block a sample of one byte under [`stamps`] is admitted to: the head past the arena's word,
+/// the stamps a put may come to have, the time's id and the byte.
+const BLOCK: usize = block_of(2 + 1);
+
+/// The block a sample is admitted to whose parts, the time's id of another than its source among
+/// them, are `parts` bytes: the stamps a put may come to have are counted whole.
+pub(crate) const fn block_of(parts: usize) -> usize {
+    (TAIL + OWN_STAMPS + parts).next_multiple_of(GRANULE)
+}
 
 /// Memory on a granule, for an arena of `blocks` bytes past its control.
 pub(crate) struct Span(Vec<u128>);
@@ -45,8 +51,14 @@ pub(crate) fn bytes_of_blocks(blocks: usize) -> usize {
 /// `sample` and not one more.
 #[cfg(all(feature = "advanced-recovery", feature = "engine-host"))]
 pub(crate) fn bytes_of_records(count: usize, sample: &SampleRef<'_>) -> usize {
+    bytes_of_blocks(count * block_holding(sample)) + GRANULE - SPAN_ALIGN
+}
+
+/// The block a record of `sample` alone takes, no stamp counted it does not have.
+#[cfg(feature = "advanced-recovery")]
+pub(crate) fn block_holding(sample: &SampleRef<'_>) -> usize {
     let record = Record::bytes(sample, 0).expect("a short sample");
-    bytes_of_blocks(count * record.next_multiple_of(GRANULE)) + GRANULE - SPAN_ALIGN
+    record.next_multiple_of(GRANULE).max(LEAST_BLOCK)
 }
 
 /// A Put of `payload` with nothing beside it.
@@ -85,7 +97,7 @@ fn keep(
         ..body
     };
     let reserved = queue.admit(table, &body, overflow)?;
-    queue.keep(table, reserved, &body, Some(&source), &time);
+    queue.keep(table, reserved, &body, Some(source.view()), &time);
     Ok(())
 }
 
@@ -99,7 +111,7 @@ fn samples(queue: &RecordQueue, table: &CacheTable, mut each: impl FnMut(SampleR
 fn numbers(queue: &RecordQueue, table: &CacheTable) -> Vec<u32> {
     let mut sns = Vec::new();
     samples(queue, table, |sample| {
-        sns.push(sample.source_info.map_or(u32::MAX, |si| si.sn));
+        sns.push(sample.source_info.map_or(u32::MAX, SourceRef::sn));
     });
     sns
 }
@@ -192,9 +204,9 @@ fn a_sample_takes_the_bytes_it_has() {
         let reserved = queue
             .admit(&mut table, &body, Overflow::RefuseNew)
             .expect("room");
-        let bytes = (TAIL + OWN_STAMPS + parts).next_multiple_of(GRANULE);
+        let bytes = block_of(parts);
         assert_eq!(free - table.free_bytes(), bytes, "{parts} bytes of parts");
-        queue.keep(&mut table, reserved, &body, Some(&source), &own);
+        queue.keep(&mut table, reserved, &body, Some(source.view()), &own);
         assert_eq!(free - table.free_bytes(), bytes, "kept in its admission");
     }
     assert_eq!(queue.len(&table), 4, "each kept");
@@ -205,7 +217,7 @@ fn a_sample_takes_the_bytes_it_has() {
 #[test]
 fn the_room_an_admission_took_is_held_for_its_put() {
     let payload = [5; 200];
-    let long = (TAIL + OWN_STAMPS + 2 + payload.len()).next_multiple_of(GRANULE);
+    let long = block_of(2 + payload.len());
     let mut span = Span::of_blocks(2 * LEAST_BLOCK + long);
     let mut table = span.table();
     let first = RecordQueue::declare(&mut table, 10).expect("a free block");
@@ -224,7 +236,7 @@ fn the_room_an_admission_took_is_held_for_its_put() {
         "the second cache has nothing of its own to let go"
     );
     let (source, time) = stamps(4);
-    first.keep(&mut table, reserved, &body, Some(&source), &time);
+    first.keep(&mut table, reserved, &body, Some(source.view()), &time);
     assert_eq!(numbers(&first, &table), [4]);
     assert!(numbers(&second, &table).is_empty());
 }
@@ -286,7 +298,10 @@ fn samples_between_a_caches_own_are_moved_for_its_put() {
     let others = |table: &CacheTable| {
         let mut kept = Vec::new();
         samples(&other, table, |sample| {
-            kept.push((sample.source_info.map(|by| by.sn), sample.payload.to_vec()));
+            kept.push((
+                sample.source_info.map(SourceRef::sn),
+                sample.payload.to_vec(),
+            ));
         });
         kept
     };
@@ -316,7 +331,13 @@ fn samples_between_a_caches_own_are_moved_for_its_put() {
     assert_eq!(table.free_bytes(), free);
     let (source, time) = stamps(20);
     let own_id = TimestampHint::new(time.time, &[1, 2, 3]).expect("a short id");
-    third.keep(&mut table, held, &put(b"held"), Some(&source), &own_id);
+    third.keep(
+        &mut table,
+        held,
+        &put(b"held"),
+        Some(source.view()),
+        &own_id,
+    );
     // SAFETY: the record kept there.
     assert_eq!(unsafe { Record::view(held_at) }.payload, b"held");
     assert_eq!(numbers(&third, &table), [20]);
@@ -376,7 +397,7 @@ fn a_cache_that_refuses_counts_its_admissions_against_its_depth() {
     queue.withdraw(&mut table, second);
     let source = stamps(0).0;
     let own = TimestampHint::new(5, &[1, 2, 3]).expect("a short id");
-    queue.keep(&mut table, first, &put(b"a"), Some(&source), &own);
+    queue.keep(&mut table, first, &put(b"a"), Some(source.view()), &own);
     keep(&queue, &mut table, put(b"c"), 1, Overflow::RefuseNew).expect("one kept, none admitted");
     assert_eq!(
         keep(&queue, &mut table, put(b"d"), 2, Overflow::RefuseNew),
@@ -410,20 +431,37 @@ fn past_its_depth_a_cache_lets_its_own_oldest_go() {
     assert_eq!(table.free_bytes(), free, "every block back");
 }
 
-/// A put stamped with a longer id than it was admitted with is not kept, and its room goes back.
-/// Turned red by a record written past its block.
+/// A put stamped with a longer id than it was admitted with is not kept, and its room goes back: a
+/// whole id beside the longest source is past a block its sample fills. Turned red by a
+/// record written past its block.
 #[test]
 fn a_sample_longer_than_its_admission_is_not_kept() {
     let mut span = Span::new(1024);
     let mut table = span.table();
     let queue = RecordQueue::declare(&mut table, 4).expect("a free block");
     let free = table.free_bytes();
-    let body = put(&[1; 2 * GRANULE]);
+    // The longest payload its block has room for, so no byte of it is left by rounding.
+    let payload = [1; 3 * GRANULE];
+    let mut taken = |len: usize| {
+        let reserved = queue
+            .admit(&mut table, &put(&payload[..len]), Overflow::RefuseNew)
+            .expect("room");
+        let taken = free - table.free_bytes();
+        queue.withdraw(&mut table, reserved);
+        taken
+    };
+    let block = taken(2 * GRANULE);
+    let len = (2 * GRANULE..payload.len())
+        .rev()
+        .find(|&len| taken(len) == block)
+        .expect("one length at least");
+    let body = put(&payload[..len]);
     let reserved = queue
         .admit(&mut table, &body, Overflow::RefuseNew)
         .expect("room");
-    let time = TimestampHint::new(5, &[9; 16]).expect("an id");
-    queue.keep(&mut table, reserved, &body, Some(&stamps(1).0), &time);
+    let source = SourceInfo::new(&[1; ZID_BYTES], u32::MAX, u32::MAX);
+    let time = TimestampHint::new(5, &[9; ZID_BYTES]).expect("an id");
+    queue.keep(&mut table, reserved, &body, Some(source.view()), &time);
     assert_eq!((queue.len(&table), table.free_bytes()), (0, free));
 }
 
@@ -523,7 +561,7 @@ fn a_record_is_read_back_as_its_sample() {
                                     // SAFETY: the record written above.
                                     unsafe { Record::keys(record) },
                                     (
-                                        source_info.map_or(0, |by| by.sn),
+                                        source_info.map_or(0, SourceRef::sn),
                                         timestamp.map_or(0, |(time, _)| time)
                                     )
                                 );
@@ -536,6 +574,51 @@ fn a_record_is_read_back_as_its_sample() {
         }
     }
     assert_eq!(written, 2 * 2 * 3 * 4 * 4 * 3 * 2, "every case");
+}
+
+/// A record says every source it is written of, on both sides of each number that takes a byte
+/// more, and lays it in fewer bytes than the source's body behind a byte of its length is, so a
+/// record of its sample's own bytes is no longer for a short number than the wire is. Turned red by
+/// a number laid whole, or by one read in the bytes of the other.
+#[test]
+fn a_record_lays_a_source_in_the_bytes_its_numbers_need() {
+    const NUMBERS: [u32; 9] = [
+        0,
+        0x7F,
+        0xFF,
+        0x100,
+        0xFFFF,
+        0x1_0000,
+        0xFF_FFFF,
+        0x100_0000,
+        u32::MAX,
+    ];
+    let vle = |number: u32| (u32::BITS - number.leading_zeros()).max(1).div_ceil(7) as usize;
+    let bare = SampleRef::new("", &[], SampleKind::Put, Reliability::Reliable);
+    let head = Record::bytes(&bare, 0).expect("a short sample");
+    for zid in [&[1][..], &[7; ZID_BYTES][..]] {
+        for eid in NUMBERS {
+            for sn in NUMBERS {
+                let source = SourceInfo::new(zid, eid, sn);
+                let sample = SampleRef {
+                    source_info: Some(source.view()),
+                    ..SampleRef::new("", &[], SampleKind::Put, Reliability::Reliable)
+                };
+                let bytes = Record::bytes(&sample, 0).expect("a short sample");
+                assert!(bytes - head <= SOURCE_BYTES);
+                assert!(bytes - head < 1 + 1 + zid.len() + vle(eid) + vle(sn));
+                let mut at = vec![0u64; bytes.div_ceil(8)];
+                let record =
+                    NonNull::new(at.as_mut_ptr().cast::<Record>()).expect("a vector's buffer");
+                // SAFETY: the vector is as long as the record and on its alignment.
+                let read = unsafe {
+                    assert!(Record::write(record, bytes, &sample, 0));
+                    Record::view(record).source_info.map(SourceRef::to_info)
+                };
+                assert_eq!(read, Some(source));
+            }
+        }
+    }
 }
 
 /// A queue is declared only in a block of its own, which its retraction gives back. Turned red by a
@@ -589,7 +672,7 @@ fn a_span_of_the_bytes_told_holds_the_samples_it_was_told_for() {
                 let reserved = queue
                     .admit(&mut table, &body, Overflow::RefuseNew)
                     .unwrap_or_else(|_| panic!("sample {k} of {records}"));
-                queue.keep(&mut table, reserved, &body, Some(&source), &time);
+                queue.keep(&mut table, reserved, &body, Some(source.view()), &time);
             }
             assert_eq!(queue.len(&table), records);
         }
@@ -788,7 +871,7 @@ fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
             let (queue, body) = (queues[cache], put(&payload));
             let before = queue.len(&table);
             match queue.admit(&mut table, &body, Overflow::EvictOldest) {
-                Ok(reserved) => queue.keep(&mut table, reserved, &body, Some(&source), &time),
+                Ok(reserved) => queue.keep(&mut table, reserved, &body, Some(source.view()), &time),
                 Err(_) => {
                     refused += 1;
                     assert_eq!(queue.len(&table), before, "a refused put lets nothing go");

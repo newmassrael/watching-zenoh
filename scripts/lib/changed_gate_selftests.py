@@ -54,7 +54,11 @@ the tree, as a literal table (`ARM_READS`):
     ARM_READS = {"--selftest": ("deploy/wz-config.toml", "configs/**")}
 
 an arm (`--selftest`, `--check`) to the globs of the tracked paths it reads (`*` within a
-name, `**` across directories). An arm declared so is selected where the change touches a
+name, `**` across directories). Of a file that changes all day for others' reasons an arm may read one
+part, and declares it as the path and the pattern of the part (`("bx.toml", r"^\\[tools\\.x\\](?:\\n(?!\\[).*)*")`):
+it reads it by `decl_toml.read_part`, which gives it that text alone, and is selected where that text
+changed. The audit below tells a read of a part from one of the file, so an arm that comes to open the
+whole file is refused until it declares that. An arm declared so is selected where the change touches a
 path one of its globs names, or the source of a module of scripts/lib it imports,
 transitively (`import_closure`, its own source among them). Declaring an arm says it builds
 nothing and ends in seconds: the selection runs before a landing (`land_preflight.py`), where
@@ -65,14 +69,30 @@ is selected by its own source alone, as before.
 
 `--check` holds every declaration of the tree: a literal table of arms the module accepts,
 each glob naming a tracked path, and each declared arm run under an audit of what it opens
-(`sys.addaudithook`, the `open` event): a tracked file it reads that neither its globs nor
+(`sys.addaudithook`, the `open` event), side by side: a tracked file it reads that neither its globs nor
 its import closure name is a finding, so a declaration that misses an input is refused
 where it is checked, not found by the next commit that changes that input. A program the
 arm starts (cargo, another python) is not seen into; it is named, and what it reads is the
-globs' to name. `--range` runs each declared arm it selects under the same audit and refuses it by
+globs' to name. That an arm fails is its own leg's to say, and is noted here. `--range` runs each declared arm it selects under the same audit and refuses it by
 the same rule, so a module that comes to read a file its table leaves out is refused before it
 lands and not by Layer C0 after. It prints how many of the modules with a `--selftest` declare what it
 reads: the population the input rule does not reach yet.
+
+## A red main has is main's
+
+A gate can be red on main already, from an item of another. An arm that fails is run again in a
+checkout of the range's start, by that commit's own copy of the module: where main's run fails
+too and says every line the change's does (`brought`: numbers and ids aside, and lines that say a
+pass), the red is said and refuses nothing. A line main does not say is the change's, and refuses
+it. So a gate that has been red for a week keeps out what would make it redder, and stops nobody
+for what it has. The second run is made only where an arm failed.
+
+## A selftest that passed over the same content is not run again
+
+The author runs the door before he submits, and the submission runs it again. A `--selftest` whose
+module declares what it reads is named by the content of all of it, the interpreter and the day
+(`Checkout.pass_key`), and a pass is kept under that name in the machine's plan store. A
+`--check` is always run: some read what git says of main beside the tree.
 
 ## A shell script's selftest runs where the script changes
 
@@ -94,14 +114,19 @@ It runs the arms selected and nothing wider: a module's `--check` runs here only
 module declares it, and a changed module with neither a `--selftest` arm nor a declaration
 is not a member. A module that declares nothing is not selected by what it imports either, nor
 a shell script by what it sources: whether its selftest builds, or takes minutes, is not known
-until it declares.
+until it declares. A gate whose `--check` takes more than half a minute and reads the crates or the
+scripts declares none, since nearly every change would wait for it: Layer C0 asks those.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import collections
 import concurrent.futures
+import functools
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -109,7 +134,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple
+from types import MappingProxyType
+from typing import Callable, Iterable, Mapping, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plan_store  # noqa: E402
+from decl_toml import part_of_text, read_part  # noqa: E402
+from git_tree import GitError, checkout_apart, clean_env  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIB_PREFIX = "scripts/lib/"
@@ -117,15 +148,27 @@ SHELL_PREFIX = "scripts/"
 SELFTEST = "--selftest"
 #: The name of the top-level table a module declares what its build-free arms read by.
 ARM_READS_NAME = "ARM_READS"
-#: What a module of scripts/lib reads whoever imports it, by the module's path: the globs every arm
+#: Where a pattern of `READ_THROUGH` stands for the file names of the modules an arm imports or names (`all_reads`).
+TOOLS = "{tools}"
+#: What a module of scripts/lib reads whoever imports it, by the module's path: what every arm
 #: whose import closure holds the module reads too (`tool_memory.hold` reads the budgets beside it).
 #: Said here and not in `tool_memory.py`: every tool imports that module, so a file it named each
 #: tool would be read as reading; and an install of bx.toml runs it (`install_inputs`), with no table
 #: beside it and none needed, so a change to its text repeats that install on every machine.
-READ_THROUGH = {"scripts/lib/tool_memory.py": ("scripts/lib/tool_budgets.toml",)}
+READ_THROUGH = {
+    # Of the budgets, the rows of the tools the arm can be or start: no other bears on what it says.
+    "scripts/lib/tool_memory.py": (("scripts/lib/tool_budgets.toml", r'^\[tool\."(?:{tools})(?: [^"]*)?"\]\n.*\n.*$'),),
+    "scripts/lib/lane_units.py": ("tools/wz-verify/wz-plan/lane_units.toml",),
+}
+#: Where a machine keeps the passes of the selftests that declare what they read (plan_store.py).
+PASSES_STORE = "gate-arms"
 #: How many lines of a failed arm's output are shown, and how many undeclared reads are named.
 TAIL_LINES = 8
 NAMED_READS = 6
+
+#: What an arm reads of the tree: a glob of tracked paths, or a tracked path and the pattern of the part of it.
+Part = tuple[str, str]
+Read = str | Part
 
 
 def carries_constant(source: str, word: str) -> bool:
@@ -209,17 +252,48 @@ def _top_level_value(source: str, name: str) -> ast.expr | None:
     return None
 
 
-def _globs(value: object, said: str) -> tuple[str, ...]:
-    if (not isinstance(value, tuple) or not value
-            or not all(isinstance(g, str) and g and not g.startswith("/") for g in value)):
-        raise ValueError(f"{said} no tuple of relative globs")
+def _is_path(value: object) -> bool:
+    return isinstance(value, str) and value != "" and not value.startswith("/")
+
+
+def _is_part(value: object) -> bool:
+    if not (isinstance(value, tuple) and len(value) == 2 and _is_path(value[0]) and isinstance(value[1], str)):
+        return False
+    try:
+        re.compile(value[1], re.MULTILINE)
+    except re.error:
+        return False
+    return True
+
+
+def _reads(value: object, said: str) -> tuple[Read, ...]:
+    if not isinstance(value, tuple) or not value or not all(_is_path(read) or _is_part(read) for read in value):
+        raise ValueError(f"{said} no tuple of relative globs and of parts, (path, pattern)")
     return value
 
 
-def declared_reads(source: str) -> dict[str, tuple[str, ...]]:
-    """The module's `ARM_READS`: each arm it declares and the globs of what it reads; empty
+def whole(reads: tuple[Read, ...]) -> tuple[str, ...]:
+    """The globs of the files the reads name whole."""
+    return tuple(read for read in reads if isinstance(read, str))
+
+
+def parts(reads: tuple[Read, ...]) -> tuple[Part, ...]:
+    """The reads that name a part of a file."""
+    return tuple(read for read in reads if not isinstance(read, str))
+
+
+def path_of(read: Read) -> str:
+    return read if isinstance(read, str) else read[0]
+
+
+def said_read(read: Read) -> str:
+    return read if isinstance(read, str) else f"the part {read[1]!r} of {read[0]}"
+
+
+def declared_reads(source: str) -> dict[str, tuple[Read, ...]]:
+    """The module's `ARM_READS`: each arm it declares and what it reads; empty
     where it declares none. A table that is no literal mapping of an arm (`--word`) to a
-    non-empty tuple of globs is a ValueError, so a declaration nobody can read does not
+    non-empty tuple of globs and parts is a ValueError, so a declaration nobody can read does not
     select nothing in silence."""
     node = _top_level_value(source, ARM_READS_NAME)
     if node is None:
@@ -230,27 +304,38 @@ def declared_reads(source: str) -> dict[str, tuple[str, ...]]:
         raise ValueError(f"{ARM_READS_NAME} is no literal table") from None
     if not isinstance(table, dict) or not table:
         raise ValueError(f"{ARM_READS_NAME} is no table of arms")
-    out: dict[str, tuple[str, ...]] = {}
-    for arm, globs in table.items():
+    out: dict[str, tuple[Read, ...]] = {}
+    for arm, reads in table.items():
         if not isinstance(arm, str) or not re.fullmatch(r"--[a-z][a-z0-9-]*", arm):
             raise ValueError(f"{ARM_READS_NAME} names {arm!r}, which is no arm (--word)")
-        out[arm] = _globs(globs, f"{ARM_READS_NAME} gives {arm}")
+        out[arm] = _reads(reads, f"{ARM_READS_NAME} gives {arm}")
     return out
 
 
-def inherited_reads(closure: set[str], through: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
-    """The globs an arm whose import closure is `closure` reads through a module of it."""
-    return tuple(glob for rel in sorted(closure) for glob in through.get(rel, ()))
+def inherited_reads(closure: set[str], through: dict[str, tuple[Read, ...]]) -> tuple[Read, ...]:
+    """What an arm whose import closure is `closure` reads through a module of it."""
+    return tuple(read for rel in sorted(closure) for read in through.get(rel, ()))
 
 
-def read_through_findings(through: dict[str, tuple[str, ...]], modules: set[str], paths: set[str]) -> list[str]:
+def all_reads(declared: tuple[Read, ...], closure: set[str], modules: Iterable[str],
+              through: dict[str, tuple[Read, ...]] = READ_THROUGH) -> tuple[Read, ...]:
+    """What an arm reads beside its import closure: what it declares, and what it reads through a module it
+    imports, `TOOLS` there being each of `modules` the arm imports or names, one it starts among them."""
+    named = {rel for rel in modules if rel in closure or matches(rel, whole(declared))}
+    tools = "|".join(re.escape(rel.rpartition("/")[2]) for rel in sorted(named))
+    return declared + tuple(read if isinstance(read, str) else (read[0], read[1].replace(TOOLS, tools))
+                            for read in inherited_reads(closure, through))
+
+
+def read_through_findings(through: dict[str, tuple[Read, ...]], modules: set[str], paths: set[str]) -> list[str]:
     """What is wrong with the table of reads through a module: a row of no module, a glob of no path."""
     out = [f"READ_THROUGH names {rel}, which is no module of scripts/lib" for rel in sorted(through)
            if rel not in modules]
     return out + [f"READ_THROUGH gives {rel} {glob}, which names no tracked path" for rel in sorted(through)
-                  for glob in through[rel] if not any(matches(path, (glob,)) for path in paths)]
+                  for glob in map(path_of, through[rel]) if not any(matches(path, (glob,)) for path in paths)]
 
 
+@functools.lru_cache(maxsize=None)
 def glob_regex(pattern: str) -> re.Pattern[str]:
     """A glob of tracked paths as a regex: `*` and `?` within one name, `**` across names
     (`a/**` every path below a, `**/x` x at any depth)."""
@@ -318,13 +403,21 @@ class Arm(NamedTuple):
     why: str
 
 
+def part_changed(part: Part, read, was) -> bool:
+    """Whether the part's text is another in `read` than in `was` (each path -> source or None). A file either
+    side has not is a change of every part of it."""
+    now, before = read(part[0]), was(part[0])
+    return now is None or before is None or part_of_text(now, part[1]) != part_of_text(before, part[1])
+
+
 def selection(changed: list[str], read, modules: list[str],
-              through: dict[str, tuple[str, ...]] = READ_THROUGH) -> list[Arm]:
+              through: dict[str, tuple[Read, ...]] = READ_THROUGH, was=lambda rel: None) -> list[Arm]:
     """The arms a change of `changed` selects among `modules` (the modules of scripts/lib):
     the `--selftest` of a changed module or shell script that has one, and each declared arm whose globs, whose
-    reads through a module it imports (`through`), or whose import closure hold a changed path.
-    A declaration that cannot be read is a ValueError naming its module. Pure over `read`
-    (path -> source or None)."""
+    reads through a module it imports (`through`), or whose import closure hold a changed path, or that
+    reads a part a changed file has another text in than `was` gives.
+    A declaration that cannot be read is a ValueError naming its module. Pure over `read` and `was`
+    (path -> source or None: the change's, and what it is made on)."""
     siblings = set(modules)
     picked: dict[tuple[str, str], str] = {}
     for rel in members(changed, read) + shell_members(changed, read):
@@ -340,42 +433,111 @@ def selection(changed: list[str], read, modules: list[str],
         if not reads:
             continue
         closure = import_closure(rel, read, siblings)
-        inherited = inherited_reads(closure, through)
-        for arm, globs in reads.items():
-            hit = next((p for p in changed if p in closure or matches(p, globs + inherited)), None)
+        for arm, declared in reads.items():
+            arm_reads = all_reads(declared, closure, modules, through)
+            hit = next((p for p in changed if p in closure or matches(p, whole(arm_reads))), None)
             if hit is not None:
                 picked.setdefault((rel, arm), f"it reads {hit}")
+                continue
+            moved = next((part for part in parts(arm_reads)
+                          if part[0] in changed and part_changed(part, read, was)), None)
+            if moved is not None:
+                picked.setdefault((rel, arm), f"it reads a part of {moved[0]} that changed")
     return [Arm(module, arm, why) for (module, arm), why in sorted(picked.items())]
 
 
-def git_lines(*args: str) -> list[str]:
-    result = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+def git_lines(root: Path, *args: str) -> list[str]:
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False, env=clean_env())
     if result.returncode != 0:
         raise SystemExit(f"changed-gate-selftests: git {' '.join(args)} failed "
                          f"(rc={result.returncode}): {result.stderr.strip()}")
     return [line for line in result.stdout.split("\n") if line]
 
 
-def changed_paths(diff_range: str) -> list[str]:
-    return git_lines("diff", "--name-only", diff_range)
+def reader_at(root: Path, revision: str) -> Callable[[str], str | None]:
+    """The text a tracked path has at the revision, read as `read_tracked` reads one on disk; None where the
+    revision has no such path."""
+    @functools.lru_cache(maxsize=None)
+    def read(rel: str) -> str | None:
+        result = subprocess.run(["git", "cat-file", "blob", f"{revision}:{rel}"], cwd=root, capture_output=True,
+                                text=True, encoding="utf-8", check=False, env=clean_env())
+        return result.stdout if result.returncode == 0 else None
+
+    return read
 
 
-def lib_modules() -> list[str]:
-    return sorted(rel for rel in git_lines("ls-files", "--", f"{LIB_PREFIX}*.py") if is_lib_module(rel))
+def read_tracked(rel: str, root: Path = REPO_ROOT) -> str | None:
+    path = root / rel
+    return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
-def read_tracked(rel: str) -> str | None:
-    path = REPO_ROOT / rel
-    if not path.is_file():
-        return None
-    return path.read_text(encoding="utf-8")
+class Checkout:
+    """A checkout the arms are run in: what git tracks there, and its modules of scripts/lib."""
+
+    def __init__(self, root: Path, listing: list[str], moved: list[str],
+                 read: Callable[[str], str | None]) -> None:
+        """Of the lines of `git ls-files -s` there and the paths whose files are not the index's."""
+        self.root = root
+        self.read = read
+        rows = [line.split("\t", 1) for line in listing]
+        #: The id git gives each tracked path's content.
+        self.oids = {path: said.split()[1] for said, path in rows}
+        self.gitlinks = {path for said, path in rows if said.startswith("160000 ")}
+        self.moved = set(moved) - self.gitlinks
+        self.modules = sorted(rel for rel in self.oids if is_lib_module(rel))
+
+    def closure(self, rel: str) -> set[str]:
+        return import_closure(rel, self.read, set(self.modules))
+
+    def reads(self, arm: Arm) -> tuple[Read, ...] | None:
+        """What the arm's module declares it reads, or None where it declares nothing."""
+        return declared_reads(self.read(arm.module) or "").get(arm.arm) if is_lib_module(arm.module) else None
+
+    def judge(self, arm: Arm) -> tuple[int, str]:
+        """The arm's status and what it said, one that declares its reads run under the audit and refused
+        where it reads past them."""
+        declared = self.reads(arm)
+        if declared is None:
+            result = subprocess.run(arm_command(arm), cwd=self.root, capture_output=True, text=True,
+                                    stdin=subprocess.DEVNULL, check=False)
+            return result.returncode, result.stdout + result.stderr
+        status, reads, _, output = audit_arm(self, arm.module, arm.arm)
+        return audited_verdict(status, output,
+                               missed_reads(arm.module, arm.arm, reads, self.closure(arm.module), declared))
+
+    def pass_key(self, arm: Arm, day: str, said_of_it: tuple[Read, ...] | None = None) -> str | None:
+        """The name a pass of `arm` is kept under on `day`: the content of all it reads, by what its module declares
+        of its selftest, or by `said_of_it` where another table says it of any arm. None where neither does, or where
+        a file it reads is not on disk as the index has it."""
+        declared = said_of_it if said_of_it is not None else self.reads(arm) if arm.arm == SELFTEST else None
+        if declared is None:
+            return None
+        closure = self.closure(arm.module)
+        reads = all_reads(declared, closure, self.modules)
+        globs = whole(reads)
+        inputs = sorted(rel for rel in self.oids if rel in closure or matches(rel, globs))
+        if self.moved.intersection(inputs):
+            return None
+        said = [self.read(f"{LIB_PREFIX}{Path(__file__).name}"), sys.version, day, arm.module, arm.arm,
+                [[rel, self.oids[rel]] for rel in inputs],
+                [[rel, pattern, part_of_text(self.read(rel) or "", pattern)] for rel, pattern in parts(reads)]]
+        return hashlib.sha256(json.dumps(said).encode("utf-8")).hexdigest()
 
 
-def run_arms(arms: list[Arm], run: Callable[[Arm], tuple[int, str, float]]) -> list[tuple[Arm, int, str, float]]:
-    """Each arm run by `run` (its status, its output and its seconds), side by side, in order."""
+def checkout_at(root: Path) -> Checkout:
+    return Checkout(root, git_lines(root, "ls-files", "-s"), git_lines(root, "diff", "--name-only"),
+                    lambda rel: read_tracked(rel, root))
+
+
+def run_arms(arms: list[Arm], run: Callable[[Arm], tuple[int, str]]) -> dict[Arm, Ran]:
+    """Each arm run by `run` (its status and its output), side by side, with its seconds."""
+    def timed(arm: Arm) -> Ran:
+        began = time.monotonic()
+        return (*run(arm), time.monotonic() - began)
+
     width = max(1, min(len(arms), os.cpu_count() or 1))
     with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
-        return [(arm, *done) for arm, done in zip(arms, pool.map(run, arms))]
+        return dict(zip(arms, pool.map(timed, arms)))
 
 
 def arm_command(arm: Arm) -> list[str]:
@@ -383,17 +545,90 @@ def arm_command(arm: Arm) -> list[str]:
     return [*runner, arm.module, arm.arm]
 
 
-def run_one(arm: Arm) -> tuple[int, str, float]:
-    began = time.monotonic()
-    result = subprocess.run(arm_command(arm), cwd=REPO_ROOT, capture_output=True, text=True,
-                            stdin=subprocess.DEVNULL, check=False)
-    return result.returncode, result.stdout + result.stderr, time.monotonic() - began
+#: What of a line two runs of one arm differ in: a number, an id, a name made for one run.
+_OF_ONE_RUN = re.compile(r"\b[0-9a-f]{7,64}\b|[0-9]+")
+#: What a line that says what fails says.
+_FAILS = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
+#: A line that says a case of a selftest passed.
+_PASSED = re.compile(r"\s*\[?(?:selftest )?(?:ok|pass)\b", re.IGNORECASE)
 
 
-def run(diff_range: str) -> int:
-    modules = lib_modules()
+def _comparable(output: str, root: Path) -> list[tuple[str, str]]:
+    """Each line of an arm's output that says no pass: as two runs of the arm in two checkouts say it alike,
+    and as it was said."""
+    made = re.compile(re.escape(tempfile.gettempdir()) + r"/[^\s'\":]+")
+    out = []
+    for line in output.split("\n"):
+        if line.strip() and not _PASSED.match(line):
+            out.append((_OF_ONE_RUN.sub("#", made.sub("<tmp>", line.replace(str(root), "<tree>"))).strip(), line))
+    return out
+
+
+def brought(output: str, root: Path, mains: str, mains_root: Path) -> list[str]:
+    """The lines of a failed arm's output that main's own failed run of it (`mains`) does not say, a line it
+    says twice where main says it once among them: what the change brings to a gate red on main."""
+    has = collections.Counter(key for key, _ in _comparable(mains, mains_root))
+    out = []
+    for key, line in _comparable(output, root):
+        if has[key] > 0:
+            has[key] -= 1
+        else:
+            out.append(line)
+    return out
+
+
+def reason(output: str) -> str:
+    """The first line of a failed arm's output that says what fails, or its last line where none does."""
+    lines = [line.strip() for line in output.split("\n") if line.strip() and not _PASSED.match(line)]
+    return next((line for line in lines if _FAILS.search(line)), lines[-1] if lines else "no word")
+
+
+def tail(output: str) -> str:
+    return "\n".join(output.strip().split("\n")[-TAIL_LINES:])
+
+
+#: A run of an arm: its status, what it said and its seconds.
+Ran = tuple[int, str, float]
+
+
+def refusals(ran: dict[Arm, Ran], root: Path, mains: dict[Arm, Ran], mains_root: Path) -> dict[Arm, str]:
+    """Each arm the change is refused for, with what is shown of it: one that failed where main's run of it
+    passes or was not made, and one that says more than main's failed run says."""
+    out: dict[Arm, str] = {}
+    for arm, (status, output, _) in ran.items():
+        if status == 0:
+            continue
+        mains_status, mains_output, _ = mains.get(arm, (0, "", 0.0))
+        if mains_status == 0:
+            out[arm] = tail(output)
+        elif new := brought(output, root, mains_output, mains_root):
+            out[arm] = "it is red on main too, and does not say there:\n" + "\n".join(new[:TAIL_LINES])
+    return out
+
+
+def told(arms: list[Arm], ran: dict[Arm, Ran], refused: dict[Arm, str]) -> list[str]:
+    """A line for each selected arm, one that was not run being kept, and the line that sums them."""
+    out = []
+    for arm in arms:
+        if arm not in ran:
+            out.append(f"  {'ok':10s} {arm.module} {arm.arm} (kept: it passed today over the same content; {arm.why})")
+            continue
+        status, output, secs = ran[arm]
+        verdict = "ok" if status == 0 else f"FAIL rc={status}" if arm in refused else "main's red"
+        # Main's red is said with its reason: one the checkout itself makes would else guard nothing unseen.
+        why = f": {reason(output)}" if status != 0 and arm not in refused else ""
+        out.append(f"  {verdict:10s} {arm.module} {arm.arm} ({secs:.1f} s; {arm.why}){why}")
+    mains = sum(status != 0 for status, _, _ in ran.values()) - len(refused)
+    return [*out, f"changed-gate-selftests: {len(arms)} arm(s) selected, {len(refused)} failed, "
+                  f"{mains} red on main and no worse"]
+
+
+def run(diff_range: str, root: Path = REPO_ROOT) -> int:
+    """The arms the range selects, run in the checkout at `root`, which holds the range's end."""
+    here = checkout_at(root)
     try:
-        arms = selection(changed_paths(diff_range), read_tracked, modules)
+        arms = selection(git_lines(root, "diff", "--name-only", diff_range), here.read, here.modules,
+                         was=reader_at(root, diff_range.partition("..")[0]))
     except ValueError as err:
         print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
         return 1
@@ -401,73 +636,114 @@ def run(diff_range: str) -> int:
         print(f"changed-gate-selftests: no gate module or shell script with a {SELFTEST} changed in {diff_range}, "
               "and no declared arm reads what it changes")
         return 0
-    failed = []
-    tracked, gitlinks = tracked_paths()
+    passes = plan_store.store(PASSES_STORE, checkout=root)
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    kept = {arm: passes / key for arm in arms if (key := here.pass_key(arm, day)) is not None}
+    known = {arm for arm, path in kept.items() if path.is_file()}
+    ran = run_arms([arm for arm in arms if arm not in known], here.judge)
+    red = [arm for arm, (status, _, _) in ran.items() if status != 0]
+    with tempfile.TemporaryDirectory(prefix="wz-arms-base-") as held:
+        at = Path(held, "tree")
+        mains: dict[Arm, Ran] = {}
+        if red:
+            try:
+                base = git_lines(root, "rev-parse", "--verify", f"{diff_range.partition('..')[0]}^{{commit}}")[0]
+                checkout_apart(root, base, at)
+                mains = run_arms(red, checkout_at(at).judge)
+            except (GitError, OSError) as err:
+                print(f"changed-gate-selftests: main's own run of what failed could not be made: {err}", file=sys.stderr)
+        refused = refusals(ran, root, mains, at)
+    for arm, path in kept.items():
+        if arm in ran and ran[arm][0] == 0:
+            plan_store.write_text(path, f"{arm.module} {arm.arm}\n")
+    print("\n".join(told(arms, ran, refused)))
+    for arm, said in refused.items():
+        # Indented, as whoever shows a part of this reads a finding by its head and what is under it.
+        print(f"FAIL {arm.module} {arm.arm}:\n" + "\n".join(f"    {line}" for line in said.split("\n")), file=sys.stderr)
+    return 1 if refused else 0
 
-    def one(arm: Arm) -> tuple[int, str, float]:
-        globs = (declared_reads(read_tracked(arm.module) or "").get(arm.arm) if is_lib_module(arm.module)
-                 else None)
-        if globs is None:
-            return run_one(arm)
-        began = time.monotonic()
-        status, reads, _, tail = audit_arm(arm.module, arm.arm, tracked, gitlinks)
-        missed = missed_reads(arm.module, arm.arm, reads, import_closure(arm.module, read_tracked, set(modules)), globs)
-        return (*audited_verdict(status, tail, missed), time.monotonic() - began)
 
-    for arm, status, output, secs in run_arms(arms, one):
-        verdict = "ok" if status == 0 else f"FAIL rc={status}"
-        print(f"  {verdict:10s} {arm.module} {arm.arm} ({secs:.1f} s; {arm.why})")
-        if status != 0:
-            failed.append((arm, output))
-    print(f"changed-gate-selftests: {len(arms)} arm(s) selected, {len(failed)} failed")
-    for arm, output in failed:
-        tail = "\n".join(output.strip().split("\n")[-TAIL_LINES:])
-        print(f"--- {arm.module} {arm.arm} ---\n{tail}", file=sys.stderr)
-    return 1 if failed else 0
+#: What writes, by `write`, each audit event that says what an arm reads or starts, a line each: a file it opens to
+#: read by its path, a program it starts as `spawn <name>`. With `parts`, a read of a part of a file
+#: (`decl_toml.PART_READ`) is `part <[path, pattern] in JSON>`, the open the same thread makes of that file next
+#: being that read's, and what `tool_memory.hold` opens is `held <path>`: the one read of the budgets that is of the
+#: tool's own row. Its names are its own, since an interpreter that ends clears a module's before its last events.
+RECORDER = r'''
+def recorder(write, parts):
+    import json, os, sys, threading
+    parted, me, frame_at = {}, threading.get_ident, sys._getframe
+
+    def holds(frame):
+        while frame is not None:
+            if frame.f_code.co_name == "hold" and os.path.basename(frame.f_code.co_filename) == "tool_memory.py":
+                return True
+            frame = frame.f_back
+        return False
+
+    def hook(event, args):
+        if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            mode, flags = args[1], (args[2] if len(args) > 2 else 0)
+            if isinstance(mode, str):
+                writing = any(c in mode for c in "wax") and "+" not in mode
+            else:
+                writing = isinstance(flags, int) and flags & 3 == os.O_WRONLY
+            if not writing:
+                path = os.path.abspath(os.fsdecode(args[0]))
+                if parted.pop(me(), None) != path:
+                    write(("held " if parts and holds(frame_at(1)) else "") + path)
+        elif event == "wz.read-part" and parts:
+            parted[me()] = args[0]
+            write("part " + json.dumps(list(args)))
+        elif event == "subprocess.Popen" and args:
+            write("spawn " + os.path.basename(os.fsdecode(args[0] or "?")))
+    return hook
+'''
 
 
-#: Run as `python3 -c AUDIT <module> <arm>`: the arm, with every file it opens to read written,
-#: a line each, to `$WZ_ARM_READS_OUT`, and every program it starts as `spawn <name>`.
-AUDIT = r'''
+#: Run as `python3 -c AUDIT <module> <arm>`: the arm, with what it reads and starts written (`RECORDER`) to
+#: `$WZ_ARM_READS_OUT`; where looks are asked for a part of a file is the file, as it is to bx.
+AUDIT = RECORDER + r'''
 import os, runpy, sys
 _out = open(os.environ["WZ_ARM_READS_OUT"], "w", encoding="utf-8")
-def _hook(event, args, _out=_out, _os=os):
-    if event == "open" and args and isinstance(args[0], (str, bytes, _os.PathLike)):
-        mode, flags = args[1], (args[2] if len(args) > 2 else 0)
-        if isinstance(mode, str):
-            writing = any(c in mode for c in "wax") and "+" not in mode
-        else:
-            writing = isinstance(flags, int) and flags & 3 == _os.O_WRONLY
-        if not writing:
-            _out.write(_os.path.abspath(_os.fsdecode(args[0])) + "\n")
+def _write(line, _out=_out):
+    _out.write(line + "\n")
+    _out.flush()
+sys.addaudithook(recorder(_write, not os.environ.get("WZ_ARM_LOOKS")))
+if os.environ.get("WZ_ARM_LOOKS"):
+    # No audit event tells of a look, and what asks whether a file is there asks os.stat for it.
+    def _look(path, *args, _stat=os.stat, _out=_out, _os=os, **kwargs):
+        if isinstance(path, (str, bytes, _os.PathLike)):
+            _out.write("look " + _os.path.abspath(_os.fsdecode(path)) + "\n")
             _out.flush()
-    elif event == "subprocess.Popen" and args:
-        _out.write("spawn " + _os.path.basename(_os.fsdecode(args[0] or "?")) + "\n")
-        _out.flush()
-sys.addaudithook(_hook)
-_module, _arm = sys.argv[1], sys.argv[2]
+        return _stat(path, *args, **kwargs)
+    os.stat = _look
+_module, *_arm = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(os.path.abspath(_module)))
-sys.argv = [_module, _arm]
+sys.argv = [_module, *_arm]
 runpy.run_path(_module, run_name="__main__")
 '''
 
 
-def tracked_reads(lines: list[str], root: str, tracked: set[str], gitlinks: set[str]) -> tuple[set[str], set[str]]:
+def tracked_reads(lines: list[str], root: str, tracked: set[str], gitlinks: set[str]) -> tuple[set[Read], set[str]]:
     """What an audit's lines say an arm read of the tree (each path below `root` that is
-    tracked, or the gitlink a path inside a submodule is under), and the programs it started."""
-    reads: set[str] = set()
+    tracked, whole or by a part, or the gitlink a path inside a submodule is under), and the programs it started."""
+    reads: set[Read] = set()
     spawned: set[str] = set()
     prefix = root.rstrip("/") + "/"
     for line in lines:
         if line.startswith("spawn "):
             spawned.add(line[len("spawn "):])
             continue
-        path = os.path.normpath(line)
+        if line.startswith("held "):
+            # Every arm of a tool that holds itself: `READ_THROUGH` says which rows bear on which arm.
+            continue
+        path, pattern = json.loads(line[len("part "):]) if line.startswith("part ") else (line.removeprefix("look "), None)
+        path = os.path.normpath(path)
         if not path.startswith(prefix):
             continue
         rel = path[len(prefix):]
         if rel in tracked:
-            reads.add(rel)
+            reads.add(rel if pattern is None else (rel, pattern))
             continue
         link = next((g for g in gitlinks if rel.startswith(g + "/")), None)
         if link is not None:
@@ -475,30 +751,47 @@ def tracked_reads(lines: list[str], root: str, tracked: set[str], gitlinks: set[
     return reads, spawned
 
 
-def audit_arm(rel: str, arm: str, tracked: set[str], gitlinks: set[str]) -> tuple[int, set[str], set[str], str]:
-    """The arm run under the audit: its status, what it read of the tree, the programs it
-    started, and the end of what it printed."""
+def audited(rel: str, arm: str, python: str, env: Mapping[str, str], out: str, looks: bool = False
+            ) -> tuple[list[str], dict[str, str]]:
+    """The command and the environment of an arm run under the audit, which writes what it opened to `out`, and
+    with `looks` what it asked the presence, the kind or the size of too."""
+    return ([python, "-B", "-c", AUDIT, rel, *arm.split()],
+            {**os.environ, **env, "WZ_ARM_READS_OUT": out, "WZ_ARM_LOOKS": "1" if looks else ""})
+
+
+def audit_arm(tree: Checkout, rel: str, arm: str, python: str = sys.executable,
+              env: Mapping[str, str] = MappingProxyType({}), looks: bool = False) -> tuple[int, set[Read], set[str], str]:
+    """The arm run in `tree` under the audit: its status, what it read of the tree, the programs it
+    started, and what it printed. `python` runs it, with `env` added to this process's own: a reading of what an
+    arm reads where another program starts it names both as that program does. With `looks` a file it only looked at is
+    read, as it is to bx, which refuses an action's run that looks at a file it does not declare."""
     with tempfile.TemporaryDirectory(prefix="wz-arm-reads-") as held:
         out = Path(held, "reads")
-        result = subprocess.run([sys.executable, "-B", "-c", AUDIT, rel, arm], cwd=REPO_ROOT, capture_output=True,
-                                text=True, stdin=subprocess.DEVNULL, check=False,
-                                env={**os.environ, "WZ_ARM_READS_OUT": str(out)})
+        argv, given = audited(rel, arm, python, env, str(out), looks)
+        result = subprocess.run(argv, cwd=tree.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                check=False, env=given)
         lines = out.read_text(encoding="utf-8").splitlines() if out.is_file() else []
-    reads, spawned = tracked_reads(lines, str(REPO_ROOT), tracked, gitlinks)
-    tail = "\n".join((result.stdout + result.stderr).strip().split("\n")[-TAIL_LINES:])
-    return result.returncode, reads, spawned, tail
+    reads, spawned = tracked_reads(lines, str(tree.root), set(tree.oids) - tree.gitlinks, tree.gitlinks)
+    return result.returncode, reads, spawned, result.stdout + result.stderr
 
 
-def undeclared(reads: set[str], closure: set[str], globs: tuple[str, ...]) -> list[str]:
-    """The paths an arm read that neither its globs nor its import closure name."""
-    return sorted(p for p in reads if p not in closure and not matches(p, globs))
+def undeclared(reads: set[Read], closure: set[str], declared: tuple[Read, ...]) -> list[str]:
+    """What an arm read that neither its declaration nor its import closure names. A part is named by itself or
+    by the whole file; a whole file by no part of it."""
+    globs, named = whole(declared), set(parts(declared))
+
+    def says(read: Read) -> bool:
+        path = path_of(read)
+        return path in closure or matches(path, globs) or read in named
+
+    return sorted(said_read(read) for read in reads if not says(read))
 
 
-def missed_reads(rel: str, arm: str, reads: set[str], closure: set[str], globs: tuple[str, ...],
-                 through: dict[str, tuple[str, ...]] = READ_THROUGH) -> tuple[int, str]:
-    """How many paths the arm read that its declaration leaves out, and the finding that names them
+def missed_reads(rel: str, arm: str, reads: set[Read], closure: set[str], declared: tuple[Read, ...],
+                 through: dict[str, tuple[Read, ...]] = READ_THROUGH) -> tuple[int, str]:
+    """How many reads of the arm its declaration leaves out, and the finding that names them
     ('' where there is none)."""
-    missed = undeclared(reads, closure, globs + inherited_reads(closure, through))
+    missed = undeclared(reads, closure, declared + inherited_reads(closure, through))
     if not missed:
         return 0, ""
     more = f" and {len(missed) - NAMED_READS} more" if len(missed) > NAMED_READS else ""
@@ -506,28 +799,20 @@ def missed_reads(rel: str, arm: str, reads: set[str], closure: set[str], globs: 
                          f"{', '.join(missed[:NAMED_READS])}{more}")
 
 
-def audited_verdict(status: int, tail: str, missed: tuple[int, str]) -> tuple[int, str]:
+def audited_verdict(status: int, output: str, missed: tuple[int, str]) -> tuple[int, str]:
     """The status and the words of an arm run under the audit: its own where it failed, else a
     failure where it read what it does not declare."""
     count, finding = missed
-    return (1, finding) if status == 0 and count else (status, tail)
-
-
-def tracked_paths() -> tuple[set[str], set[str]]:
-    """The paths git tracks, and those of them that are a submodule."""
-    return (set(git_lines("ls-files")),
-            {line.split("\t", 1)[1] for line in git_lines("ls-files", "-s") if line.startswith("160000 ")})
+    return (1, finding) if status == 0 and count else (status, output)
 
 
 def check() -> int:
-    modules = lib_modules()
-    siblings = set(modules)
-    tracked, gitlinks = tracked_paths()
-    findings = read_through_findings(READ_THROUGH, siblings, tracked | gitlinks)
+    tree = checkout_at(REPO_ROOT)
+    findings = read_through_findings(READ_THROUGH, set(tree.modules), set(tree.oids))
     with_selftest = 0
-    declared: list[tuple[str, str, tuple[str, ...]]] = []
-    for rel in modules:
-        source = read_tracked(rel)
+    declared: dict[Arm, tuple[Read, ...]] = {}
+    for rel in tree.modules:
+        source = tree.read(rel)
         if source is None:
             continue
         with_selftest += carries_selftest_constant(source)
@@ -536,30 +821,36 @@ def check() -> int:
         except ValueError as err:
             findings.append(f"{rel}: {err}")
             continue
-        for arm, globs in reads.items():
+        for arm, arm_reads in reads.items():
             if not carries_constant(source, arm):
                 findings.append(f"{rel}: {ARM_READS_NAME} declares {arm}, an arm the module does not accept")
                 continue
-            for glob in globs:
-                if not any(matches(path, (glob,)) for path in tracked | gitlinks):
+            for glob in whole(arm_reads):
+                if not any(matches(path, (glob,)) for path in tree.oids):
                     findings.append(f"{rel} {arm}: {glob} names no tracked path, so it declares a read of nothing")
-            declared.append((rel, arm, globs))
-    for rel, arm, globs in declared:
-        status, reads, spawned, tail = audit_arm(rel, arm, tracked, gitlinks)
-        if status != 0:
-            findings.append(f"{rel} {arm} ended rc={status} under the audit, so what it reads was not all "
-                            "seen:\n      " + tail.replace("\n", "\n      "))
-        missed, finding = missed_reads(rel, arm, reads, import_closure(rel, read_tracked, siblings), globs)
+            for part in parts(arm_reads):
+                if part[0] not in tree.oids or not part_of_text(tree.read(part[0]) or "", part[1]):
+                    findings.append(f"{rel} {arm}: {said_read(part)} is no text of the tree, so it declares a read of nothing")
+            declared[Arm(rel, arm, "")] = arm_reads
+
+    def audited(arm: Arm) -> tuple[int, str]:
+        status, reads, spawned, _ = audit_arm(tree, arm.module, arm.arm)
+        missed, finding = missed_reads(arm.module, arm.arm, reads, tree.closure(arm.module), declared[arm])
         if missed:
             findings.append(finding)
         started = f"; it started {', '.join(sorted(spawned))}, whose reads the globs name" if spawned else ""
-        print(f"  {rel} {arm}: {len(reads)} tracked path(s) read, {missed} undeclared{started}")
+        # Its red is its own leg's to say, and a finding here would say it twice.
+        ended = f"; it ended rc={status}, and what it reads past there is not seen" if status else ""
+        return missed, f"{len(reads)} tracked path(s) read, {missed} undeclared{started}{ended}"
+
+    for arm, (_, said, secs) in run_arms(sorted(declared), audited).items():
+        print(f"  {arm.module} {arm.arm}: {said} ({secs:.1f} s)")
     if findings:
         print("changed-gate-selftests: FAIL", file=sys.stderr)
-        for finding in findings:
+        for finding in sorted(findings):
             print(f"  - {finding}", file=sys.stderr)
         return 1
-    selftests_declared = len({rel for rel, arm, _ in declared if arm == SELFTEST})
+    selftests_declared = len({one.module for one in declared if one.arm == SELFTEST})
     print(f"changed-gate-selftests: {len(declared)} declared arm(s) read what they declare; "
           f"{selftests_declared} of the {with_selftest} module(s) of scripts/lib with a --selftest declare what "
           "it reads, and the rest are selected by their own source alone")
@@ -660,6 +951,8 @@ def selftest() -> int:
     expect("a literal table is read as its arms and globs",
            declared_reads(stated) == {"--selftest": ("deploy/a.toml", "configs/**"),
                                       "--check": ("crates/*/Cargo.toml",)}, declared_reads(stated))
+    expect("a part of a file is read as its path and pattern",
+           declared_reads('ARM_READS = {"--check": ("a", ("b.toml", r"^x$"))}\n') == {"--check": ("a", ("b.toml", "^x$"))})
     expect("an annotated table is read too",
            declared_reads('ARM_READS: dict = {"--check": ("a",)}\n') == {"--check": ("a",)})
     expect("a module that names the table only in a comment or a string declares nothing",
@@ -673,6 +966,9 @@ def selftest() -> int:
         ("a list in place of a tuple", 'ARM_READS = {"--check": ["a"]}\n', "no tuple"),
         ("no glob", 'ARM_READS = {"--check": ()}\n', "no tuple"),
         ("an absolute glob", 'ARM_READS = {"--check": ("/etc/x",)}\n', "no tuple"),
+        ("a part with no pattern", 'ARM_READS = {"--check": (("a",),)}\n', "no tuple"),
+        ("a part of an absolute path", 'ARM_READS = {"--check": (("/etc/x", "a"),)}\n', "no tuple"),
+        ("a part whose pattern is none", 'ARM_READS = {"--check": (("a", "("),)}\n', "no tuple"),
         ("a module that does not parse", "ARM_READS = {\n", "does not parse"),
     ):
         try:
@@ -747,6 +1043,18 @@ def selftest() -> int:
         expect("a declaration that cannot be read stops the selection, naming its module",
                str(err).startswith("scripts/lib/bad.py: "), str(err))
 
+    # A part of a file. Red when a change beside the part asks the arm, or one in it, or one that cannot be told,
+    # does not.
+    parted = {"scripts/lib/part.py": 'ARM_READS = {"--selftest": (("t.toml", r"^x = .*$"),)}\n', "t.toml": "x = 1\ny = 1\n"}
+    for name, before, want in (
+        ("beside it", "x = 1\ny = 2\nz = 3\n", []),
+        ("in it", "x = 2\ny = 1\n", ["it reads a part of t.toml that changed"]),
+        ("that gave it its text", "y = 1\n", ["it reads a part of t.toml that changed"]),
+        ("that made the file", None, ["it reads a part of t.toml that changed"]),
+    ):
+        got = [arm.why for arm in selection(["t.toml"], parted.get, ["scripts/lib/part.py"], {}, {"t.toml": before}.get)]
+        expect(f"an arm that reads a part of a file is {'' if want else 'not '}asked for a change {name}", got == want, got)
+
     inherited = inherited_reads({"lib/a.py", "lib/b.py"}, {"lib/b.py": ("t.toml",), "lib/c.py": ("u.toml",)})
     expect("an arm reads through the modules of its closure alone", inherited == ("t.toml",), inherited)
     found = read_through_findings({"lib/a.py": ("t/*.toml",), "lib/gone.py": ("t/b.toml", "t/none.toml")},
@@ -754,22 +1062,95 @@ def selftest() -> int:
     expect("a row of reads through no module, and one of no path, are each named", found == [
         "READ_THROUGH names lib/gone.py, which is no module of scripts/lib",
         "READ_THROUGH gives lib/gone.py t/none.toml, which names no tracked path"], found)
-    expect("the tools that hold themselves read their budgets through what holds them",
-           inherited_reads({"scripts/lib/tool_memory.py"}, READ_THROUGH) == ("scripts/lib/tool_budgets.toml",))
+    # The budgets. Red when the row of a tool the arm is, imports or starts does not ask it, or another tool's does.
+    held_by = {"scripts/lib/arm.py": 'import tool_memory, helper\nARM_READS = {"--check": ("scripts/lib/started.py",)}\n',
+               "scripts/lib/helper.py": "", "scripts/lib/started.py": "", "scripts/lib/other.py": "",
+               "scripts/lib/tool_memory.py": ""}
+    budgets = "scripts/lib/tool_budgets.toml"
+    rows = {name: f'[tool."{name}"]\nmem_mb = 1\nwhere = "bx"\n'
+            for name in ("arm.py", "arm.py --check", "arm.pyx", "helper.py", "other.py", "started.py --write")}
+    held_by[budgets] = "# of the tools\n\n" + "\n".join(rows.values())
+    asked_by = {name: [arm.arm for arm in selection(
+        [budgets], held_by.get, sorted(rel for rel in held_by if rel.endswith(".py")),
+        was={budgets: held_by[budgets].replace(row, row.replace("= 1", "= 2"))}.get)] for name, row in rows.items()}
+    expect("a budget asks the arms of the tool it holds and of those that import or start it, and no other",
+           asked_by == {name: [] if name in ("arm.pyx", "other.py") else ["--check"] for name in rows}, asked_by)
+    of_judge = parts(all_reads((), {"scripts/lib/tool_memory.py", "scripts/lib/changed_gate_selftests.py"},
+                               lib_modules_on_disk()))
+    expect("and the rows of a tool of the tree are found in the tree's table", any(
+        'changed_gate_selftests.py --selftest"]' in part_of_text(read_tracked(path) or "", pattern)
+        for path, pattern in of_judge), of_judge)
+    expect("an arm that opens the table for itself reads all of it, which the rows it is held by do not say",
+           missed_reads("scripts/lib/arm.py", "--check", {budgets}, {"scripts/lib/tool_memory.py"}, (), READ_THROUGH)[0]
+           == 1)
 
     # The audit's reading of its lines.
     root = "/w/tree"
+    argv, given = audited("scripts/lib/a.py", "--arm", "/tools/python", {"WHERE": "there"}, "/scratch/reads")
+    # Red when an arm another program starts is read with this process's interpreter or without that one's words.
+    expect("an arm is audited by the interpreter and with the environment it is asked with",
+           (argv[0], argv[-2:], given["WHERE"], given["WZ_ARM_READS_OUT"])
+           == ("/tools/python", ["scripts/lib/a.py", "--arm"], "there", "/scratch/reads"), (argv[0], argv[-2:]))
+    # Red when every audit takes a look for a read, or none can.
+    expect("a look is told where it is asked for alone", (given["WZ_ARM_LOOKS"], audited(
+        "scripts/lib/a.py", "--arm", "python3", {}, "/scratch/reads", True)[1]["WZ_ARM_LOOKS"]) == ("", "1"))
     reads, spawned = tracked_reads(
         ["/w/tree/deploy/a.toml", "/w/tree/./configs/p.conf", "/usr/lib/python3/json/__init__.py",
          "/w/tree/scripts/lib/__pycache__/x.pyc", "/w/tree/vendor/sub/include/a.h", "/w/treeish/deploy/a.toml",
-         "spawn cargo"],
-        root, {"deploy/a.toml", "configs/p.conf"}, {"vendor/sub"})
-    expect("an audit reads the tracked paths below the root, a submodule's file as its gitlink, and the "
-           "programs started", (reads, spawned) == ({"deploy/a.toml", "configs/p.conf", "vendor/sub"}, {"cargo"}),
+         "look /w/tree/configs/looked.toml", "look /w/tree/configs", "spawn cargo"],
+        root, {"deploy/a.toml", "configs/p.conf", "configs/looked.toml"}, {"vendor/sub"})
+    expect("an audit reads the tracked paths below the root, looked at or opened, a submodule's file as its gitlink, and "
+           "the programs started",
+           (reads, spawned) == ({"deploy/a.toml", "configs/p.conf", "configs/looked.toml", "vendor/sub"}, {"cargo"}),
            (reads, spawned))
     expect("a read neither the globs nor the closure name is undeclared, and only that",
            undeclared({"deploy/a.toml", "scripts/lib/helper.py", "configs/p.conf"}, {"scripts/lib/helper.py"},
                       ("deploy/*.toml",)) == ["configs/p.conf"])
+
+    row = ("deploy/a.toml", "^x$")
+    expect("a part is named by itself or by its file, and a file by no part of it",
+           [undeclared({read}, set(), (declared,)) for read, declared in (
+               (row, row), (row, "deploy/*.toml"), ("deploy/a.toml", row), (row, ("deploy/a.toml", "^y$")))]
+           == [[], [], ["deploy/a.toml"], ["the part '^x$' of deploy/a.toml"]])
+    # The recorder, over what this process does. Red when an arm that opens a file whole beside its part of it is
+    # taken at its declaration, a read by the part is taken for one of the file, or what a tool opens beside its
+    # own budget is taken for that.
+    made: dict[str, Callable] = {}
+    exec(RECORDER, made)
+    with tempfile.TemporaryDirectory(prefix="wz-arm-part-") as held:
+        there = Path(held).resolve()
+        for name in ("t.toml", "u.toml"):
+            (there / name).write_text("x = 1\ny = 1\nx = 2\n", encoding="utf-8")
+        t, u, pattern = there / "t.toml", there / "u.toml", "^x = .*$"
+        tool: dict[str, Callable] = {}
+        exec(compile("def hold(path):\n    open(path).close()\n\n\ndef own(path):\n    open(path).close()\n",
+                     str(there / "tool_memory.py"), "exec"), tool)
+
+        def recorded(act: Callable[[], object], by_part: bool = True) -> set[Read]:
+            lines: list[str] = []
+            hook = made["recorder"](lines.append, by_part)
+            on = [True]
+            # A hook is there until the process ends, so it is told when to stop.
+            sys.addaudithook(lambda event, args: hook(event, args) if on[0] else None)
+            act()
+            on[0] = False
+            return tracked_reads(lines, str(there), {"t.toml", "u.toml"}, set())[0]
+
+        given_part: list[str] = []
+        for name, act, by_part, want in (
+            ("a part of a file", lambda: given_part.append(read_part(t, pattern)), True, {("t.toml", pattern)}),
+            ("a part of a file, then the file", lambda: (read_part(t, pattern), t.read_text(encoding="utf-8")), True,
+             {("t.toml", pattern), "t.toml"}),
+            ("a part of one file and the whole of another", lambda: (read_part(t, pattern), u.read_bytes()), True,
+             {("t.toml", pattern), "u.toml"}),
+            ("a part where bx is asked, which knows files", lambda: read_part(t, pattern), False, {"t.toml"}),
+            ("a file to write it", lambda: open(u, "a").close(), True, set()),
+            ("its own budget", lambda: tool["hold"](str(t)), True, set()),
+            ("a file by the module that holds it, past that", lambda: tool["own"](str(t)), True, {"t.toml"}),
+        ):
+            got = recorded(act, by_part)
+            expect(f"an arm that opens {name} is recorded so", got == want, got)
+        expect("and it is given the part's text alone", given_part == ["x = 1\nx = 2"], given_part)
 
     # What a landing's run of a declared arm refuses it for. Red while an arm that passes and reads past
     # its table is taken for good, or a failed arm's words are lost to what it read.
@@ -782,16 +1163,79 @@ def selftest() -> int:
     expect("an arm that reads what it declares passes", audited_verdict(0, "ok", missed_reads(
         "scripts/lib/g.py", SELFTEST, {"crates/a/Cargo.toml"}, set(), table, {})) == (0, "ok"))
 
+    # A gate red on main and on the change. Red while a line main says is laid at the change, or one the change
+    # brings is taken for main's.
+    ours, mains = Path("/w/ours"), Path("/w/mains")
+    said = "gate: 3 of 41 rows\n  /w/mains/a.rs:12 is wrong\n  [ok] a case\n"
+    for name, output, want in (
+        ("the same findings, on other lines and in another checkout",
+         "gate: 3 of 44 rows\n  /w/ours/a.rs:19 is wrong\n", []),
+        ("one more case that passes", "gate: 3 of 41 rows\n  /w/ours/a.rs:12 is wrong\n  [ok] b case\n", []),
+        ("a finding main has not", "  /w/ours/a.rs:12 is wrong\n  /w/ours/b.rs:1 is wrong\n", ["  /w/ours/b.rs:1 is wrong"]),
+        ("a finding main has once and the change twice", "  /w/ours/a.rs:12 is wrong\n  /w/ours/a.rs:30 is wrong\n",
+         ["  /w/ours/a.rs:30 is wrong"]),
+        ("another end than main's findings", "Traceback (most recent call last):\n", ["Traceback (most recent call last):"]),
+    ):
+        got = brought(output, ours, said, mains)
+        expect(f"what a change brings to a red of main: {name}", got == want, got)
+
+    green, red, worse, lost = (Arm(f"scripts/lib/{name}.py", "--check", "it reads t") for name in "abcd")
+    ran = {green: (0, "", 0.1), red: (1, "t:3 is wrong\n", 0.2), worse: (1, "t:3 is wrong\nu:1 is wrong\n", 0.3),
+           lost: (2, "boom\n", 0.4)}
+    mains = {red: (1, "t:9 is wrong\n", 0.2), worse: (1, "t:9 is wrong\n", 0.2), lost: (0, "", 0.2)}
+    got = refusals(ran, ours, mains, mains_root=Path("/w/mains"))
+    expect("a change is refused for the red it makes and the line it adds, and not for main's red",
+           got == {worse: "it is red on main too, and does not say there:\nu:1 is wrong", lost: "boom"}, got)
+    got = refusals({red: ran[red]}, ours, {}, Path("/w/mains"))
+    expect("a red main's run was not made of is the change's", got == {red: "t:3 is wrong"}, got)
+    kept = Arm("scripts/lib/e.py", SELFTEST, "it reads t")
+    lines = told([red], {red: (1, "read 3\nt: FAIL -- wrong\nend\n", 0.2)}, {})
+    expect("main's red is told with what it says fails", lines[0].endswith("(0.2 s; it reads t): t: FAIL -- wrong"), lines)
+    got = [line.split(" (")[0].split() for line in told([green, red, worse, kept], {a: ran[a] for a in (green, red, worse)},
+                                                        {worse: "x"})]
+    expect("each arm is told by its verdict, main's red and a kept pass among them", got[:4] == [
+        ["ok", green.module, "--check"], ["main's", "red", red.module, "--check"],
+        ["FAIL", "rc=1", worse.module, "--check"], ["ok", kept.module, SELFTEST]], got)
+
+    # The name a pass is kept under. Red while a change of what the arm reads finds the old pass.
+    files = {"scripts/lib/judge.py": 'import helper\nARM_READS = {"--selftest": ("t/*",), "--check": ("t/*",)}\n',
+             "scripts/lib/helper.py": "", "scripts/lib/alone.py": 'p.add_argument("--selftest")\n',
+             "scripts/lib/changed_gate_selftests.py": "", "t/a": "", "u/other": ""}
+
+    def name(arm: str = SELFTEST, module: str = "judge", day: str = "d", moved: tuple[str, ...] = (),
+             table: tuple[str, ...] | None = None, **ids: str) -> str | None:
+        listing = [f"100644 {ids.get(Path(rel).stem, '1')} 0\t{rel}" for rel in files]
+        return Checkout(ours, listing, list(moved), files.get).pass_key(Arm(f"scripts/lib/{module}.py", arm, ""), day, table)
+
+    first = name()
+    expect("a pass is found over the same content, whatever else moved", first is not None and first == name(other="2"))
+    expect("and not once a path it reads, a module it imports or the day is another",
+           len({first, name(a="2"), name(helper="2"), name(day="e")}) == 4)
+    expect("no pass is kept of a check, of a selftest that declares nothing, or of files the index has not",
+           [name("--check"), name(module="alone"), name(moved=("t/a",))] == [None] * 3 and name(moved=("u/other",)) == first)
+    alone = [name(module="alone", table=table, **ids) for table, ids in ((("t/*",), {}), (("t/*",), {"a": "2"}), ((), {}), ((), {"a": "2"}))]
+    expect("one that declares nothing is named by what another table says it reads, a check too",
+           len(set(alone[:3])) == 3 and alone[2] == alone[3] is not None and name("--check", table=("t/*",)) not in {None, first}, alone)
+    files |= {"scripts/lib/part.py": 'ARM_READS = {"--selftest": (("u/other", r"^x = .*$"),)}\n', "u/other": "x = 1\ny = 1\n"}
+    first = name(module="part")
+    files["u/other"] = "x = 1\ny = 2\n"
+    beside = name(module="part", other="2")
+    files["u/other"] = "x = 2\ny = 2\n"
+    expect("a pass of an arm that reads a part is found where the file changed beside it, and not where the part did",
+           first is not None and first == beside != name(module="part", other="3"))
+
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.
-    on_disk = lib_modules_on_disk()
+    modules = lib_modules_on_disk()
+    on_disk = {rel: read_tracked(rel) for rel in [*modules, "scripts/wz-verify.sh", "scripts/run-ci.sh"]}
     for name, changed, arm in INCIDENTS:
-        got = [(a.module, a.arm) for a in selection(list(changed), read_tracked, on_disk)]
+        got = [(a.module, a.arm) for a in selection(list(changed), on_disk.get, modules)]
         expect(f"{name} selects {arm[0]} {arm[1]}", arm in got, got)
-    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], read_tracked, on_disk)]
+    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], on_disk.get, modules)
+           if a.module.endswith(".sh")]
     expect("the script the landing's gates are run by is selected where it changes, and the lanes' is not",
            got == [("scripts/wz-verify.sh", SELFTEST)], got)
-    got = selection(["docs/notes.md"], read_tracked, on_disk)
+    got = selection(["LICENSE"], on_disk.get, modules)
     expect("CONTROL: a change no arm reads selects nothing", got == [], got)
 
     if failures:

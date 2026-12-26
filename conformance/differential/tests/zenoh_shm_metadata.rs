@@ -755,6 +755,6 @@ fn the_comparison_sees_a_descriptor_that_differs() {
     b.pop();
     assert_ne!(a, b);
     assert_ne!(wz::alignment(), wz::errors());
-    let r = catch_unwind(AssertUnwindSafe(|| wz::unset_len()));
+    let r = catch_unwind(AssertUnwindSafe(wz::unset_len));
     assert!(r.is_ok());
 }

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the doors that name a session's links, or lend it the program's memory, answer, in one
-//! place: each door's codes as its declaration states them (`crates/wz-capi-core/include/zext/`),
+//! place: each door's codes as its declaration states them (`crates/wz-capi-port/include/zext/`),
 //! each beside the one condition it is stated under, and the refusal a call's own arguments
 //! require. A target says what it handed in and what has become of the session ([`Moment`]); whether
 //! the answer is one the header allows is judged here and nowhere else.
@@ -161,9 +161,11 @@ pub const RECEIVE: Answers = Answers(&[
 ]);
 
 /// The share of the rows kept for history caches (`session.h`): how many the build keeps is not
-/// the program's to know, so a share past them may be refused and one of no row may not.
+/// the program's to know, so a share past them may be refused and one of no row may not, unless
+/// the build keeps none and refuses every share.
 pub const HISTORY_SHARE: Answers = Answers(&[
     (Z_OK, Always),
+    (ZEXT_ERR_UNSUPPORTED, Always),
     (Z_EINVAL, Stated),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
 ]);

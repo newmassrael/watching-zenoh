@@ -93,6 +93,9 @@ esac
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$root" || exit 2
+# shellcheck source=scripts/lib/zext-include.sh
+source "$root/scripts/lib/zext-include.sh"
+zext_include="$(zext_include_of "$root")" || exit 2
 scratch="${WZ_APP_PLANE_ORACLE_SCRATCH:-$WZ_ARTIFACTS/target/app-plane-oracle}"
 mkdir -p "$scratch" || exit 2
 
@@ -189,7 +192,7 @@ peer_build="$scratch/peer-build"
 # the project never reads, which the read-back refuses.
 rm -f "$peer_build/CMakeCache.txt"
 if ! cmake -S "$party_dir" -B "$peer_build" \
-    -DWZ_ORACLE_PICO_INCLUDE="$scratch/wz-$first_variant/pico-arm-include-wz_party;$root/crates/wz-capi-core/include" \
+    -DWZ_ORACLE_PICO_INCLUDE="$scratch/wz-$first_variant/pico-arm-include-wz_party;$zext_include" \
     -DWZ_ORACLE_PICO_LIBRARY="$scratch/wz-$first_variant/libwz_capi_pico.so" \
     ${peer_cmake_args[@]+"${peer_cmake_args[@]}"} ${bound_args[@]+"${bound_args[@]}"} \
     > "$scratch/peer-configure.log" 2>&1; then

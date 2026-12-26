@@ -14,6 +14,8 @@
 
 #![cfg(not(feature = "one-thread"))]
 
+use wz_test_panics as _;
+
 mod models {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;

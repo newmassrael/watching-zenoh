@@ -58,9 +58,10 @@ pub fn within<T: Send + 'static>(
 ) -> Result<(T, Duration), Duration> {
     let started = Instant::now();
     let (sent, got) = mpsc::channel();
+    let runs = crate::trace::carried();
     let worker = std::thread::spawn(move || {
         // Nobody receives it once the caller has stopped waiting, and then it is moot.
-        let _ = sent.send(run());
+        let _ = sent.send(runs.over(run));
     });
     let clock = || {
         (

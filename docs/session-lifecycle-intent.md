@@ -499,10 +499,11 @@ Each step lands with its own done-when; sizes are not estimated here.
      it on the session of every dial and re-dial of that plan, the way
      upstream's `connect` dials each scouted locator for its zid. A plain
      `Add` and the startup seed still name no node. Witness:
-     `crates/wz-runtime-tokio/tests/connect_and_open_session.rs`, where one
-     far end answers every InitSyn with the same InitAck. A dial made for
-     another zid sends a Close carrying INVALID and no OpenSyn. A dial made
-     for the zid it carries sends its OpenSyn.
+     `an_init_ack_from_another_node_than_the_dial_named_closes_invalid_before_the_open`
+     and `an_init_ack_from_the_node_the_dial_named_is_admitted_whatever_its_spelling`
+     of `wz-session-core`, and `tests::node_dial` of `wz-capi-coop`. A dial
+     made for another zid sends a Close carrying INVALID and no OpenSyn. A dial
+     made for the zid it carries sends its OpenSyn.
    - **2c, the C ABI's scouted open (Round 3542).** `open_scouted` dials the
      locator a Hello gave for the node that sent it. Its check after the
      handshake (compare, then drain the session) is gone. The node's zid is

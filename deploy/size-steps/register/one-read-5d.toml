@@ -1,0 +1,19 @@
+title = "one read, step 5d: the walk asks a link for its unit and says when it is over"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-5d-1226"
+change = "I8850b3dd2dbe1f81077ede22c8737cdc9f1c0d50"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+measured = ["nostd=+192", "pdef=+304", "api=+304", "ship=+288"]
+# A step of the replacement one-read, judged where that is complete (note 6.1). Read at ac525bfb57c, RAM 0 in each.
+# What grew there: RowRx's take +2541 and unit_over +419 (pdef) against StreamFlow::receive -2527.
+# On the board (receive-gathered-keys-4, one thread, f04c7206532 to 89dec141bf2): take_held 56 to 220 instructions
+# and OnUnit 206 to 0, receive_placed 212 to 156, unit_over 0 to 53, input_held 25 to 50, walk_read 94 to 101:
+# 13 instructions fewer and about 5 lines of L1 more, 4.4 of them unit_over. Paid by one-read-5d2.
+# The image bytes above, and 5a's (pdef 96, api 144), are to be below 0 at the sum of 5e and 5f. The images hold
+# no links_tell, so row_step, walk_read and the take pay them and not that body.
+deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::lends_until_next_receive", "Asked", "leave_lent", "let_go_lent", "let_go_left", "FaceRx::let_go", "FaceRx::LEAVES_RECORDS", "hand_left", "take_or_lose", "SessionPump::take_input_now", "UdpPort::put_back"]
+after = ["one-read-5c"]

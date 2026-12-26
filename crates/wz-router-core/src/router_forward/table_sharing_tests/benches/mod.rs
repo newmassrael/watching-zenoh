@@ -4,12 +4,52 @@
 //! What one thread pays for the router's tables: a write of an admission, a route found by the
 //! index and by a scan, a delivery's lookups of its faces, a declaration
 //! (`docs/router-table-snapshots.md`). What the faces' threads and the writers cost each other is
-//! measured by the module above, which runs both.
+//! `threads`'s, which runs both.
 //!
 //! MEASUREMENTS. Each prints its figures and the population they are of, and judges neither: figures
 //! whose population does not hold measured something else.
 
+use super::super::test_engine::TestLocks;
 use super::*;
+use crate::route_cache::TEST_KEYS;
+use std::time::Instant;
+
+mod threads;
+
+/// How long each write took, from the call to its return: the wait for the tables and the work.
+#[derive(Default)]
+struct Waits(Vec<Duration>);
+
+impl Waits {
+    fn time(&mut self, write: impl FnOnce()) {
+        let began = Instant::now();
+        write();
+        self.0.push(began.elapsed());
+    }
+
+    /// The count, the median, the 99th percentile and the longest, in microseconds.
+    fn line(&mut self) -> String {
+        self.0.sort_unstable();
+        let at = |q: usize| {
+            let index = (self.0.len() * q / 100).min(self.0.len().saturating_sub(1));
+            self.0.get(index).map_or(0, Duration::as_micros)
+        };
+        format!(
+            "n={} p50={}us p99={}us max={}us",
+            self.0.len(),
+            at(50),
+            at(99),
+            self.0.last().map_or(0, Duration::as_micros)
+        )
+    }
+}
+
+/// How many client faces the admission instrument brings up, as many as the starved router of
+/// the data-plane scaling tests admits.
+const ADMITTED: u64 = 2048;
+
+/// The admission instrument reports its writes in bands of this many faces.
+const BAND: u64 = 256;
 
 /// What a copy of `value` costs and what letting the copy go costs, the least of a few tries.
 fn copy_cost<T: Clone>(value: &T) -> (Duration, Duration) {

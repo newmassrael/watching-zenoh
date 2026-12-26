@@ -114,7 +114,7 @@ pub(crate) type DeclareInto = unsafe fn(
     *mut c_void,
     *const c_void,
     *mut c_void,
-    Stated,
+    Stated<'_>,
 ) -> Result<(), ZResult>;
 
 /// What a kind does of its own when it is declared, handed by its door beside the door's row.
@@ -144,9 +144,6 @@ pub(crate) struct EntityFacts {
     pub(crate) keyed: KeyedKind,
     /// Whether its retraction names its key.
     pub(crate) retraction: Retraction,
-    /// Whether its handle lends its key (`z_subscriber_keyexpr`, `z_queryable_keyexpr`): the loan
-    /// is written in the row's own words when it is declared.
-    pub(crate) lends_key: bool,
     /// The door a refusal is answered at.
     pub(crate) door: Door,
     /// Where a filter's options hold their moved encoding ([`encoding_place`]), which the door takes
@@ -217,38 +214,61 @@ pub(crate) enum Declare {
 /// What a declaring door states beside its upstream options, as it hands it to the body it shares
 /// with its upstream twin: the set of links the entity is limited to and, from a publisher's
 /// door, the one node it is declared for, each as its admission left it. An upstream door states
-/// neither ([`Stated::NONE`]), and a build whose doors state neither keeps no byte of it.
+/// neither ([`Stated::NONE`]). Each is lent where its door read it, so no door copies one for the
+/// body.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Stated {
+pub(crate) struct Stated<'a> {
     /// The set of links, admitted, or the code of its refusal.
-    pub(crate) links: DoorLinks,
-    /// The node, admitted, or the code of its refusal; none from every door but a publisher's.
+    pub(crate) links: &'a DoorLinks,
+    /// What a publisher's door states alone.
+    pub(crate) publisher: &'a PublisherStated,
+}
+
+impl Stated<'static> {
+    /// Nothing stated: every link and every node.
+    pub(crate) const NONE: Self = Self {
+        links: &DoorLinks::NONE,
+        publisher: &PublisherStated::NONE,
+    };
+}
+
+impl<'a> Stated<'a> {
+    /// A set of links and no node: what every door on a set but a publisher's states.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) const fn on(links: &'a DoorLinks) -> Self {
+        Self {
+            links,
+            publisher: &PublisherStated::NONE,
+        }
+    }
+}
+
+/// What a publisher's door states beside its options and its set of links: every other door's is
+/// [`PublisherStated::NONE`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PublisherStated {
+    /// The node, admitted, or the code of its refusal.
     pub(crate) node: DoorNode,
-    /// The room a publisher is to have for its metadata; none from every door but a publisher's.
+    /// The room the publisher is to have for its metadata.
     #[cfg(feature = "publisher-metadata")]
     pub(crate) metadata: crate::publisher_record::MetadataRoom,
-    /// The matching listeners reserved for a publisher; none from every door but a publisher's.
+    /// The matching listeners reserved for the publisher.
     #[cfg(feature = "publisher-metadata")]
     pub(crate) matching_listeners: u32,
 }
 
-impl Stated {
-    /// Nothing stated: every link and every node.
-    pub(crate) const NONE: Self = Self {
-        links: DoorLinks::NONE,
-        node: DoorNode::NONE,
-        #[cfg(feature = "publisher-metadata")]
-        metadata: crate::publisher_record::MetadataRoom::NONE,
-        #[cfg(feature = "publisher-metadata")]
-        matching_listeners: 0,
-    };
+impl PublisherStated {
+    /// Every node, no room and no listener.
+    pub(crate) const NONE: Self = Self::of(DoorNode::NONE);
 
-    /// A set of links and no node: what every door on a set but a publisher's states.
-    #[cfg(feature = "switch-doors")]
-    const fn on(links: DoorLinks) -> Self {
+    /// `node` alone, no room and no listener.
+    pub(crate) const fn of(node: DoorNode) -> Self {
         Self {
-            links,
-            ..Self::NONE
+            node,
+            #[cfg(feature = "publisher-metadata")]
+            metadata: crate::publisher_record::MetadataRoom::NONE,
+            #[cfg(feature = "publisher-metadata")]
+            matching_listeners: 0,
         }
     }
 }
@@ -270,11 +290,11 @@ pub(crate) struct DeclareRow {
 // A row holds no address, so a shared library's loader writes none.
 const _: () = assert!(align_of::<DeclareRow>() < align_of::<*const c_void>());
 
-/// The body of every door that declares an entity. A null block, where the row needs one, and a
-/// null closure, where it takes one, are refused before anything is declared, the closure consumed;
-/// then the owned block is nulled, as pico nulls it before it declares
-/// (`querier->_val = _z_querier_null();`); then the row's kind declares and writes its handle into
-/// the owned block, none for a background door. A refused declaration leaves the block null.
+/// The body of every door that declares an entity. The owned block is nulled first, as pico nulls it
+/// before it declares (`querier->_val = _z_querier_null();`), so every refusal leaves it null; then a
+/// null block, where the row needs one, and a null closure, where it takes one, are refused before
+/// anything is declared, the closure consumed; then the row's kind declares and writes its handle
+/// into the owned block, none for a background door.
 ///
 /// Out of line in a build that declares many kinds (a query, a queryable or a liveliness plane
 /// adds four to eight rows), where one body serves every door. A build of the subscriber and the
@@ -331,48 +351,10 @@ pub(crate) unsafe fn declare(
     }
 }
 
-/// [`declare`] of a door that states a set of links, the entity limited to the set its options'
-/// `links` admitted (`links`), or refused with the code that admission answered: what the call
-/// moved in let go of by the row's kind and the owned block left null, as on every refusal. Every
-/// door that declares on a set and states nothing else comes here, whatever its kind writes as
-/// its handle.
-///
-/// # Safety
-/// As [`declare`]'s.
-// Out of line: each door on a set would build the statement it hands the body.
-#[cfg(feature = "switch-doors")]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn declare_on(
-    row: &DeclareRow,
-    moves: Moves,
-    zs: *const z_loaned_session_t,
-    out: *mut c_void,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut c_void,
-    options: *const c_void,
-    links: DoorLinks,
-) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe {
-        declare_stated(
-            row,
-            moves,
-            zs,
-            out,
-            keyexpr,
-            callback,
-            options,
-            Stated::on(links),
-        )
-    }
-}
-
 /// [`declare`] of a door that states something beside its upstream options (`stated`): the row's
 /// kind is handed it as its admissions left it and refuses with the code of a refused one, what
-/// the call moved in let go of and the owned block left null, as on every refusal. A publisher's
-/// door, which may state a node beside its set, comes here itself; a door that states a set
-/// alone comes through [`declare_on`].
+/// the call moved in let go of and the owned block left null, as on every refusal. Every door that
+/// states a set comes here ([`Stated::on`]), and a publisher's, which may state a node beside it.
 ///
 /// # Safety
 /// As [`declare`]'s.
@@ -391,7 +373,7 @@ pub(crate) unsafe fn declare_stated(
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
-    stated: Stated,
+    stated: Stated<'_>,
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe { declare_with(row, moves, zs, out, keyexpr, callback, options, stated) }
@@ -412,17 +394,26 @@ unsafe fn declare_with(
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
-    stated: Stated,
+    stated: Stated<'_>,
 ) -> ZResult {
+    if !out.is_null() {
+        // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
+        unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
+    }
     if (row.needs_block && out.is_null()) || (row.takes_closure && callback.is_null()) {
         // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
         // block every closure shares.
         unsafe { crate::abi::closure_drop(callback.cast()) };
+        if let Declare::Entity(EntityFacts {
+            encoding_at: Some(at),
+            ..
+        }) = &row.declare
+        {
+            // SAFETY: the caller's: a filter's options hold their moved encoding where its facts
+            // say.
+            drop(unsafe { moved_encoding(options, usize::from(*at)) });
+        }
         return Z_ERR_NULL;
-    }
-    if !out.is_null() {
-        // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
-        unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
     match &row.declare {
         #[cfg(any(feature = "connectivity", test))]
@@ -488,7 +479,7 @@ unsafe fn declare_entity(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    stated: Stated,
+    stated: Stated<'_>,
 ) -> Result<(), ZResult> {
     let (encoding, on_closed) = match facts.encoding_at {
         None => (None, crate::session::OnClosed::Refuse),
@@ -500,7 +491,7 @@ unsafe fn declare_entity(
     };
     let prologue = || {
         let links = stated.links.admitted_links()?;
-        let node = stated.node.admitted()?;
+        let node = stated.publisher.node.admitted()?;
         // A door that stated no set takes the one the entity's own row of the closed key set
         // names, found by the kind the key set declares the entity as, read by the rule the
         // door stated.
@@ -512,7 +503,8 @@ unsafe fn declare_entity(
                 zs,
                 keyexpr,
                 on_closed,
-                crate::session::Told::of_keyed(facts.keyed),
+                // Asked under the declaration's take.
+                None,
                 #[cfg(feature = "entity-link-table")]
                 (facts.gated_kind(), &mut set),
             )
@@ -530,52 +522,10 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
-    // SAFETY: the caller's, for the facts' kind; `keyexpr` is a live loan.
-    unsafe {
-        declare_read(
-            facts,
-            moves,
-            handle,
-            key,
-            crate::keyexpr::declared_of(keyexpr),
-            (links, node),
-            callback,
-            options,
-            encoding.as_ref().map(OwnedEncoding::view),
-            out,
-            #[cfg(feature = "publisher-metadata")]
-            stated,
-        )
-    }
-}
-
-/// The declaration of an entity of `facts`' kind on the session `handle` once its door read the
-/// session and the key `key` (`existing` when the caller's key is already a declaration), limited
-/// to `links` and addressed to `node`: the kind's order adopted from `callback`, or its ask made
-/// from `options` and `encoding`, then the entity declared ([`declare_by`]) and its handle written
-/// into `out`, none for a background door. A composite declares each publisher it keeps by it, on
-/// the set it took for its own key, as zenoh-pico's advanced publisher declares each by
-/// `z_declare_publisher`.
-///
-/// # Safety
-/// As [`declare`]'s, for a closure and options of the facts' kind.
-// Out of line where an advanced publisher declares the publishers it keeps by it beside the doors.
-#[cfg_attr(feature = "advanced", inline(never))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn declare_read(
-    facts: &EntityFacts,
-    moves: Moves,
-    handle: &PicoSessionHandle,
-    key: &str,
-    existing: Option<&DeclaredKeyexpr>,
-    (links, node): (EntityLinks, Option<SessionZid>),
-    callback: *mut c_void,
-    options: *const c_void,
-    encoding: Option<EncodingRef<'_>>,
-    out: *mut c_void,
-    #[cfg(feature = "publisher-metadata")] stated: Stated,
-) -> Result<(), ZResult> {
     let engine = crate::session::engine_held(handle);
+    // Read before the ask, whose two arms would each read it.
+    // SAFETY: the caller's: `keyexpr` is a live loan, read above.
+    let existing = unsafe { crate::keyexpr::declared_of(keyexpr) };
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
     let mut order;
@@ -589,7 +539,14 @@ pub(crate) unsafe fn declare_read(
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
-        Moves::Filter(asks) => unsafe { asks(options, encoding, handle, node) }?,
+        Moves::Filter(asks) => unsafe {
+            asks(
+                options,
+                encoding.as_ref().map(OwnedEncoding::view),
+                handle,
+                node,
+            )
+        }?,
         #[cfg(any(feature = "connectivity", test))]
         Moves::Written(_) => return Err(Z_ERR_GENERIC),
     };
@@ -604,17 +561,15 @@ pub(crate) unsafe fn declare_read(
         facts.announced_on_callers(keys),
         ask,
         links,
+        crate::keyexpr::row_owner(engine),
+        true,
     )?;
     if out.is_null() {
         return Ok(());
     }
     match moves {
         Moves::Listener(_) => {
-            let handle = if facts.lends_key {
-                EntityHandle::declared(engine, declared.0)
-            } else {
-                EntityHandle::keyless(engine, declared.0)
-            };
+            let handle = EntityHandle::declared(engine, declared.0);
             // SAFETY: the caller's: `out` is a writable block at least as large as a handle
             // (`TypeFacts::of_entity` holds every entity kind's block to it).
             unsafe { out.cast::<EntityHandle>().write(handle) };
@@ -623,11 +578,13 @@ pub(crate) unsafe fn declare_read(
         #[cfg(any(feature = "connectivity", test))]
         Moves::Written(_) => {}
         Moves::Filter(_) => {
-            let filter = WriteFilter::declared(engine, declared);
+            let filter = WriteFilter::declared(declared);
             #[cfg(feature = "publisher-metadata")]
             if let Err(code) =
-                crate::publisher_record::Record::reserve(&filter, engine, stated.metadata)
-                    .and_then(|()| filter.reserve_listeners(engine, stated.matching_listeners))
+                crate::publisher_record::Record::reserve(&filter, engine, stated.publisher.metadata)
+                    .and_then(|()| {
+                        filter.reserve_listeners(engine, stated.publisher.matching_listeners)
+                    })
             {
                 filter.retract(engine);
                 return Err(code);
@@ -650,15 +607,18 @@ pub(crate) unsafe fn declare_read(
 /// its row, limited to the links of `links`, which its door admitted by the session's policy
 /// (`Any` for a door that states none): the engine's one declaration, which declares the entity's
 /// own key and then records and announces the entity to the nodes behind those links. Answers its
-/// row and where the row lends its key, the session's engine not yet written as the loan's owner
-/// (`crate::keyexpr::write_row_owner`). A refusal answers pico's code for its cause at the facts'
-/// door, a callback left in its order's place, and so does a declaration that knows no role of a
-/// kind whose retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
-/// (`refusal::refusal_code`).
-// Out of line where an advanced publisher's parts declare by it beside the doors.
-#[cfg_attr(feature = "advanced", inline(never))]
+/// row and where the row lends its key, the loan's owner `owner`
+/// ([`crate::keyexpr::row_owner`]). Where
+/// `needs_link`, one a session whose links are lost cannot tell them is refused with the code of
+/// its first send ([`crate::session::Told`]); a part of a composite, whose door asked before the
+/// first, states it not. A refusal answers pico's code for its cause at the facts' door, a callback
+/// left in its order's place, and so does a declaration that knows no role of a kind whose
+/// retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
+/// (`refusal::declare_refusal_code`).
+// In the frame of the door's one body, and of the one body of every composite's parts.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn declare_by(
+fn declare_by(
     facts: &EntityFacts,
     engine: &crate::session::Engine,
     keys: EntityKeys,
@@ -668,6 +628,8 @@ pub(crate) fn declare_by(
     announced: bool,
     ask: RowAsk<'_, '_>,
     links: EntityLinks,
+    owner: *const (),
+    needs_link: bool,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
     let Some(retracts) = facts.retraction.names_key(role) else {
         return Err(Z_ERR_GENERIC);
@@ -679,10 +641,83 @@ pub(crate) fn declare_by(
         retracts,
         announced,
         gated: true,
+        needs_link,
+        owner,
     };
     engine
         .declare_row(keyexpr, stated, links, ask)
-        .map_err(|refused| crate::refusal::declare_refusal_code(refused, facts.door))
+        .map_err(|refused| refused_code(refused, facts, existing, engine))
+}
+
+/// The code a declaration of `facts`' kind the engine refused is answered with
+/// (`refusal::declare_refusal_code`), one the session's lost links cannot tell with its first
+/// send's.
+// Out of line where composites declare parts, whose body and the door's would each carry it.
+#[cfg_attr(feature = "advanced", inline(never))]
+fn refused_code(
+    refused: wz_capi_port::DeclareRefusal,
+    facts: &EntityFacts,
+    existing: Option<&DeclaredKeyexpr>,
+    engine: &crate::session::Engine,
+) -> ZResult {
+    crate::refusal::declare_refusal_code(refused, facts.door, || {
+        crate::session::Told::of_keyed(facts.keyed)
+            .unsent(existing, engine)
+            .unwrap_or(Z_ERR_GENERIC)
+    })
+}
+
+/// What every part of a composite is declared on, which its door read of the session before the first.
+#[cfg(any(
+    feature = "advanced",
+    all(feature = "queryable", feature = "admin-space"),
+    all(test, feature = "peer", feature = "link-tcp")
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct PartsOf<'a> {
+    /// The session's engine.
+    pub(crate) engine: &'a EngineHold,
+    /// The session's `entity-key-declaration`.
+    pub(crate) keys: EntityKeys,
+    /// The session's role; `None` for a composite that keeps none, whose parts are of kinds whose
+    /// retraction reads none.
+    pub(crate) role: Option<WhatAmI>,
+}
+
+/// Declare a part of the composite `of` states, as the door of its kind declares a lone one: whose
+/// door asked before the first part whether the session's links stand, with `ask` made by the
+/// composite and no block to write a handle into. Answers the part's row for its owner to keep, and
+/// where the row lends its key.
+// Out of line: each composite declares several parts, every one by this body, which reads of their
+// session and their kind what every one of them would hand it.
+#[cfg(any(
+    feature = "advanced",
+    all(feature = "queryable", feature = "admin-space"),
+    all(test, feature = "peer", feature = "link-tcp")
+))]
+#[inline(never)]
+pub(crate) fn declare_part(
+    facts: &EntityFacts,
+    of: PartsOf<'_>,
+    keyexpr: &str,
+    existing: Option<&DeclaredKeyexpr>,
+    ask: RowAsk<'_, '_>,
+    links: EntityLinks,
+) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
+    let PartsOf { engine, keys, role } = of;
+    declare_by(
+        facts,
+        engine,
+        keys,
+        role,
+        keyexpr,
+        existing,
+        facts.announced_on_callers(keys),
+        ask,
+        links,
+        crate::keyexpr::row_owner(engine),
+        false,
+    )
 }
 
 /// The place `at` of an options struct's moved encoding, as a kind's facts state it.
@@ -735,7 +770,7 @@ mod tests {
         _callback: *mut c_void,
         _options: *const c_void,
         out: *mut c_void,
-        _stated: Stated,
+        _stated: Stated<'_>,
     ) -> Result<(), ZResult> {
         ASKED.set(ASKED.get() + 1);
         BACKGROUND.set(usize::from(out.is_null()));
@@ -768,7 +803,7 @@ mod tests {
         _callback: *mut c_void,
         _options: *const c_void,
         out: *mut c_void,
-        stated: Stated,
+        stated: Stated<'_>,
     ) -> Result<(), ZResult> {
         let admitted = stated.links.admitted();
         let handed = match admitted {
@@ -777,9 +812,9 @@ mod tests {
             Err(_) => 0,
         };
         HANDED.set(handed);
-        NODE.set(stated.node.admitted());
+        NODE.set(stated.publisher.node.admitted());
         admitted?;
-        stated.node.admitted()?;
+        stated.publisher.node.admitted()?;
         // SAFETY: the caller's: `out` is a writable block of at least a word.
         unsafe { out.cast::<usize>().write(PLACE) };
         Ok(())
@@ -816,12 +851,12 @@ mod tests {
         assert_eq!(out, [PLACE, 0, 0xAA]);
         #[cfg(feature = "switch-doors")]
         {
-            /// `declare_on` of `row` on `links`, into a fresh block of four words.
+            /// `row` declared on `links`, into a fresh block of four words.
             fn on(row: &DeclareRow, links: DoorLinks) -> (ZResult, [usize; 4]) {
                 let mut out = [0xAAusize; 4];
                 // SAFETY: a live block of this frame; the kinds read no pointer but `out`.
                 let rc = unsafe {
-                    declare_on(
+                    declare_stated(
                         row,
                         Moves::Written(writing_kind),
                         SESSION,
@@ -829,7 +864,7 @@ mod tests {
                         core::ptr::null(),
                         core::ptr::without_provenance_mut::<c_void>(0x20),
                         core::ptr::null(),
-                        links,
+                        Stated::on(&links),
                     )
                 };
                 (rc, out)
@@ -861,10 +896,7 @@ mod tests {
         /// `declare_stated` of the written row for `node`, into a fresh block of four words.
         fn stating(node: DoorNode) -> (ZResult, [usize; 4]) {
             let mut out = [0xAAusize; 4];
-            let stated = Stated {
-                node,
-                ..Stated::NONE
-            };
+            let publisher = PublisherStated::of(node);
             // SAFETY: a live block of this frame; the kind reads no pointer but `out`.
             let rc = unsafe {
                 declare_stated(
@@ -875,7 +907,10 @@ mod tests {
                     core::ptr::null(),
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    stated,
+                    Stated {
+                        publisher: &publisher,
+                        ..Stated::NONE
+                    },
                 )
             };
             (rc, out)
@@ -900,7 +935,7 @@ mod tests {
             let set = DoorLinks::of(Ok(LinkRestriction::Only(0b10)));
             // SAFETY: as above.
             let rc = unsafe {
-                declare_on(
+                declare_stated(
                     &WRITTEN,
                     Moves::Written(writing_kind),
                     SESSION,
@@ -908,7 +943,7 @@ mod tests {
                     core::ptr::null(),
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    set,
+                    Stated::on(&set),
                 )
             };
             assert_eq!(rc, Z_OK);
@@ -930,8 +965,9 @@ mod tests {
     }
 
     /// An owned door with no out-parameter, and a door that moves a closure in with none, are
-    /// refused before the kind is asked, the closure of the first let go of once. Turned red by a
-    /// body that asks the kind first, or one that leaves the closure with the caller.
+    /// refused before the kind is asked, the closure of the first let go of once and the block of
+    /// the second left null. Turned red by a body that asks the kind first, one that leaves the
+    /// closure with the caller, or one that refuses the closure before it nulls the block.
     #[test]
     fn a_door_refused_for_its_arguments_asks_no_kind() {
         let asked = ASKED.get();
@@ -966,8 +1002,9 @@ mod tests {
         assert_eq!(CLOSURE_DROPS.get(), drops + 1, "the closure dropped once");
         assert!(closure.call.is_null(), "and its block nulled");
         assert_eq!(
-            out, [0xAAusize; 4],
-            "a door refused for its arguments writes nothing"
+            out,
+            [0, 0, 0, 0xAA],
+            "a door refused for its arguments leaves its block null"
         );
     }
 
@@ -1058,7 +1095,6 @@ mod tests {
     const UNREACHED: EntityFacts = EntityFacts {
         keyed: KeyedKind::Subscriber,
         retraction: Retraction::ByRole,
-        lends_key: true,
         door: Door::Entity,
         encoding_at: None,
     };
@@ -1227,6 +1263,50 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A part of a composite is declared on what its door read of the session, its order taken by the
+    /// engine and its row and its key's loan answered; one that is refused answers its code and
+    /// leaves its order where the composite made it. Turned red by a part that reads its session's
+    /// role as another, or one refused whose order is let go of.
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn a_composites_part_is_declared_on_what_its_door_read() {
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let read = crate::write_filter::PicoSession::of(handle).parts();
+        let knows_no_role = PartsOf { role: None, ..read };
+        let part = |facts: &EntityFacts, of, order: &mut Option<Order>| {
+            let ask = RowAsk::Listener(order);
+            declare_part(facts, of, "demo/part", None, ask, EntityLinks::ANY)
+        };
+        let mut order = Some(Order::token(()));
+        assert_eq!(
+            part(&crate::pubsub::SUBSCRIBER_FACTS, knows_no_role, &mut order).map(|_| ()),
+            Err(Z_ERR_GENERIC),
+            "a kind whose retraction reads the role, on a composite that keeps none"
+        );
+        assert!(order.is_some(), "a refused part's order is its composite's");
+        let (row, loan) = part(&crate::liveliness::TOKEN_FACTS, knows_no_role, &mut order)
+            .expect("a token's retraction reads no role");
+        assert!(order.is_none(), "the engine took the order");
+        // SAFETY: the row keeps its key until it is undeclared below.
+        let key = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
+        assert_eq!(key, "demo/part");
+        wz_capi_port::SessionApi::undeclare_entity(EngineHold::as_ref(read.engine), row);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A filter's facts name where its options hold their moved encoding, and a listener's name no
     /// place. Turned red by facts that name another kind's options, or a listener that takes one.
     #[test]
@@ -1275,19 +1355,18 @@ mod tests {
 
     /// Each door of a kind whose handle is its row names its own kind's facts, and each kind reads
     /// its key's rule from them: its own declaration and the key it is announced on as each value
-    /// of a session's `entity-key-declaration` gives that kind ([`EntityFacts::key_rule`]); every
-    /// kind but the token lends its key. Turned red by a door row that names another kind's facts,
-    /// a kind's rule written as another's, or an announce rule read from a row other than the
-    /// kind's own or from a value other than the session's.
+    /// of a session's `entity-key-declaration` gives that kind ([`EntityFacts::key_rule`]). Turned
+    /// red by a door row that names another kind's facts, a kind's rule written as another's, or an
+    /// announce rule read from a row other than the kind's own or from a value other than the
+    /// session's.
     #[test]
     fn each_declaring_door_reads_its_own_kinds_rules() {
-        let rows: &[(&str, &DeclareRow, EntityFacts, KeyedKind, bool)] = &[
+        let rows: &[(&str, &DeclareRow, EntityFacts, KeyedKind)] = &[
             (
                 "z_declare_publisher",
                 &crate::pubsub::PUBLISHER,
                 crate::pubsub::PUBLISHER_FACTS,
                 KeyedKind::Publisher,
-                true,
             ),
             #[cfg(feature = "query")]
             (
@@ -1295,14 +1374,12 @@ mod tests {
                 &crate::querier::QUERIER,
                 crate::querier::QUERIER_FACTS,
                 KeyedKind::Querier,
-                true,
             ),
             (
                 "z_declare_subscriber",
                 &crate::pubsub::SUBSCRIBER,
                 crate::pubsub::SUBSCRIBER_FACTS,
                 KeyedKind::Subscriber,
-                true,
             ),
             #[cfg(feature = "queryable")]
             (
@@ -1310,7 +1387,6 @@ mod tests {
                 &crate::query::QUERYABLE,
                 crate::query::QUERYABLE_FACTS,
                 KeyedKind::Queryable,
-                true,
             ),
             #[cfg(all(feature = "queryable", feature = "replay-cache"))]
             (
@@ -1318,7 +1394,6 @@ mod tests {
                 &crate::query::HISTORY_QUERYABLE,
                 crate::query::HISTORY_QUERYABLE_FACTS,
                 KeyedKind::Queryable,
-                true,
             ),
             #[cfg(feature = "liveliness")]
             (
@@ -1326,7 +1401,6 @@ mod tests {
                 &crate::liveliness::LIVELINESS_SUBSCRIBER,
                 crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
                 KeyedKind::LivelinessSubscriber,
-                true,
             ),
             #[cfg(feature = "liveliness")]
             (
@@ -1334,19 +1408,14 @@ mod tests {
                 &crate::liveliness::TOKEN,
                 crate::liveliness::TOKEN_FACTS,
                 KeyedKind::Token,
-                false,
             ),
         ];
-        for &(door, row, kind, keyed, lends_key) in rows {
+        for &(door, row, kind, keyed) in rows {
             let Declare::Entity(facts) = &row.declare else {
                 panic!("{door}: a kind whose handle is its row is declared from its facts");
             };
             assert_eq!(*facts, kind, "{door} names its own kind's facts");
-            assert_eq!(
-                (facts.keyed, facts.lends_key),
-                (keyed, lends_key),
-                "{door}: its kind and loan"
-            );
+            assert_eq!(facts.keyed, keyed, "{door}: its kind");
             for keys in [EntityKeyDeclaration::Zenoh, EntityKeyDeclaration::ZenohPico] {
                 let rule = keys.rule(keyed);
                 assert_eq!(
@@ -1363,12 +1432,10 @@ mod tests {
         }
     }
 
-    /// The one body lends a declared handle its key by the kind's own facts. The session writes every
-    /// row's key in the row's words as it puts the row, so each handle reads its own key there; a
-    /// subscriber's, a queryable's and a liveliness subscriber's handle then names its session as the
-    /// loan's owner, which a key made of the loan reads, and a token's names none, as no door lends a
-    /// token's key. Turned red by a body that reads one kind's facts for every kind: the token's
-    /// would leave the others' loans with no owner, a lending kind's would write one for the token.
+    /// The one body keeps each kind's own key in its row and names its session as the owner of the
+    /// key's loan, which a key made of the loan reads. A token's row names it as every kind's does:
+    /// no door lends a token's key, so nobody reads it there. Turned red by a declaration that states
+    /// no owner, or a row that is given another entity's key.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
     #[cfg_attr(
@@ -1496,8 +1563,8 @@ mod tests {
             );
             assert_eq!(
                 lent(&token),
-                (token_key.len(), false),
-                "a token's row keeps its key, and no owner is written, as no door lends it"
+                (token_key.len(), true),
+                "a token's row keeps its key and names the owner every kind's does"
             );
 
             z_subscriber_drop(z_subscriber_move(&mut subscriber));

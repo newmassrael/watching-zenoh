@@ -28,6 +28,8 @@
 //! Run with none of them set, it does every operation on every shape and asserts what each
 //! answers, as a counted run does: a store that found nothing cannot read as a cheap one.
 
+use wz_test_panics as _;
+
 use std::hint::black_box;
 
 use wz_router_core::client_store::ClientSubStore;

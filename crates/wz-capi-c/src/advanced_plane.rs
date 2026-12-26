@@ -20,7 +20,12 @@ use std::sync::Arc;
 
 use wz_capi_port::SessionApi;
 use wz_capi_port::{FilterId, FilterPlane, WireKey};
-#[cfg(all(test, feature = "timestamping", feature = "peer"))]
+#[cfg(all(
+    test,
+    feature = "timestamping",
+    feature = "peer",
+    feature = "listen-in-background"
+))]
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_publisher::host::PublisherEntities;
 use wz_ext_pubsub::advanced_publisher::{
@@ -30,6 +35,7 @@ use wz_ext_pubsub::advanced_publisher::{
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
+use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_zid::SessionZid;
 
 use crate::session::EngineHold;
@@ -228,14 +234,27 @@ impl SessionPublisher {
         }
     }
 
-    /// Publish `payload`; what the session answered.
-    pub(crate) fn put(&self, payload: &[u8]) -> Result<usize, PublishError> {
-        self.block.put_with(
-            self.plane.clock(),
-            payload,
-            AdvancedPutOptions::default(),
-            |payload, options| self.plane.publish(self.block.keyexpr(), payload, &options),
-        )
+    /// `options` of one of the publisher's own samples, made through its plain publisher: a link
+    /// its gate is closed on is sent none (`link-history-gate`).
+    fn through<'o>(&self, options: PublishOptions<'o>) -> PublishOptions<'o> {
+        #[cfg(feature = "link-history-gate")]
+        if let Some(filter) = self.publisher.as_ref().and_then(|publisher| publisher.id) {
+            return options.with_publisher(filter);
+        }
+        options
+    }
+
+    /// Publish `payload` with what `options` state; what the session answered.
+    pub(crate) fn put_with(
+        &self,
+        payload: &[u8],
+        options: AdvancedPutOptions<'_>,
+    ) -> Result<usize, PublishError> {
+        self.block
+            .put_with(self.plane.clock(), payload, options, |payload, options| {
+                self.plane
+                    .publish(self.block.keyexpr(), payload, &self.through(options))
+            })
     }
 
     /// Publish a chunk of shared memory, kept as the chunk.
@@ -248,19 +267,30 @@ impl SessionPublisher {
         self.block
             .put_shm_with(self.plane.clock(), chunk, options, |publish| {
                 self.plane
-                    .publish_shm(self.block.keyexpr(), chunk, &publish)
+                    .publish_shm(self.block.keyexpr(), chunk, &self.through(publish))
             })
     }
 
-    /// Publish a Del on the publisher's key.
-    pub(crate) fn delete(&self) -> Result<usize, PublishError> {
-        self.block.delete(self.plane.clock(), |payload, options| {
-            self.plane.publish(self.block.keyexpr(), payload, &options)
-        })
+    /// Publish a Del on the publisher's key, with `timestamp` where the caller states one and the
+    /// publisher's stamp where it does not.
+    pub(crate) fn delete_at(
+        &self,
+        timestamp: Option<TimestampHint>,
+    ) -> Result<usize, PublishError> {
+        self.block
+            .delete_at(self.plane.clock(), timestamp, |payload, options| {
+                self.plane
+                    .publish(self.block.keyexpr(), payload, &self.through(options))
+            })
     }
 
     /// The cache's samples, if the publisher keeps a cache.
-    #[cfg(all(test, feature = "timestamping", feature = "peer"))]
+    #[cfg(all(
+        test,
+        feature = "timestamping",
+        feature = "peer",
+        feature = "listen-in-background"
+    ))]
     fn cache(&self) -> Option<&CacheStore> {
         self.block.cache()
     }
@@ -286,7 +316,12 @@ impl Drop for SessionPublisher {
 /// replaced them.
 // The tests open a peer that listens and states its clock, which the cooperative engine's build
 // does with `peer` and `timestamping`.
-#[cfg(all(test, feature = "timestamping", feature = "peer"))]
+#[cfg(all(
+    test,
+    feature = "timestamping",
+    feature = "peer",
+    feature = "listen-in-background"
+))]
 mod tests {
     use super::*;
 
@@ -374,7 +409,9 @@ mod tests {
             let clocked = session(true);
             let publisher = declare(&clocked, "wz/adv", cache_only())
                 .unwrap_or_else(|_| panic!("a session that holds a clock accepts it"));
-            publisher.put(b"x").expect("the put is accepted");
+            publisher
+                .put_with(b"x", AdvancedPutOptions::default())
+                .expect("the put is accepted");
             assert_eq!(
                 publisher.cache().map(CacheStore::len),
                 Some(1),
@@ -451,7 +488,9 @@ mod tests {
                 let publisher = declare(&session, "wz/adv/same", options)
                     .unwrap_or_else(|_| panic!("a clocked session accepts it"));
                 for _ in 0..3 {
-                    publisher.put(b"x").expect("the put is accepted");
+                    publisher
+                        .put_with(b"x", AdvancedPutOptions::default())
+                        .expect("the put is accepted");
                 }
                 world.run_ms(SETTLED_MS);
                 drop(publisher);
@@ -515,7 +554,7 @@ mod tests {
             let publisher = declare(&session, "wz/adv", options)
                 .unwrap_or_else(|_| panic!("a heartbeat asks the calling thread for no runtime"));
             publisher
-                .put(b"x")
+                .put_with(b"x", AdvancedPutOptions::default())
                 .expect("the plane holds the publisher that was declared on it");
             drop(publisher);
             close(session);

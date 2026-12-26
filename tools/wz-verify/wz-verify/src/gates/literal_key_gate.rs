@@ -507,8 +507,7 @@ fn package_publishes(corpus: &Corpus, rel: &str) -> Option<bool> {
 /// The tracked sources under `crates/` and `deploy/` with a `src` component and no `tests` one.
 fn source_files(corpus: &Corpus) -> Vec<String> {
     let mut out: Vec<String> = corpus
-        .entries()
-        .iter()
+        .entries_in(&["crates/**/*.rs", "deploy/**/*.rs"])
         .filter(|(path, entry)| {
             let parts: Vec<&str> = path.split('/').collect();
             entry.is_blob()

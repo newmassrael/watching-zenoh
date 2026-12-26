@@ -22,11 +22,19 @@
 //! writes and still carries what the session does, so the dialler's lease of the session holds while
 //! the session's lease of the dialler runs out, in the world's time. What the session wrote is read on
 //! its way, as a peer on the far end would read it.
+//!
+//! How often a session writes on an idle link, so that its peer's lease of it holds, is held here to
+//! what the conformance suite's PICS answers of this library, and so is which thread writes it: one
+//! beside the session's read, so a callback that blocks leaves the peers hearing the session.
 
-use wz_codecs::wire_const::T_MID_CLOSE;
+use std::cell::Cell;
+
+use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_KEEP_ALIVE};
+use wz_conformance_suite::upper::number_answered;
 
 use super::pair::met;
 use super::*;
+use crate::sim_world::World;
 
 /// The lease each end states, in milliseconds: the session judges the dialler by the dialler's, and
 /// sends its keep-alives by its own.
@@ -98,4 +106,78 @@ fn a_peer_whose_lease_expired_is_let_go_with_nothing_on_the_wire() {
         );
         world.end([session, peer]);
     }
+}
+
+/// Each end of an idle link of sessions nobody configures sends a keep-alive each time the lease the
+/// PICS answers divided by the keep-alives it answers has passed. Turned red by a session that
+/// divides its lease by another number, or keeps another lease.
+#[test]
+fn an_idle_link_sends_the_keep_alives_in_a_lease_that_the_pics_answers() {
+    let answered = |item| number_answered("wz-zenoh-c", item).expect("a number");
+    let every_ms = answered("T-LEASE") / answered("T-KA-PER-LEASE");
+    let (world, listener, dialler) = met(&[], &[]);
+    for (which, end) in [("listener", &listener), ("dialler", &dialler)] {
+        world.tap(end);
+        let sent = Cell::new(0);
+        let keep_alive_at = || {
+            let before = sent.get();
+            world.turns_until("the idle link's keep-alive", || {
+                let wrote = world.tapped();
+                let wrote = batches(&wrote).into_iter();
+                let alive = wrote.filter(|batch| *batch == [T_MID_KEEP_ALIVE]);
+                sent.set(sent.get() + alive.count());
+                sent.get() > before
+            });
+            world.now_ms()
+        };
+        let mut last = keep_alive_at();
+        for _ in 0..2 {
+            let next = keep_alive_at();
+            // The world moves on by a millisecond where a session is due at once.
+            assert!(
+                (every_ms..=every_ms + 1).contains(&(next - last)),
+                "the {which} sent one after {} ms, not {every_ms}",
+                next - last
+            );
+            last = next;
+        }
+    }
+    world.end([listener, dialler]);
+}
+
+/// A session the library drives sends its keep-alives beside its read, on a thread of their own, as
+/// zenoh's transmit task sends a link's while its receive task is in a callback
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `let message: TransportMessage = KeepAlive.into();`): what those turns do while a callback blocks
+/// is the engine's own test (`wz-capi-coop`'s `tests::lease_turn`). CONTROL: the session its
+/// application drives has no such thread, and refuses the turn. Turned red by an open that states no
+/// `LeaseBesideRead`, or starts no task for it.
+#[test]
+fn a_session_the_library_drives_sends_its_keep_alives_beside_its_read() {
+    use wz_capi_coop::LeaseTurnRefused;
+
+    let world = World::timed_by_looks(0);
+    let listens = |at| {
+        [
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", format!("{:?}", [World::locator(at)])),
+        ]
+    };
+    let beside = |session: &z_owned_session_t| {
+        // SAFETY: the session stands for the call.
+        let handle = unsafe { crate::session::session_handle(z_session_loan(session)) };
+        let handle = handle.expect("an open session");
+        let turn = handle.engine_ref().lease_turn().map(|_| ());
+        (handle.lease.is_some(), turn)
+    };
+    let (code, driven) = world.open_threaded(&listens(0));
+    assert_eq!(code, Z_OK);
+    assert_eq!(beside(&driven), (true, Ok(())), "the library drives it");
+    let stepped = world.opened(&listens(1), "the application's session opens");
+    assert_eq!(
+        beside(&stepped),
+        (false, Err(LeaseTurnRefused::InRead)),
+        "CONTROL: the application drives it"
+    );
+    world.end([driven, stepped]);
 }

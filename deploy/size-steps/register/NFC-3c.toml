@@ -15,6 +15,7 @@ after = ["NFC-3b"]
 # Instructions of declaration_cost at 5ef27602a16 and at 622e2d1d46e, the step before it was carried
 # over part b: found 331.9 and 298.0, missed 289.6 and 255.2, a value 532.9 and 511.9, made and
 # withdrawn 5,995 and 5,851 on the short key; 733.6 and 699.3, 662.3 and 628.4 on the long one.
+# Step 3 ends with this part: its three are on main and its condition is met. Step 4 has not begun.
 deletes = [
   "The hash of a declaration's key taken again for each table its turn asks",
   "The second lookup of a withdrawn key, for whether its face names it still",

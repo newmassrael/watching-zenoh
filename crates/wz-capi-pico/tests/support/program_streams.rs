@@ -15,10 +15,12 @@
 //! never called with the table's lock held, since a call may call the program back.
 //!
 //! A locator of datagrams (`udp/`) joins two sessions as well, each send one datagram, handed the
-//! other end whole beside the address it came from.
+//! other end whole beside the address it came from. A group's locator joins every session that
+//! names it: a send is one datagram, handed each other member whole beside the sender's address.
 #![allow(dead_code)]
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -28,8 +30,8 @@ use wz_capi_pico::app_transport::{
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
     zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
     ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
+    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -154,6 +156,10 @@ struct Carried {
     listeners: Vec<(CString, End)>,
     /// The two ends of each stream.
     streams: Vec<[End; 2]>,
+    /// Each member of each group, by the group's address, with the address it sends from.
+    members: Vec<(Vec<u8>, End, CString)>,
+    /// Whether the program refuses each group a session asks it for ([`Streams::refuse_groups`]).
+    groups_refused: bool,
     /// The session's end of each stream whose other end the test holds: one it dialled itself
     /// ([`Streams::dial_bare`]), or a dial it took ([`Answers::Bare`]).
     bare: Vec<End>,
@@ -186,12 +192,31 @@ struct Carried {
     before_send: Option<BeforeSend>,
     /// How many sends the sessions made.
     sends: usize,
+    /// How many of them the other end had no room for.
+    refused_for_room: usize,
     /// What is on its way to each end, in the order it was sent, where the test holds the network
     /// ([`Streams::hold`]); `None` where each send arrives in its call.
     under_way: Option<Vec<(End, Arrival)>>,
+    /// The most bytes the program's stack at an end keeps for its session
+    /// ([`Streams::keep_refused`]); 0 where a refusal is the sender's to hear at once.
+    stack_bytes: usize,
+    /// The stack at each end that kept something.
+    stacks: Vec<(End, Stack)>,
+}
+
+/// What the program's stack at an end holds for its session, as a host's socket holds what a
+/// program has not read ([`Streams::keep_refused`]).
+#[derive(Default)]
+struct Stack {
+    kept: VecDeque<Arrival>,
+    /// A thread hands the session the oldest of it now.
+    handing: bool,
+    /// The session was read down since that thread took the oldest up.
+    again: bool,
 }
 
 /// What reaches an end of a stream.
+#[derive(Clone)]
 enum Arrival {
     /// Bytes, and the address they come from on a datagram pair.
     Bytes(Vec<u8>, Option<CString>),
@@ -203,12 +228,53 @@ enum Arrival {
 type BeforeSend = Box<dyn FnMut(&[u8]) + Send>;
 
 impl Carried {
+    /// The stack at `end` that kept something.
+    fn stack_of(&mut self, end: End) -> Option<&mut Stack> {
+        self.stacks
+            .iter_mut()
+            .find_map(|(of, stack)| (*of == end).then_some(stack))
+    }
+
+    /// The bytes the stack at `end` keeps.
+    fn kept_at(&mut self, end: End) -> usize {
+        let kept = self.stack_of(end).map(|stack| stack.kept.iter());
+        let sizes = kept.into_iter().flatten().map(|what| match what {
+            Arrival::Bytes(bytes, _) => bytes.len(),
+            Arrival::Closed => 0,
+        });
+        sizes.sum()
+    }
+
+    /// Whether the stack at `end` keeps something its session is handed first.
+    fn stands_behind(&mut self, end: End) -> bool {
+        self.stack_of(end)
+            .is_some_and(|stack| !stack.kept.is_empty())
+    }
+
+    /// The stack at `end` keeps `what` behind what it holds.
+    fn keep(&mut self, end: End, what: Arrival) {
+        if self.stack_of(end).is_none() {
+            self.stacks.push((end, Stack::default()));
+        }
+        self.stack_of(end).expect("made above").kept.push_back(what);
+    }
+
     /// Note that the program of `end`'s transport was handed `what` on its link, where that
     /// transport records.
     fn note(&mut self, end: End, what: Handed) {
         if self.recorded.contains(&end.transport) {
             self.handed.push((end, what));
         }
+    }
+
+    /// What `from` sends on a group goes to: every other member, each handed the address it sends
+    /// from. `None` for an end that is of no group.
+    fn members_beside(&self, from: End) -> Option<(Vec<End>, CString)> {
+        let mut members = self.members.iter();
+        let (group, _, source) = members.find(|(_, end, _)| *end == from)?;
+        let others = self.members.iter();
+        let others = others.filter(|(at, end, _)| at == group && *end != from);
+        Some((others.map(|(_, end, _)| *end).collect(), source.clone()))
     }
 
     /// The end what `from` sends goes to, and the address it comes from there, `None` on a stream.
@@ -333,6 +399,12 @@ impl Streams {
         self.carried().record_next = true;
     }
 
+    /// Have the program refuse each group a session asks it for from now on, which it joins
+    /// otherwise.
+    pub(crate) fn refuse_groups(&self) {
+        self.carried().groups_refused = true;
+    }
+
     /// Run `act` inside each send of a recorded transport ([`Self::record_next`]), before its
     /// bytes are carried: what another thread of the program does while the session sends.
     pub(crate) fn before_each_send(&self, act: impl FnMut(&[u8]) + Send + 'static) {
@@ -445,6 +517,12 @@ impl Streams {
     /// How many sends the sessions made over these streams so far.
     pub(crate) fn sends(&self) -> usize {
         self.carried().sends
+    }
+
+    /// How many sends found no room at the other end so far, each to be made again once it is read
+    /// down.
+    pub(crate) fn refused_for_room(&self) -> usize {
+        self.carried().refused_for_room
     }
 
     /// The index of the next session opened over these streams, by which its dials are named.
@@ -704,6 +782,9 @@ impl Streams {
                 return ZEXT_LINK_OK;
             }
         }
+        if self.send_to_group(from, bytes) {
+            return ZEXT_LINK_OK;
+        }
         let toward = self.carried().toward(from);
         if let Some(under_way) = &mut self.carried().under_way {
             return match toward {
@@ -724,7 +805,7 @@ impl Streams {
         let Some((to, source)) = toward else {
             return ZEXT_LINK_CLOSED;
         };
-        match self.hand(to, bytes, source.as_deref()) {
+        match self.bring(to, bytes, source.as_deref()) {
             Z_OK => {
                 let ended = {
                     let mut carried = self.carried();
@@ -747,9 +828,29 @@ impl Streams {
                 ZEXT_LINK_OK
             }
             // Nothing was taken: the sender waits until the other end is read down (`drained`).
-            ZEXT_ERR_LINK_FULL => ZEXT_LINK_WOULD_BLOCK,
+            ZEXT_ERR_LINK_FULL => {
+                self.carried().refused_for_room += 1;
+                ZEXT_LINK_WOULD_BLOCK
+            }
             _ => ZEXT_LINK_CLOSED,
         }
+    }
+
+    /// Carry `bytes` from `from` to every other member of its group, one datagram each: whether
+    /// `from` is of a group. A member with no room for it does not hear it, as a datagram is lost.
+    fn send_to_group(&self, from: End, bytes: &[u8]) -> bool {
+        let Some((others, source)) = self.carried().members_beside(from) else {
+            return false;
+        };
+        self.carried().note(from, Handed::Bytes(bytes.to_vec()));
+        for to in others {
+            if let Some(under_way) = &mut self.carried().under_way {
+                under_way.push((to, Arrival::Bytes(bytes.to_vec(), Some(source.clone()))));
+                continue;
+            }
+            let _ = self.hand(to, bytes, Some(&source));
+        }
+        true
     }
 
     /// Hand the session of `to` `bytes` on that link, from `source` on a datagram pair: what
@@ -769,6 +870,89 @@ impl Streams {
         };
         DELIVERING.with(|delivering| delivering.set(false));
         taken
+    }
+
+    /// Bring `bytes` to the end `to`: into its session, or, where that has no room, into the stack
+    /// there as far as the stack keeps ([`Self::keep_refused`]). What `zext_transport_received`
+    /// answered, `Z_OK` for what the stack keeps.
+    fn bring(&self, to: End, bytes: &[u8], source: Option<&CStr>) -> wz_capi_pico::ZResult {
+        let behind = self.carried().stands_behind(to);
+        if !behind {
+            let taken = self.hand(to, bytes, source);
+            if taken != ZEXT_ERR_LINK_FULL {
+                return taken;
+            }
+        }
+        {
+            let mut carried = self.carried();
+            if carried.kept_at(to) + bytes.len() > carried.stack_bytes {
+                return ZEXT_ERR_LINK_FULL;
+            }
+            carried.keep(
+                to,
+                Arrival::Bytes(bytes.to_vec(), source.map(CStr::to_owned)),
+            );
+        }
+        // The session may have been read down before the stack kept them, and says so once.
+        self.feed(to);
+        Z_OK
+    }
+
+    /// Hand the session of `to` what the stack there keeps, oldest first, for as long as it has
+    /// room. One thread hands at a time, so the bytes keep their order.
+    fn feed(&self, to: End) {
+        loop {
+            let next = {
+                let mut carried = self.carried();
+                let Some(stack) = carried.stack_of(to) else {
+                    return;
+                };
+                if stack.handing {
+                    stack.again = true;
+                    return;
+                }
+                let Some(next) = stack.kept.front().cloned() else {
+                    return;
+                };
+                stack.handing = true;
+                stack.again = false;
+                next
+            };
+            let full = match next {
+                Arrival::Bytes(bytes, source) => {
+                    self.hand(to, &bytes, source.as_deref()) == ZEXT_ERR_LINK_FULL
+                }
+                Arrival::Closed => {
+                    self.tell(to, ZEXT_LINK_EVENT_CLOSED);
+                    false
+                }
+            };
+            let mut carried = self.carried();
+            let Some(stack) = carried.stack_of(to) else {
+                return;
+            };
+            stack.handing = false;
+            if !full {
+                stack.kept.pop_front();
+            } else if !stack.again {
+                return;
+            }
+        }
+    }
+
+    /// Have the program's stack at each end keep up to `most` bytes its session had no room for,
+    /// and hand them in once the session is read down (`drained`), as a host's socket keeps what
+    /// its program has not read. Past `most` the sender hears that nothing was taken, as each
+    /// refusal is heard without this.
+    pub(crate) fn keep_refused(&self, most: usize) {
+        self.carried().stack_bytes = most;
+    }
+
+    /// The bytes the stacks keep that no session took yet ([`Self::keep_refused`]).
+    pub(crate) fn kept_refused(&self) -> usize {
+        let mut carried = self.carried();
+        let ends: Vec<End> = carried.stacks.iter().map(|(end, _)| *end).collect();
+        ends.into_iter().map(|end| carried.kept_at(end)).sum()
     }
 
     /// Hold what the sessions send and close from here on until it is told to arrive
@@ -806,8 +990,10 @@ impl Streams {
             let mut carried = self.carried();
             carried.note(end, Handed::Closed);
             carried.listeners.retain(|(_, listener)| *listener != end);
+            carried.members.retain(|(_, member, _)| *member != end);
             carried.late.retain(|(late, _)| *late != end);
             carried.unanswered.retain(|unanswered| *unanswered != end);
+            carried.stacks.retain(|(of, _)| *of != end);
             let peer = carried.peer_of(end);
             carried.streams.retain(|stream| !stream.contains(&end));
             carried
@@ -818,6 +1004,19 @@ impl Streams {
         if let Some(peer) = peer {
             if let Some(under_way) = &mut self.carried().under_way {
                 under_way.push((peer, Arrival::Closed));
+                return;
+            }
+            // The other end hears of the close behind what its stack keeps.
+            let behind = {
+                let mut carried = self.carried();
+                let behind = carried.stands_behind(peer);
+                if behind {
+                    carried.keep(peer, Arrival::Closed);
+                }
+                behind
+            };
+            if behind {
+                self.feed(peer);
                 return;
             }
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
@@ -847,7 +1046,11 @@ impl Streams {
     /// Every stream ends at once, nothing said on any, both ends told, as [`Self::cut`] does, and
     /// each listener takes the next dial: a link that was lost and is dialled again.
     pub(crate) fn lose(&self) {
-        let streams = core::mem::take(&mut self.carried().streams);
+        let streams = {
+            let mut carried = self.carried();
+            carried.stacks.clear();
+            core::mem::take(&mut carried.streams)
+        };
         for end in streams.iter().flatten() {
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
             let _ = unsafe {
@@ -858,6 +1061,7 @@ impl Streams {
 
     /// The link `end`, which refused bytes for being full, was read down: its sender may write.
     fn drain(&self, end: End) {
+        self.feed(end);
         let peer = self.carried().peer_of(end);
         if let Some(sender) = peer {
             // SAFETY: a loan of a transport of the streams; a link it no longer holds is refused.
@@ -929,6 +1133,17 @@ unsafe extern "C" fn opened(
                 return ZEXT_LINK_CLOSED;
             }
             carried.listeners.push((locator.to_owned(), end));
+            ZEXT_LINK_OK
+        }
+        ZEXT_LINK_GROUP => {
+            let mut carried = streams.carried();
+            if carried.groups_refused {
+                return ZEXT_LINK_CLOSED;
+            }
+            carried.accepted += 1;
+            let from = format!("udp/192.0.2.{}:7447", 10 + u16::from(carried.accepted));
+            let from = CString::new(from).expect("a locator");
+            carried.members.push((address(locator).to_vec(), end, from));
             ZEXT_LINK_OK
         }
         ZEXT_LINK_STREAM_DIAL | ZEXT_LINK_DATAGRAM => streams.dial(end, locator),

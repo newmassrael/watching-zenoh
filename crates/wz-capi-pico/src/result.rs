@@ -49,6 +49,7 @@ code_table! {
     ModeInvalid => -90;
     NoTransport => -103;
     OpenFailed => -102;
+    OpenSizesRefused => -101;
     SendFailed => -100;
     MessageUnexpected => -117;
     ReadFailed => -99;
@@ -196,7 +197,8 @@ pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = code(ResultKind::Locato
 /// `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`), or in a build with
 /// `listen-set` more than the build's `MAX_LISTENS`, or whose every
 /// connect locator is one pico's reading of a locator refuses
-/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). Matches
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`); and a `z_scout`
+/// whose group locator is no `udp/` address, or names an interface no socket opens on. Matches
 /// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).
@@ -226,11 +228,20 @@ pub const Z_ERR_CONFIG_INVALID_MODE: ZResult = code(ResultKind::ModeInvalid);
 pub const Z_ERR_TRANSPORT_NOT_AVAILABLE: ZResult = code(ResultKind::NoTransport);
 
 /// Open-debt item 911 (found on the way) — a `z_open` whose listen or connect link could not be
-/// opened. Matches pico `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link
-/// answers when the link it took does not open (`vendor/zenoh-pico/src/link/link.c` @
+/// opened, and a `z_scout` of a host with no interface to ask by. Matches pico
+/// `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link answers when the link it took
+/// does not open (`vendor/zenoh-pico/src/link/link.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`; MEASURED on the real library: a listen on a port held
 /// elsewhere, a client connect to a port nobody listens on).
 pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = code(ResultKind::OpenFailed);
+
+/// A `z_open` whose peer answered with a resolution or a batch size past the one it was offered.
+/// Matches pico `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION = -101,`), which its open answers for each of the three
+/// sizes of an InitAck (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+pub const Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION: ZResult = code(ResultKind::OpenSizesRefused);
 
 /// A put or delete the session did not send: its congestion control let it be dropped, and
 /// another sender held the transmit lock (here, the conduit or the session) it needed. Matches
@@ -548,10 +559,6 @@ mod tests {
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
-    fn zext_include() -> PathBuf {
-        wz_codegen_build::data_dir("crates/wz-capi-core/include")
-    }
-
     fn pico_include() -> PathBuf {
         wz_codegen_build::data_dir("vendor/zenoh-pico/include/zenoh-pico")
     }
@@ -756,7 +763,7 @@ mod tests {
     #[test]
     fn every_code_has_a_public_name() {
         let pico = pico_codes();
-        let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
+        let errors = errors_table(&read(&crate::zext_headers::include().join("zext/errors.h")));
         let public = public_codes(&pico, &errors);
         let codes = crate_codes();
         assert!(
@@ -874,7 +881,7 @@ mod tests {
     /// a feature, or written in another domain's band.
     #[test]
     fn the_table_is_one_and_its_bands_hold() {
-        let header = read(&zext_include().join("zext/errors.h"));
+        let header = read(&crate::zext_headers::include().join("zext/errors.h"));
         let conditions: Vec<&str> = header
             .lines()
             .map(str::trim_start)
@@ -936,10 +943,10 @@ mod tests {
     #[test]
     fn the_codes_the_documentation_names_are_defined() {
         let pico = pico_codes();
-        let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
+        let errors = errors_table(&read(&crate::zext_headers::include().join("zext/errors.h")));
         let public = public_codes(&pico, &errors);
-        let mut texts = std::vec![zext_include().join("zext.h")];
-        for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
+        let mut texts = std::vec![crate::zext_headers::include().join("zext.h")];
+        for entry in std::fs::read_dir(crate::zext_headers::include().join("zext")).unwrap() {
             texts.push(entry.unwrap().path());
         }
         let mut named = 0;

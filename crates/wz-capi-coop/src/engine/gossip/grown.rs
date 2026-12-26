@@ -7,6 +7,7 @@
 //! and each list written after them as it is sent. Nothing it owes is left unsent for want of room.
 
 use wz_router_core::gossip::rows::{GrowingGossipStore, GrownSpan};
+use wz_router_core::heard_again::{HeardCell, HEARD};
 
 use super::*;
 
@@ -14,6 +15,9 @@ pub(super) type Store = GrowingGossipStore;
 
 /// The room a session's gossip owes in.
 pub(super) type OwedSpace = GrownSpan;
+
+/// The cells of the ring of the publications the session heard, taken once at the open.
+pub(super) type HeardCells = alloc::vec::Vec<HeardCell>;
 
 impl SessionGossip {
     /// The gossip of a session (`SessionGossip::over`) over a store that grows with its peers.
@@ -24,6 +28,7 @@ impl SessionGossip {
             policy,
             GrowingGossipStore::new(),
             OwedSpace::default(),
+            || alloc::vec![HeardCell::default(); HEARD],
         )
     }
 

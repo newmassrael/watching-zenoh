@@ -40,6 +40,7 @@ import contextlib
 import fnmatch
 import hashlib
 import io
+import json
 import os
 import pathlib
 import re
@@ -48,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import elf_facts  # noqa: E402  (a library's sections)
@@ -593,6 +595,113 @@ def run_text_held(lines: list[str], sizes: dict[str, int]) -> tuple[list[str], i
     return held, sum(placed[line] for line in held)
 
 
+#: The share of a list's lines that must name a function of the DLL whose second link it orders (`Placing`): the
+#: round number under the least a plan of the DLL's own build held, 96.26 percent (docs/design/rss-parity.md section
+#: 7.7). What such a plan lacks is what its host alone has, the sockets and waits of Linux the trace ran, so a list
+#: that lacks more is of other code.
+DLL_HELD_SHARE = 0.95
+#: An output section's line of lld-link's map: its address, size and alignment, one space, and its name. The line of an
+#: input section or of a name is indented past those columns.
+MAP_OUTPUT_RE = re.compile(r"\s*[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+ (\S+)\s*")
+
+
+def code_sections(text: str, underscored: bool = False) -> list[list[str]]:
+    """`link_sections` of what lld-link's map `text` writes under its `.text`, its data's names left out."""
+    code, lines = False, []
+    for line in text.splitlines():
+        if (output := MAP_OUTPUT_RE.fullmatch(line)) is not None:
+            code = output[1] == ".text"
+        elif code:
+            lines.append(line)
+    return link_sections("\n".join(lines), underscored)
+
+
+def names_patterns(names: list[str]) -> set[str]:
+    """The patterns (`section_patterns`) of those of `names` that have one."""
+    return {pattern for name in names if (pattern := section_patterns(name)) is not None}
+
+
+@dataclass(frozen=True)
+class Placing:
+    """What a list of functions does to a DLL's second link: the `names` that order it (`order_names`), the list's
+    number of `lines`, those `absent`, which name no function of the DLL, and, where the functions of the link the list
+    was traced on are known, how many functions the DLL has of its `own`: its platform's sockets and waits, which no
+    trace on another host names, so they stay where the linker puts them."""
+
+    names: tuple[str, ...]
+    lines: int
+    absent: tuple[str, ...]
+    own: int | None
+
+    @property
+    def held(self) -> int:
+        return self.lines - len(self.absent)
+
+    def lays_out(self) -> bool:
+        """Whether the list is of this DLL's build (DLL_HELD_SHARE)."""
+        return bool(self.names) and self.held >= DLL_HELD_SHARE * self.lines
+
+
+def placing(lines: list[str], listing: str, underscored: bool = False,
+            functions: list[str] | None = None) -> Placing:
+    """The `Placing` of the list `lines` on the DLL whose first link wrote the map `listing`, `functions` the patterns
+    of every function of the link the list was traced on."""
+    sections = link_sections(listing, underscored)
+    present = names_patterns([name for names in sections for name in names])
+    own = None
+    if functions is not None:
+        traced = set(functions)
+        own = sum(1 for names in code_sections(listing, underscored)
+                  if (patterns := names_patterns(names)) and not patterns & traced)
+    return Placing(tuple(order_names(lines, sections)), len(lines),
+                   tuple(line for line in lines if line not in present), own)
+
+
+#: The form of a plan kept in a file of its own (`BuildPlan`), moved when what it states changes.
+BUILD_PLAN_FORMAT = "run-text build plan 1"
+
+
+@dataclass(frozen=True)
+class BuildPlan:
+    """The plan of one build, made on a host that traces and read on one that links: the `source` and the `build` it is
+    of (the digest of the features and limits), the `crate` whose library it is, its `lines` (`run_text_plan`), and
+    the patterns of every function of the link it was traced on (`functions`)."""
+
+    source: str
+    build: str
+    crate: str
+    lines: tuple[str, ...]
+    functions: tuple[str, ...]
+
+    def text(self) -> str:
+        return json.dumps({"format": BUILD_PLAN_FORMAT, "source": self.source, "build": self.build,
+                           "crate": self.crate, "lines": list(self.lines), "functions": list(self.functions)},
+                          indent=1) + "\n"
+
+
+def read_build_plan(text: str) -> BuildPlan:
+    """The plan `BuildPlan.text` wrote as `text`; anything else, and a plan of no line, is refused (Refused)."""
+    try:
+        held = json.loads(text)
+    except ValueError as why:
+        raise Refused(f"it is no plan of a build: {why}") from None
+    words = ("source", "build", "crate")
+    rows = ("lines", "functions")
+    if (not isinstance(held, dict) or set(held) != {"format", *words, *rows} or held["format"] != BUILD_PLAN_FORMAT
+            or not all(isinstance(held[key], str) and held[key] for key in words)
+            or not all(isinstance(held[key], list) and all(isinstance(row, str) for row in held[key])
+                       for key in rows)):
+        raise Refused(f"it is no plan of a build of the form '{BUILD_PLAN_FORMAT}'")
+    if not held["lines"]:
+        raise Refused("the plan lists no function")
+    return BuildPlan(*(held[key] for key in words), *(tuple(held[key]) for key in rows))
+
+
+def library_functions(library: pathlib.Path) -> tuple[str, ...]:
+    """The patterns of every function of the ELF library `library`, sorted."""
+    return tuple(sorted(names_patterns([name for _, _, name in text_symbols(nm_listing(library))])))
+
+
 def run_section(data: bytes) -> tuple[int, int] | None:
     """The address and size of the code a run-text list laid out together (RUN_TEXT_SECTION) in an ELF library;
     None when its link wrote no such section (no list, or a list that placed nothing). A file whose section
@@ -859,7 +968,7 @@ def lld_order_cases(expect: Callable[[str, bool], None]) -> None:
                 capture_output=True, text=True, check=False)
             if done.returncode != 0:
                 return f"exit {done.returncode}: {done.stdout}{done.stderr}", []
-            sections = link_sections((where / "out.map").read_text(encoding="utf-8"))
+            sections = code_sections((where / "out.map").read_text(encoding="utf-8"))
             return done.stdout + done.stderr, [names_ for names_ in sections if names_[0].startswith("z_")]
 
         said, first = link(None)
@@ -1070,6 +1179,43 @@ def selftest() -> int:
            [names for names in link_sections(a_map, True) if names[0].startswith(("z_", "_R"))]
            == [["z_loan", "z_move"], ["z_inner"], ["_RNvCs1a_3foo"]]
            and link_sections("_z_put\nz_bare\n", True) == [["z_put"], ["z_bare"]])
+    plan_map = ("Address  Size     Align Out     In      Symbol\n00001000 00000040  4096 .text\n"
+                "00001000 00000010    16         b.o:(.text)\n00001000 00000000     0                 z_put\n"
+                "00001010 00000010    16         b.o:(.text)\n00001010 00000000     0                 z_loan\n"
+                "00001010 00000000     0                 win_wait\n"
+                "00001020 00000010    16         b.o:(.text)\n00001020 00000000     0                 win_send\n"
+                "00002000 00000010  4096 .rdata\n00002000 00000010    16         b.o:(.rdata)\n"
+                "00002000 00000000     0                 win_table\n")
+    linux_lines = [section_patterns(name) or "" for name in ("z_loan", "epoll_turn", "z_put")]
+    linux_code = [*linux_lines, section_patterns("z_other") or ""]
+    laid = placing(linux_lines, plan_map, False, linux_code)
+    expect("a list's placing on a DLL states the names in its order, the lines that name none of its functions, and "
+           "the DLL's own functions, its data and a body folded with a traced one no such function",
+           laid == Placing(("z_loan", "z_put"), 3, (linux_lines[1],), 1) and laid.held == 2
+           and placing(linux_lines, plan_map).own is None)
+    whole = [f"f{n}" for n in range(100)]
+    share = round(DLL_HELD_SHARE * len(whole))
+    expect("a list lays out a DLL that has its share of the list's functions, and not one that has a line fewer, nor "
+           "one that has none",
+           placing([section_patterns(n) or "" for n in whole], "\n".join(whole[:share])).lays_out()
+           and not placing([section_patterns(n) or "" for n in whole], "\n".join(whole[:share - 1])).lays_out()
+           and not placing([], "z_put").lays_out())
+    kept_plan = BuildPlan("commit=a", "d1", "wz-lib", tuple(linux_lines), tuple(linux_code))
+    held_plan = json.loads(kept_plan.text())
+
+    def unread(text: str) -> bool:
+        try:
+            read_build_plan(text)
+        except Refused:
+            return True
+        return False
+
+    expect("a build's plan reads back as it was written, and a text that is none, one of another form, one that "
+           "misses a part, and one of no line are refused",
+           read_build_plan(kept_plan.text()) == kept_plan and unread("SECTIONS") and unread("[]")
+           and unread(json.dumps({**held_plan, "format": "another"})) and unread(json.dumps({**held_plan, "lines": []}))
+           and unread(json.dumps({key: value for key, value in held_plan.items() if key != "source"}))
+           and unread(json.dumps({**held_plan, "functions": [1]})) and unread(json.dumps({**held_plan, "build": ""})))
     lld_order_cases(expect)
     with tempfile.TemporaryDirectory() as scratch:
         where = pathlib.Path(scratch)

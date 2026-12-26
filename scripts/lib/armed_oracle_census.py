@@ -94,6 +94,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import lane_units  # noqa: E402
 import test_sources  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -101,8 +102,9 @@ RUN_CI = ROOT / "scripts" / "run-ci.sh"
 TESTS = ROOT / "crates" / "wz-integration-tests" / "tests"
 
 #: An ARMING: the env prefix on a `cargo test`, which is how `run-ci.sh` turns
-#: an adjudicator's skip into a failure on every runner.
-ARMING = re.compile(r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b")
+#: an adjudicator's skip into a failure on every runner. The command may go on
+#: past the prefix on the next line.
+ARMING = re.compile(r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1(?:\s|\\\n)+cargo\b")
 
 #: Every occurrence of the same assignment, armings included. The difference
 #: between this and the one above is what the prose test has to account for.
@@ -123,80 +125,16 @@ NESTED = re.compile(
 )
 CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
 
-#: `flag -> (test file, oracles)`. An oracle is `("file", path)`,
-#: `("program", name)` or `("python-module", name)`. The test file is a name
-#: under `wz-integration-tests/tests`, or, when it holds a `/`, a path under
-#: `crates/` (a test of another crate that needs a host capability).
-#:
-#: The rows are declared and NOT believed: `--check` requires each oracle's
-#: string to occur in the named test's own source, so a default that moves in
-#: the test takes this row red with it. That is the same shape
-#: `feature_public_surface_census.py` uses on the diagnostic axis's reason
-#: tables, and for the same reason -- a table beside the code it describes ages
-#: silently otherwise.
-ROWS: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
-    "WZ_TCPDUMP_REQUIRE": (
-        "bsd_af_tcpdump_adjudicator.rs",
-        (("program", "tcpdump"),),
-    ),
-    "WZ_DLT_HEADER_REQUIRE": (
-        "pcap_dlt_header_adjudicator.rs",
-        (("file", "/usr/include/pcap/dlt.h"),),
-    ),
-    "WZ_PROTO_REGISTRY_REQUIRE": (
-        "ip_protocol_opinion_split.rs",
-        (("file", "/etc/protocols"), ("program", "tcpdump")),
-    ),
-    # The `.proto` door judged by `protoc`. Two oracles because Debian splits
-    # them: the compiler is `protobuf-compiler` and the `descriptor.proto` it
-    # needs to print a descriptor is in `libprotobuf-dev`.
-    "WZ_PROTOC_REQUIRE": (
-        "proto_door_protoc_oracle.rs",
-        (
-            ("program", "protoc"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ),
-    ),
-    # The generated session-slot table compared with the deploy file through the
-    # deploy validator, which is a python3 program that imports PyYAML. Two
-    # oracles because `python3` can be present without the module (the hosted
-    # macOS and Windows legs are exactly that), and the module is the one a
-    # `python3` row alone would let a machine pass without.
-    "WZ_DEPLOY_REPORT_REQUIRE": (
-        "wz-session-core/tests/it/files/session_slot_pool_deploy.rs",
-        (("program", "python3"), ("python-module", "yaml")),
-    ),
-    # The nanopb size arithmetic held to nanopb's own generator
-    # (`scripts/nanopb-reference-sizes.sh --generate`, then the test armed). Three
-    # oracles: `python3`, the module `ensurepip` (Debian ships `venv` without it
-    # unless `python3-venv` is installed, and `import venv` alone passes without it,
-    # which is why the module named is the one `python3 -m venv` actually needs), and
-    # the `descriptor.proto` the test reads. The two pinned PyPI packages need the
-    # network, and the census has no oracle kind for a network.
-    "WZ_NANOPB_REFERENCE_REQUIRE": (
-        "wz-capture/src/proto_nanopb_tests.rs",
-        (
-            ("program", "python3"),
-            ("python-module", "ensurepip"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ),
-    ),
-}
-
-KINDS = ("file", "program", "python-module")
-
-#: The Debian package that provides each `file` and `python-module` oracle, so a machine can be
-#: ASKED for it by package: `runci_plan.py` puts these on a unit's plan line and bx gives the unit
-#: only to a machine whose dpkg lists them. A `program` oracle is asked for by its name on PATH
-#: and needs no entry. `--check` refuses a `file` or `python-module` oracle with no provider here
-#: (a lane could then be placed on a machine that lacks it) and a provider no row's oracle names.
-PROVIDED_BY: dict[tuple[str, str], str] = {
-    ("file", "/usr/include/pcap/dlt.h"): "libpcap-dev",
-    ("file", "/etc/protocols"): "netbase",
-    ("file", "/usr/include/google/protobuf/descriptor.proto"): "libprotobuf-dev",
-    ("python-module", "yaml"): "python3-yaml",
-    ("python-module", "ensurepip"): "python3-venv",
-}
+#: `flag -> (test file, oracles)`: the armings of `tools/wz-verify/wz-plan/lane_units.toml`, whose text says the shape
+#: of each. The rows are declared and NOT believed: `--check` requires each oracle's string to occur in the named
+#: test's own source, so a default that moves in the test takes this row red with it.
+ROWS = lane_units.UNITS.armings
+KINDS = lane_units.ORACLE_KINDS
+#: The Debian package that provides each `file` and `python-module` oracle, so a machine can be asked for it by
+#: package: `runci_plan.py` puts these on a unit's plan line and bx gives the unit only to a machine whose dpkg lists
+#: them. `--check` refuses such an oracle with no provider here (a lane could then be placed on a machine that lacks
+#: it) and a provider no row's oracle names.
+PROVIDED_BY = lane_units.UNITS.provided
 
 
 def requirements(flag: str) -> tuple[list[str], list[str]]:

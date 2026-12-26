@@ -43,5 +43,8 @@ test = []
 [dependencies]
 ahash = { version = "0.8.12", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

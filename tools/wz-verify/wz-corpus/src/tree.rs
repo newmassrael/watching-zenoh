@@ -20,10 +20,12 @@ use crate::lines::LineIndex;
 use crate::modules;
 use crate::py;
 use crate::pyre::{self, Re};
+use crate::readings::Readings;
 use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
 use crate::syntax::{as_written, Syntax};
 use crate::trace::{Read, Tracer, LOCATION};
+use crate::type_graph::TypeGraph;
 
 /// Why the corpus could not answer: a git command failed, a file could not be read or parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,7 +158,8 @@ impl Content {
 pub struct SourceFile {
     path: String,
     store: Arc<Store>,
-    blob: Option<ObjectId>,
+    /// The id its tree names, or the one its bytes hashed to when that was first asked.
+    blob: OnceLock<ObjectId>,
     content: OnceLock<Result<Content>>,
     stripped: OnceLock<String>,
     stripped_literals: OnceLock<String>,
@@ -168,7 +171,10 @@ pub struct SourceFile {
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
     tracer: Tracer,
-    /// The traced run that last read the file ([`Tracer::run`]), so a run records it once.
+    /// Where what the grammar reads of the file is kept ([`Corpus::reading`]).
+    readings: Option<Arc<Readings>>,
+    /// The traced run that last read the file ([`Tracer::run`]), so a run reading it again and again
+    /// records it once; two that read it in turn record it each time, which adds nothing.
     traced: AtomicU64,
 }
 
@@ -177,8 +183,9 @@ impl SourceFile {
         SourceFile {
             path,
             store,
-            blob,
+            blob: blob.map_or_else(OnceLock::new, OnceLock::from),
             tracer: tracer.clone(),
+            readings: None,
             traced: AtomicU64::new(0),
             content: OnceLock::new(),
             stripped: OnceLock::new(),
@@ -211,7 +218,7 @@ impl SourceFile {
         self.content
             .get_or_init(|| {
                 self.store
-                    .load(&self.path, self.blob)
+                    .load(&self.path, self.blob.get().copied())
                     .map(Content::from_bytes)
             })
             .as_ref()
@@ -232,10 +239,11 @@ impl SourceFile {
     /// to.
     pub fn blob_id(&self) -> Result<ObjectId> {
         self.note();
-        match self.blob {
-            Some(blob) => Ok(blob),
-            None => Ok(ObjectId::of_blob(self.bytes()?)),
+        if let Some(blob) = self.blob.get() {
+            return Ok(*blob);
         }
+        let bytes = self.bytes()?;
+        Ok(*self.blob.get_or_init(|| ObjectId::of_blob(bytes)))
     }
 
     /// The text with comments, and with [`Literals::Blank`] literal bodies, blanked
@@ -260,10 +268,11 @@ impl SourceFile {
 
     /// What the file declares ([`Syntax`]); an error when the grammar reads no Rust in it.
     pub fn syntax(&self) -> Result<&Syntax> {
-        let text = self.text()?;
+        self.note();
+        self.read_kept();
         self.syntax
             .get_or_init(|| {
-                Syntax::parse(text).map_err(|e| {
+                Syntax::parse(self.text()?).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -288,10 +297,11 @@ impl SourceFile {
     /// What the file's types and statics hold, and its aliases ([`Shapes`]); an error when the
     /// grammar reads no Rust in it.
     pub fn shapes(&self) -> Result<&Shapes> {
-        let text = self.text()?;
+        self.note();
+        self.read_kept();
         self.shapes
             .get_or_init(|| {
-                Shapes::parse(text).map_err(|e| {
+                Shapes::parse(self.text()?).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -303,7 +313,17 @@ impl SourceFile {
     /// both: [`SourceFile::syntax`] and [`SourceFile::shapes`] then answer what they would have. An
     /// error is theirs.
     pub fn read_items(&self) -> Result<()> {
-        let text = self.text()?;
+        if self.readings.is_none() {
+            self.parse_once(self.text()?);
+        }
+        self.syntax()?;
+        self.shapes()?;
+        Ok(())
+    }
+
+    /// Hold both readings of one parse of `text`, where neither is held and the text is read as it
+    /// is written.
+    fn parse_once(&self, text: &str) {
         if self.syntax.get().is_none() && self.shapes.get().is_none() && as_written(text) {
             if let Ok(file) = syn::parse_file(text) {
                 let _ = self.syntax.set(Ok(Syntax::of_file(&file)));
@@ -312,9 +332,31 @@ impl SourceFile {
             // As each reader lets go of the thread's map from spans to the text.
             proc_macro2::extra::invalidate_current_thread_spans();
         }
-        self.syntax()?;
-        self.shapes()?;
-        Ok(())
+    }
+
+    /// Hold both readings of the file as they are kept, or make them of one parse to be kept. With
+    /// nowhere to keep them, and for a file of whose text one parse does not say both, neither.
+    fn read_kept(&self) {
+        let Some(readings) = &self.readings else {
+            return;
+        };
+        if self.syntax.get().is_some() || self.shapes.get().is_some() {
+            return;
+        }
+        let Ok(blob) = self.blob_id() else {
+            return;
+        };
+        if let Some((syntax, shapes)) = readings.told(blob) {
+            let _ = self.syntax.set(Ok(syntax));
+            let _ = self.shapes.set(Ok(shapes));
+            return;
+        }
+        if let Ok(text) = self.text() {
+            self.parse_once(text);
+        }
+        if let (Some(Ok(syntax)), Some(Ok(shapes))) = (self.syntax.get(), self.shapes.get()) {
+            readings.made(blob, syntax, shapes);
+        }
     }
 
     /// The file read as TOML the way `tomllib.load` reads it: the bytes must be UTF-8, and every
@@ -465,6 +507,9 @@ pub(crate) fn cargo_pathspecs(subcommand: &str) -> Vec<String> {
     specs
 }
 
+/// A type graph and what it was read from.
+type GraphRead = (Arc<TypeGraph>, BTreeSet<Read>);
+
 /// Each submodule asked of a corpus, read once.
 type Submodules = HashMap<String, Arc<OnceLock<Result<Option<Arc<Corpus>>>>>>;
 
@@ -515,6 +560,7 @@ pub struct Corpus {
     files: Vec<SourceFile>,
     index: HashMap<String, usize>,
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
+    graphs: Mutex<HashMap<BTreeSet<String>, GraphRead>>,
     cargo: Mutex<CargoRuns>,
     cargo_inputs: Mutex<CargoInputs>,
     cargo_answers: Option<CargoAnswers>,
@@ -807,6 +853,7 @@ impl Corpus {
             files,
             index,
             test_only: Mutex::new(HashMap::new()),
+            graphs: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
             cargo_inputs: Mutex::new(HashMap::new()),
             cargo_answers: None,
@@ -830,6 +877,15 @@ impl Corpus {
     /// ([`crate::cargo_answers`]); with None every run asks cargo.
     pub fn keeping(mut self, answers: Option<CargoAnswers>) -> Corpus {
         self.cargo_answers = answers;
+        self
+    }
+
+    /// The corpus with what the grammar reads of its files told by `readings`, and given to it
+    /// ([`crate::readings`]); with None every file is parsed.
+    pub fn reading(mut self, readings: Option<Arc<Readings>>) -> Corpus {
+        for file in &mut self.files {
+            file.readings.clone_from(&readings);
+        }
         self
     }
 
@@ -888,7 +944,7 @@ impl Corpus {
     /// The sorted paths `pattern` matches ([`glob_regex`]).
     pub fn glob(&self, pattern: &str) -> std::result::Result<Vec<String>, String> {
         let rx = glob_regex(pattern)?;
-        self.tracer.record(Read::Listing(glob_directory(pattern)));
+        self.tracer.record(Read::Matching(pattern.to_string()));
         let mut out: Vec<String> = self
             .entries
             .keys()
@@ -897,6 +953,60 @@ impl Corpus {
             .collect();
         out.sort();
         Ok(out)
+    }
+
+    /// The globs `patterns` ([`glob_regex`]), each a listing of the names it matches: a name no one of
+    /// them matches is not read. Where one is no glob the whole tree is listed, and None is given.
+    fn matching(&self, patterns: &[impl AsRef<str>]) -> Option<Vec<Re>> {
+        let globs: Option<Vec<Re>> = patterns
+            .iter()
+            .map(|p| glob_regex(p.as_ref()).ok())
+            .collect();
+        if globs.is_none() {
+            self.tracer.record(Read::Listing(String::new()));
+        } else {
+            for pattern in patterns {
+                let pattern = pattern.as_ref().to_string();
+                self.tracer.record(Read::Matching(pattern));
+            }
+        }
+        globs
+    }
+
+    /// Those of [`Corpus::files`] whose path one of the globs `patterns` matches. A reader that names
+    /// what it is about so is not asked again for a file of another kind that comes or goes.
+    pub fn files_in(&self, patterns: &[impl AsRef<str>]) -> impl Iterator<Item = &SourceFile> {
+        let globs = self.matching(patterns);
+        self.files
+            .iter()
+            .filter(move |file| matches_any(globs.as_deref(), &file.path))
+    }
+
+    /// Those of [`Corpus::entries`] whose path one of the globs `patterns` matches.
+    pub fn entries_in(
+        &self,
+        patterns: &[impl AsRef<str>],
+    ) -> impl Iterator<Item = (&String, &Entry)> {
+        let globs = self.matching(patterns);
+        self.entries
+            .iter()
+            .filter(move |(path, _)| matches_any(globs.as_deref(), path))
+    }
+
+    /// Whether the tree holds `path`, a file or a submodule.
+    pub fn holds(&self, path: &str) -> bool {
+        self.tracer.record(Read::Path(path.to_string()));
+        self.entries.contains_key(path)
+    }
+
+    /// Whether the tree holds a path under the directory `dir`.
+    pub fn holds_under(&self, dir: &str) -> bool {
+        let dir = dir.trim_end_matches('/');
+        self.tracer.record(Read::Below(dir.to_string()));
+        let prefix = format!("{dir}/");
+        let first = self.entries.partition_point(|p, _| *p < prefix);
+        let next = self.entries.get_index(first);
+        next.is_some_and(|(path, _)| path.starts_with(&prefix))
     }
 
     /// Every path below `directory` ("" is the root), sorted.
@@ -1100,7 +1210,10 @@ impl Corpus {
                 continue;
             }
             if let Some(read) = cargo_read(subcommand, path) {
-                let blob = self.index.get(path).and_then(|&i| self.files[i].blob);
+                let blob = self
+                    .index
+                    .get(path)
+                    .and_then(|&i| self.files[i].blob.get().copied());
                 held.insert(path.as_str(), (read, blob));
             }
         }
@@ -1189,12 +1302,19 @@ impl Corpus {
     /// Every `.rs` file under the directory `dir`, in the corpus's order.
     pub fn rust_sources(&self, dir: &str) -> Vec<&SourceFile> {
         let dir = dir.trim_end_matches('/');
-        self.tracer.record(Read::Listing(dir.to_string()));
+        self.tracer.record(Read::Matching(format!("{dir}/**/*.rs")));
         let prefix = format!("{dir}/");
         self.files
             .iter()
             .filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".rs"))
             .collect()
+    }
+
+    /// The file the module path at the head of `path` opens, with how many of its segments that
+    /// path is: `path` is one a `use` of the file at `from` writes from `crate`, `self` or `super`,
+    /// and what follows is the item it names there.
+    pub fn opened_module(&self, from: &str, path: &[String]) -> Option<(String, usize)> {
+        modules::opened(self, from, path)
     }
 
     /// Every file that exists only in a test build, of those the `.rs` files under `dir`
@@ -1216,6 +1336,29 @@ impl Corpus {
         let found = Arc::new(self.find_test_only_files(dir)?);
         memo.insert(dir.to_string(), Arc::clone(&found));
         Ok(found)
+    }
+
+    /// The type graph of `crates` ([`TypeGraph::read`]), read once of this tree. A traced run it is
+    /// handed to records what it was read from. What its types hold is of one asking
+    /// ([`TypeGraph::holdings`]), so who asks that reads a graph of its own.
+    pub fn type_graph(
+        &self,
+        crates: &BTreeSet<String>,
+    ) -> std::result::Result<Arc<TypeGraph>, String> {
+        let mut held = self
+            .graphs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((graph, reads)) = held.get(crates) {
+            for read in reads {
+                self.tracer.record(read.clone());
+            }
+            return Ok(Arc::clone(graph));
+        }
+        let (graph, reads) = self.tracer.recorded(|| TypeGraph::read(self, crates));
+        let graph = Arc::new(graph?);
+        held.insert(crates.clone(), (Arc::clone(&graph), reads));
+        Ok(graph)
     }
 
     fn find_test_only_files(&self, dir: &str) -> Result<BTreeSet<String>> {
@@ -1267,6 +1410,11 @@ pub(crate) fn is_checkout_top(dir: &Path) -> bool {
     }
 }
 
+/// Whether one of `globs` matches `path`; each path is, where there are none to ask.
+fn matches_any(globs: Option<&[Re]>, path: &str) -> bool {
+    globs.is_none_or(|globs| globs.iter().any(|glob| glob.fullmatch(path).is_some()))
+}
+
 /// Paths ordered component by component, as Python orders `pathlib.Path`s: `a/b/c` before
 /// `a/b-c`, which a plain string order reverses.
 fn path_order(a: &str, b: &str) -> Ordering {
@@ -1310,16 +1458,6 @@ pub fn glob_regex(pattern: &str) -> std::result::Result<Re, String> {
     Ok(Re::new(&out, pyre::NONE))
 }
 
-/// The directory whose listing a glob reads: its components before the first that holds a
-/// wildcard, all of them for a pattern that holds none (whose match is that one path).
-fn glob_directory(pattern: &str) -> String {
-    pattern
-        .split('/')
-        .take_while(|part| !part.contains(['*', '?']))
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 /// The NUL-separated entries of a `-z` listing.
 pub(crate) fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
     listing
@@ -1334,8 +1472,10 @@ mod tests {
     use crate::scratch::Fixture;
     use crate::Literals;
     use std::cmp::Ordering;
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::Arc;
 
     /// What `corpus` records of what `f` reads, as each read is named.
     fn traced(corpus: &Corpus, f: impl FnOnce(&Corpus)) -> Vec<String> {
@@ -1368,8 +1508,8 @@ mod tests {
                 "absent",
                 "c/d.rs",
                 "the names under a",
-                "the names under b",
-                "the names under c",
+                "the names b/*.toml matches",
+                "the names c/**/*.rs matches",
             ]
         );
         // Red when a file read from a listing is not recorded, or a listing of the whole tree is
@@ -1379,6 +1519,40 @@ mod tests {
             let _ = c.entries();
         });
         assert_eq!(got, ["b/c.toml", "the names of the whole tree"]);
+    }
+
+    #[test]
+    fn a_reader_that_names_its_files_by_globs_lists_what_they_match() {
+        let corpus = Corpus::in_memory([
+            ("a/x.rs", ""),
+            ("a/b/y.rs", ""),
+            ("a/z.py", ""),
+            ("ab/x", ""),
+        ]);
+        let got = traced(&corpus, |c| {
+            let files = c.files_in(&["a/**/*.rs", "ab/*"]).map(|file| file.path());
+            assert_eq!(files.collect::<Vec<_>>(), ["a/b/y.rs", "a/x.rs", "ab/x"]);
+            let entries = c.entries_in(&["**/*.py"]).map(|(path, _)| path.as_str());
+            assert_eq!(entries.collect::<Vec<_>>(), ["a/z.py"]);
+            assert!(c.holds("ab/x") && !c.holds("ab"));
+            assert!(c.holds_under("a/") && !c.holds_under("a/z.py") && !c.holds_under("b"));
+        });
+        assert_eq!(
+            got,
+            [
+                "ab",
+                "ab/x",
+                "the names **/*.py matches",
+                "the names a/**/*.rs matches",
+                "the names ab/* matches",
+                "whether a path is under a",
+                "whether a path is under a/z.py",
+                "whether a path is under b",
+            ]
+        );
+        // Red when what is no glob reads fewer names than it says.
+        let got = traced(&corpus, |c| assert_eq!(c.files_in(&["/a"]).count(), 4));
+        assert_eq!(got, ["the names of the whole tree"]);
     }
 
     #[test]
@@ -1450,9 +1624,41 @@ mod tests {
             [
                 "crates/a/src/lib.rs",
                 "crates/a/src/tests.rs",
-                "the names under crates/a",
+                "the names crates/a/**/*.rs matches",
             ]
         );
+    }
+
+    /// Red when a graph is read twice of one tree, or a run it is handed to records other reads than
+    /// the run that read it did; and when the run that read it loses what it read beside it.
+    #[test]
+    fn a_type_graph_is_read_once_and_each_run_records_what_it_was_read_from() {
+        let corpus = Corpus::in_memory([
+            ("crates/Cargo.toml", "[workspace]\n"),
+            ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("crates/a/src/lib.rs", "mod held;\n"),
+            ("crates/a/src/held.rs", "pub struct Held { of: u8 }\n"),
+            ("notes.txt", ""),
+        ]);
+        let crates = BTreeSet::from(["a".to_string()]);
+        let mut graphs = Vec::new();
+        let mut read = |beside: bool| {
+            traced(&corpus, |c| {
+                if beside {
+                    c.text("notes.txt").unwrap();
+                }
+                graphs.push(c.type_graph(&crates).unwrap());
+            })
+        };
+        let (mut first, second) = (read(true), read(false));
+        assert!(second.contains(&"crates/a/src/held.rs".to_string()));
+        let at = first.iter().position(|read| read == "notes.txt");
+        first.remove(at.expect("what was read before the graph"));
+        assert_eq!(first, second);
+        assert!(Arc::ptr_eq(&graphs[0], &graphs[1]));
+        assert_eq!(graphs[0].find("a::held::Held").len(), 1);
+        let other = corpus.type_graph(&BTreeSet::new()).unwrap();
+        assert!(!Arc::ptr_eq(&graphs[0], &other));
     }
 
     #[test]
@@ -1464,15 +1670,6 @@ mod tests {
         assert_eq!(file.text().unwrap(), "a");
         let got: Vec<String> = tracer.end().iter().map(ToString::to_string).collect();
         assert_eq!(got, ["a.rs"]);
-    }
-
-    #[test]
-    fn a_glob_reads_the_directory_before_its_first_wildcard() {
-        assert_eq!(super::glob_directory("crates/*/Cargo.toml"), "crates");
-        assert_eq!(super::glob_directory("a/b/**"), "a/b");
-        assert_eq!(super::glob_directory("**/x.rs"), "");
-        assert_eq!(super::glob_directory("a/b?/c"), "a");
-        assert_eq!(super::glob_directory("a/b.rs"), "a/b.rs");
     }
 
     #[test]
@@ -1671,17 +1868,24 @@ mod tests {
     #[test]
     fn a_tree_object_is_its_blobs_and_no_commit() {
         let fx = Fixture::new();
-        fx.commit(&[("a.txt", Some("a\n"))], &[]);
+        fx.commit(
+            &[
+                ("a.txt", Some("a\n")),
+                ("Cargo.toml", Some("[workspace]\n")),
+            ],
+            &[],
+        );
         std::fs::write(fx.root().join("a.txt"), "staged\n").unwrap();
         crate::git::git(fx.root(), &["add", "a.txt"]).unwrap();
         let id = crate::git::git_line(fx.root(), &["write-tree"]).unwrap();
         std::fs::write(fx.root().join("a.txt"), "on disk\n").unwrap();
+        std::fs::write(fx.root().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         let corpus = Corpus::tree(fx.root(), &id).unwrap();
         // Red when the disk is read, or the commit the index was staged on.
         assert_eq!(corpus.text("a.txt").unwrap(), Some("staged\n"));
         assert_eq!(corpus.tree_id(), Some(id.as_str()));
         assert_eq!(corpus.commit_id(), None);
-        // Red when a tree object's corpus is taken for a work tree.
+        // Red when a tree object's corpus is taken for a work tree: cargo would read the manifest on disk.
         assert!(corpus.cargo_metadata("", &[]).is_err());
         assert!(Corpus::tree(fx.root(), "no-such-tree").is_err());
     }

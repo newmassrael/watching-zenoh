@@ -30,6 +30,9 @@
     feature = "session-unicast-accept",
     feature = "declare-subscriber"
 ))]
+
+use wz_test_panics as _;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -95,6 +98,8 @@ static LAST_DECLARED: AtomicUsize = AtomicUsize::new(0);
 /// which counts into the statics above, so its registration and its calls allocate nothing.
 struct CountDeclared;
 impl DeclSink for CountDeclared {
+    type Own = ();
+
     fn on_declared(&mut self, decl: &dyn DeclView) {
         DECLARED.fetch_add(1, Ordering::SeqCst);
         LAST_DECLARED.store(decl.id() as usize, Ordering::SeqCst);

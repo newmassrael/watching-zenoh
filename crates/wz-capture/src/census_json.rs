@@ -204,9 +204,9 @@ pub fn census_json_where(d: &crate::Dissection, filter: &crate::filter::Filter) 
 /// THE DOCUMENT IS THE SAME ONE. Each plane is the fold `census_json_where`
 /// runs, continued instead of restarted (see [`crate::CensusMemory`] for when it
 /// may continue and what it does when it may not), and the document is
-/// assembled by the same function from the same planes, so for any capture and
-/// any selector the two return the same bytes; a test holds that at every step
-/// of a growing capture. `memory` keeps the planes of each selector it has been
+/// assembled by the same function from the same planes, so for any capture whose
+/// lists hold every message, and any selector, the two return the same bytes; a
+/// test holds that at every step of a growing capture. `memory` keeps the planes of each selector it has been
 /// asked under, up to [`crate::CensusMemory::selector_memories`], one by default:
 /// asked under a selector it has no planes for, it begins that selector's, and
 /// with one memory that gives up the previous selector's. A selector with a
@@ -225,12 +225,10 @@ pub fn census_json_where(d: &crate::Dissection, filter: &crate::filter::Filter) 
 /// where the grouping only gives a session to lists whose folded messages carry
 /// no network message and the selector reads no zid.
 ///
-/// A memory whose census is over its HISTORY (`CensusMemory::over_history`, a
-/// live handle's) goes on across a front trim instead of beginning again, so
-/// its document is the census of every message folded since the planes began:
-/// the one the whole-capture door writes over a capture that kept all of them,
-/// with `observed.trimmed` counting the ones this capture no longer holds and
-/// `dropped_by_limits` this capture's own.
+/// A front trim is gone on across: the document is then the census of every
+/// message folded since the planes began, the one the whole-capture door writes
+/// over a capture that kept all of them, with `observed.trimmed` counting the
+/// ones this capture no longer holds and `dropped_by_limits` this capture's own.
 pub fn census_json_where_resumable(
     d: &crate::Dissection,
     filter: &crate::filter::Filter,

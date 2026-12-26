@@ -5,6 +5,7 @@
 //! session gave the socket it listens on (`SO_SNDBUF`, `SO_RCVBUF`), and for those that state how
 //! much the streams of a run hold. The sockets are found among the descriptors `/dev/fd` lists.
 
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use libc::c_int;
@@ -76,7 +77,7 @@ pub fn hold_sockets_of(port: u16, bytes: c_int) -> usize {
 }
 
 /// The descriptors this process holds open, as they are when it asks.
-fn descriptors() -> impl Iterator<Item = c_int> {
+pub(crate) fn descriptors() -> impl Iterator<Item = c_int> {
     std::fs::read_dir("/dev/fd")
         .expect("the process's descriptors")
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
@@ -93,22 +94,31 @@ fn duplicate(fd: c_int) -> Option<OwnedFd> {
 }
 
 /// Whether `fd` is an IPv4 socket bound to `port` that listens.
-fn listens_on(fd: c_int, port: u16) -> bool {
+pub(crate) fn listens_on(fd: c_int, port: u16) -> bool {
     port_of(fd, libc::getsockname) == Some(port) && option_of(fd, libc::SO_ACCEPTCONN) == Some(1)
 }
 
 /// A call that reads one end of a socket: `getsockname` or `getpeername`.
-type ReadsAnEnd = unsafe extern "C" fn(c_int, *mut libc::sockaddr, *mut libc::socklen_t) -> c_int;
+pub(crate) type ReadsAnEnd =
+    unsafe extern "C" fn(c_int, *mut libc::sockaddr, *mut libc::socklen_t) -> c_int;
 
 /// The IPv4 port of the end of `fd` that `end` reads, or `None` where `fd` has none.
-fn port_of(fd: c_int, end: ReadsAnEnd) -> Option<u16> {
+pub(crate) fn port_of(fd: c_int, end: ReadsAnEnd) -> Option<u16> {
+    address_of(fd, end).map(|at| at.port())
+}
+
+/// The IPv4 address of the end of `fd` that `end` reads, or `None` where `fd` has none.
+pub(crate) fn address_of(fd: c_int, end: ReadsAnEnd) -> Option<SocketAddrV4> {
     // SAFETY: an all-zero `sockaddr_in` is a valid value of the plain C struct.
     let mut at: libc::sockaddr_in = unsafe { core::mem::zeroed() };
     let mut len = core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
     // SAFETY: `at` and `len` are live and writable, and `len` is `at`'s size; a descriptor
     // that is no socket answers an error, and one of another family names it.
     let named = unsafe { end(fd, (&mut at as *mut libc::sockaddr_in).cast(), &mut len) } == 0;
-    (named && c_int::from(at.sin_family) == libc::AF_INET).then(|| u16::from_be(at.sin_port))
+    (named && c_int::from(at.sin_family) == libc::AF_INET).then(|| {
+        let ip = Ipv4Addr::from(u32::from_be(at.sin_addr.s_addr));
+        SocketAddrV4::new(ip, u16::from_be(at.sin_port))
+    })
 }
 
 /// Set the socket option `option` of `fd` at `SOL_SOCKET`: whether the kernel took it.
@@ -135,7 +145,7 @@ fn buffers_of(fd: c_int) -> Option<SocketBuffers> {
 }
 
 /// The socket option `option` of `fd` at `SOL_SOCKET`, or `None` where the kernel refuses it.
-fn option_of(fd: c_int, option: c_int) -> Option<c_int> {
+pub(crate) fn option_of(fd: c_int, option: c_int) -> Option<c_int> {
     let mut value: c_int = 0;
     let mut len = core::mem::size_of::<c_int>() as libc::socklen_t;
     // SAFETY: `value` and `len` are live and writable, and `len` is `value`'s size.

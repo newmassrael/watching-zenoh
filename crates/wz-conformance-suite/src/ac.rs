@@ -299,7 +299,7 @@ mod tests {
         let file = AcFile::committed().expect("ac.toml reads");
         assert_eq!(check_ac(&file), Vec::<String>::new());
         let names: Vec<&str> = file.messages.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["split-next-write", "link-closed"]);
+        assert_eq!(names, ["split-next-write", "hold-reads", "link-closed"]);
     }
 
     #[test]
@@ -350,6 +350,8 @@ mod tests {
             stems,
             [
                 "ac_split_next_write",
+                "ac_hold_reads_step",
+                "ac_hold_reads",
                 "ac_link_closed_how",
                 "ac_link_closed"
             ]
@@ -368,13 +370,13 @@ mod tests {
             split.contains("<data id=\"gap_us\" sce:type=\"uint32\" sce:direction=\"in\"/>"),
             "{split}"
         );
-        let how = &made[1].text;
+        let how = &made[3].text;
         assert!(how.contains("sce:underlying-type=\"uint8\""), "{how}");
         assert!(
             how.contains("<sce:variant name=\"eof\" value=\"0\"/>\n      <sce:variant name=\"reset\" value=\"1\"/>"),
             "{how}"
         );
-        let closed = &made[2].text;
+        let closed = &made[4].text;
         assert!(
             closed.contains("<sce:import kind=\"enum\" src=\"ac_link_closed_how.scxml\" as=\"AcLinkClosedHow\"/>"),
             "{closed}"
@@ -398,9 +400,9 @@ mod tests {
         let mut file = AcFile::committed().unwrap();
         let twin = file.messages[0].clone();
         file.messages.push(twin);
-        file.messages[1].name = "Link-Closed".to_string();
-        file.messages[1].summary = " ".to_string();
-        let fields = &mut file.messages[1].fields;
+        file.messages[2].name = "Link-Closed".to_string();
+        file.messages[2].summary = " ".to_string();
+        let fields = &mut file.messages[2].fields;
         fields[0].values = vec!["eof".to_string(), "eof".to_string(), "Reset".to_string()];
         fields.push(AcField {
             name: "how".to_string(),

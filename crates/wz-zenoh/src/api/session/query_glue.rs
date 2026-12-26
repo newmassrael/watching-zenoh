@@ -15,13 +15,12 @@
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
 // src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
 // derivative and a modified one, a module of this crate's `session.rs`: the query plane of a
-// session as either engine is handed it, which was this crate's `session.rs` until it was read
-// apart from the engines.
+// session as the engine is handed it, which was this crate's `session.rs` until it was read
+// apart from the engine.
 
-//! The query plane as either engine is handed it: the options of a get and the one callback its
+//! The query plane as the engine is handed it: the options of a get and the one callback its
 //! replies go to, consolidated across its legs, and the sink a queryable's queries go to, each
-//! answered through the engine that keeps it, and a reply or a value sent from shared memory, on
-//! either engine.
+//! answered through the engine that keeps it, and a reply or a value sent from shared memory.
 
 use std::{
     collections::BTreeMap,
@@ -135,7 +134,7 @@ impl ReplyPromotion {
 
     /// The promotion of a queryable of the engine `engine` holds, which asks the engine whether
     /// some peer could read a reply in shared memory; held weakly, as the queryable lives in it.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(super) fn of_held<H: EngineHolder>(
         promoter: Arc<crate::api::shm::transport::Promoter>,
         engine: &H,
@@ -373,10 +372,7 @@ where
             parameters: parameters.into_owned(),
             qos: qos_from(query.qos),
             #[cfg(feature = "unstable")]
-            source_info: query
-                .source_info
-                .map(wz_session_core::sample::SourceInfo::view)
-                .and_then(source_info_from),
+            source_info: query.source_info.and_then(source_info_from),
             #[cfg(feature = "unstable")]
             timestamp_stack,
             replier,
@@ -448,13 +444,17 @@ fn write_answer(
             let meta = meta.with_shared(shared.as_ref());
             let key = sample.key_expr.as_str();
             match sample.kind {
-                SampleKind::Put => out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
-                    key,
-                    &sample.payload.to_bytes(),
-                    meta,
-                )),
+                SampleKind::Put => out.send(
+                    wz_session_core::query_sink::AnswerParts::keyed_meta(
+                        key,
+                        &sample.payload.to_bytes(),
+                        meta,
+                    )
+                    .of_program(),
+                ),
                 SampleKind::Delete => out.send(
-                    wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
+                    wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta)
+                        .of_program(),
                 ),
             }
             // The refusal is the error's source, so a caller that answers through a sink of the engine's
@@ -969,10 +969,7 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
             #[cfg(feature = "unstable")]
             reliability: zenoh_protocol::core::Reliability::Reliable,
             #[cfg(feature = "unstable")]
-            source_info: reply
-                .source_info
-                .map(wz_session_core::sample::SourceInfo::view)
-                .and_then(source_info_from),
+            source_info: reply.source_info.and_then(source_info_from),
             attachment: reply.attachment.map(|bytes| ZBytes::from(bytes.to_vec())),
             #[cfg(feature = "unstable")]
             timestamp_stack,

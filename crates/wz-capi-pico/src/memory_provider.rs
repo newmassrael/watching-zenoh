@@ -302,6 +302,14 @@ impl ArenaMemory for Area {
         self.own.link_queues()
     }
 
+    // A program that provides the memory of its sessions is promised each block as its session drops
+    // (`ZEXT_MEMORY_SESSION` in zext/memory.h).
+    wz_capi_coop::goes_back_at_the_drop! {
+        fn goes_back_at_the_drop(&self) -> bool {
+            self.is_provided()
+        }
+    }
+
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's: this area gave the block, from what it still holds, which no
         // provide changes while the block is out.

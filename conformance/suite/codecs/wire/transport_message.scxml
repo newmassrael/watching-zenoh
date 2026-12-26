@@ -11,7 +11,7 @@
        xmlns:sce="http://sce.dev/ext"
        sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="transport_message">
   <sce:import src="transport_oam.scxml" kind="codec" as="transport_oam"/>
-  <sce:import src="init.scxml" kind="codec" as="init"/>
+  <sce:import src="transport_init.scxml" kind="codec" as="transport_init"/>
   <sce:import src="open.scxml" kind="codec" as="open"/>
   <sce:import src="close.scxml" kind="codec" as="close"/>
   <sce:import src="keep_alive.scxml" kind="codec" as="keep_alive"/>
@@ -23,7 +23,7 @@
       <sce:peek-byte id="peek" sce:type="uint8">
         <sce:flag name="mid" bit="0" width="5"/>
       </sce:peek-byte>
-      <sce:arm value="0x01" type="init" default="true"/>
+      <sce:arm value="0x01" type="transport_init" default="true"/>
       <sce:arm value="0x00" type="transport_oam"/>
       <sce:arm value="0x02" type="open"/>
       <sce:arm value="0x03" type="close"/>

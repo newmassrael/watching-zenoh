@@ -496,7 +496,7 @@ fn link_type_of(header: &[u8], swapped: bool) -> u32 {
 /// What the one walk (`PcapCursor::walk`) hands its sink: each file header
 /// as it opens a section, and each packet with its section's link type and
 /// unit.
-enum Yield<'b> {
+pub(crate) enum Yield<'b> {
     Section(SectionHeader),
     Packet(u32, TimestampUnit, PacketRef<'b>),
 }
@@ -590,8 +590,8 @@ impl PcapCursor {
     /// never asks to keep costs nothing but reading its 16-byte header.
     ///
     /// Everything else — what a partial tail is, what a bad magic is, where the
-    /// cursor stands after either — is the one walk's, which this and
-    /// [`section_headers`] read.
+    /// cursor stands after either — is the one walk's, which
+    /// [`crate::CaptureCursor::walk`] runs too and hands its file headers on.
     pub fn advance_with<'b, F>(&mut self, bytes: &'b [u8], mut on: F) -> Result<Walk, PcapError>
     where
         F: FnMut(u32, TimestampUnit, PacketRef<'b>) -> ControlFlow<()>,
@@ -604,7 +604,7 @@ impl PcapCursor {
 
     /// THE walk: every file header and every record COMPLETE in `bytes` beyond
     /// [`Self::consumed`], in order.
-    fn walk<'b, F>(&mut self, bytes: &'b [u8], mut on: F) -> Result<Walk, PcapError>
+    pub(crate) fn walk<'b, F>(&mut self, bytes: &'b [u8], mut on: F) -> Result<Walk, PcapError>
     where
         F: FnMut(Yield<'b>) -> ControlFlow<()>,
     {
@@ -703,6 +703,8 @@ impl PcapCursor {
                     available,
                 })));
             }
+            #[cfg(test)]
+            crate::container_reads::note(RECORD_HEADER_LEN + incl_len);
             let flow = on(Yield::Packet(
                 header.link_type,
                 header.timestamp_unit,
@@ -758,25 +760,6 @@ impl PcapCursor {
         }))
         .is_break()
     }
-}
-
-/// Every file header in `bytes`, in order: one for a single classic pcap, and
-/// one per file for files joined end to end. Read by [`PcapCursor`]'s walk, so
-/// a header it does not reach is not here: the walk ends at a record or
-/// header that has not all arrived and at one that breaks the format, and the
-/// headers before it are returned. Empty for bytes that are not a classic
-/// pcap.
-pub fn section_headers(bytes: &[u8]) -> Vec<SectionHeader> {
-    let mut out = Vec::new();
-    // Where the walk stopped and why is not this answer: the headers before
-    // the stop are.
-    let _ = PcapCursor::new().walk(bytes, |y| {
-        if let Yield::Section(s) = y {
-            out.push(s);
-        }
-        ControlFlow::Continue(())
-    });
-    out
 }
 
 /// Parse a whole classic pcap file from memory.
@@ -878,6 +861,18 @@ pub fn write_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file headers the walk hands on, up to where it stops.
+    fn section_headers(bytes: &[u8]) -> Vec<SectionHeader> {
+        let mut out = Vec::new();
+        let _ = PcapCursor::new().walk(bytes, |y| {
+            if let Yield::Section(s) = y {
+                out.push(s);
+            }
+            ControlFlow::Continue(())
+        });
+        out
+    }
 
     /// The file header the writer emits, asserted BYTE BY BYTE against
     /// `pcap-savefile(5)` rather than against the reader. Without this the

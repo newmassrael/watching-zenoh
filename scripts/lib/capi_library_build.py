@@ -95,6 +95,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from typing import NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the packaging rule and the library's graph)
@@ -104,6 +105,9 @@ import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] tabl
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
 from artifact_root import artifact_dir  # noqa: E402
+# lane-digest: builds in . examples/pinned-library -- a C library is of crates/, or of a pinning repository over them
+# lane-digest: builds in crates/wz-msvc-asan-probe -- pico_upstream_programs builds its probe as the library is
+# lane-digest: names deploy -- --check reads the manifest of each image there
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -704,22 +708,30 @@ def first_link_args(link_map: pathlib.Path) -> tuple[str, ...]:
     return ("-C", f"link-arg=/lldmap:{link_map}", "-C", "link-arg=/demangle:no")
 
 
-def ordered_link_args(target: str, run_text_list: pathlib.Path, link_map: pathlib.Path,
-                      out_dir: pathlib.Path) -> tuple[str, ...]:
-    """What the second link of a Windows library is given to lay out together the functions
-    `run_text_list` lists: lld-link's order file, its names those the map of the first link
-    (`first_link_args`) holds. A map that holds none of them is refused: the list is another
-    library's, or the map's form is not the one read here."""
-    _, lines = run_text_lines(run_text_list)
+def ordered_link_args(target: str, listed: pathlib.Path, lines: Iterable[str], link_map: pathlib.Path,
+                      out_dir: pathlib.Path,
+                      functions: Iterable[str] | None = None) -> tuple[tuple[str, str], run_text.Placing]:
+    """What the second link of a Windows library is given to lay out together the functions the
+    `lines` of `listed` name: lld-link's order file, its names those the map of the first link
+    (`first_link_args`) holds, and what the list places there (`run_text.placing`, `functions` the
+    patterns of the link it was traced on where they are known). Refused, and nothing linked, where
+    the list is not of this library's build: a map that holds none of its functions, or fewer than
+    `run_text.DLL_HELD_SHARE` of them, whose link would lie as the linker orders it in all but name."""
+    lines = list(lines)
     try:
         listing = link_map.read_text(encoding="utf-8", errors="replace")
     except OSError as err:
         raise Refusal(f"the first link wrote no map at {link_map}: {err.strerror}") from err
-    names = run_text.order_names(lines, run_text.link_sections(listing, underscored=target.startswith("i686-")))
-    if not names:
-        raise Refusal(f"{link_map} names no function {run_text_list} lists")
-    order = kept_by_content("".join(f"{name}\n" for name in names), out_dir, ".order")
-    return "-C", f"link-arg=/ORDER:@{order}"
+    placed = run_text.placing(lines, listing, target.startswith("i686-"),
+                              None if functions is None else list(functions))
+    if not placed.names:
+        raise Refusal(f"{link_map} names no function {listed} lists")
+    if not placed.lays_out():
+        raise Refusal(f"{listed} is of another build: {placed.held} of its {placed.lines} line(s) name a function of "
+                      f"the library {link_map} maps, under the {run_text.DLL_HELD_SHARE:.0%} a list lays out from; "
+                      f"first absent: {'; '.join(placed.absent[:3])}")
+    order = kept_by_content("".join(f"{name}\n" for name in placed.names), out_dir, ".order")
+    return ("-C", f"link-arg=/ORDER:@{order}"), placed
 
 
 def laid_out_args(run_text_list: pathlib.Path, out_dir: pathlib.Path) -> tuple[str, str]:
@@ -798,14 +810,15 @@ def own_plan(first: pathlib.Path, include: pathlib.Path, out: pathlib.Path, stor
 
 def stage_headers(include: pathlib.Path, config_h: str) -> None:
     """The headers a program compiles against a pico library, written under `include`: zenoh-pico's API as its
-    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package holds them
-    (`capi_headers.stage`), and `config_h`, the config.h of the library's build."""
+    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package of the
+    library's threading arm holds them (`capi_headers.stage`), and `config_h`, the config.h of the
+    library's build, which states that arm (`capi_headers.arm_of`)."""
     import capi_headers
     import pico_windows_package
 
     try:
         pico_windows_package.stage_pico_headers(pico_windows_package.PICO_TREE, include)
-        capi_headers.stage(include)
+        capi_headers.stage(include, capi_headers.arm_of(config_h))
     except (pico_windows_package.Refusal, capi_headers.Unshippable) as err:
         raise Refusal(f"the headers of the pico library were not staged: {err}") from None
     (include / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
@@ -1016,10 +1029,16 @@ def named_features(args: list[str]) -> list[str]:
     return [] if "--features" not in args else [f for f in args[args.index("--features") + 1].split(",") if f]
 
 
+class OwnPlan(NamedTuple):
+    """The plan of a library's own build: the first link that was traced, and the list made of its trace."""
+    first: pathlib.Path
+    listed: pathlib.Path
+
+
 def plan_of_build(lib: LibraryCrate, target: str, args: list[str], feature_args: list[str], build_env: Mapping[str, str],
                   decl: dict, out_dir: pathlib.Path, without: Iterable[str], options: Mapping[str, object], *,
                   host: str | None = None, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-                  which: Callable[[str], str | None] = shutil.which) -> pathlib.Path:
+                  which: Callable[[str], str | None] = shutil.which) -> OwnPlan:
     """The plan the build of `lib` for `target` is laid out by: its first link, built here, run against wz's cells
     under the tracer (`own_plan`), the probe compiled against that build's own headers. The trace runs on this host,
     so for another target the first link traced is the same build's for the host (`host`, this one's when not given),
@@ -1056,7 +1075,7 @@ def plan_of_build(lib: LibraryCrate, target: str, args: list[str], feature_args:
         raise Refusal(str(err)) from None
     plan = own_plan(first, include, where / f"{lib.library}.ld", where / "store", runner, which)
     print(f"capi-library-build: the plan: {plan}", file=sys.stderr)
-    return plan
+    return OwnPlan(first, plan)
 
 
 def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
@@ -1087,7 +1106,7 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
         if run_text_list is None and RUN_TEXT in form:
             run_text_list = plan_of_build(lib, target, args, feature_args,
                                           {**env, **dict(line.partition("=")[::2] for line in env_lines)}, decl,
-                                          out_dir, without, options)
+                                          out_dir, without, options).listed
         return release_command(manifest, crate, target, feature_args, out_dir, without=without,
                                run_text_list=run_text_list, configs=beside, **options), env_lines
     return cargo_command(manifest, crate, target, [NOSTD_CONFIG, *beside], feature_args, **options), env_lines
@@ -1259,18 +1278,29 @@ def selftest() -> int:
         link_map = where / "first.map"
         link_map.write_text(" Address Size Align Out In Symbol\n 00001000 00000010 16 _RNvCs9z_3foo3bar\n"
                             " 00001010 00000010 16 z_other\n 00001020 00000010 16 _z_put\n", encoding="utf-8")
-        ordered = {t: ordered_link_args(t, own_list, link_map, where / "form")
-                   for t in (windows, "i686-pc-windows-msvc")}
-        names = {t: pathlib.Path(args[1].split("@", 1)[1]).read_text("utf-8") for t, args in ordered.items()}
+        own_lines = run_text_lines(own_list)[1]
+        i686 = "i686-pc-windows-msvc"
+        # Each width's list is the one of its own map's functions: a 32-bit link writes a C name behind an
+        # underscore and the map here writes a v0 name bare, so it names one of the two.
+        of_width = {windows: [line for line in own_lines if "z_put" not in line],
+                    i686: [line for line in own_lines if "z_put" in line]}
+        ordered = {t: ordered_link_args(t, own_list, of_width[t], link_map, where / "form", own_lines)
+                   for t in (windows, i686)}
+        names = {t: pathlib.Path(args[1].split("@", 1)[1]).read_text("utf-8") for t, (args, _) in ordered.items()}
         expect("a Windows library's second link is ordered by the first's own names, a 32-bit one's without the "
                "underscore its link writes",
                first_link_args(link_map) == ("-C", f"link-arg=/lldmap:{link_map}", "-C", "link-arg=/demangle:no")
-               and all(args[0] == "-C" and args[1].startswith("link-arg=/ORDER:@") for args in ordered.values())
-               and names == {windows: "_RNvCs9z_3foo3bar\n", "i686-pc-windows-msvc": "z_put\n"})
+               and all(args[0] == "-C" and args[1].startswith("link-arg=/ORDER:@") for args, _ in ordered.values())
+               and all((placed.held, placed.lines) == (1, 1) for _, placed in ordered.values())
+               and names == {windows: "_RNvCs9z_3foo3bar\n", i686: "z_put\n"})
+        expect("a list of another build orders nothing: half of its functions in the map are too few",
+               refused(lambda: ordered_link_args(windows, own_list, own_lines, link_map, where / "form"),
+                       "1 of its 2 line(s)"))
         link_map.write_text("z_other\n", encoding="utf-8")
         expect("a map that names no function of the list, and no map, are refused",
-               refused(lambda: ordered_link_args(windows, own_list, link_map, where), "names no function")
-               and refused(lambda: ordered_link_args(windows, own_list, where / "no.map", where), "wrote no map"))
+               refused(lambda: ordered_link_args(windows, own_list, own_lines, link_map, where), "names no function")
+               and refused(lambda: ordered_link_args(windows, own_list, own_lines, where / "no.map", where),
+                           "wrote no map"))
         asked_plan: list[tuple[list[str], dict]] = []
 
         def planner(rc: int, writes: str | None):

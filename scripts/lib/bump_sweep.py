@@ -118,7 +118,7 @@ MODES = ("--selftest", "--check")
 
 # A script whose gate is a port of `tools/wz-verify` is graded through the port, the gate every
 # lane runs: its own code is a second judgement nothing else keeps current.
-PORTED = "tools/wz-verify/retired-scripts.tsv"
+PORTED = "scripts/lib/retired-scripts.tsv"
 
 ARG_RE = re.compile(r'add_argument\(\s*"(--[a-z-]+)"')
 

@@ -300,6 +300,15 @@ where
         }
     }
 
+    // As its device: a lane's packets carry the mark its port's socket was given.
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, S::Error>> {
+        match self {
+            Self::Own(socket) => socket.mark_packets(class),
+            Self::Lane { .. } => Some(Ok(true)),
+        }
+    }
+
     // A lane's end is the address the node answers its peer from, on the port's port.
     fn local(&self) -> SocketAddr {
         match self {
@@ -365,6 +374,14 @@ where
         match self {
             Self::Own(socket) => socket.hold_for(timeout_us),
             Self::Lane { socket, .. } => socket.hold_for(timeout_us),
+        }
+    }
+
+    // Room is the port's socket's, which every lane sends by.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        match self {
+            Self::Own(socket) => socket.wait_to_send(timeout_us),
+            Self::Lane { socket, .. } => socket.wait_to_send(timeout_us),
         }
     }
 

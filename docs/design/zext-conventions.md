@@ -3,7 +3,7 @@
 Status: reference, 2026-12-22.
 
 The rules every declaration of the zext C ABI follows; the headers
-(`crates/wz-capi-core/include/zext.h` and `zext/`) hold the doors
+(`crates/wz-capi-port/include/zext.h` and `zext/`) hold the doors
 themselves. There is no freeze (R0, below): within one ABI major the surface
 only grows, and a change a program built against it cannot survive moves the
 major.
@@ -805,6 +805,41 @@ implementation answer a value that is not its own.
 `shipped_names.IMPLEMENTATION_WORDS` in the comments, the string and
 character literals and the words of the identifiers of those texts.
 
+### H9. A sentence of one threading arm stands in that arm's block
+
+**Rule.** A package holds the library of one threading arm
+(`Z_FEATURE_MULTI_THREAD` 1 or 0), and every text it carries, its headers,
+its examples, its configuration documents and its notes, speaks of that arm
+alone. The lines of a comment that say what one arm does stand between
+` * @arm(multi-threaded)` or ` * @arm(single-threaded)` and ` * @arm-end`,
+each a whole line of the comment. No line names an arm, in a block or out of
+one: not by its word, not by the switch, and not as one of several arms. A
+line in no block is true of both arms, and names no function the builds of one
+alone have. A comment under the `#if` of the switch may name the functions the
+switch brings, and its Requires line leaves the switch out, which the `#if`
+says. A block holds lines of one comment, never a declaration: which functions
+an arm has, the preprocessor says. An example that only one arm's program has
+a use for is left out of the other's package whole: it may name its own arm,
+it has no branch for the other, and no text the other's package carries names
+it.
+
+**Rationale.** The two libraries are delivered as two packages. A program's
+author reads the texts of the one they have, and a sentence about the other
+is a rule that does not bind them, told as if it might. A sentence that says
+which library it is of tells them that there is another. Both arms are
+written in the one header, side by side, so a change to one is made in sight
+of the other and no second copy can fall behind.
+
+**As built.** `capi_headers.py` (`arm_text`) writes the copy a package
+carries, with its arm's lines and no mark, and refuses a mark that is
+misplaced by its file and line. The reference facts hold the lines of both
+arms, each block after a line written from its mark that says whose it is.
+`pico_windows_package.py --check` holds each header, example and configuration
+document, as a package of each arm that carries it would hold it, to naming no
+arm (`carried_texts`, `capi_headers.arm_findings`). The notes are the package's maker's, who
+marks an arm's part of them (`<!-- arm: ... -->`); what the packager writes
+into them of a build names that build's arm.
+
 ### G1. Every function is in the gate's population
 
 **Rule.** The ABI gate's population includes every exported function,
@@ -823,5 +858,5 @@ families are the headers' (section 1); each door's "since revision" note and
 the register `docs/abi/capi-pico/register.toml` say when it came. The rules
 above are checked where section 2 names a check: the ABI gate
 (`capi_abi_baseline_gate.py`, G1 and G2), `capi_manual.py --check` (H8 and
-the bare rule ids), `result::tests` of `wz-capi-pico` (E3), and
-`wz_config.py --check` (H4).
+the bare rule ids), `pico_windows_package.py --check` (H9), `result::tests`
+of `wz-capi-pico` (E3), and `wz_config.py --check` (H4).

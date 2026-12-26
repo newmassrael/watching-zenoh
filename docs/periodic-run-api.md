@@ -6,11 +6,11 @@ A host program that runs its own scheduler (a cyclic task of a fixed period, an 
 a real-time executor) drives a session of the pico C ABI from that scheduler: it sends what
 each cycle produced, takes what arrived since the last one, and keeps the session alive. This
 page states the calls it makes, in the order it makes them, and what each answers in each of
-zenoh-pico's two threading arms. The example that runs it is
+zenoh-pico's two threading arms. The example that runs it in the multi-threaded arm is
 `crates/wz-capi-pico/examples/c/periodic.c`, beside the read task; a session opened without it
 and stepped by the program, on a time base the program moves one period per cycle, is
 `crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
-of `crates/wz-capi-core/include/zext/session.h` ("the periodic run API").
+of `crates/wz-capi-port/include/zext/session.h` ("the periodic run API").
 
 ## 1. The two arms are two builds
 

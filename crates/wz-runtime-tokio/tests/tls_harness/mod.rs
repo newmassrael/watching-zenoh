@@ -5,9 +5,7 @@
 //! R311oi — shared wz<->wz TLS-session test harness.
 //!
 //! The SSOT for "bring up both ends of a wz session over a TLS config pair and
-//! drive each to Established", which `tls_e2e` (then a Put delivery) and
-//! `tls_pem_mtls_e2e` (then an Established assertion) previously spelled out
-//! byte-for-byte. It lives in a `tests/<dir>/mod.rs` SUBDIRECTORY module — NOT
+//! drive each to Established", for `tls_keylog_e2e` and `tls_pem_mtls_e2e`. It lives in a `tests/<dir>/mod.rs` SUBDIRECTORY module — NOT
 //! a `tests/*.rs` file — so cargo compiles it INTO each including test binary
 //! (via `mod tls_harness;`) rather than as its own test target. That is the
 //! canonical Cargo idiom for sharing integration-test code, and it is the right

@@ -44,17 +44,21 @@ Two causes, and only the first is this repository's to repair.
   submodules, so an action that reads one was never kept: `wz-config-write` ran in all 24 rounds
   that called it on 2026-12-24, though 15 of 25 moved its inputs. This is bx's.
 
-An eighth derive, `test-legs-owed`, joined the seven after that round: it writes the tests no leg
-runs from the sources of the tree the landing made, where the push hook refused the whole batch for
-one. It takes 7 s of 8 CPUs (32 s of one, load 44, 2026-12-24), reads no `deploy/**` and no
-register, and is cached. It stands after `abi-file` and `wz-config-write` only because those two
-write generated sources under `crates/*/src`, so it runs beside every other.
+An eighth derive, `test-legs-owed`, stood from 2026-12-24 to 2026-12-25: it wrote the tests no leg
+runs from the sources of the tree the landing made. It refused nothing, its one reader was the
+night's census, and its inputs were every source of the workspace, so nearly every candidate ran it.
+Its unit held its chain, `file-round` and `wz-config-write`, and read the sources twice, once to
+confirm, each 43 s of one CPU: 53 to 204 s of a round's derive in the eleven rounds before it went.
+The census reads the list itself, once a night. A value that is a function of the tree, that refuses
+nothing and that a night reads belongs to the night and to no derive.
 
 One cause of a long derive is neither. The seven actions are one unit because `abi-file` reads
 `deploy/**`, into which the six others write. A landing with no ABI record needs none of that:
 `abi-file` has no work by its `when`. It ran all the same, at the end of its chain. In one judgment
 of a single item that chain held 47.8 s of work and took 401.8 s, to write the two files of
-`file-round`. bx has taken it up: an action with no work is to run no chain.
+`file-round`. bx has taken it up: an action with no work is to run no chain. The inputs are since
+2026-12-26 what a filing reads, among which the generated configuration is the only file another
+derive writes.
 
 ## 3. The forms: running side by side, not reuse
 
@@ -138,6 +142,7 @@ The run records of a round give the seconds of each unit; the round above is the
 - P7: `test_sets.py --selftest`: two writers of one growth write one file, byte for byte; a line that
   names the run makes it fail.
 - P2, this repository's half: `derive_outputs_gate.py` holds each action's outputs to its code, so a
-  wider output cannot join two chains unseen. It does not refuse an input wide enough to join them;
-  that check comes with `abi-file`'s inputs, which wait for a decision.
+  wider output cannot join two chains unseen. An input of `abi-file` wide enough to join them is
+  refused by `capi_abi_baseline_gate.py --check`, which reads what a filing opens; no other
+  action's inputs are held so.
 - P1, P3, P4 and P6 are tested where they are built, in bx.

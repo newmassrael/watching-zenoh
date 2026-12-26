@@ -52,7 +52,7 @@ transport. Bodies in the order the step runs them, each with what it does there:
 | `Session::seat_wait`: the session's entries | where none were kept: the session's lock, the ports held, `Timing::own_waits` with `put_session_waits`, the ports asked, the lock let go | the accept task's own wait | goes where kept (RS-1) |
 | `Session::seat_wait`: `due_left_us` | the session's due read, its first reading | none | RS-2, read before code |
 | `wait_rows`, `AppWaits::wait_ready` | a look of no time: one load of each entry's mark | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->_pending = ready;` | stays |
-| `Session::pump_wait`: `mark_found`, `pass_reading` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
+| `Session::pump_wait`: `mark_found`, `pass_at` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
 | `Session::turn_rows`, `walk_rows`, `row_turn` | the turn of the row | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,` | PC-4's |
 | `Session::end_pass` | the session's due read, its second reading; its turn where it came or a port was found | none | RS-2 |
 | `Session::report_read` | the closed word, the links up, the rows' dues walked again, the session's due, its third reading | none | RS-2 |
@@ -92,8 +92,8 @@ wz's step reads the dues at these places:
 
 | reading | where | what it reads |
 |---|---|---|
-| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_came`, then `due_us` again in `due_left_us` |
-| 2 | `end_pass` @ `if found \|\| self.session_came(pass.now_us) {` | the session's word once |
+| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_due_us`, then `due_us` again in `due_left_us` |
+| 2 | `end_pass` @ `if found \|\| session_us <= pass.now_us {` | the session's word once |
 | 3 | `report_read` @ `self.due_left_us(self.rows_due_us(), now_us)`, only where the program asks a report | the rows' dues walked again, the session's word twice |
 
 What the turn of a row that reads a Push writes between them:
@@ -113,7 +113,7 @@ save one load (reading 2) or a walk made only for a report the program asked (re
 zenoh-pico does not make at all.
 
 What is read twice with nothing between: the session's word inside `due_left_us`.
-`session_came` loads and decodes it, and `due_left_us` loads and decodes it again on the same
+`session_due_us` loads and decodes it, and `due_left_us` loads and decodes it again on the same
 `now_us`. Reading it once saves one load and one decode in each wait and each report, and deletes
 no body: not done, the reason being that it is one load
 (`deploy/size-steps/register/receive-step-2.toml`, withdrawn). The rows' second walk and reading 2
@@ -162,7 +162,7 @@ explain reads as 0 B where the case leaves the cfg off:
 | P5 | the run on past the first unit, with the clock read and the link's due asked between two units (`FaceRx::time_now`: `now_ms`, `owes_out_of_band`, `LinkSession::due_ms`, out of line) | `crates/wz-session-core/src/face_read/walk.rs` @ `let (now_ms, due_now) = rx.time_now();` | per further unit: a clock read, a call, 2 to 3 loads | none: a peer's read handles what one receive left with no clock between | **candidate D1** |
 | P6 | the take's own bookkeeping: `takes_units` around the lend, `kept_by_link`, `resumes_datagram` and `keep`, `read_on` | `crates/wz-runtime-coop/src/session_drive.rs` @ `on_event.takes_units(true);` | 2 to 4 branches | the read position moved once (`_z_zbuf_set_rpos`) | claimed: the lend is WW-ROW's |
 | P7 | the step's report: `taken`, `Took::of_step` | `crates/wz-capi-coop/src/engine/direct.rs` @ `took.and(Took::of_step(taken, || {` | 1 subtraction, 1 branch | the result code of `_zp_unicast_read` | kept: the step report's |
-| P8 | the facts told after every step: `tell_facts` (`ReadFacts::of_link`, `after_step`, the close word, `handshake_loss`, the chain wait, `read_wrote`, the compare, `SiteFacts::tell`) | `crates/wz-capi-coop/src/engine/direct.rs` @ `let moved = face.tell_facts(` | 6 to 9 loads, 1 store | none: the next wait asks the socket | kept: the wait reads the rows' facts (`one-drive`, landed); a row whose wait asked the socket again would take the seat's design back |
+| P8 | the facts told after every step: `tell_facts` (`ReadFacts::of_link`, the walk's end `Walked`, the close word, `handshake_loss`, the chain wait, `read_wrote`, the compare, `SiteFacts::tell`) | `crates/wz-capi-coop/src/engine/direct.rs` @ `let moved = face.tell_facts(` | 6 to 9 loads, 1 store | none: the next wait asks the socket | kept: the wait reads the rows' facts (`one-drive`, landed); a row whose wait asked the socket again would take the seat's design back |
 | P9 | the pump's due worked out again after every step: `chains_due_ms`, `in_word`, `anew` (the row's word read), `pump.due_ms` where the word is to be read anew, the sum to microseconds, `mark_owed`, `arm_pump` | `crates/wz-capi-coop/src/engine/direct.rs` @ `self.arm_pump(face, due_us);` | 2 to 4 loads, the arithmetic, 1 store | none: no read deadline per peer | **candidate D2** |
 | P10 | what the step leaves to the others: `buffer_back`, `waits_moved`, `owe_router_room`, `gate_face`, the end's store | `crates/wz-capi-coop/src/engine/direct.rs` @ `let ended = walked == Walked::Ended;` | 1 to 4 branches | none | form (`reassembly-router`, `udp-listen` with `wz_leaders`, `router`); the end's store kept |
 

@@ -236,7 +236,7 @@ pub unsafe extern "C" fn z_cancellation_token_cancel(
             shared.cancel();
             Z_OK
         }
-        None => Z_ERR_NULL,
+        None => crate::abi::vacant_code(token.cast_const(), crate::result::Z_EINVAL),
     })
 }
 

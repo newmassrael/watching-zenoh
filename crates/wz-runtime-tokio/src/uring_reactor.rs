@@ -519,7 +519,7 @@ impl UringReactor {
     /// on a 4-byte wire and every frame after Established was cut in the wrong
     /// place.
     ///
-    /// MEASURED: `wz-runtime-tokio`'s `lowlatency_e2e` over real TCP, with the
+    /// MEASURED: a lowlatency session over real TCP, with the
     /// wide feature leg's 80 features, fails at
     /// "subscriber did not fire within the ~3s budget"; the same leg with
     /// `runtime-tokio-uring` removed — the only difference being whether this

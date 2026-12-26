@@ -497,13 +497,14 @@ pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTEREST
 /// A fixed backing allocates this many rows of [`MAX_KEYEXPR_BYTES`] text per
 /// SESSION, which is why it is a number the deploy file states and not a hidden
 /// constant: `deploy/mcu_client_and_group.yaml` carries the same 16, and
-/// `tests/it/files/session_slot_pool_deploy.rs` holds the two equal.
+/// `tests/system/files/session_slot_pool_deploy.rs` holds the two equal.
 pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is
-/// given, before any session holds it. The dictionary lives on the heap and is shared by every
-/// link of the session, so this bounds what an open may be handed rather than sizing a table.
+/// given, before any session holds it. The dictionary is one block every link of the session
+/// shares, so this bounds what an open may be handed; it sizes the place a program that lays its
+/// places out ahead keeps for one (`shared_key_ids::PLACE_BYTES`).
 pub const MAX_SHARED_KEY_IDS: usize = generated::MAX_SHARED_KEY_IDS;
 
 /// The per-key payload series ONE `stats/filters` key of a session holds in each direction
@@ -986,14 +987,13 @@ pub const DECLARATION_SYNC_BURST_MESSAGES: usize = generated::DECLARATION_SYNC_B
 
 /// How long, in milliseconds, a node waits for the peer's answer to an interest it sent before it
 /// counts the interest as unanswered and goes on (`crate::declaration_sync::DeclarationSync`).
-/// It bounds `declarations_synced` and `wait_declarations_stable`, and is read whether or not the
+/// It bounds `declarations_synced`, and is read whether or not the
 /// `declaration-sync-pacing` policy is on. Must be at least `1`. A time and not a table size: it
 /// sizes no memory.
 pub const DECLARATION_SYNC_FINAL_TIMEOUT_MS: usize = generated::DECLARATION_SYNC_FINAL_TIMEOUT_MS;
 
 /// How long, in milliseconds, a paced declaration replay waits between two turns, when the
-/// `declaration-sync-pacing` policy is on; waiting for the declarations to be stable steps by it
-/// whatever the policy. Must be at least `1`. A time and not a table size: it sizes no memory.
+/// `declaration-sync-pacing` policy is on. Must be at least `1`. A time and not a table size: it sizes no memory.
 pub const DECLARATION_SYNC_INTERVAL_MS: usize = generated::DECLARATION_SYNC_INTERVAL_MS;
 
 /// How long, in milliseconds, a paced declaration replay waits before it tries a turn the link
@@ -1061,6 +1061,13 @@ pub const PICO_CONNECT_TIMEOUT_MS: usize = generated::PICO_CONNECT_TIMEOUT_MS;
 /// `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), so it is the
 /// `LinkRxConf` those sessions are given.
 pub const PICO_FRAG_MAX_BYTES: usize = generated::PICO_FRAG_MAX_BYTES;
+
+/// Whether a link may rejoin a message longer than a store sized by the build's bounds keeps, its
+/// length in 16 bits: one whose chains grow to the session's own bound (`growing-chains`), or a
+/// build that rejoins more than those bits count. A host that keeps such a Request nowhere leaves
+/// it unread instead ([`crate::driver_loop::EventSink::leaves_long_request`]).
+pub const REJOINS_PAST_A_STORE: bool =
+    cfg!(feature = "growing-chains") || PICO_FRAG_MAX_BYTES > u16::MAX as usize;
 
 /// How long, in milliseconds, a session that dials a lost endpoint again waits between rounds of
 /// dials, and before the first under the reconnect policy fixed-interval: zenoh-pico's reopen,

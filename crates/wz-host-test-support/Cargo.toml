@@ -53,5 +53,8 @@ tls-fixtures = ["dep:rcgen", "dep:rustls"]
 name = "wz_host_test_support_system"
 path = "tests/system/main.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

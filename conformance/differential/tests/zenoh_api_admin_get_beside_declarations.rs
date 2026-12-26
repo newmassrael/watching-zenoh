@@ -182,6 +182,8 @@ macro_rules! arm {
         mod $name {
             use super::*;
             use $client::Wait as _;
+            // The same trait again in an arm whose two crates are one.
+            #[allow(unused_imports)]
             use $router::Wait as _;
 
             /// The scenario with a router of `$router` and a client of `$client`, and with

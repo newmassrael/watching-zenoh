@@ -976,8 +976,10 @@ fn root_of(cx: &Context) -> PathBuf {
 /// is not UTF-8 left out as the script's `read_text` leaves it.
 fn tracked(corpus: &Corpus) -> Vec<(String, String)> {
     corpus
-        .entries()
-        .iter()
+        .entries_in(
+            &["rs", "c", "h", "sh", "py", "toml", "yml", "yaml", "md"]
+                .map(|end| format!("**/*.{end}")),
+        )
         .filter(|(path, entry)| {
             entry.is_blob()
                 && !EXCLUDED_PREFIXES.iter().any(|p| path.starts_with(p))

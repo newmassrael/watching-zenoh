@@ -209,8 +209,8 @@ impl<T: Copy> GroupGone<T> {
 }
 
 /// A change of the session's declarations as a link is told it, one value for every kind and for
-/// either way: a declaration, a retraction, or the end of a transfer, its texts in the form `T`
-/// and an entity's key, with the form the wire names it by, in the form `K`.
+/// either way: a declaration or a retraction, its texts in the form `T` and an entity's key, with
+/// the form the wire names it by, in the form `K`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change<T, K> {
     /// A key expression declared as this mapping id.
@@ -256,9 +256,6 @@ pub enum Change<T, K> {
     },
     /// An entity whose key the tables name no more: refused.
     Unnamed,
-    /// The declarations answering the Interest of this id are all told: its `DeclareFinal`, the
-    /// end of a transfer. A build that owes no face the Final makes none.
-    Final(u64),
     /// The key expression declaration of this mapping id is retracted.
     KeyexprGone(ExprId),
     /// The Interest of this id ends: on the links where they were asked it (`links`), and on the
@@ -361,7 +358,6 @@ impl<T: Copy, K: Copy> Change<T, K> {
                 }
             }
             Self::Unnamed => return None,
-            Self::Final(id) => Change::Final(id),
             Self::KeyexprGone(id) => Change::KeyexprGone(id),
             Self::InterestEnds {
                 id,
@@ -487,14 +483,14 @@ impl<T, K> Change<T, K> {
 
     /// Whether a group is told anything of it: an ask, its end and an entity's retraction where
     /// the declaration made the groups a part of them, and every other declaration and retraction;
-    /// an entity the tables name no more and the end of a transfer are the links' alone.
+    /// an entity the tables name no more is the links' alone.
     #[cfg(feature = "group")]
     pub fn tells_groups(&self) -> bool {
         match self {
             Self::Filter { groups, .. } => groups.is_some(),
             Self::InterestEnds { groups, .. } => groups.is_some(),
             Self::EntityGone { groups, .. } => groups.is_some(),
-            Self::Unnamed | Self::Final(_) => false,
+            Self::Unnamed => false,
             _ => true,
         }
     }

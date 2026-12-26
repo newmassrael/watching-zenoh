@@ -7,11 +7,12 @@
 #
 # wz-corpus is the one reader of the corpus (enumeration through git, one lex and one parse of
 # each file per process); wz-verify is the gates over it and their command line; wz-home-path is
-# the one rule of them a push waits for; wz-plan is the lane planner of RFC 0001. README.md gives the structure and how parity with the Python
+# the one rule of them a push waits for; wz-round-prose is what a round's prose is held to, which a
+# landing's filing waits for; wz-plan is the lane planner of RFC 0001. README.md gives the structure and how parity with the Python
 # gates is shown.
 
 [workspace]
-members = ["wz-corpus", "wz-home-path", "wz-verify", "wz-plan"]
+members = ["wz-corpus", "wz-home-path", "wz-round-prose", "wz-verify", "wz-plan"]
 resolver = "2"
 
 [workspace.package]
@@ -26,6 +27,8 @@ publish = false
 wz-corpus = { path = "wz-corpus" }
 # The rule of home_path_range_gate, which the push hook runs as a binary of its own.
 wz-home-path = { path = "wz-home-path" }
+# What a round's prose is held to, which a landing's filing runs as a binary of its own.
+wz-round-prose = { path = "wz-round-prose" }
 # The planner's digest and receipt store, which a gate that files verdicts shares with verify-once.
 wz-plan = { path = "wz-plan" }
 # The language's own lexer, as rustc ships it. Pinned exactly: what counts as a comment or a
@@ -50,6 +53,8 @@ toml = "0.9.12"
 # as fancy-regex reads it, dicts in insertion order, PyYAML's safe_load and `\N{...}` names.
 fancy-regex = "0.19"
 indexmap = "2"
+# What the grammar reads of a file, written down and read back (wz-corpus's readings).
+serde = { version = "1.0.229", features = ["derive"] }
 # JSON as json.loads reads it: objects keep their key order and numbers their text, so an
 # integer of any size is exact. Pinned exactly: a parser that moves is a gate whose input moved.
 serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision"] }
@@ -70,10 +75,24 @@ opt-level = 2
 [profile.dev.package.wz-plan]
 opt-level = 2
 
+# The gates' binary is made for each change of any gate, and a submission, a derive and the hook of a landing
+# wait for it, so its own crates are built as cheaply as their runs repay (tools/wz-verify/README.md, "How the
+# binary is built"). The crates beside them move with the lock alone, and a build takes them from a cache.
+[profile.release]
+opt-level = 1
+lto = "off"
+codegen-units = 256
+
+[profile.release.package."*"]
+opt-level = 3
+
 # Every gate held over the whole repository at once (Layer C0wv, `holds`), where the gates' own
 # work is the time: optimized as the lanes' binary is, and with the checks of a test build, which a
 # gate's run over this repository is to pass as well.
 [profile.hold]
 inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
 debug-assertions = true
 overflow-checks = true
