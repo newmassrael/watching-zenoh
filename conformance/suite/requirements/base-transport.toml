@@ -918,6 +918,30 @@ issue = '''
 The definition says nothing of a missing Fragment; the rule here is the pinned implementation's.
 '''
 
+[[requirement]]
+id = "B-FRAG-6"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+On a session whose receiver takes no account of the markers (B-FRAG-3), a sender that gives a message
+up between two of its Fragments leaves nothing of it to be read as the beginning of a later one: a
+sequence number is missing before the next Fragment of the channel, or a Fragment whose M is clear
+comes first.
+'''
+sources = [
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`',
+    '`commons/zenoh-codec/src/transport/batch.rs` @ `// It is really the finally fragment, reserialize the header`',
+    '`vendor/zenoh-pico/src/transport/common/tx.c` @ `sn = _z_transport_tx_get_sn(ztc, reliability);`',
+]
+issue = '''
+The definition says nothing of a message given up. The rule is what B-FRAG-4 asks of a sender: a
+receiver reads consecutive Fragments up to one whose M is clear as one message, so those of two
+messages must not be that. The pinned implementation ends what it gave up with a last Fragment of no
+bytes, and zenoh-pico takes the number of the Fragment that did not leave.
+'''
+
 # ---------------------------------------------------------------------------------------------
 # Join (multicast)
 
