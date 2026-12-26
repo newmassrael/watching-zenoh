@@ -314,19 +314,23 @@ fn lists(session: &z_owned_session_t) -> Lists {
 
 /// A peer that dials the listener of `world`, up and at rest, and its id.
 fn dials(world: &Arc<World>) -> (Node, Zid) {
-    let peer = world.opened(
-        &[
-            ("mode", "\"peer\"".to_owned()),
-            ("listen/endpoints", format!("[\"{}\"]", World::locator(1))),
-            ("connect/endpoints", format!("[\"{}\"]", World::locator(0))),
-        ],
-        "the peer that dials opens",
-    );
+    let listen = ("listen/endpoints", format!("[\"{}\"]", World::locator(1)));
+    dials_as(world, "peer", Some(listen))
+}
+
+/// A session of `mode` that dials the listener of `world`, up and at rest, and its id.
+fn dials_as(world: &Arc<World>, mode: &str, listen: Option<(&'static str, String)>) -> (Node, Zid) {
+    let mut entries = vec![
+        ("mode", format!("\"{mode}\"")),
+        ("connect/endpoints", format!("[\"{}\"]", World::locator(0))),
+    ];
+    entries.extend(listen);
+    let dialler = world.opened(&entries, "the session that dials opens");
     world.turns_to_rest();
     // SAFETY: the session is a live one of the test's.
-    let zid = unsafe { z_info_zid(z_session_loan(&*peer)) }.id;
+    let zid = unsafe { z_info_zid(z_session_loan(&*dialler)) }.id;
     assert_ne!(zid, Zid::default(), "a session has an id");
-    (peer, zid)
+    (dialler, zid)
 }
 
 /// A peer that dials is told once to the listener's transport listener and once to its link
@@ -423,6 +427,23 @@ fn a_session_lists_the_peer_that_stands_and_nobody_else() {
         world.turns_to_rest();
         nobody("after the peer left");
         world.end([listener, peer]);
+    }
+}
+
+/// A client that dialled the listener is a transport of it and in neither its peers nor its
+/// routers. Turned red by a peers' list of every node that is no router.
+#[test]
+fn a_client_is_listed_as_a_transport_and_as_no_peer() {
+    for &(which, gateway) in LISTENERS {
+        let world = World::new();
+        let listener = listens(&world, gateway);
+        let (client, zid) = dials_as(&world, "client", None);
+        let listed = lists(&listener);
+        assert_eq!(listed.transports.came.read(), (1, Some(zid)), "{which}");
+        for told in [listed.peers, listed.routers] {
+            assert_eq!(told.came.read(), (0, None), "{which}");
+        }
+        world.end([listener, client]);
     }
 }
 

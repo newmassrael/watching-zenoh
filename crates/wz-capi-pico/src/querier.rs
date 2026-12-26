@@ -1354,4 +1354,46 @@ mod declare_row_tests {
         assert!(encoding.handle.is_null(), "the moved encoding was taken");
         assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
     }
+
+    /// A publisher or a querier with no handle to write is refused before its kind is asked, its
+    /// options' moved encoding taken as on every other refusal. Turned red by that refusal letting
+    /// go of the closure alone.
+    #[test]
+    fn a_publisher_and_a_querier_with_no_handle_take_their_moved_encoding() {
+        let mut encoding = moved_encoding();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: crate::pubsub::z_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { crate::pubsub::z_publisher_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        // SAFETY: a null session, handle and key; live options.
+        let rc = unsafe {
+            crate::pubsub::z_declare_publisher(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                &options,
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL);
+        assert!(encoding.handle.is_null(), "the publisher's was taken");
+
+        let mut encoding = moved_encoding();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: z_querier_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { z_querier_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        // SAFETY: as above.
+        let rc = unsafe {
+            z_declare_querier(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                &mut options,
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL);
+        assert!(encoding.handle.is_null(), "the querier's was taken");
+    }
 }

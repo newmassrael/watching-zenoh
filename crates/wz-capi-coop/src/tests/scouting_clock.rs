@@ -48,7 +48,7 @@ fn held_ms<L: CoopLinks + 'static>(
     window: &StartWindow,
 ) -> u64 {
     let from_ms = sim.clock().now_us() / 1_000;
-    window.hold(engine);
+    window.hold(engine).expect("no bound of its phase");
     sim.clock().now_us() / 1_000 - from_ms
 }
 
@@ -180,7 +180,9 @@ fn a_put_that_comes_before_the_drivers_first_turn_is_heard() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = dialled_behind(&sim, DialPlan::Made);
-        StartWindow::first_endpoint_within(WINDOW).hold(&engine);
+        StartWindow::first_endpoint_within(WINDOW)
+            .hold(&engine)
+            .expect("no bound of its phase");
         assert_eq!(engine.faces_up(), 1, "CONTROL: the open returns linked");
         let heard = counting_subscriber(&engine);
         router.push("demo/window", b"early");

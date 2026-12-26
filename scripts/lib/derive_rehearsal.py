@@ -47,8 +47,8 @@ import time
 from typing import Callable, Iterable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bx_patterns import covers  # noqa: E402 -- after the path insert
-from derived_merge import _input_files, read_decl_toml  # noqa: E402
+from bx_patterns import covers, files_covered  # noqa: E402 -- after the path insert
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BX_TOML = "bx.toml"
@@ -118,7 +118,7 @@ def rehearse(root: pathlib.Path, action: Action) -> tuple[int, str]:
     """The action's command run in a copy of the inputs it declares, which is gone with what it wrote."""
     with tempfile.TemporaryDirectory(prefix="wz-rehearsal-") as held:
         tree = pathlib.Path(held, "tree")
-        for rel in {rel for pattern in action.inputs for rel in _input_files(root, pattern)}:
+        for rel in {rel for pattern in action.inputs for rel in files_covered(root, pattern)}:
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
             (tree / rel).write_bytes((root / rel).read_bytes())
             (tree / rel).chmod((root / rel).stat().st_mode & 0o777)
@@ -169,7 +169,7 @@ def judge(root: pathlib.Path, diff_range: str) -> int:
         return 2
     actions, stray = rehearsed((root / BX_TOML).read_text(encoding="utf-8"))
     asked = called(actions, [path for path in listed.stdout.split("\0") if path],
-                   lambda pattern: next(iter(_input_files(root, pattern)), None) is not None)
+                   lambda pattern: next(files_covered(root, pattern), None) is not None)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(asked))) as pool:
         ran = list(pool.map(timed, asked))
     status, lines = told([(action, path, got) for (action, path), got in zip(asked, ran)], stray)

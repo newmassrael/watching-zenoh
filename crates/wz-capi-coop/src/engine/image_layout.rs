@@ -370,8 +370,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("policy", offset_of!(Half, policy)));
     #[cfg(feature = "key-set-closed")]
     half.push(("key_set", offset_of!(Half, key_set)));
-    #[cfg(feature = "link-sets")]
-    half.push(("peer_slots", offset_of!(Half, peer_slots)));
     #[cfg(feature = "entity-link-rules")]
     half.push(("peer_table", offset_of!(Half, peer_table)));
     #[cfg(feature = "open-plan")]

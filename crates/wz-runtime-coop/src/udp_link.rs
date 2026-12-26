@@ -321,12 +321,19 @@ pub trait DatagramSocket: Sized {
     /// whether it will, or would fail the send that follows, and how many microseconds the wait
     /// took, measured on the socket's platform, as a stream's wait for its room does
     /// (`StreamSocket::wait_writable`). Asked by a link that keeps a datagram the socket refused,
-    /// before its sender's next (`multicast-send-hold`), and where [`Self::ROOM_IS_ASKED`]. The
-    /// provided answer is room at once.
+    /// before its sender's next (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
+    /// no wait, before a link promises a sender room (`room-promises`). The provided answer is room
+    /// at once.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
     }
+
+    /// The send that follows is made under a promise of room, after which its message is not taken
+    /// back: a socket that refuses a datagram at once holds that one send until it takes it. The
+    /// provided form does nothing, for a socket whose send holds its sender by itself.
+    #[cfg(all(wz_room_promises, feature = "app-link"))]
+    fn hold_next_send(&self) {}
 
     /// What a thread with nothing of the session held waits on for the room
     /// [`Self::wait_to_send`] waits for; `None`, the provided answer, when the platform gives
@@ -1281,28 +1288,13 @@ impl<H> PortRows<H> {
         self.queue.free_slots() > 0
     }
 
-    /// `held`, taken for `peer` of `port` and kept by its session, back ahead of every other
-    /// datagram waiting for that peer, so the peer's next read is lent it again. `held` handed back
-    /// when the port no longer has the peer or the queue no row for it.
-    fn put_back(&mut self, port: u32, peer: SocketAddr, held: H) -> Result<(), H> {
-        if self.row_mut(port, peer).is_none() {
-            return Err(held);
-        }
-        let at = self
-            .queue
-            .iter()
-            .position(|row| row.port == port && row.peer == peer)
-            .unwrap_or(self.queue.len());
+    /// The datagram `take_for` would take.
+    fn head_for(&self, port: u32, peer: SocketAddr) -> Option<&H> {
+        self.holds_for(port, peer).then_some(())?;
         self.queue
-            .push(QueuedDatagram { port, peer, held })
-            .map_err(|full| full.0.held)?;
-        if let Some(behind) = self.queue.get_mut(at..) {
-            behind.rotate_right(1);
-        }
-        if let Some(row) = self.row_mut(port, peer) {
-            row.queued = row.queued.saturating_add(1);
-        }
-        Ok(())
+            .iter()
+            .find(|row| row.port == port && row.peer == peer)
+            .map(|row| &row.held)
     }
 
     fn forget(&mut self, port: u32, peer: SocketAddr) {
@@ -1690,11 +1682,14 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         self.with_book(|book| book.rows.take_for(self.id, peer))
     }
 
-    /// `held`, lent to `peer`'s link and kept by its session, back where that link reads first
-    /// ([`PortRows::put_back`]); its slot goes back to its table when the peer is gone or the queue
-    /// has no row for it.
-    fn put_back(&self, peer: SocketAddr, held: LentHeld<N::Flag>) {
-        drop(self.with_book(|book| book.rows.put_back(self.id, peer, held)));
+    /// The bytes of the datagram [`Self::take_for`] would take, in the slot that holds them until it
+    /// is taken or `peer`'s link is gone ([`Self::forget`]).
+    fn head_for(&self, peer: SocketAddr) -> Option<core::ptr::NonNull<[u8]>> {
+        self.with_book(|book| {
+            book.rows
+                .head_for(self.id, peer)
+                .map(|held| core::ptr::NonNull::from_ref(held.as_ref()))
+        })
     }
 
     /// Whether a datagram taken for `peer` waits to be read.
@@ -1886,13 +1881,15 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
         pumped.map(|()| None).map_err(PortPeerError::Socket)
     }
 
-    // The datagram is lent where the port holds it; one the session keeps goes back ahead of the
-    // peer's others, to be lent again first, as a lending socket leaves it at the queue's head.
+    // The datagram is lent where the port holds it, at the head of the peer's queue until its reader
+    // is done with it, so one the session holds or keeps lies where it was lent.
     fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, Self::Error> {
         let pumped = self.port.pump(Some(self.peer));
-        if let Some(held) = self.port.take_for(self.peer) {
-            if !f.call(held.as_ref(), self.peer) {
-                self.port.put_back(self.peer, held);
+        if let Some(head) = self.port.head_for(self.peer) {
+            // SAFETY: the slot keeps the datagram, unwritten, until this peer's one share takes it,
+            // below, or is dropped.
+            if f.call(unsafe { head.as_ref() }, self.peer) {
+                drop(self.port.take_for(self.peer));
             }
             return Ok(true);
         }
@@ -2242,7 +2239,7 @@ mod tests {
     use super::*;
     use crate::erased_socket::PlacedSockets;
     use crate::link_storage::{RxRegion, TxRegion};
-    use crate::session_drive::{AfterUnit, OnUnit};
+    use crate::session_drive::AfterUnit;
     use core::cell::Cell;
     use std::boxed::Box;
     use std::collections::VecDeque;
@@ -3079,19 +3076,6 @@ mod tests {
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_link_socket_over_a_lending_socket_lends_whichever_its_kind() {
-        fn link(
-            socket: LinkSocket<Lending>,
-        ) -> crate::stream_link::StreamFlow<crate::erased_socket::OneDatagram<LinkSocket<Lending>>>
-        {
-            crate::stream_link::StreamFlow::initiator_in(
-                socket,
-                PEER,
-                RxRegion::absent(),
-                TxRegion::heap(2, 32),
-            )
-            .expect("the place holds the socket's type")
-        }
-
         assert_eq!(
             <LinkSocket<Lending> as DatagramSocket>::LENT_CAPACITY,
             Some(LENT)
@@ -3108,7 +3092,7 @@ mod tests {
             .borrow_mut()
             .push_back((b"own".to_vec(), PEER));
         let queued_at = socket.inbound.borrow()[0].0.as_ptr();
-        let own = link(LinkSocket::Own(socket));
+        let own = lending_link(LinkSocket::Own(socket));
         assert_eq!(own.link_rx_capacity(), LENT);
         let mut lent = None;
         assert!(own.recv_with(&mut |bytes| lent = Some((bytes.as_ptr(), bytes.to_vec()))));
@@ -3136,9 +3120,9 @@ mod tests {
             port.socket.inbound.borrow().is_empty(),
             "the port took both off the socket"
         );
-        let shared_link = link(LinkSocket::Port(share));
+        let shared_link = lending_link(LinkSocket::Port(share));
         assert_eq!(shared_link.link_rx_capacity(), LENT);
-        assert!(shared_link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)));
+        assert!(shared_link.recv_after(|_| AfterUnit::Keep));
         assert_eq!(
             received(&shared_link).as_deref(),
             Some(SYN),
@@ -3148,6 +3132,64 @@ mod tests {
         assert_eq!(received(&shared_link), None);
         assert!(shared_link.error().is_none());
         assert_eq!(port.overflows(), 0);
+    }
+
+    /// A link that dialled [`PEER`] over a link socket whose platform socket lends.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn lending_link(
+        socket: LinkSocket<Lending>,
+    ) -> crate::stream_link::StreamFlow<crate::erased_socket::OneDatagram<LinkSocket<Lending>>>
+    {
+        crate::stream_link::StreamFlow::initiator_in(
+            socket,
+            PEER,
+            RxRegion::absent(),
+            TxRegion::heap(2, 32),
+        )
+        .expect("the place holds the socket's type")
+    }
+
+    /// The datagram a share's session holds keeps its slot and its row of the port's queue, so a
+    /// read of the port meanwhile takes no datagram into them: the next waits on the socket until
+    /// the unit is over, and each is read in the order it came. Turned red by a share that takes a
+    /// datagram off its queue as it hands it (`PortPeer::lend_recv`), whose slot the read then
+    /// writes over.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_datagram_a_shares_session_holds_keeps_its_place_in_the_port() {
+        let (ports, _slots) = leaked_ports(1, 3, 64);
+        let book = shared_book::<OneTask>(ports).expect("the heap has room");
+        let port = shared(
+            UdpPort::<Lending, OneTask>::in_book(Lending::default(), &book)
+                .expect("a slot to read into"),
+        );
+        let put = |bytes: &[u8]| {
+            let mut queue = port.socket.inbound.borrow_mut();
+            queue.push_back((bytes.to_vec(), PEER));
+        };
+        put(SYN);
+        put(b"one");
+        let share = UdpPort::take_fresh(&port)
+            .expect("the socket lends")
+            .expect("the share of the peer whose InitSyn came");
+        let link = lending_link(LinkSocket::Port(share));
+        let unit = link.next_unit().expect("the InitSyn");
+        put(b"two");
+        assert!(UdpPort::take_fresh(&port)
+            .expect("the socket lends")
+            .is_none());
+        assert_eq!(
+            port.socket.inbound.borrow().len(),
+            1,
+            "no slot is free while the unit is held"
+        );
+        // SAFETY: the link stands, and the unit is over below.
+        assert_eq!(unsafe { unit.bytes() }, SYN);
+        link.unit_over(unit, AfterUnit::Passed);
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert_eq!(received(&link), None);
+        assert_eq!(port.overflows(), 0, "nothing was dropped");
     }
 
     /// A datagram is the bytes the socket reported, cut to the buffer it was read into.
@@ -4603,7 +4645,7 @@ mod tests {
     /// A link over a socket that lends each datagram where it queued it reads it there: the
     /// session is lent the socket's own bytes, a stranger's datagram is passed over and taken off
     /// the queue, a datagram the session keeps stays at the head and is lent again whole, a
-    /// receive from inside the lend reads nothing, and a failed lend is the link's receive
+    /// receive under a held unit reads nothing, and a failed lend is the link's receive
     /// failure. The link names the socket's longest datagram as what it receives. Turned red by a
     /// link that reads a lending socket through a buffer (its copying receive fails), by one that
     /// takes a kept datagram off the queue, and by one that hands the session a stranger's.
@@ -4622,7 +4664,6 @@ mod tests {
         let mut lent = None;
         assert!(link.recv_with(&mut |bytes| {
             lent = Some((bytes.as_ptr(), bytes.to_vec()));
-            assert!(!link.leave_lent(), "the socket has it back");
         }));
         assert_eq!(
             lent,
@@ -4637,14 +4678,14 @@ mod tests {
         assert_eq!(link.foreign().strays, 1);
 
         let mut inner = None;
-        assert!(link.lend(OnUnit::new(&mut |_: &[u8], _: bool| {
+        assert!(link.recv_after(|_| {
             inner = Some(received(&link));
             AfterUnit::Keep
-        })));
+        }));
         assert_eq!(
             inner,
             Some(None),
-            "a receive from inside the lend reads nothing"
+            "a receive under a held unit reads nothing"
         );
         assert_eq!(
             socket.inbound.borrow().len(),
@@ -4831,11 +4872,10 @@ mod tests {
         an_ipv6_acceptor_is_bound_by_its_first_init_syn_and_names_its_ends_in_brackets
     );
 
-    /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the next
-    /// datagram waits for the next receive. Turned red by a receive that borrows its buffer with
-    /// `borrow_mut`, which panics there.
+    /// A receive asked while the session holds a unit reads nothing, and the next datagram waits for
+    /// the next receive. Turned red by a link that hands a second unit over the one it handed.
     #[cfg(feature = "alloc")]
-    fn a_receive_from_inside_the_lend_reads_nothing<P: LoopPlace>() {
+    fn a_receive_under_a_held_unit_reads_nothing<P: LoopPlace>() {
         let link = driver::<P>(LoopState::default());
         queued(link.looped(), b"first");
         queued(link.looped(), b"second");
@@ -4845,7 +4885,7 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"second"[..]));
     }
     #[cfg(feature = "alloc")]
-    over_each_place!(a_receive_from_inside_the_lend_reads_nothing);
+    over_each_place!(a_receive_under_a_held_unit_reads_nothing);
 
     /// The defect this rule exists for: one datagram from another address used to point the
     /// session's replies and keep-alives at that address until the peer next spoke. Now the
@@ -5407,6 +5447,55 @@ mod tests {
         #[cfg(feature = "multicast-send-hold")]
         over_each_place!(a_sender_behind_a_refused_datagram_waits_on_the_socket);
 
+        /// A link that keeps frames in its ring promises the ring's records and holds them: a
+        /// sender without a promise is answered and lent only what is past them, and the promise's
+        /// own frame is lent its room. Turned red by a promise that holds nothing
+        /// (`StreamFlow::promise_datagrams`'s permit), or by a frame lent past it
+        /// (`has_room_past_promises`).
+        #[cfg(wz_room_promises)]
+        fn a_link_that_keeps_frames_holds_the_room_it_promised<P: LoopPlace>() {
+            let word = wz_session_core::promise_word::PromiseWord::new();
+            let (class, priority) = (Reliability::Reliable, Priority::Data);
+            let now = RoomWait::Drop { wait_us: 0 };
+            let link = paced::<P>(LoopState::default(), 2, 1, 1_000);
+            // SAFETY: the word outlives the link and every permit of this test.
+            link.lend_promises(unsafe { wz_session_core::promise_word::PromiseLend::new(&word) });
+            assert!(
+                link.try_reserve_rooms_for(class, priority, 3).is_none(),
+                "three frames past a ring of two"
+            );
+            let one = link
+                .try_reserve_rooms_for(class, priority, 1)
+                .expect("a free ring");
+            assert!(one.is_held());
+            assert_eq!(link.wait_for_room(priority, now).room, LinkRoom::Free);
+            let other = link.tx_lend(32, priority).expect("the ring's other record");
+            assert_eq!(link.wait_for_room(priority, now).room, LinkRoom::Congested);
+            assert!(link.tx_lend(32, priority).is_none(), "the rest is promised");
+            let own = link
+                .tx_lend_promised(32, priority)
+                .expect("the promise's own frame");
+            assert_eq!(hand_in(&link, own, FRAME, 1), LinkSendOutcome::Sent);
+            drop(one);
+            link.tx_slot_abort(other.grant.slot);
+            assert!(link.tx_lend(32, priority).is_some(), "nothing is promised");
+        }
+        #[cfg(wz_room_promises)]
+        over_each_place!(a_link_that_keeps_frames_holds_the_room_it_promised);
+
+        /// A link that keeps a datagram its socket had no room for promises none until that one
+        /// left. Turned red by a promise that reads the ring alone.
+        #[cfg(all(wz_room_promises, feature = "multicast-send-hold"))]
+        fn a_link_behind_a_refused_datagram_promises_no_room<P: LoopPlace>() {
+            let link = holding::<P>();
+            let promise = || link.try_reserve_rooms_for(Reliability::Reliable, Priority::Data, 1);
+            assert!(promise().is_some(), "CONTROL: nothing kept yet");
+            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+            assert!(promise().is_none());
+        }
+        #[cfg(all(wz_room_promises, feature = "multicast-send-hold"))]
+        over_each_place!(a_link_behind_a_refused_datagram_promises_no_room);
+
         /// The close offers what the link keeps once more, and lets go of what the socket still has
         /// no room for with the link, its record given back. Turned red by a close that keeps
         /// offering it, or leaves the record lent (`write_kept_now`).
@@ -5714,10 +5803,10 @@ mod tests {
         };
         let link = driver::<P>(socket);
         queued(link.looped(), b"one");
-        assert!(link.lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
+        assert!(link.recv_after(|bytes| {
             assert_eq!(bytes, b"one");
             AfterUnit::Keep
-        })));
+        }));
         assert!(link.holds_input(), "the kept datagram is input");
         queued(link.looped(), b"two");
         link.service();

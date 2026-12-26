@@ -98,6 +98,8 @@ LONGEST = 10
 IDLE_SECS, IDLE_SHARE, LOOK_SECS = 300.0, 0.02, 5.0
 #: How many of the commands a hung run waits in are said, and how much of each.
 ENDS_SAID, WORDS_OF_ONE = 3, 90
+#: The commands that wait for the run itself, so say nothing of why it stands still: its log's tee and a leg's reader.
+_WAITS_FOR_THE_RUN = re.compile(r"^tee |\bleg_output\.py --follow\b")
 _SAID = re.compile(r"^gates: (\d+) of \d+ red(?: in \d+ s[^:]*)?: (.*)$")
 _MORE = re.compile(r"^\+(\d+) more$")
 _CODED = re.compile(rf"^\+(\d+): ((?:[0-9a-z]{{{CODE_LENGTH}}} ?)+?)(?: \+(\d+) more)?$")
@@ -230,16 +232,19 @@ class Times:
         return f" in {self._clock() - self._from:.0f} s" + (f" ({', '.join(known)})" if known else "")
 
 
-#: A file a finding names, with its line; and one named with none, which has a directory.
-_PLACE = re.compile(r"(?<![\w./-])(?:[\w.@+-]+/)*[\w.@+-]+\.[a-z]{1,6}:\d+|(?<![\w./-])(?:[\w.@+-]+/)+[\w.@+-]+\.[a-z]{1,6}\b")
+#: A file a finding names, with its line; and one named with none, which has a directory. The second is as often the
+#: remedy's or the rule's as what is wrong, so no word gives way to it.
+_PLACE = re.compile(r"(?<![\w./-])(?:[\w.@+-]+/)*[\w.@+-]+\.[a-z]{1,6}:\d+")
+_FILE = re.compile(r"(?<![\w./-])(?:[\w.@+-]+/)+[\w.@+-]+\.[a-z]{1,6}\b")
 #: The line a selftest says its own failure in. What its arms make fail prints marks too.
-_SELFTEST_RED = re.compile(r"selftest\b.*\bFAIL|\bFAIL\w*\b.*\bselftest", re.I)
+_SELFTEST_RED = re.compile(r"(?i:selftest)\b.*\b(FAIL|(?i:[1-9]\d* fail))|\bFAIL\w*\b.*\b(?i:selftest)")
 _SAID_OK = re.compile(r"^\s*(ok|PASS)\b|: ok$")
 
 
 def finding(leg: str, lines: list[str], why: str = "") -> str:
     """The first thing a red leg found, of the `lines` it printed, `why` where they say none. A gate's is the first line with a place
-    from its first mark (`leg_words.RED_MARK`) on, as the mark is often a heading, or the mark and the line after it. A
+    from its first mark (`leg_words.RED_MARK`) on, as the mark is often a heading; the first with a file under the mark; the first
+    with a place before it, as it is often the sum of what stands over it; or the mark and the line after it. A
     selftest's is the line in which it says so itself."""
     said = [line.strip() for line in lines if line.strip() and not _SAID_OK.search(line)]
     if leg.endswith("selftest"):
@@ -247,7 +252,8 @@ def finding(leg: str, lines: list[str], why: str = "") -> str:
     at = next((n for n, line in enumerate(said) if leg_words.RED_MARK.search(line)), None)
     if at is None:
         return why
-    placed = next((line for line in said[at:] if _PLACE.search(line)), "")
+    placed = next(itertools.chain((line for line in said[at:] if _PLACE.search(line)), (line for line in said[at + 1:] if _FILE.search(line)),
+                                  (line for line in said[:at] if _PLACE.search(line))), "")
     return re.sub(r"^[-*] ", "", placed) or " ".join(said[at:at + 2] if said[at].endswith((":", "FAIL")) else said[at:at + 1])
 
 
@@ -360,9 +366,7 @@ def run_asked(legs: list[str], ran: dict[str, list[str]], hosted: dict[str, runc
               kept: dict[str, list[str]]) -> dict[str, str]:
     """The reds of the gates one call answers, asked in the environment the hosted job gives the lane."""
     of = hosted[LANE]
-    code = runci_plan.provision(LANE, of, dict(os.environ))
-    if code != 0:
-        raise ValueError(f"what the lane is provisioned with failed (exit {code})")
+    runci_plan.provision(LANE, of, dict(os.environ))
     gates = {asked_gate(ran[leg]): leg for leg in legs}
     times.begin()
     asked = subprocess.run(["bash", "scripts/wz-verify.sh", "ask", *gates], env={**os.environ, **of.env}, stdout=subprocess.PIPE,
@@ -383,6 +387,8 @@ class LegLines:
         match, said = self._failed.match(line), leg_words.LEG_SAID.search(line)
         if match is not None:
             self.kept.setdefault(match.group(1), self._lines)
+            self._lines = []
+        elif (wrote := leg_words.LEG_WROTE.search(line)) is not None and wrote.group(1) == LANE:
             self._lines = []
         elif said is None:
             self._lines.append(line.rstrip())
@@ -425,9 +431,11 @@ def processes_of(root: int, proc: Path = Path("/proc")) -> dict[int, Process]:
 
 
 def waiting(run: dict[int, Process]) -> str:
-    """What the processes of a run that stands still wait in: the commands of those that started none that still runs."""
+    """What the processes of a run that stands still wait in: the commands of those that started none that still runs, and
+    those that wait for the run itself only where there is no other."""
     parents = {one.parent for one in run.values()}
-    ends = list(dict.fromkeys(run[pid].words[:WORDS_OF_ONE] for pid in sorted(run) if pid not in parents))
+    every = [run[pid].words for pid in sorted(run) if pid not in parents]
+    ends = list(dict.fromkeys(words[:WORDS_OF_ONE] for words in [w for w in every if not _WAITS_FOR_THE_RUN.search(w)] or every))
     return "; ".join(ends[:ENDS_SAID]) + (f"; {len(ends) - ENDS_SAID} more" if len(ends) > ENDS_SAID else "")
 
 
@@ -455,7 +463,7 @@ class Hung(Exception):
 def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float) -> int:
     """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised."""
     sys.stdout.flush()
-    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE)
+    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert child.stdout is not None
     lines: queue.SimpleQueue[bytes] = queue.SimpleQueue()
     # What a run leaves behind may hold its stream open, so the reader is not waited for.
@@ -607,7 +615,7 @@ def selftest() -> int:
            and line.endswith(" | all in target/gates/asked.txt"), line)
     named = f"{'deep_name'}.rs:7"
     expect("a short word is told whole beside a long one", brief("no row", 20) == "no row" and brief(f"x/y/{named}: a b", 14) == named
-           and brief("a heading of words x/y.rs:7: far", 16) == "x/y.rs:7 far" and brief("one two three", 8) == "one two" and brief("abcdef", 3) == "abc")
+           and brief("a heading of words x/y.rs:7: far", 16) == "x/y.rs:7 far" and brief("no record (x/land.sh), so", 12) == "no record" and brief("one two three", 8) == "one two" and brief("abcdef", 3) == "abc")
     # Red if a long reason takes the place of a name, or a name that found none is not counted.
     long = {f"gate_number_{n}": "x" * 400 for n in range(5)}
     line = last_line(long, 9)
@@ -669,8 +677,13 @@ def selftest() -> int:
             ("x_gate", ["scripts/z.py:1 read", "x: FAIL -- 1 finding(s)", "  - `scripts/lib/y.py` has no row"], "`scripts/lib/y.py` has no row"),
             ("x_gate", ["x: FAIL", "  - one row too many", "  - two"], "x: FAIL - one row too many"),
             ("x_gate", ["x: FAIL -- no place", "read more"], "x: FAIL -- no place"),
+            # Red if a file the remedy or the rule names is told for the place.
+            ("x_gate", ["  x-lint: crates/a/src/b.rs:7: join(p)", "x-lint: FAIL -- 1 path(s); see scripts/lib/x.sh"], "x-lint: crates/a/src/b.rs:7: join(p)"),
+            ("x_gate", ["x: FAIL -- no record of a layer: the next landing (scripts/land.sh), so repay it"],
+             "x: FAIL -- no record of a layer: the next landing (scripts/land.sh), so repay it"),
             ("x_gate", ["nothing marked", "scripts/z.py:1"], "told"),
             ("x.selftest", ["merge gate FAIL: 1 of 1 merge(s)", "  ok: x selftest FAIL is read", "  x selftest FAIL: an arm got 3", "x selftest: 1 FAILED"], "x selftest FAIL: an arm got 3"),
+            ("x.selftest", ["y selftest: ok (0 failing)", "z selftest: 33 passed, 0 failed", "x selftest: 9 passed, 10 failed"], "x selftest: 9 passed, 10 failed"),
             ("x.selftest", ["merge gate FAIL: a tree of its own"], "told")):
         expect(f"what {leg} found is said first: {want}", finding(leg, printed_by, "told") == want, finding(leg, printed_by, "told"))
     kept = {}
@@ -679,6 +692,17 @@ def selftest() -> int:
                  "of c", f"runci legs passed: {LANE} c", "FAIL: b's row", "more", f"  {LANE} FAIL: leg b.selftest exited 2", f"runci legs failed: {LANE} a"):
         lines_of_legs.feed(said)
     expect("the lines of a leg that failed are its own", kept == {"a": ["a: FAIL"], "b.selftest": ["FAIL: b's row", "more"]}, kept)
+
+    # Red if what a green leg wrote is told for the red one shown after it, one that wrote nothing among them.
+    kept = {}
+    lines_of_legs, wide = LegLines(kept), leg_words.RedLegs(LANE)
+    for said in (f"runci legs passed: {LANE} a.selftest", f"runci legs failed: {LANE} b.selftest", f"runci legs failed: {LANE} c", f"  {LANE} leg a.selftest wrote:",
+                 "FAIL: a tree a.selftest made", f"  {LANE} leg b.selftest wrote:", "b selftest FAIL: two", f"  {LANE} FAIL: leg b.selftest exited 1",
+                 f"  {LANE} leg d wrote:", f"no newline  {LANE} leg c wrote:", f"  {LANE} FAIL: leg c exited 1"):
+        lines_of_legs.feed(said)
+        wide.feed(said)
+    expect("a leg shown at a width has its own words alone", kept == {"b.selftest": ["b selftest FAIL: two"], "c": []}, kept)
+    expect("and its own reason", wide.ended(1) == {"b.selftest": "b selftest FAIL: two", "c": "exited 1, and printed nothing"}, wide.reds)
 
     red = leg_words.RedLegs(LANE)
     for said in ("first", "error: no such file", f"  {LANE} FAIL: leg a exited 1", f"runci legs failed: {LANE} a", "FAIL: b's row",
@@ -713,11 +737,14 @@ def selftest() -> int:
         tree = processes_of(7, Path(made))
     expect("a run's processes are those it started", sorted(tree) == [7, 8, 9, 10] and tree[8].cpu == 5 / os.sysconf("SC_CLK_TCK"), tree)
     expect("it waits in those that started none", waiting(tree) == "sleep 60; gone", waiting(tree))
+    log, reader = Process(0, 0.0, "tee run-ci-1.log"), Process(0, 0.0, "python3 -I leg_output.py --follow --lane C0")
+    expect("what waits for the run is not what it waits in", waiting({1: log, 2: reader, 3: Process(0, 0.0, "sleep 9")}) == "sleep 9")
+    expect("but where nothing else runs", waiting({1: log, 2: reader}) == f"{log.words}; {reader.words}")
     expect("the commands past the room are counted", waiting({n: Process(0, 0.0, f"c{n}") for n in range(1, 6)}) == "c1; c2; c3; 2 more")
 
     heard: list[str] = []
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
-        ended = call_watching(["bash", "-c", "echo one; echo two; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
+        ended = call_watching(["bash", "-c", "echo one; echo two >&2; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
         try:
             call_watching(["bash", "-c", "echo three; sleep 61 & wait"], dict(os.environ), heard.append, 0.5, 0.05)
             waits = "it was not ended"

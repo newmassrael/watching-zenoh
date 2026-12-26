@@ -916,8 +916,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "fragment-first-after-gap",
         "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP",
-        &["drop", "restart"],
-        "drop",
+        &["restart", "drop"],
+        "restart",
     ),
     (
         "stale-sn-chain",
@@ -1229,8 +1229,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "reply-ext-chain",
         "WZ_POLICY_REPLY_EXT_CHAIN",
-        &["refuse", "read-past"],
-        "refuse",
+        &["read-past", "refuse"],
+        "read-past",
     ),
     (
         "tls-material-at-link",
@@ -1546,8 +1546,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
-    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-c", "restart"),
-    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh", "restart"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-c", "keep"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh", "keep"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
@@ -1603,8 +1601,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_GROUP_TX_COALESCE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-c", "read-past"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh", "read-past"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-c", "off"),

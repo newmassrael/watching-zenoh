@@ -657,24 +657,23 @@ config WZ_POLICY_MULTI_ROUTE_ATOMIC_TX
 	help
 	  Whether a publish may ask to be delivered to all of the links it reaches or to
 	  none. Off, the call that asks is refused and a put goes out as upstream's does,
-	  to each link on its own terms. On, a publish that asks first reserves room in
-	  the outbound queue of every link it may use, without waiting. If every link
-	  promised room, each is sent the frame under its reservation, so none of them
-	  can find the room taken, and the session's own subscribers are then delivered
-	  to. If any link had no room, nothing is sent to any link or to any subscriber of
-	  the session, no sequence number is spent, every reservation is given back and the
-	  publish ends having delivered to nobody; it does not close the session and it
-	  counts no drop. A link that is down or was never told the key takes no part and
-	  does not stop the others. A payload too long to be sent whole reserves the room
-	  of every frame of its chain on every link before any frame is sent, links that
-	  share a queue counted together, and no frame of the chain asks for room again,
-	  so the chain reaches every link whole or no link at all. A multicast group is
-	  reserved as a link is: it promises room for every datagram of the chain in the
-	  same first phase, and a group that has none ends the publish for every link
-	  and every group; a group with no link takes no part. A link whose frames are
-	  written in slots of a pool may still wait for a slot. A publish from shared
-	  memory reserves nothing and is refused when it asks. Only the tokio engine
-	  reads this policy; the others refuse a publish that asks.
+	  to each link on its own terms. On, a publish that asks first asks every link it
+	  may use to promise room, without waiting. If every link promised room, each is
+	  sent the publish under its promise, and the session's own subscribers are then
+	  delivered to. If any link had no room, nothing is sent to any link or to any
+	  subscriber of the session, no sequence number is spent, every promise is given
+	  back and the publish ends having delivered to nobody; it does not close the
+	  session and it counts no drop. A link that is down or was never told the key
+	  takes no part and does not stop the others. A payload too long for a link's queue
+	  is promised the room of its first frame, and once begun it goes on to its end
+	  whatever the publish's own deadline. A link that then takes nothing of it for a
+	  whole lease is given up; on a multicast group the rest is cut and counted as a
+	  drop, the call answers that its wait ran out, and the group stays open. A
+	  multicast group is asked as a link is, and one with no link takes no part. A
+	  socket that queues nothing promises what it takes at that moment: when another
+	  sender fills it before the publish is written, the publish waits there until the
+	  socket takes it, so that link is sent the publish late and is not left out. A
+	  router session, and a build without the form, refuse a publish that asks.
 	  Upstream: Sends a put to each link on its own terms: a link whose queue is
 	  full drops the frame or waits for room while the other links take it, so one
 	  put can reach some links and not others.
@@ -1509,47 +1508,47 @@ config WZ_POLICY_REASSEMBLY_POOL_OVERFLOW_ALLOWS_OLDEST_WINS
 
 choice WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP
 	prompt "fragment-first-after-gap"
-	default WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	default WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with a fragment that carries the First marker when a message
 	  is still open on the fragment's channel and the fragment's sequence number does
 	  not follow the last fragment of that message: the message after a lost final
 	  fragment, say. Read only where the peers negotiated the fragment markers.
-	  `drop` drops the open message and the fragment with it, so the message the
-	  fragment starts is lost too and the next message is read from its own First,
-	  as zenoh-pico judges a fragment's sequence number before its markers.
 	  `restart` drops the open message and starts a new one with the fragment, as
-	  zenoh judges the markers first. A First that does follow the open message's
-	  last fragment starts a new message under either value, and a fragment that
-	  carries no marker after a gap is dropped with the open message under both.
-	  A build without the zenoh-session-rules capability has only drop.
+	  zenoh judges the markers first. `drop` drops the open message and the fragment
+	  with it, so the message the fragment starts is lost too and the next message is
+	  read from its own First, as zenoh-pico judges a fragment's sequence number
+	  before its markers. A First that does follow the open message's last fragment
+	  starts a new message under either value, and a fragment that carries no marker
+	  after a gap is dropped with the open message under both. A build without the
+	  zenoh-session-rules capability has only restart.
 	  Upstream: Starts a new message with a fragment that carries the First marker
 	  while a message is open on its channel, the open message dropped, whatever
 	  sequence number the fragment carries after the open message's last.
 
-config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
-	bool "drop"
-
 config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	bool "restart"
 
-endchoice
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	bool "drop"
 
-config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
-	bool "fragment-first-after-gap allows drop" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
-	default y
-	help
-	  Whether `drop` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+endchoice
 
 config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART
 	bool "fragment-first-after-gap allows restart" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `restart` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
+	bool "fragment-first-after-gap allows drop" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `drop` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -2830,9 +2829,9 @@ config WZ_POLICY_INTEREST_ANSWER
 	  its DeclareFinal, and for a future Interest the ones declared later, kept
 	  current through interest-future, which a session that turns this on turns on
 	  too, as zenoh's and zenoh-c's sessions answer. A build without the
-	  interest-answer capability has only off. Off is the choice of a build that
-	  does not route: a build that routes keeps a client's future Interest with it
-	  off too, unanswered, for its router to answer once it holds the client's face.
+	  interest-answer capability has only off. A peer with it off does not become a
+	  node with its first client, so it hands none of its clients what another puts:
+	  off is the choice of a session that does not route.
 	  Upstream: zenoh-pico's unicast session answers no Interest a peer sends
 	  (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
 	  and tells a new peer its declarations once, ended by the DeclareFinal of
@@ -3689,41 +3688,41 @@ config WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON
 
 choice WZ_POLICY_REPLY_EXT_CHAIN
 	prompt "reply-ext-chain"
-	default WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	default WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with a Reply whose own extension chain carries an extension.
-	  No extension is declared on a Reply. `refuse` refuses the message for any
-	  extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
-	  the query is not handed that reply. `read-past` reads past one that is not
+	  No extension is declared on a Reply. `read-past` reads past one that is not
 	  mandatory, as zenoh does, and refuses the message only for a mandatory one.
-	  A build without the zenoh-session-rules capability has only refuse.
+	  `refuse` refuses the message for any extension there, mandatory or not, as
+	  zenoh-pico's reader of a Reply does, so the query is not handed that reply.
+	  A build without the zenoh-session-rules capability has only read-past.
 	  Upstream: Reads past an extension a Reply carries that is not mandatory, as
 	  every other zenoh body's reader does, and refuses the Reply only for a
 	  mandatory one.
 
-config WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	bool "refuse"
-
 config WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	bool "read-past"
 
-endchoice
+config WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	bool "refuse"
 
-config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE
-	bool "reply-ext-chain allows refuse" if !WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	default y
-	help
-	  Whether `refuse` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+endchoice
 
 config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST
 	bool "reply-ext-chain allows read-past" if !WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `read-past` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE
+	bool "reply-ext-chain allows refuse" if !WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `refuse` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

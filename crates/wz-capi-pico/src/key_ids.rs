@@ -529,6 +529,45 @@ mod tests {
         );
     }
 
+    /// A document's dictionary is counted against the limit the document itself states, on either
+    /// side of it, and a second document's against its own: one entry past it is refused at the
+    /// door and the config keeps what it held. Turned red by a door that counts against the build's
+    /// limit, or that counts while it reads.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_documents_dictionary_is_counted_against_the_limit_it_states() {
+        const TWO: &str = r#""key-ids": { dictionary: [ { id: 40, key: "lab/rig" }, { id: 41, key: "lab/rig/alpha" } ] }"#;
+        let hand = |state: &mut ConfigState, zext: &str| {
+            let text = alloc::ffi::CString::new(alloc::format!("{{ zext: {{ {zext} }} }}"))
+                .expect("no NUL in the document");
+            hand_document(state, &text)
+        };
+        let mut state = ConfigState::default();
+        for refused in [
+            alloc::format!("limits: {{ MAX_SHARED_KEY_IDS: 1 }}, {TWO}"),
+            alloc::format!("{TWO}, limits: {{ MAX_SHARED_KEY_IDS: 1 }}"),
+        ] {
+            assert_eq!(
+                hand(&mut state, &refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            let held = state.policies.document_key_ids().expect("the config's");
+            assert_eq!(held, KeyIdsAtOpen::default(), "{refused}");
+        }
+        let fits = alloc::format!("{TWO}, limits: {{ MAX_SHARED_KEY_IDS: 2 }}");
+        assert_eq!(hand(&mut state, &fits), Z_OK);
+        let held = state.policies.document_key_ids().expect("the config's");
+        assert!(held.ids.is_some());
+        let past = alloc::format!("{TWO}, limits: {{ MAX_SHARED_KEY_IDS: 1 }}");
+        assert_eq!(hand(&mut state, &past), Z_ERR_CONFIG_INVALID_VALUE);
+        assert_eq!(
+            state.policies.document_key_ids().expect("the config's"),
+            held,
+            "a refused document leaves the one before it"
+        );
+    }
+
     #[cfg(feature = "config-document")]
     #[test]
     fn a_document_whose_key_ids_are_refused_is_refused_at_the_door() {

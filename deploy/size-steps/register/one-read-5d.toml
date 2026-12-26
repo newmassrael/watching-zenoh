@@ -1,0 +1,18 @@
+title = "one read, step 5d: the walk asks a link for its unit and says when it is over"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-5d-1226"
+change = "I8850b3dd2dbe1f81077ede22c8737cdc9f1c0d50"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1). The images of this tip are
+# not read: ahead of its last two commits, over main f913658f9bc, nostd read +192 and pdef +304, RAM 0 in both.
+# What grew there: RowRx's take +2541 and unit_over +419 (pdef) against StreamFlow::receive -2527.
+# Of the bodies a message with a new key goes through, this step deletes the call of OnUnit, 206 to 223
+# instructions, and writes take_held 51 to 67 and walk_read 94 to 100 again.
+# Owed to 5e: nostd 192 and pdef 304 as read there, and from 5a pdef 96 and api 144. The images hold no
+# links_tell, so it is paid by row_step, walk_read and the take and not by that body.
+deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::lends_until_next_receive", "Asked", "leave_lent", "let_go_lent", "let_go_left", "FaceRx::let_go", "FaceRx::LEAVES_RECORDS", "hand_left", "take_or_lose", "SessionPump::take_input_now", "UdpPort::put_back"]
+after = ["one-read-5c"]

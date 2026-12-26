@@ -108,7 +108,10 @@ What an item changes is the merge against main's tip, and no range from a commit
 an item that carries another, landed by another merge, leaves main at more than one commit, and a range from
 either holds changes main made (two items on 2026-12-24, each refused for rows it never touched).
 
-An answer of each of these is waited for, and one that does not come is no pass: a gate that could not judge
+An item one of these refuses is answered then, with every refusal known by that time and the names of the gates it was
+not waited for (`Gates.told`): a gate can wait minutes for a binary to be made, and the submissions behind this one wait
+for the answer. A lane that asks with `--tip` holds nobody up and is told of them all. Where nothing refuses, an answer of
+each is waited for, and one that does not come is no pass: a gate that could not judge
 (its status reads as the hook's, scripts/lib/push-verdict.sh), one that has not ended in `ENDS_SECS`, a merge
 or a size register that has not, is said as NOT JUDGED, and the check ends 2, so nothing is submitted. Until
 2026-12-24 such a gate was a line beside a pass: the size register of almost every submission, and of two items
@@ -176,6 +179,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from typing import IO, Callable, Iterable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -215,7 +219,7 @@ import inventory_edits  # noqa: E402
 import opcount_lowered  # noqa: E402
 import opcount_ratchet  # noqa: E402
 import plan_store  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1298,7 +1302,7 @@ class Asked:
 
 class Gates:
     """`gates`, started side by side in the checkout `at` of `merged`, the merge of an item onto `base`: `told`
-    waits for them and says what they said, `end` ends what still runs. `ask_in` is the checkout bx is asked
+    waits for them, or for the first that refuses, and says what they said; `end` ends what still runs. `ask_in` is the checkout bx is asked
     from for a binary they need; with `builds` false one that is not kept is not made, and its gates do not judge."""
 
     def __init__(self, at: Path, base: str, merged: str, gates: tuple[TipGate, ...], within: float = ENDS_SECS,
@@ -1308,6 +1312,8 @@ class Gates:
         self.unknown: list[str] = []
         self.refused: list[tuple[TipGate, str]] = []
         self.running: list[Asked] = []
+        #: Each gate as it ends.
+        self.ending: SimpleQueue[Asked] = SimpleQueue()
         env = {**clean_env(), **({ASK_IN: str(ask_in)} if ask_in is not None else {}),
                **({} if builds else {TOOL_BUILD: "none"})}
         scripts = sorted({gate.script for gate in gates})
@@ -1337,22 +1343,43 @@ class Gates:
             def wait(one: Asked = one) -> None:
                 one.run.wait()
                 one.ended = clock()
+                self.ending.put(one)
 
             one.waits = threading.Thread(target=wait, daemon=True)
             one.waits.start()
             self.running.append(one)
 
-    def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
+    def _ended(self, refused: bool, every: bool) -> tuple[list[Asked], bool]:
+        """The gates that end in the time given, and whether a refusal cut the wait for the others: `refused`, one
+        that stood before, or a gate's. With `every` none cuts it."""
+        ends = time.monotonic() + self.within
+        ended: list[Asked] = []
+        while len(ended) < len(self.running):
+            cut = refused and not every
+            try:
+                one = self.ending.get_nowait() if cut else self.ending.get(timeout=max(0.0, ends - time.monotonic()))
+            except Empty:
+                return ended, cut
+            ended.append(one)
+            refused = refused or refuses(one.run.returncode)
+        return ended, False
+
+    def told(self, stages: Stages, refused: bool = False, every: bool = False) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
         """The gates that refuse the merge, each with why (`why_shown`); what those that pass say
         of it; and why each that did not judge it did not. A status reads as the hook reads it
-        (scripts/lib/push-verdict.sh), and each gate's own seconds are kept in `stages`."""
-        ends = time.monotonic() + self.within
+        (scripts/lib/push-verdict.sh), and each gate's own seconds are kept in `stages`.
+
+        An item `refused` already, or by a gate, is answered with what has ended by then: a gate may wait minutes for a
+        binary to be made, and the submissions after this one wait for its answer. The notes name the gates that were
+        not waited for. `every` waits for them all."""
+        ended, cut = self._ended(refused, every)
+        if left := [one.gate.name for one in self.running if cut and one not in ended]:
+            self.notes.append(f"not waited for, as the item is refused: gate {', '.join(left)}")
         for one in self.running:
             name = one.gate.name
-            if one.waits is not None:
-                one.waits.join(max(0.0, ends - time.monotonic()))
-            if one.run.returncode is None or one.waits is None or one.waits.is_alive():
-                self.unknown.append(f"gate {name} did not end in {self.within:.0f} s")
+            if one not in ended:
+                if not cut:
+                    self.unknown.append(f"gate {name} did not end in {self.within:.0f} s")
                 continue
             stages.took.append((f"gate {name}", one.ended - one.began))
             one.said.seek(0)
@@ -1367,7 +1394,7 @@ class Gates:
                 self.notes += [f"gate {name}: {line}" for took, line in parts
                                if took and float(took[1]) >= PART_SHOWN_SECS]
                 continue
-            if status == 2 or status >= 126 or status < 0:
+            if not refuses(status):
                 why = " | ".join(why_shown(words, WHY_SHOWN))
                 self.unknown.append(f"gate {name} could not judge it (rc {status}): {why}")
             else:
@@ -1382,6 +1409,11 @@ class Gates:
                 one.waits.join()
             one.said.close()
         self.running = []
+
+
+def refuses(status: int) -> bool:
+    """Whether a gate that ended `status` refuses the item: one that ended 2, was ended or was not found judged nothing."""
+    return 0 < status < 126 and status != 2
 
 
 def merge_gates(at: Path, base: str, merged: str) -> tuple[TipGate, ...]:
@@ -1620,9 +1652,10 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
                 with stages.of("declaration"):
                     report.unread, unjudged = declaration_refusal(report.declares, reader)
                 notes += [unjudged] if unjudged else []
-            # Of an item refused already too, so its author is told all of it at once.
+            # Of an item refused already too, so its author is told what is known. A lane that asks for itself holds
+            # nobody up, and builds nothing.
             if started is not None:
-                report.gates, said, unknown = started.told(stages)
+                report.gates, said, unknown = started.told(stages, report.refused(), every=alone)
                 notes += said
                 report.unknown += unknown
             # Last, since it may take minutes: of an item nothing else refuses or leaves unjudged.
@@ -2195,7 +2228,7 @@ def selftest() -> int:
                 tree = Path(held, "tree")
                 started = Gates(tree, base, candidate(root, base, head, tree), gates, within, ask_in=root)
                 try:
-                    return started.told(Stages(still))
+                    return started.told(Stages(still), every=True)
                 finally:
                     started.end()
 
@@ -2553,7 +2586,24 @@ def selftest() -> int:
         expect("a gate that passes says each part that took a second", said == ["gate parts: one: 2 of 3 counted anew, 1.0 s"], said)
         with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
-            begun = Gates(tree, start, candidate(root, start, judged, tree), (gate("slow", "sleep 600 & wait"),))
+            merged = candidate(root, start, judged, tree)
+            waits = gate("waits", "sleep 600 & wait")
+            for refused, first in ((False, "echo why; exit 1"), (True, "echo why; exit 1"), (True, "exit 0")):
+                begun = Gates(tree, start, merged, (waits, gate("first", first)))
+                begun.running[1].waits.join()
+                got, said, unknown = begun.told(Stages(still), refused)
+                begun.end()
+                # Red when an item refused already, or by one gate, is answered once every other has ended; when what has
+                # ended by then is not told; or when a gate nobody waited for is one that did not judge.
+                expect(f"an item refused {'already' if refused else 'by a gate'} is told what has ended, and what was not waited for",
+                       [(g.name, text) for g, text in got] == ([("first", "why")] if "1" in first else [])
+                       and said == ["not waited for, as the item is refused: gate waits"] and unknown == [], (got, said, unknown))
+            begun = Gates(tree, start, merged, (gate("unread", "exit 2"), gate("no", "sleep 0.2; exit 1")))
+            got, said, unknown = begun.told(Stages(still))
+            begun.end()
+            expect("a gate that did not judge refuses nothing, and ends no wait",
+                   [g.name for g, _ in got] == ["no"] and len(unknown) == 1 and said == [], (got, said, unknown))
+            begun = Gates(tree, start, merged, (waits,))
             runs = [one.run for one in begun.running]
             begun.end()
         # Asked first (end_group), a shell that heeds SIGTERM ends of it, before any SIGKILL.
@@ -2914,6 +2964,16 @@ def selftest() -> int:
         expect("the check says what each part took, each gate by itself", any(
             ln.startswith("land preflight: took ") and re.search(r"\bmerge \d+\.0\b.*\bgate 1x \d+\.0", ln)
             for ln in out.getvalue().splitlines()), out.getvalue())
+        late = root / ".git" / "fx-late"
+        both = (gate("no", "exit 1"), gate("late", f"sleep 1; : >{late}; exit 1"))
+        said_of: list[str] = []
+        for alone in (False, True):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as told_all:
+                run_check(root, None, False, False, judged, start, both, alone=alone)
+            said_of.append(told_all.getvalue())
+        # Red when a submission a gate refuses is held until the others end, or a lane is not told all of them at once.
+        expect("a submission is answered at its first refusal, and a tip judged alone is told every one",
+               "gate late" in said_of[0] and "GATE late" not in said_of[0] and "GATE late" in said_of[1], said_of)
         # Red when the check does not ask the hook's gates. Nothing read the queue: 2 where none refuses.
         expect("the check refuses an item one of the hook's gates refuses",
                ends == [EXIT_FAIL, EXIT_USAGE] and "GATE 1x" in why.getvalue(), (ends, why.getvalue()))

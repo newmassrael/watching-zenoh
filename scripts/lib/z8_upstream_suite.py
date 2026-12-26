@@ -102,6 +102,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import census_shard_plan  # noqa: E402  (the one cost planner of the sharded lanes)
+import first_error  # noqa: E402
 import upstream_feature_census as ufc  # noqa: E402
 import z8_expectation_gate as gate  # noqa: E402
 
@@ -1638,13 +1639,18 @@ def run(
                 size, told = log.stat().st_size, True
 
 
-def first_errors(log: pathlib.Path, limit: int = 3) -> list[str]:
-    errs = [l.strip() for l in log.read_text(encoding="utf-8", errors="replace").splitlines() if l.startswith("error")]
-    return errs[:limit]
+def first_errors(log: pathlib.Path) -> list[str]:
+    """The compiler's first errors of a build's log, as many as a report keeps."""
+    return first_error.first_errors(log.read_text(encoding="utf-8", errors="replace"), 3)
 
 
 def failed_tests(log: pathlib.Path) -> list[str]:
     return re.findall(r"^test (\S+) \.\.\. FAILED", log.read_text(encoding="utf-8", errors="replace"), re.M)
+
+
+def named(tests: list[str], most: int = 8) -> str:
+    """The names of a row's failed tests, whole, and how many more there are."""
+    return ", ".join([*tests[:most], *([f"and {len(tests) - most} more"] if len(tests) > most else [])])
 
 
 def panic_reasons(text: str, limit: int = 3, place: bool = False) -> list[str]:
@@ -1926,8 +1932,7 @@ def measured_rows(builds: dict[str, Build], engine: str | None, graph_of: Callab
             graphs[key] = graph_of(build)
         graph = graphs[key]
         if not graph.resolved:
-            errors = [line.strip() for line in graph.text.splitlines() if line.startswith("error")]
-            broken[name] = " | ".join(errors[:3]) or "the graph does not resolve"
+            broken[name] = " | ".join(first_error.first_errors(graph.text, 3)) or "the graph does not resolve"
             continue
         mixed += [f"{name}: {finding}" for finding in graph_engine_findings(graph.text, engine)]
     if mixed:
@@ -1967,7 +1972,7 @@ def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
     if rc == 0:
         return f"{name}\tpass\t{ran}"
     reasons = " || ".join(panic_reasons(text, place=bool(os.environ.get("Z8_PLACES"))))
-    return f"{name}\tfail\t{ran} [{', '.join(failed_tests(rlog))[:200]}] {reasons}"
+    return f"{name}\tfail\t{ran} [{named(failed_tests(rlog))}] {reasons}"
 
 
 def report_head(features: str, engine: str | None) -> list[str]:
@@ -2117,6 +2122,8 @@ def selftest_one_hung_test() -> None:
              "failures:\n    a\n    b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n")
     assert failure_texts(whole) == [("a", "thread 'a' panicked at src/x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
     assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
+    # Red if a name is cut or the names left out are not counted.
+    assert named(["m::a", "m::b"], 2) == "m::a, m::b" and named(["m::a", "m::b", "m::c"], 1) == "m::a, and 2 more"
 
 
 def selftest_heard_twice() -> None:

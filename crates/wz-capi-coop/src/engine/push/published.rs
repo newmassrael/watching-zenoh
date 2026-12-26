@@ -318,6 +318,14 @@ impl<Row> Reading<'_, Row> {
         self.list().moves
     }
 
+    /// The row the list names `at`th ([`Self::rows`]), while it stands at the same count of changes
+    /// ([`Self::moves`]).
+    #[inline]
+    pub(in crate::engine) fn row_at(&self, at: usize) -> Option<&Row> {
+        // SAFETY: as `Self::rows`'s.
+        self.list().rows.get(at).map(|&(_, row)| unsafe { &*row })
+    }
+
     /// The rows the list names, with their places, in the order of their places; `None` for a list
     /// short of a row the tables hold. A walk that stops at a full room reads them again for the
     /// fence of its later pins (`PinnedFanOut::pin_published`), so they are read again as cheaply.

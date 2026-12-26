@@ -3346,6 +3346,17 @@ impl Drop for SlotLease {
     }
 }
 
+/// The frame a datagram lies in, where its link hands it up as shareable storage
+/// (`rx-shared-bytes`): the walk carries it to every record it lends
+/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
+/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
+/// bytes and for a batch inflated into a buffer of its own.
+#[cfg(feature = "rx-shared-bytes")]
+pub type UnitFrame<'u> = Option<&'u RxBytes>;
+/// The frame a datagram lies in: nothing, in a build that shares no frame.
+#[cfg(not(feature = "rx-shared-bytes"))]
+pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
+
 /// An inbound frame's bytes: owned, or a range of storage the link lent.
 ///
 /// R2971 — the lent arm is upstream's `ZSlice`

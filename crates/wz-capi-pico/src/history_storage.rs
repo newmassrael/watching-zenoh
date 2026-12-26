@@ -409,11 +409,13 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
         let read = match read {
             Ok(read) => read,
             Err(code) => {
-                if !publisher.is_null() {
-                    // SAFETY: the caller's: a non-null handle is writable.
-                    unsafe {
-                        *publisher = crate::advanced::ze_owned_advanced_publisher_t::null_value()
-                    };
+                // SAFETY: the caller's: a non-null handle is writable, and the options are null or
+                // valid, whose moved encoding the refusal consumes.
+                unsafe {
+                    if !publisher.is_null() {
+                        *publisher = crate::advanced::ze_owned_advanced_publisher_t::null_value();
+                    }
+                    drop(crate::advanced::moved_publisher_encoding(options));
                 }
                 return code;
             }
@@ -505,8 +507,8 @@ pub unsafe extern "C" fn zext_history_storage_size(
 /// other than 0 and 1, or a link gate asked of options that ask no history;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte of
 /// the gate set, or a gate asked of a build without `link-history-gate`. Options the size rule
-/// refuses are not read, and their bytes not released. The closure is consumed on every path once
-/// `subscriber` and `callback` are not null.
+/// refuses are not read, and their bytes not released. The closure is consumed on every path, a
+/// null `subscriber`'s too.
 ///
 /// With `link_history` 1, each link that comes up after the declaration has the history of the
 /// node at its far end asked of that node alone, and the live samples that link carries are
@@ -540,13 +542,13 @@ pub unsafe extern "C" fn zext_declare_advanced_subscriber(
         let read = match read {
             Ok(read) => read,
             Err(code) => {
-                if !subscriber.is_null() && !callback.is_null() {
-                    // SAFETY: the caller's: a non-null handle is writable, and a non-null closure
-                    // is a valid moved one, let go of here as the refusal consumes it.
-                    unsafe {
+                // SAFETY: the caller's: a non-null handle is writable, and a non-null closure is a
+                // valid moved one, which the refusal consumes.
+                unsafe {
+                    if !subscriber.is_null() {
                         *subscriber = crate::advanced::ze_owned_advanced_subscriber_t::null_value();
-                        drop(crate::advanced::take_sample_closure(callback));
                     }
+                    crate::pubsub::z_closure_sample_drop(callback);
                 }
                 return code;
             }

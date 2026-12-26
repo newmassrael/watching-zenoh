@@ -705,6 +705,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."first_error.py"]
+mem_mb = 128
+where = "local"
+
+[tool."first_error.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."fixtures.py"]
 mem_mb = 512
 where = "local"
@@ -921,6 +930,14 @@ where = "local"
 
 [tool."kit_size_delta.py --selftest"]
 mem_mb = 128
+where = "local"
+
+[tool."land_compiles.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_compiles.py --selftest"]
+mem_mb = 144
 where = "local"
 
 [tool."land_flow_stats.py"]
@@ -1802,6 +1819,15 @@ mem_mb = 512
 where = "local"
 
 [tool."size_image.py --selftest"]
+mem_mb = 128
+where = "local"
+
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."size_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_inputs.py --selftest"]
 mem_mb = 128
 where = "local"
 

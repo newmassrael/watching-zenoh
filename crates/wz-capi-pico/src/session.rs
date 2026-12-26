@@ -75,7 +75,7 @@ use crate::result::{
 use wz_capi_coop::open_source::RowText;
 use wz_capi_coop::CoopConfig;
 #[cfg(not(feature = "multi-thread"))]
-use wz_capi_coop::{ReadTook, TransportHeld};
+use wz_capi_coop::ReadTook;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -627,15 +627,9 @@ const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::Grou
 /// handle. `policies` is what the config's doors stated (`ConfigState::policies`), written over
 /// the build's policies and the limits a session opens under ([`opening_limits`],
 /// [`PolicyStatements::compose_into`]); `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of
-/// it. The doors check a change through this before they keep it, so they and the open cannot
-/// judge a config differently. Only the policies' doors, the scout and the tests resolve a config
-/// apart from an open, which composes in place through `resolve_open`.
-#[cfg(any(
-    test,
-    feature = "config-policy",
-    feature = "scout",
-    feature = "scout-mcu"
-))]
+/// it. Only the scout and the tests resolve a config apart from an open, which composes in place
+/// through `resolve_open`: a door judges a change by itself and composes nothing.
+#[cfg(any(test, feature = "scout", feature = "scout-mcu"))]
 pub(crate) fn resolve_snapshots(
     policies: &PolicyStatements,
 ) -> Result<(SessionPolicy, SessionLimits), ZResult> {
@@ -717,7 +711,7 @@ const _: () = assert!(
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
-/// doors' check and the open share; on a refusal what was written is no resolution.
+/// scout and the open share; on a refusal what was written is no resolution.
 fn compose_snapshots(
     policies: &PolicyStatements,
     limits: &mut SessionLimits,
@@ -1064,11 +1058,10 @@ impl PicoSessionHandle {
 
     /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
     /// field by field so no part of it is a value on the open's stack: its pico-side state made
-    /// there first from `ext` (`PicoSessionExt::make_in`), and only then the drive moved in. A
+    /// there first from `ext` (`PicoSessionExt::make_in`), and then the drive moved in. A
     /// door that declares on it borrows the drive's engine and the role from here
-    /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once. A state
-    /// refused leaves nothing written and hands the drive back, for its caller to close in a frame
-    /// that does not lie on this one.
+    /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once. Nothing of it
+    /// is refused: its place and all its state keeps were taken with the session's memory.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
@@ -1080,7 +1073,7 @@ impl PicoSessionHandle {
             crate::drive_mode::DriveThread,
         >,
         passed_over: Option<ZResult>,
-    ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
+    ) {
         // Every field named, so a field added to the handle and not written here does not compile.
         let _every_field = |handle: &Self| {
             let Self {
@@ -1094,17 +1087,15 @@ impl PicoSessionHandle {
             } = handle;
         };
         let at = at.as_ptr();
-        // SAFETY: the caller's: the state is made at its field's pointer, refused with nothing
-        // written; then each other field is written once through a pointer to it.
+        // SAFETY: the caller's: the state is made at its field's pointer, then each other field is
+        // written once through a pointer to it.
         unsafe {
-            if let Err(refused) = crate::session_ext::PicoSessionExt::make_in(
+            crate::session_ext::PicoSessionExt::make_in(
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).ext)),
                 ext,
-                #[cfg(any(feature = "connectivity", wz_session_value))]
+                #[cfg(feature = "connectivity")]
                 drive.engine_hold(),
-            ) {
-                return Err((refused, drive));
-            }
+            );
             core::ptr::addr_of_mut!((*at).drive).write(drive);
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
@@ -1113,7 +1104,6 @@ impl PicoSessionHandle {
                 .write(core::sync::atomic::AtomicBool::new(false));
             core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
-        Ok(())
     }
 
     /// Whether the session has been closed. A declaration or a get made after it is refused with
@@ -3241,7 +3231,7 @@ mod open_persistence_tests {
         let judged_on = |listen: &str| {
             let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
             cfg.policies
-                .state_policy("listen-port-zero", "on")
+                .state_policy(b"listen-port-zero", b"on")
                 .expect("a policy of the build at a value of its domain");
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
@@ -3967,7 +3957,7 @@ mod read_open_tests {
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
-            .state_policy("multicast-link-requires-iface", "off")
+            .state_policy(b"multicast-link-requires-iface", b"off")
             .expect("a policy of the build at a value of its domain");
         #[cfg(feature = "multicast-transport")]
         assert_eq!(open(&cfg), Ok(true));
@@ -6658,6 +6648,12 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // zenoh-pico judges no sample it receives.
             #[cfg(not(feature = "config-e2e"))]
             sample_judge: None,
+            #[cfg(feature = "peer-slots")]
+            peer_slots: (!cfg.peer_slots.is_empty())
+                .then_some(wz_capi_coop::SessionPeerSlots(cfg.peer_slots)),
+            // zenoh-pico names no peer's links.
+            #[cfg(not(feature = "peer-slots"))]
+            peer_slots: None,
             // zenoh-pico keeps no transport counters.
             stats: None,
         } in_place {
@@ -7242,21 +7238,18 @@ unsafe fn place_in(
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
-    let assembled = Engine::assemble_timed(clocked, entropy, input, policy, key_ids, storage);
+    let prepared = match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
+        Ok(prepared) => prepared,
+        // Read where the answer holds it: a refusal is never moved out of it to be read.
+        Err(ref refused) => return Err(purpose.refused(refused)),
+    };
+    // Nothing of the open refuses from here: what follows makes the session of what it took.
+    let wz_capi_coop::Assembled { engine, own } = prepared.build();
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
-    let assembled = assembled.inspect(|engine| {
-        if let Some(catalogue) = cfg.key_set {
-            engine.hold_key_set(catalogue);
-        }
-    });
-    // The config's table of peers, judged against the slots the engine numbers its links by and
-    // held before any face comes up.
-    #[cfg(feature = "peer-slots")]
-    let assembled = assembled.and_then(|engine| match engine.name_peers(cfg.peer_slots) {
-        Ok(_) => Ok(engine),
-        Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
-    });
+    if let Some(catalogue) = cfg.key_set {
+        engine.hold_key_set(catalogue);
+    }
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let until = if app_driven {
@@ -7280,11 +7273,7 @@ unsafe fn place_in(
     };
     // The engine is made with its links held back: the step that opens them runs once the session
     // is in its place, from a frame that holds none of this one's (`open_placed`).
-    let drive = match assembled {
-        Ok(engine) => wz_capi_coop::Session::into_drive(engine),
-        // Read where the answer holds it: a refusal is never moved out of it to be read.
-        Err(ref refused) => return Err(purpose.refused(refused)),
-    };
+    let drive = wz_capi_coop::Session::into_drive(engine);
     // An open that returns before its links hands them on to the first step made of the session,
     // stated on the engine here, where the policy is at hand, and read off it by the open's step
     // that would open them (`open_session_links`): a build whose domain leaves the value out holds
@@ -7296,20 +7285,15 @@ unsafe fn place_in(
         }
         drive.hold_links_to_first_step();
     }
-    // The session keeps a place for its handle among this ABI's places; a session that lends
-    // none is answered as memory with no room for it, the session closed as the drive drops.
-    let Some(place) = drive.with_places((), crate::session_places::PicoPlaces::claim_handle) else {
-        cold_path();
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-    };
     let zid = drive.zid();
-    // The handle is made where it lies, in the place the session lent: never a value in this
-    // frame.
-    // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
-    // once, to this handle alone, and it stands while the session's places do, so while the engine
-    // the handle holds does; the handle is made there, and stays.
-    let filled = unsafe {
-        SessionPlace::fill_in(place, |at| {
+    // The handle is made where it lies, in the place of it the session's memory holds: never a
+    // value in this frame.
+    // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
+    // to its one open, and it stands while the session's places do, so while the engine the handle
+    // holds does; the handle is made there, and stays. The session's value was made in its place
+    // with the engine and stands as long.
+    let place = unsafe {
+        SessionPlace::fill_in(own.handle, |at| {
             PicoSessionHandle::make_in(
                 at,
                 drive,
@@ -7334,23 +7318,14 @@ unsafe fn place_in(
                         reading.group,
                         reading.endpoints.listens.first().map(RowText::written),
                     ),
+                    #[cfg(wz_session_value)]
+                    value: own.value.as_ref(),
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                 drive_thread,
                 reading.passed_over,
             )
         })
-    };
-    // A heap with no room for the session's own state is pico's out of memory, and an engine
-    // that would not tell the connectivity plane its faces is refused at the session's door: the
-    // engine's session closed first either way, here, so its close lies on this frame alone.
-    let place = match filled {
-        Ok(place) => place,
-        Err((refused, drive)) => {
-            cold_path();
-            drive.close();
-            return Err(refused.code());
-        }
     };
     *zs = z_owned_session_t {
         _val: place as *mut c_void,
@@ -8932,13 +8907,10 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
-/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
-/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
-/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
-/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
-/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
-/// that dialled it are the engine's step's to keep. A null session answers
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
+/// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
+/// listening socket, which takes no write, and answers that send's failure: the cell
+/// `z_open 0 scene-listener-keep-alive`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
@@ -8952,10 +8924,8 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         };
         driven(handle, || {
             engine_ref(handle).make_first_step();
-            match engine_ref(handle).transport_held() {
-                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-                TransportHeld::Links => {}
+            if !engine_ref(handle).has_transport() {
+                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,

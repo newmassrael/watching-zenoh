@@ -75,9 +75,6 @@ const TRANSPORT_NOT_ENOUGH_BYTES: i8 = -97;
 /// pico `_Z_NO_DATA_PROCESSED` (`utils/result.h`).
 #[cfg(not(feature = "multi-thread"))]
 const NO_DATA_PROCESSED: i8 = 3;
-/// pico `_Z_ERR_TRANSPORT_TX_FAILED` (`utils/result.h`).
-#[cfg(not(feature = "multi-thread"))]
-const TRANSPORT_TX_FAILED: i8 = -100;
 
 /// A session listening on the streams' locator and one that dialled it, its link up at both ends.
 unsafe fn listening_and_dialling(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
@@ -280,9 +277,9 @@ fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
 /// read too, the code of zenoh-pico's guard against no peer
 /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`), which upstream never reaches
-/// (`zp_read`'s own doc). Its KeepAlive answers `_Z_ERR_TRANSPORT_TX_FAILED`, as zenoh-pico's
-/// written on its listening socket does. Turned red by a read that answers `Z_OK` for a transport
-/// with no peer, or by a listener's KeepAlive that answers `Z_OK`.
+/// (`zp_read`'s own doc). Its KeepAlive, which has no node to go to, answers `Z_OK`. Turned red by
+/// a read that answers `Z_OK` for a transport with no peer, or by a KeepAlive that fails for want
+/// of one.
 #[cfg(not(feature = "multi-thread"))]
 #[test]
 fn the_single_threaded_entry_points_answer_an_open_session() {
@@ -309,7 +306,7 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
         assert_eq!(keep_alive.__dummy, 0);
         assert_eq!(
             zp_send_keep_alive(session, &keep_alive),
-            TRANSPORT_TX_FAILED,
+            Z_OK,
             "a listener's KeepAlive"
         );
 
@@ -413,6 +410,36 @@ fn a_diallers_reads_answer_whether_they_took_anything() {
             Z_OK,
             "CONTROL: a KeepAlive on the link"
         );
+        world.close(dialer);
+        world.close(listener);
+    }
+}
+
+/// A listener's KeepAlive reaches the node that dialled it: that node's read, which had nothing
+/// left to take, takes it. Turned red by a KeepAlive of a session that listens that sends nothing,
+/// or that answers other than `Z_OK`.
+#[cfg(not(feature = "multi-thread"))]
+#[test]
+fn a_listeners_keep_alive_reaches_the_node_that_dialled_it() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    unsafe {
+        let (listener, dialer) = listening_and_dialling(&world, &streams);
+        let read = || zp_read(z_session_loan(&*dialer), std::ptr::null());
+        assert_eq!(
+            (0..80).map(|_| read()).find(|&answered| answered != Z_OK),
+            Some(NO_DATA_PROCESSED),
+            "the dialler reads all its link held"
+        );
+        assert_eq!(read(), NO_DATA_PROCESSED, "CONTROL: nothing more comes");
+        assert_eq!(
+            zp_send_keep_alive(z_session_loan(&*listener), std::ptr::null()),
+            Z_OK,
+            "the listener's KeepAlive"
+        );
+        assert_eq!(read(), Z_OK, "the dialler takes it");
+        assert_eq!(read(), NO_DATA_PROCESSED, "and it alone");
         world.close(dialer);
         world.close(listener);
     }

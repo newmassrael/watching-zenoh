@@ -1,0 +1,21 @@
+title = "a node's first faces lie where its open made room"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "node-seats-at-open-1226"
+change = "I7618cb2bcec513e3a7cfd3464c2010a256025b8b"
+families = ["declare", "peers", "query"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-4b1"]
+# Step 4 of 4 of the replacement node-on-first-client, the second part of its part b, judged with the
+# replacement finished. The first client of a peer that holds no other link takes no block for the
+# node the peer becomes, where it took 19 and 3,828 bytes; the open takes 7 blocks and 4,352 bytes
+# more, on the heap until the rows lie on the reservation. No image of the verdict carries a router.
+deletes = [
+  "The face table's leaves, seats and region places made at a node's first face",
+  "The block of a face's alias legs",
+  "The copy of a peer's zid on the heap for each reading of it",
+  "The list of sessions to shed of a router nothing sheds",
+  "The router's own list of a few values by region",
+]
