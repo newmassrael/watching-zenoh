@@ -346,6 +346,10 @@ impl HostChannel for MbedTls {
     fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
         type Entry = (Vec<u8>, &'static Kept<Trust>);
         // None until the first, so the library's file holds none of its bytes.
+        #[allow(
+            clippy::box_collection,
+            reason = "an absent box is zero, and an empty or absent vector is not"
+        )]
         static MADE: Mutex<Option<Box<Vec<Entry>>>> = Mutex::new(None);
         let mut made = MADE.lock();
         let made = made.get_or_insert_default();
