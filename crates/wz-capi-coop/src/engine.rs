@@ -22384,9 +22384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 no_room_at: core::cell::Cell::new(None),
             };
             #[cfg(wz_request_passes)]
-            let own = OwnMsg::Through(&now);
+            let message = OwnMsg::Through(&now);
             #[cfg(not(any(wz_request_passes, wz_request_after_take)))]
-            let own = OwnMsg::Through(&send);
+            let message = OwnMsg::Through(&send);
             let decide =
             |core: &mut EngineState<L, C, Abi>,
              #[cfg(not(wz_request_after_take))] legs: &mut Legs<'_, C, L, Abi>| {
@@ -22767,7 +22767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_request_after_take)]
             let decided = self.decided(decide);
             #[cfg(not(wz_request_after_take))]
-            let decided = self.planned_with(Some(&own), decide);
+            let decided = self.planned_with(Some(&message), decide);
             // The own tokens of a session told each token answer a snapshot before its links are asked,
             // so a peer's answer on a key of theirs is no second one (`replies::own_answered`). Their
             // leg stays owed with the others the issue gives back. A session told of keys answers once
