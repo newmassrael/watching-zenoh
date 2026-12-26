@@ -6945,6 +6945,8 @@ pub(crate) mod open_ahead_tests {
                 core::ptr::null(),
                 #[cfg(feature = "open-declared")]
                 false,
+                #[cfg(feature = "open-declared")]
+                &mut None,
             )
             .err();
             z_session_drop(z_session_move(&mut session));

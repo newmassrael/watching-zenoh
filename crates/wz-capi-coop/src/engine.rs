@@ -2948,7 +2948,7 @@ fn session_zid(
 }
 
 /// The bound of the node clock the session opened with `config`, whose zid is `zid`, asks for,
-/// resolved before the open takes anything ([`node_clock_of`] builds the clock over it where the
+/// resolved before the open takes anything ([`write_node_clock`] builds the clock over it where the
 /// engine keeps it); none where it asks for no clock. Refused where the clock's bound is one it
 /// does not honour, as the tokio engine refuses its open.
 #[cfg(feature = "node-clock")]
@@ -2970,31 +2970,39 @@ fn node_clock_bound(
     .map_err(OpenError::ClockRefused)
 }
 
-/// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
+/// Write at `at` the node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
 /// the bound the open resolved (`bound`, [`node_clock_bound`]): the one its config asks for, over
 /// the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a disabled one where
 /// it asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
-/// one, and by the host's otherwise.
+/// one, and by the host's otherwise. Written here and not answered, so a build that keeps this body
+/// apart moves the clock nowhere.
+///
+/// # Safety
+/// `at` is valid for writes of a clock and holds none.
 #[cfg(feature = "node-clock")]
-fn node_clock_of<C: ClockSource + Clone>(
+unsafe fn write_node_clock<C: ClockSource + Clone>(
+    at: *mut wz_node_time::node_clock::PlacedNodeHlc,
     clock: &C,
     config: &CoopConfig,
     zid: &SessionZid,
     policy: &SessionPolicy,
     bound: Option<wz_node_time::node_clock::NodeClockBound>,
-) -> wz_node_time::node_clock::PlacedNodeHlc {
+) {
     use wz_node_time::node_clock::PlacedNodeHlc;
     let (Some(ask), Some(bound)) = (config.node_clock, bound) else {
-        return PlacedNodeHlc::disabled();
+        // SAFETY: the caller's.
+        return unsafe { at.write(PlacedNodeHlc::disabled()) };
     };
     let (zid, whatami, enabled) = (zid.to_padded(), config.whatami, ask.enabled);
-    match crate::wall::told_by(clock) {
+    let made = match crate::wall::told_by(clock) {
         None => PlacedNodeHlc::for_node_bounded(&zid, whatami, enabled, policy, bound),
         Some(wall) => {
             PlacedNodeHlc::for_node_over_source_bounded(&zid, whatami, enabled, wall, policy, bound)
         }
     }
-    .with_drop_future_timestamp(ask.drop_future_timestamp)
+    .with_drop_future_timestamp(ask.drop_future_timestamp);
+    // SAFETY: the caller's.
+    unsafe { at.write(made) };
 }
 
 /// Sixteen random bytes as a zid; sixteen zero bytes, an id that names nothing, are
@@ -16564,13 +16572,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-tasks")]
             addr_of_mut!((*engine_at.as_ptr()).paths).write(paths);
             #[cfg(feature = "node-clock")]
-            addr_of_mut!((*engine_at.as_ptr()).node_clock).write(node_clock_of(
+            write_node_clock(
+                addr_of_mut!((*engine_at.as_ptr()).node_clock),
                 &(*at).engine.clock,
                 &(*at).engine.config,
                 &wire,
                 &(*at).engine.policy,
                 node_clock,
-            ));
+            );
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
             #[cfg(any(feature = "engine-rows", test))]
