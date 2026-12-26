@@ -482,7 +482,7 @@ impl<F: OrderedFold> Resumable<F> {
     }
 
     /// The table of key ids as the last call left it.
-    #[cfg(all(test, feature = "network-codecs"))]
+    #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn keys(&self) -> Option<&KeyexprSpaces> {
         self.saved.as_ref().map(|saved| &saved.keys)
     }
