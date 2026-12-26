@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The codec engine moves from 0c8f36b6b00 to d4389ae22f6, which carries the three commits on the role of a whole-field tag: each flag of such a tag has the tag's role, a flag derived in a carrier that is a length whole is refused, and a C11 group's gate reads the tag its decode derived. No image, RAM, stack or cell can move, since what the images are built of is the same in every byte. What moves for the tree is the engine's mesh crate, which the images do not hold: its session pool, outbox, committer, health and HTTPS server. The tree calls its inbox and its conformance kit, and neither they nor the hand-written modules they use changed.
+'''
+changes = '''
+- vendor/sce: SCE d4389ae22f6
+'''
+verification = '''
+- The generated tree made again at the new pin: 263 files, the same in every byte, as are the engine's forge-runtime, runtime and portable-bytes crates and the lock
+- The tree of dependencies of every workspace member with all features: wz-mesh-client and wz-integration-tests alone use the mesh crate, and no crate an image or a library is built of does
+- Between the two pins the mesh crate's commit, health, https/server, outbox and pool changed; endpoint, link, inbox, inbound, outbound, reconnect, router and conformance did not
+- Clippy with warnings denied on 22f8754abd0: wz-mesh-client in its default form and with all features
+- Lane E7m on 22f8754abd0, the mesh client held to the kit against a real router: pass, 15 tests run, none failed
+- Not run: images, stack and cells, whose inputs are the same bytes
+'''
+carry = '''
+- The mesh crate's own generated code is made in its build by the new engine and was not compared; the lane of the mesh client runs it
+'''
