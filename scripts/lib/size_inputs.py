@@ -24,7 +24,9 @@ projection (`derive_inputs.Projection`), whose tree holds
 - every manifest, lock and cargo configuration, and every other file below `crates`: what resolves an
   image's configuration reads some of them, and few landings move one;
 - of the modules of scripts/lib, those `PROGRAMS` import;
-- of the rest, all but `LEFT_OUT`, whose files are not there: a program that reads one fails.
+- of the rest, all but `LEFT_OUT`, whose files are not there: a program that reads one fails. Of the
+  documents the ABI registers stay (`KEPT`), which the packager of the shipped image reads: bx.toml's actions lay no
+  other in the tree an image is built in, so a build that read one would have had none before.
 
 Two commits that differ in nothing an image is built from hold one content at the paths bx.toml names, and
 so one product. The objects are written in the clone, where bx reads the source from, and no ref names
@@ -42,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import derive_inputs  # noqa: E402
+import decl_toml  # noqa: E402
 import derived_merge  # noqa: E402
 import git_tree  # noqa: E402
 import lane_graph  # noqa: E402
@@ -59,14 +62,19 @@ PROGRAMS = ("capability_cost_gate", "pico_windows_package", "capi_library_build"
 LIB = "scripts/lib/"
 #: The files beside the packages and the modules that a landing moves often and no build reads: the size
 #: register and its steps, the records of tests and of main's runs, the tables of other gates, the
-#: scripts of the CI and of the landing, and the budgets no tool is held to in a build.
+#: scripts of the CI and of the landing, the budgets no tool is held to in a build, the C11 lane with its table,
+#: and the documents.
 LEFT_OUT = git_tree.Declaration((
     "deploy/size-steps/**", "deploy/size_register.toml", "deploy/test-sets/**", "deploy/hosted-read/**",
     "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
     "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json", "deploy/capi-pico-differential/**",
     "scripts/run-ci.sh", "scripts/land.sh", "scripts/postsubmit.sh", "scripts/verify.sh", "scripts/wz-verify.sh",
     "scripts/file-round.sh", "scripts/size-verdict.sh", "scripts/lib/tool_budgets.toml",
+    "scripts/c11-lane.sh", "deploy/c11/**", "docs/**",
 ))
+#: What of it a build reads all the same: the numbers of the C ABIs, which the headers and the notes of the shipped
+#: image state (`capi_headers.Numbers`; bx.toml's size-ship names the directory).
+KEPT = git_tree.Declaration(("docs/abi/**",))
 
 
 def modules(tree: git_tree.GitTree, names: tuple[str, ...]) -> set[str]:
@@ -108,7 +116,7 @@ def project(tree: git_tree.GitTree) -> derive_inputs.Projection:
         elif path.startswith(LIB) and posixpath.dirname(path) + "/" == LIB and path.endswith(".py"):
             if path in programs:
                 entries[path] = entry
-        elif not LEFT_OUT.reads(path):
+        elif KEPT.reads(path) or not LEFT_OUT.reads(path):
             entries[path] = entry
     return derive_inputs.Projection(tree.commit, git_tree._tree_id(entries), entries)
 
@@ -154,7 +162,13 @@ def selftest() -> int:
         "scripts/provision-kconfiglib.sh": "true\n",
         "deploy/wz-config.toml": "[base]\n",
         "deploy/size-steps/register/s.toml": 'title = "x"\n',
+        "scripts/c11-lane.sh": "true\n",
+        "deploy/c11/footprint.tsv": "a\t1\n",
+        "docs/guide.md": "read by no build\n",
+        "docs/abi/capi-pico/register.toml": "revision = 1\n",
     }
+    unasked = {"scripts/lib/other.py", "deploy/size-steps/register/s.toml", "scripts/c11-lane.sh",
+               "deploy/c11/footprint.tsv", "docs/guide.md"}
 
     def of(changed: dict[str, str | None]) -> derive_inputs.Projection:
         files = {path: text for path, text in {**base, **changed}.items() if text is not None}
@@ -165,17 +179,18 @@ def selftest() -> int:
     expect("a source no image compiles is there and does not compile",
            {p for p, oid in held.items() if oid == git_tree.blob_id(UNREAD)}
            == {"crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs"}, held)
-    expect("what no build reads is not there",
-           set(base) - set(held) == {"scripts/lib/other.py", "deploy/size-steps/register/s.toml"},
-           set(base) - set(held))
+    # Red if a register the packager reads is left out with the other documents.
+    expect("what no build reads is not there, so a program of the image that reads one fails",
+           set(base) - set(held) == unasked, set(base) - set(held))
     # Red if a change of what no image is built from is a product of its own.
-    for path in ("crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs", "scripts/lib/other.py", "deploy/size-steps/register/s.toml"):
+    for path in ("crates/pico/tests/doors.rs", "crates/a/src/proof.rs", "crates/b/src/lib.rs", *sorted(unasked)):
         expect(f"a change of {path} is no other product", of({path: base[path] + "\n"}).tree == whole.tree)
     # Red if an image is taken for another's: what it is built from moved.
     for path in ("Cargo.toml", "Cargo.lock", "crates/pico/src/lib.rs", "crates/linked/build.rs", "crates/linked/src/lib.rs",
                  "crates/a/src/lib.rs", "crates/a/src/kept.rs",
                  "crates/b/Cargo.toml", "crates/b/DEFAULT.json5", "scripts/lib/capability_cost_gate.py", "scripts/lib/reached.py",
-                 "scripts/provision-kconfiglib.sh", "deploy/wz-config.toml"):
+                 "scripts/provision-kconfiglib.sh", "deploy/wz-config.toml",
+                 "docs/abi/capi-pico/register.toml"):
         expect(f"a change of {path} is another product", of({path: base[path] + "\n"}).tree != whole.tree)
     expect("a target of a package no image links is another product: cargo looks for it",
            of({"crates/b/src/main.rs": "fn main() {}\n"}).tree != whole.tree)
@@ -184,6 +199,13 @@ def selftest() -> int:
         expect("a tree without the package is refused", False)
     except ValueError as err:
         expect("a tree without the package is refused", PACKAGE in str(err), err)
+    # Red if an action lays a document that is left out here: two images that differ in it would be one product.
+    actions = decl_toml.read_decl_toml((Path(__file__).resolve().parents[2] / "bx.toml").read_text(encoding="utf-8"))["actions"]
+    laid = {path for name, action in actions.items() if name.startswith("size-")
+            for source in action.get("sources", ()) if source["name"] == "measured" for path in source["paths"]}
+    expect("CONTROL: the images' actions name what they lay", {"crates", "scripts"} <= laid, laid)
+    expect("each document an image's action lays is kept",
+           {path for path in laid if path.partition("/")[0] == "docs"} == {glob.removesuffix("/**") for glob in KEPT.content}, laid)
     print(f"size_inputs selftest: {cases} cases ok")
     return 0
 

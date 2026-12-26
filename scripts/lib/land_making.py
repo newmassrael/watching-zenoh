@@ -9,6 +9,8 @@
     land_making.py --make ...        the making, asked by --start
     land_making.py --wait <commit>   wait for the end of the making of a commit submitted so
     land_making.py --cancel <commit> what is being made of the commit is not submitted when it ends
+    land_making.py --taken <commit> [--item <words>]
+                                     the queue took the commit from a call that needed no making; <words> are its own for it
     land_making.py --show            the makings that run, and those of the last day whose commit was not submitted
     land_making.py --selftest
 
@@ -294,6 +296,16 @@ def told(at: Path, commit: str) -> int:
     return EXIT_RETURNED if row["state"] == RETURNED else EXIT_NOT
 
 
+def taken(at: Path, commit: str, said: str) -> int:
+    """End what a killed maker left open of a commit that a later call gave the queue itself: a wait for the commit is a wait
+    for that item from now on. The gate the maker had begun may have ended after it, and then nothing was left to make."""
+    with deciding(at, commit):
+        row = read(at, commit)
+        if row is not None and row["state"] in OPEN and not runs(at, commit):
+            keep(at, commit, {**row, "state": SUBMITTED if said else HELD, "said": [said] if said else [], "ended": time.time()})
+    return EXIT_OK
+
+
 def cancelled(at: Path, commit: str) -> int:
     """Keep the commit from being submitted, or say that it was."""
     if read(at, commit) is None:
@@ -332,7 +344,7 @@ def start(root: Path, commit: str, what: What, bx: str, submit: bool, after: lis
             cancel.unlink(missing_ok=True)
     argv = [str(Path(__file__).resolve()), "--make", commit, *what.argv(), "--bx", bx, *(["--submit"] if submit else []),
             *(["--kept", str(kept)] if kept is not None else []), *(word for item in after for word in ("--land-after", item))]
-    why = started(argv, root, at / f"{name}.log", ends=True)
+    why = started(argv, root, at / f"{name}.log")
     if why:
         print(f"land-making: the making of {commit[:12]} was started and {why}; its log is {at / name}.log", file=sys.stderr)
         return EXIT_NOT
@@ -600,6 +612,15 @@ def selftest() -> int:
         rc, words = asked(mine[2], what=onto)
         expect("submitted again it goes on, and is an item once", rc == EXIT_OK and [ln for ln in ran() if ln.startswith("--land ")]
                == [f"--land {mine[2]} --submit"] and not any(mine[2][:12] in ln for ln in show(root, time.time())), (rc, words, ran()))
+        for said, then in (("item 9 id9", (EXIT_OK, "item 9 id9\n")), ("", (EXIT_OK, ""))):
+            keep(at, mine[3], {"v": 1, "commit": mine[3], "state": MAKING, "at": 0.0, "said": []})
+            taken(at, mine[3], said)
+            # Red when a commit the queue took from a later call is still told as one whose maker was killed.
+            expect(f"one killed and then {'taken by the queue' if said else 'in main'} is waited for as that", waited(mine[3]) == then
+                   and not any(mine[3][:12] in ln for ln in show(root, time.time())), (waited(mine[3]), show(root, time.time())))
+        keep(at, mine[3], {"v": 1, "commit": mine[3], "state": RETURNED, "at": 0.0, "said": ["a rule"]})
+        taken(at, mine[3], "item 9 id9")
+        expect("a making that ended keeps its own end", waited(mine[3])[0] == EXIT_RETURNED, waited(mine[3]))
         for state, ends in ((MAKING, EXIT_OK), (HANDED, EXIT_NOT)):
             keep(at, mine[3], {"v": 1, "commit": mine[3], "state": state, "at": 0.0, "said": []})
             lines = show(root, time.time())
@@ -621,10 +642,11 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     what = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("--start", "--make", "--wait", "--cancel"):
+    for flag in ("--start", "--make", "--wait", "--cancel", "--taken"):
         what.add_argument(flag, metavar="COMMIT")
     for flag in ("--show", "--selftest"):
         what.add_argument(flag, action="store_true")
+    parser.add_argument("--item", default="")
     parser.add_argument("--key", default="")
     parser.add_argument("--judge", default="")
     parser.add_argument("--ledger-only", action="store_true")
@@ -642,6 +664,8 @@ def main(argv: list[str]) -> int:
         return EXIT_OK
     if args.cancel:
         return cancelled(home(root), args.cancel)
+    if args.taken:
+        return taken(home(root), args.taken, args.item)
     if args.wait:
         if read(home(root), args.wait) is None:
             return EXIT_UNKNOWN
