@@ -38,7 +38,8 @@ be the copy item 567 refused:
     2. `git clone --branch "$VAR"` in a script that also writes
        `VAR="${VAR:-VALUE}"`;
     3. `git clone` followed by `checkout "$VAR"` in a workflow whose `env:`
-       block writes `VAR: VALUE`.
+       block writes `VAR: VALUE`, or a step of which hands a pin file that
+       holds `VAR=VALUE` to `$GITHUB_ENV`.
 * the UPSTREAM SIDE — the GitHub releases API. Not a table of known versions;
   the repository's own answer, recorded in the tree by `--fetch`
   (`upstream_releases.json`) and read from there by the verdict. Until
@@ -569,6 +570,18 @@ def submodule_pins() -> dict[str, str]:
 PIN_GET = re.compile(r"\$\(pin_get (\w+)\)")
 
 
+#: A pin file whose lines a step hands to the steps after it.
+PIN_EXPORT = re.compile(r'([\w./-]+\.pin)\s*>>\s*"?\$GITHUB_ENV')
+
+
+def exported_pins(workflow: str) -> dict[str, str]:
+    """The `KEY=VALUE` lines of each pin file of the tree a step of the workflow hands to `$GITHUB_ENV`."""
+    out: dict[str, str] = {}
+    for named in PIN_EXPORT.findall(workflow):
+        out.update(re.findall(r"^(\w+)=(\S+)$", (ROOT / named).read_text(encoding="utf-8"), re.M))
+    return out
+
+
 def pin_file_value(script: str, text: str, value: str) -> str:
     """`value` with a `$(pin_get KEY)` default resolved through the script's pin file.
 
@@ -600,7 +613,8 @@ def script_pins(paths: list[str]) -> dict[str, str]:
 
     Two shapes, both of which this tree uses:
       * `git clone --branch "$VAR" URL` beside `VAR="${VAR:-VALUE}"`;
-      * `git clone URL` followed by `checkout "$VAR"` beside a YAML `VAR: VALUE`.
+      * `git clone URL` followed by `checkout "$VAR"` beside a YAML `VAR: VALUE`, or in a
+        workflow a step of which hands a pin file that holds it to `$GITHUB_ENV`.
 
     ⚠ LINE CONTINUATIONS ARE JOINED FIRST — `build-zenohd.sh` puts the URL on
     the line after `--branch "$V" \\`, and R2217 measured that a line-at-a-time
@@ -622,6 +636,7 @@ def script_pins(paths: list[str]) -> dict[str, str]:
         defaults = dict(re.findall(r'(\w+)="\$\{\1:-([^}"]+)\}"', joined))
         defaults.update(dict(re.findall(r"^\s*(\w+):\s*([0-9a-zA-Z._-]+)\s*$", joined, re.M)))
         defaults = {k: pin_file_value(path, joined, v) for k, v in defaults.items()}
+        defaults.update(exported_pins(joined))
         for clone in re.findall(r"git\s+clone[^\n]*", joined):
             urls = re.findall(r"(?:https://|git@)\S+", clone)
             if not urls:
@@ -1318,6 +1333,16 @@ def selftest() -> int:
     if derived != {"https://github.com/eclipse-zenoh/zenoh-c": want_version}:
         bad += 1
         print(f"  selftest FAIL: the zenoh-c pin file derives {derived}, want [{want_version!r}]")
+    # A pin a workflow takes from a file through `$GITHUB_ENV` is one too. Red if the clone's ref is
+    # looked for in the workflow alone, or if a file some step only prints is read for one it hands on.
+    zephyr_ref = re.search(r"^ZEPHYR_REF=(\w+)$", (ROOT / "deploy" / "zephyr.pin").read_text(encoding="utf-8"), re.M)
+    derived = script_pins([".github/workflows/ci.yml"])
+    if not zephyr_ref or derived.get("https://github.com/zephyrproject-rtos/zephyr") != zephyr_ref.group(1):
+        bad += 1
+        print(f"  selftest FAIL: the workflow derives {derived}, want zephyr at the pin of deploy/zephyr.pin")
+    if exported_pins("run: cat deploy/zephyr.pin\n") != {}:
+        bad += 1
+        print("  selftest FAIL: a pin file no step hands to the environment was read as one that is")
     if grc.pin_file_sources("# P_SOURCE_URL=https://github.com/o/r/archive/refs/tags/@VERSION@.tar.gz\n"
                      "P_VERSION=1\n"):
         bad += 1
