@@ -1731,10 +1731,10 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     );
 }
 
-/// A retraction made while no face may be owed anything lets go of the span of the rows marked:
-/// a write of it walks no row after it. The CONTROL is the span of the declaration before it, kept
-/// while a face may be owed. Turned red by `went` joining the faces of the retraction without
-/// letting go of the span (`end_quiet`).
+/// A retraction marked owed while no face may be owed anything lets go of the span of the rows
+/// marked: a write of it walks no row after it. The CONTROL is the span of the declaration before it,
+/// kept while a face may be owed. Turned red by `owe_faces` joining the faces of the retraction
+/// without letting go of the span (`end_quiet`).
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
@@ -1748,6 +1748,8 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
         tell_all(&mut tables, at);
     }
     let gone = retract(&mut tables, &sub);
+    let told = tables.told_to(sub_row(&sub));
+    tables.owe(gone, &told);
     assert!(tables.told.owed.is_empty(), "no row is owed");
     assert_eq!(tell_all(&mut tables, 0), [gone]);
 }
