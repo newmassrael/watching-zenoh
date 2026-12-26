@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Gate 1o's five counts of duplicated shapes each read the type graph of a tree's crates anew, half a processor second each. A tree's graph is now read once and lent to all five; a run it is lent to records the files the graph was read from, so an answer kept from before still moves with any of them. The count of duplicated default values also compares two values before it splits the names they stand under. No rule reads less and none is looser.
+'''
+changes = '''
+- Corpus::type_graph reads the graph once a tree and Tracer::recorded gives a value with what it was read from
+- The five shape gates of ssot.rs take the lent graph; fact_owner_gate keeps its own, whose holdings are of one asking
+- ssot_config_default_gate compares two values before it splits their names
+'''
+verification = '''
+- cargo test -p wz-corpus a_type_graph_is_read_once: 1 passed; a second run handed the graph records the same files
+- cargo test -p wz-verify ssot: 5 passed, the selftests of the shape gates
+- cargo clippy --all-targets with -D warnings, of wz-corpus and of wz-verify: clean
+- land_preflight.py --tip: rc 0 onto main, nothing NOT JUDGED; gate 1o took 8.7 processor seconds with main moved by four commits
+'''
+carry = '''
+- The decoded shapes are still read once for each of the two trees of a run, 0.7 processor seconds a tree
+'''
