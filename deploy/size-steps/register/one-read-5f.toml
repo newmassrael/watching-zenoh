@@ -1,10 +1,14 @@
-title = "one read, step 5f: a step with nothing to do reads one line, and the walk of the rows no mark names goes"
+title = "one read, step 5f: a step with nothing to do ends by one word"
 design = "docs/design/one-read.md"
 section = "6.1"
-status = "not-started"
+status = "branch"
+branch = "rxs-5f-1226"
+change = "I0e612688d69a17400388ef02d2ddf81dd51c8035"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
-# What goes: the arms 5e left beside the entries' walk, which grew engine/direct.rs by 88 lines net and are to be paid here.
-deletes = ["the pump's walk of every row on a step (Direct::walked beside Session::next_named)", "Session::pump_wait's look of its own on a step (looks_anew, told, stands)", "Session::links_tell", "ReadyRows on a step", "ReaderOwn::others", "the re-read of the look in Session::rows_named"]
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# Read of a step with nothing to do, with threads, at 81988fb4501: zext_session_step 129 instructions, step_at 134.
+# Estimated after, not measured: the two at most 175. The door asks no row for its end or its bytes owed.
+deletes = ["Stirred", "Session::stands_quiet's reads of the closed word, of the task's run and of each row's end and owed bytes"]
 after = ["one-read-5e"]
