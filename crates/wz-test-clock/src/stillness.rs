@@ -89,6 +89,25 @@ fn read_of_a_living(path: String) -> io::Result<Option<String>> {
     }
 }
 
+/// The status of the thread `of`, a directory of `/proc`; none of one that has ended.
+fn status_at(of: &str) -> io::Result<Option<Status>> {
+    let Some(text) = read_of_a_living(format!("{of}/status"))? else {
+        return Ok(None);
+    };
+    let unread = || io::Error::other(format!("{of}/status is not read: {text}"));
+    status_of(&text).ok_or_else(unread).map(Some)
+}
+
+/// Whether the thread `of`, whose status was `status`, waits in a system call. The kernel refuses to
+/// say it of a thread that is ending or taking another program, which runs.
+fn waits_at(of: &str, status: &Status) -> io::Result<bool> {
+    match read_of_a_living(format!("{of}/syscall")) {
+        Ok(call) => Ok(call.is_some_and(|call| waits_in_a_call(&call))),
+        Err(error) if status_at(of)?.as_ref() == Some(status) => Err(error),
+        Err(_) => Ok(false),
+    }
+}
+
 /// The names in `directory` that are numbers; none of a process that has ended.
 fn numbers_in(directory: String) -> io::Result<Vec<i32>> {
     let entries = match fs::read_dir(&directory) {
@@ -165,17 +184,13 @@ impl Watch {
         for &process in processes {
             for tid in numbers_in(format!("/proc/{process}/task"))? {
                 let of = format!("/proc/{process}/task/{tid}");
-                let Some(status) = read_of_a_living(format!("{of}/status"))? else {
+                let Some(status) = status_at(&of)? else {
                     return Ok(None);
                 };
-                let unread = || io::Error::other(format!("{of}/status is not read: {status}"));
-                let Status { state, switches } = status_of(&status).ok_or_else(unread)?;
+                let Status { state, switches } = status;
                 let has_ended = matches!(state, 'Z' | 'X');
-                if !has_ended {
-                    let call = read_of_a_living(format!("{of}/syscall"))?;
-                    if state != 'S' || !call.is_some_and(|call| waits_in_a_call(&call)) {
-                        return Ok(None);
-                    }
+                if !has_ended && (state != 'S' || !waits_at(&of, &status)?) {
+                    return Ok(None);
                 }
                 threads.push(Thread {
                     process,
