@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A step that takes a link's units under the session's one lock let go of that lock at the step's end without telling. Where a peer's declaration in the take moved a write filter's verdict, its matching listener was left owed, and the session's own entry ran at the end of the same pass to tell it. The end of the take now looks at the hold: where the filters are judged by what moved, or a listener is owed, the lock is let go of with its listeners told and taken again; any other take keeps its hold as before. Builds of more than one lock were right already and are not changed.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: `DirectSink::tell_moved` ends a take of units under the session's lock, built in the one-lock form alone
+- crates/wz-capi-coop/src/tests/listen.rs: the test that found it names the new body among what turns it red
+'''
+verification = '''
+- On c2f22c0be03, before the change: cargo test -p wz-capi-coop --lib of the one failing test, WZ_COOP_VALUE_LOCKS=off with app-transport,group,listen,liveliness,local-subscriber,query,queryable,ws-link-tests: 1 ran, failed at the session's own entry
+- On 4be1fe396f8, the same form: the listener, filter, replay, group, liveliness and shared-key tests, 470 ran, none failed, that test among them
+- On 4be1fe396f8: the same tests under WZ_COOP_VALUE_LOCKS=off with default features, 149 ran, none failed; with default features and locks, 153 ran, none failed
+- On 4be1fe396f8: clippy --all-targets of wz-capi-coop with warnings denied, exit 0: default features, and the same under WZ_COOP_VALUE_LOCKS=off
+- On 4be1fe396f8: the static gates and the landing preflight, exit 0
+- Not run: the whole suites, the instructions of a take
+'''
+carry = '''
+- The cost of the look at the end of a take in the one-lock form is not measured
+- The four images were still being sized when this landed; the numbers go into the next round of this lane
+'''
