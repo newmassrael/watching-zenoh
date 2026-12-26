@@ -2879,8 +2879,11 @@ mod tests {
         );
         assert!(opened <= most);
         if option_env!("WZ_LIMIT_MAX_PENDING_QUERIES").is_none() {
-            let zenoh = cfg!(feature = "limits-zenoh");
-            assert_eq!((opened, most), (16, if zenoh { 1024 } else { 16 }));
+            let raised = cfg!(all(
+                feature = "limits-zenoh",
+                not(feature = "bounded-heapless")
+            ));
+            assert_eq!((opened, most), (16, if raised { 1024 } else { 16 }));
         }
         let lent = MaxPendingQueries::CAPACITY.is_some();
         assert_eq!(

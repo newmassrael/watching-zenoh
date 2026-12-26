@@ -45,6 +45,20 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     }
 }
 
+/// The most a session may state of a limit a zenoh preset raises: `zenoh` in a session core
+/// built with `limits-zenoh`, but where its tables lie by value in the session
+/// (`bounded-heapless`), which would hold that many rows whatever it states; else `own`.
+const fn zenoh_most_or(zenoh: usize, own: usize) -> usize {
+    if cfg!(all(
+        feature = "limits-zenoh",
+        not(feature = "bounded-heapless")
+    )) {
+        zenoh
+    } else {
+        own
+    }
+}
+
 /// The default of a limit zenoh-pico bounds itself (`pico_preset`): that bound in a session core
 /// that serves the pico ABI alone, as its Kconfig defaults to it, else the declared `own`.
 const fn pico_or(pico: usize, own: usize) -> usize {
@@ -56,9 +70,11 @@ const fn pico_or(pico: usize, own: usize) -> usize {
 }
 
 /// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`
-/// on such a target, a microcontroller's image however it is built, else the declared `own`.
+/// on such a target, a microcontroller's image however it is built, and in a build that takes
+/// such an image's fixed tables (`bounded-heapless`), whose rows lie by value in the session;
+/// else the declared `own`.
 const fn no_os_or(no_os: usize, own: usize) -> usize {
-    if cfg!(target_os = "none") {
+    if cfg!(any(target_os = "none", feature = "bounded-heapless")) {
         no_os
     } else {
         own
@@ -108,7 +124,7 @@ pub(super) const MAX_HISTORY_QUERYABLES: usize =
 // `zenoh_preset` value: upstream has no such bound.
 pub(super) const MAX_PENDING_QUERIES: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
-    zenoh_or(1024, 16),
+    zenoh_most_or(1024, 16),
 );
 // The value a session opens at: `MAX_PENDING_QUERIES` with no zenoh preset, which raises the most
 // a session may state.

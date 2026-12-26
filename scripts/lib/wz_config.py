@@ -6389,14 +6389,43 @@ def rust_zenoh_or() -> list[str]:
     ]
 
 
+def rust_zenoh_most_or() -> list[str]:
+    """The most a session may state of a limit a zenoh preset raises (`preset_raises_the_most`): the
+    preset's value, but in a build that takes a microcontroller image's fixed tables, which hold
+    that many rows in each session however few it states."""
+    return [
+        "/// The most a session may state of a limit a zenoh preset raises: `zenoh` in a session core",
+        f"/// built with `{ZENOH_LIMITS_FEATURE}`, but where its tables lie by value in the session",
+        "/// (`bounded-heapless`), which would hold that many rows whatever it states; else `own`.",
+        "const fn zenoh_most_or(zenoh: usize, own: usize) -> usize {",
+        "    if cfg!(all(",
+        f'        feature = "{ZENOH_LIMITS_FEATURE}",',
+        '        not(feature = "bounded-heapless")',
+        "    )) {",
+        "        zenoh",
+        "    } else {",
+        "        own",
+        "    }",
+        "}",
+        "",
+    ]
+
+
+# Where a session's tables hold a microcontroller image's rows by value: a target with no operating
+# system, and a build that selects such an image's tables elsewhere.
+FIXED_TABLES_CFG = 'any(target_os = "none", feature = "bounded-heapless")'
+
+
 def rust_no_os_or() -> list[str]:
     """The default a limit with `[limit.no_os]` is compiled with: that value on a target with no
     operating system, else the declared default."""
     return [
         "/// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`",
-        "/// on such a target, a microcontroller's image however it is built, else the declared `own`.",
+        "/// on such a target, a microcontroller's image however it is built, and in a build that takes",
+        "/// such an image's fixed tables (`bounded-heapless`), whose rows lie by value in the session;",
+        "/// else the declared `own`.",
         "const fn no_os_or(no_os: usize, own: usize) -> usize {",
-        '    if cfg!(target_os = "none") {',
+        f'    if cfg!({FIXED_TABLES_CFG}) {{',
         "        no_os",
         "    } else {",
         "        own",
@@ -6468,14 +6497,17 @@ def emit_rust_limits(decl: dict) -> str:
     # The helper each limit's default is made with: a zenoh preset's value first, then the one for
     # no operating system, then the pico preset. A helper only limits of capabilities read is
     # compiled where the build has one of them.
-    made_by = {lim["id"]: "zenoh" if lim["id"] in zenoh else "no_os" if lim["id"] in bare
+    made_by = {lim["id"]: "zenoh_most" if preset_raises_the_most(lim)
+               else "zenoh" if lim["id"] in zenoh else "no_os" if lim["id"] in bare
                else "pico" if lim["id"] in presets else None for lim in decl["limits"]}
 
     def users(helper: str) -> list[dict]:
         return [lim for lim in decl["limits"] if made_by[lim["id"]] == helper]
 
-    if zenoh:
+    if users("zenoh"):
         out += gate_items(rust_zenoh_or(), users_cfg(users("zenoh")))
+    if users("zenoh_most"):
+        out += gate_items(rust_zenoh_most_or(), users_cfg(users("zenoh_most")))
     if presets:
         out += gate_items(rust_pico_or(), users_cfg(users("pico")))
     if bare:
@@ -6489,7 +6521,8 @@ def emit_rust_limits(decl: dict) -> str:
         if lim["id"] in zenoh:
             lines += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
                 else rust_zenoh_build_note(lim)
-            default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
+            helper = "zenoh_most_or" if preset_raises_the_most(lim) else "zenoh_or"
+            default = f"{helper}({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
             default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
         elif lim["id"] in presets:
@@ -15108,7 +15141,7 @@ Close early.
            validate_decl(read_decl_toml(bare)) == [] and no_os_defaults(bdecl["limits"]) == {"MAX_A": 2})
     expect("it is compiled at its value on a target with no operating system, else the default",
            'limit(option_env!("WZ_LIMIT_MAX_A"), no_os_or(2, 4))' in emit_rust_limits(bdecl)
-           and '    if cfg!(target_os = "none") {\n        no_os\n' in emit_rust_limits(bdecl)
+           and f'    if cfg!({FIXED_TABLES_CFG}) {{\n        no_os\n' in emit_rust_limits(bdecl)
            and "no_os_or" not in emit_rust_limits(sdecl_plain))
     expect("Kconfig makes it the default under its switch, which has no prompt",
            f"\tdefault 2 if {LIMIT_NO_OS_SWITCH}\n\tdefault 4\n" in emit_kconfig_limits(bdecl)
