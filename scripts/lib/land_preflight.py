@@ -188,7 +188,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from typing import IO, Callable, Iterable, Iterator
+from typing import IO, Callable, Iterable, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -317,8 +317,7 @@ TRIAL_COMMIT_ENV = {
 }
 
 
-@dataclass(frozen=True)
-class TipGate:
+class TipGate(NamedTuple):
     """A gate asked of the commit a landing of the item would make, in a checkout of it (`candidate`): its name,
     the script it runs, and its command, in which `{base}` is main's tip and `{head}` that commit. `reads`,
     where the gate does not itself read only what the item moves, names what it judges by: an item that moves
@@ -1704,7 +1703,7 @@ def main_red(root: Path) -> list[str]:
 
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
-              head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
+              head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] | None = None,
               reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = (),
               within: float = ENDS_SECS, alone: bool = False, making: Path | None = None,
               starts: Callable[..., str] | None = None, later: Path | None = None) -> int:
@@ -1714,7 +1713,11 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
     Of an item a generator has to run for, `--check` waits for it, or with `making` writes its key there and ends in
     EXIT_MAKING; `--tip` has it started by `starts` (the commit and what land_making.py is asked of it), whose words it
     says. With `later`, the binary of the gates is not waited for either: where one of them needs it, all of this is asked
-    again by who makes it, so what has no answer here is not judged by nobody, and what `later` holds is asked of them."""
+    again by who makes it, so what has no answer here is not judged by nobody, and what `later` holds is asked of them.
+
+    `gates` are `TIP_GATES` where none are given: named here and by no default, which whoever imports this module
+    reads, and with it each path a gate judges by (lane_digest.py)."""
+    gates = TIP_GATES if gates is None else gates
     stages = Stages(clock)
     notes: list[str] = []
     queue: list[Queued] | None = None

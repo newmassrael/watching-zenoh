@@ -1229,7 +1229,9 @@ def selftest() -> int:
 
     def refused_merge(name: str, word: str, *copies: str, path: str | None = LEGS_TABLE) -> None:
         try:
-            merge_tables(*copies, path)
+            # By its name: after starred copies, a reader of this file cannot say which parameter the
+            # path is, and counts it as a file read (lane_digest.py).
+            merge_tables(*copies, path=path)
         except Refused as err:
             expect(f"refused: {name}", word in str(err), err)
         else:
@@ -1301,7 +1303,7 @@ def selftest() -> int:
     # Red if a test two lanes let go with other words is a conflict, if the reason kept is the side's
     # and not the words', or if a row one side took back (its test is listed again) comes back.
     gone = (table(b), table(b, ("L :: p|t|x", "replaced by y")), table(b, ("L :: p|t|x", "held by y"), ("L :: p|t|z", "w")))
-    got = merge_tables(*gone, REASONS)
+    got = merge_tables(*gone, path=REASONS)
     expect("one test two lanes let go keeps one reason, whichever side holds it",
            got == merge_tables(gone[0], gone[2], gone[1], REASONS)
            == table(b, ("L :: p|t|x", "held by y"), ("L :: p|t|z", "w")), got)
