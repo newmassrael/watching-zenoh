@@ -8904,8 +8904,12 @@ struct UpFacts {
     #[cfg(feature = "shared-key-ids")]
     names_by_shared_ids: bool,
     /// Whether the link's peer is a client this session holds south of it
-    /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
-    #[cfg(feature = "interest-answer")]
+    /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks, and which
+    /// tells each declaration of its own unasked.
+    #[cfg(any(
+        feature = "interest-answer",
+        all(feature = "query", any(feature = "listen", feature = "group"))
+    ))]
     client_south: bool,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
     /// the session (`gossip`), in the region the admin space reports it in (`admin-space`) and
@@ -9033,7 +9037,10 @@ impl UpFacts {
             whatami: peer.whatami,
             #[cfg(feature = "shared-key-ids")]
             names_by_shared_ids: actions.names_by_shared_ids(),
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(
+                feature = "interest-answer",
+                all(feature = "query", any(feature = "listen", feature = "group"))
+            ))]
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
             remote_bound: peer.remote_bound,
@@ -11103,8 +11110,10 @@ fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: E
 }
 
 /// Whether the peer of `face`, whose link is up, told all it declares, so what it did not name it
-/// does not declare: it ended its initial declarations, or is a client, which tells each as it
-/// makes it and ends none. A router tells a declaration only where it is asked, so it is never one.
+/// does not declare: it ended its initial declarations, or is a client this session holds south of
+/// it, which tells each as it makes it and ends none. A router tells a declaration only where it is
+/// asked, so it is never one, and neither is a client that keeps this session south of itself: it
+/// tells what its north holds only where it is asked for it.
 #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
 fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
@@ -11113,10 +11122,7 @@ fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
         .peer
         .remote_subscribers()
         .initial_declarations_final()
-        || face
-            .facts
-            .get()
-            .is_some_and(|facts| facts.whatami == Some(WhatAmI::Client.to_wire()))
+        || face.facts.get().is_some_and(|facts| facts.client_south)
 }
 
 #[cfg(all(test, feature = "query", feature = "std"))]
@@ -29613,7 +29619,10 @@ mod up_facts_tests {
             whatami: None,
             #[cfg(feature = "shared-key-ids")]
             names_by_shared_ids: false,
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(
+                feature = "interest-answer",
+                all(feature = "query", any(feature = "listen", feature = "group"))
+            ))]
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
             remote_bound: None,
