@@ -190,7 +190,6 @@ config WZ_LIMIT_MAX_HISTORY_QUERYABLES
 
 config WZ_LIMIT_MAX_PENDING_QUERIES
 	int "MAX_PENDING_QUERIES"
-	default 16 if WZ_LIMITS_NO_OS
 	default 24
 	help
 	  The gets a session has waiting for their answers at once, queries and

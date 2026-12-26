@@ -5239,10 +5239,6 @@ cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, Qu
 value = 1024
 reason = "A zenoh program may have as many gets waiting as its heap holds. A session of a zenoh preset opens with room for the default and states up to 1,024 where it asks more at once, reserved whole as it opens; the build sizes nothing by the number."
 
-[limit.no_os]
-value = 16
-reason = "An image reserves a row for each get it may have waiting, whether it asks or not, and a node that asks seldom has several unanswered: an image that asks no liveliness get holds the queries it held."
-
 [[limit]]
 id = "LINK_NOTED_REQUESTS"
 kconfig = "WZ_LIMIT_LINK_NOTED_REQUESTS"

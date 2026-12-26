@@ -885,7 +885,7 @@ its own either way, and the build still refuses a document that raises a value (
 | `MAX_QUERIERS` | 16 | 2 | pico's queryable API test, which holds two |
 | `MAX_MATCHING_LISTENERS` | 16 | 1 | one at a time, on the entity under test |
 | `MAX_DECLARED_KEYEXPRS` | 80 | 14 | a key for each entity the preset admits, as the default is |
-| `MAX_PENDING_QUERIES` | 16 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
+| `MAX_PENDING_QUERIES` | 24 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
 | `MAX_PENDING_REPLIES` | 8 | 2 | two queries replied to, in pico's queryable API test |
 | `MAX_PENDING_FINALS` | 8 | 2 | two queries held, in the same test |
 | `DELIVERY_LANE_BYTES` | 65,536 | 4,380 | the least lane the build accepts (`holds_a_read`), below |
@@ -1197,7 +1197,7 @@ its row `peer tables` and its row `pending gets`:
 | part | where | sized by | build's defaults | pico preset |
 |------|-------|----------|-----------------:|------------:|
 | the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 8 rows | 2 |
-| the face's pending gets | arena | `MAX_PENDING_QUERIES` | 16 rows | 2 |
+| the face's pending gets | arena | `MAX_PENDING_QUERIES` | 24 rows | 2 |
 | the heads of the peer's aliases, subscribers, queryables, tokens, the two repeats and interests | registry | none: the rows lie in the pools or the face's spans | 7 heads, 44 bytes on every target | the same |
 
 A set is about 7,600 bytes on a 64-bit host at the build's defaults and about 1,400 at the pico
