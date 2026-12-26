@@ -180,17 +180,17 @@ const REENTERED: TlsError = TlsError::State;
 /// where the library's calls take a lock (`host-lock`), of the one thread where they take none,
 /// whose values are not `Send`.
 #[cfg(feature = "host-lock")]
-pub trait Kept: Send + Sync + 'static {}
+pub trait Keepable: Send + Sync + 'static {}
 
 #[cfg(feature = "host-lock")]
-impl<T: Send + Sync + 'static> Kept for T {}
+impl<T: Send + Sync + 'static> Keepable for T {}
 
 /// See the form with a lock.
 #[cfg(not(feature = "host-lock"))]
-pub trait Kept: 'static {}
+pub trait Keepable: 'static {}
 
 #[cfg(not(feature = "host-lock"))]
-impl<T: 'static> Kept for T {}
+impl<T: 'static> Keepable for T {}
 
 /// What a program keeps the library's values in: the types a policy has them of, which name the
 /// value each keeps. A program that keeps one beside something of its own (what it was made of)
@@ -198,19 +198,19 @@ impl<T: 'static> Kept for T {}
 /// [`Alone`].
 pub trait Keeps: 'static {
     /// What a value of the library's, an identity or a pre-shared key, is kept in.
-    type In<T: Kept>: Kept;
+    type In<T: Keepable>: Keepable;
 
     /// The value kept in `kept`.
-    fn value<T: Kept>(kept: &Self::In<T>) -> &T;
+    fn value<T: Keepable>(kept: &Self::In<T>) -> &T;
 }
 
 /// The library's values kept by themselves.
 pub enum Alone {}
 
 impl Keeps for Alone {
-    type In<T: Kept> = T;
+    type In<T: Keepable> = T;
 
-    fn value<T: Kept>(kept: &T) -> &T {
+    fn value<T: Keepable>(kept: &T) -> &T {
         kept
     }
 }
@@ -219,13 +219,13 @@ impl Keeps for Alone {
 /// counted by what uses it. Each policy made of a counted one holds it, and each session that
 /// reads it, so it ends with the last of them. A program that keeps a value for its life lends it
 /// and counts nothing, as every program of one thread does.
-enum Hold<P: Keeps, T: Kept> {
+enum Hold<P: Keeps, T: Keepable> {
     Lent(&'static P::In<T>),
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
     Counted(Arc<P::In<T>>),
 }
 
-impl<P: Keeps, T: Kept> Clone for Hold<P, T> {
+impl<P: Keeps, T: Keepable> Clone for Hold<P, T> {
     fn clone(&self) -> Self {
         match self {
             Self::Lent(value) => Self::Lent(value),
@@ -235,7 +235,7 @@ impl<P: Keeps, T: Kept> Clone for Hold<P, T> {
     }
 }
 
-impl<P: Keeps, T: Kept> Hold<P, T> {
+impl<P: Keeps, T: Keepable> Hold<P, T> {
     /// A count of the value for a user of its own, where it is counted.
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
     fn counted(&self) -> Option<Arc<P::In<T>>> {
