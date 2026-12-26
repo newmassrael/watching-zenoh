@@ -82,6 +82,8 @@ faults! {
     DropsBestEffort,
     /// It indicates no reply that is an error.
     DropsErrors,
+    /// It drops a network message that has an optional extension it does not know.
+    DropsExtended,
     /// It drops a Fragment marked as the first of its message where one before it is missing.
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
@@ -323,6 +325,8 @@ struct Implementation {
     cut: u8,
     /// The largest sequence number of its session.
     largest: u64,
+    /// The initial sequence number it states in a session of 8 bits.
+    begins: u8,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// Whether both sides of the session stated the patch 1.
@@ -405,12 +409,16 @@ impl Implementation {
 
     fn confirms(&mut self, now: Instant, number: u8, result: u8) {
         let (of, to) = (text("result"), text("sequence_number"));
-        self.answers(now, "confirm", &[&[0xa2], &of, &[result], &to, &[number]]);
+        self.answers(
+            now,
+            "confirm",
+            &[&[0xa2], &of, &[result], &to, &uint(number)],
+        );
     }
 
     fn confirms_made(&mut self, now: Instant, number: u8, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
-        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &[number]];
+        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
         self.answers(now, "confirm", &record);
     }
 
@@ -822,7 +830,10 @@ impl Implementation {
             Some(&octets[at + of.len()..])
         };
         let holds = |of: &str| after(of).is_some();
-        let number = after("sequence_number").map_or(0, |rest| rest[0]);
+        let number = after("sequence_number").map_or(0, |rest| match rest[0] {
+            0x18 => rest[1],
+            short => short,
+        });
         if self.fault == Fault::NoUpperTester {
             return;
         }
@@ -932,7 +943,7 @@ impl Implementation {
                 &[0x1b],
                 &made,
                 &to,
-                &[number],
+                &uint(number),
             ];
             self.answers(now, "confirm", &record);
         } else if holds("QUERY_REPLY") {
@@ -1107,6 +1118,12 @@ impl Implementation {
             }
             _ => self.frames(now, &keyed),
         }
+    }
+
+    /// Closes the session over a message it does not take.
+    fn refuses(&mut self, now: Instant) {
+        self.closed = true;
+        self.puts(now, &[0x23, 0x02]);
     }
 
     /// Ends the link its peer closed the session of.
@@ -1353,6 +1370,14 @@ impl Implementation {
         const REQUEST: u8 = 0x1c;
         const RESPONSE: u8 = 0x1b;
         const RESPONSE_FINAL: u8 = 0x1a;
+        let plain = without_extensions(message);
+        match self.fault {
+            _ if plain.len() == message.len() => {}
+            Fault::RefusesOptional => return self.refuses(now),
+            Fault::DropsExtended => return,
+            _ => {}
+        }
+        let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
             let (length, rest) = (usize::from(message[at + 1]), &message[at + 2..]);
@@ -1460,10 +1485,7 @@ impl Implementation {
             CLOSE => return self.confirms(now, 1, 5),
             KEEP_ALIVE => {
                 match self.fault {
-                    Fault::RefusesOptional if message[0] & EXTENDED != 0 => {
-                        self.closed = true;
-                        self.puts(now, &[0x23, 0x02]);
-                    }
+                    Fault::RefusesOptional if message[0] & EXTENDED != 0 => self.refuses(now),
                     // The number of the Frame that follows.
                     Fault::CountsKeepAlive => self.taken = [1; 2],
                     _ => {}
@@ -1489,7 +1511,13 @@ impl Implementation {
                     0 => 0,
                     _ => 1,
                 };
-                let (number, carried) = read_number(&message[1..]);
+                let (number, mut carried) = read_number(&message[1..]);
+                if of == FRAME && message[0] & EXTENDED != 0 {
+                    if self.fault == Fault::RefusesOptional {
+                        return self.refuses(now);
+                    }
+                    carried = past_extensions(carried);
+                }
                 let last = std::mem::replace(&mut self.taken[channel], number);
                 if !self.comes_after(number, last) {
                     self.taken[channel] = last;
@@ -1512,9 +1540,8 @@ impl Implementation {
         self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
         self.largest = (1 << [7, 14, 28, 63][usize::from(resolution & 0x03)]) - 1;
         if self.largest == 0x7f {
-            // Near the largest, so that a few Frames pass it.
-            self.numbered = 120;
-            self.cut = 120;
+            self.numbered = self.begins;
+            self.cut = self.begins;
         }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
@@ -1558,6 +1585,108 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
         .rev()
         .fold(0, |value, octet| value << 7 | u64::from(octet & 0x7f));
     (value, rest)
+}
+
+/// `number` as an unsigned integer in CBOR.
+fn uint(number: u8) -> Vec<u8> {
+    match number {
+        0..24 => vec![number],
+        _ => vec![0x18, number],
+    }
+}
+
+/// What follows the chain of extensions that begins `octets`.
+fn past_extensions(octets: &[u8]) -> &[u8] {
+    const CHAINED: u8 = 0x80;
+    let (header, body) = (octets[0], &octets[1..]);
+    let rest = match header >> 5 & 0x03 {
+        0b00 => body,
+        0b01 => read_number(body).1,
+        0b10 => {
+            let (length, bytes) = read_number(body);
+            &bytes[usize::try_from(length).unwrap()..]
+        }
+        _ => panic!("{header} is of the reserved encoding"),
+    };
+    match header & CHAINED {
+        0 => rest,
+        _ => past_extensions(rest),
+    }
+}
+
+/// A network message read to be given without its extensions.
+struct Plain<'a> {
+    /// What it has of the message, with no extension.
+    plain: Vec<u8>,
+    /// What it has not read of it.
+    rest: &'a [u8],
+}
+
+impl Plain<'_> {
+    /// Takes a header and the `before - 1` octets that stand before its extensions.
+    fn takes(&mut self, before: usize) {
+        const EXTENDED: u8 = 0x80;
+        let (taken, rest) = self.rest.split_at(before);
+        self.plain.push(taken[0] & !EXTENDED);
+        self.plain.extend(&taken[1..]);
+        self.rest = match taken[0] & EXTENDED {
+            0 => rest,
+            _ => past_extensions(rest),
+        };
+    }
+
+    /// Where the key at `at` ends: a scope of one byte, and a suffix of a one-byte length where N
+    /// is set.
+    fn past_key(&self, at: usize) -> usize {
+        const NAMED: u8 = 0x20;
+        match self.rest[0] & NAMED {
+            0 => at + 1,
+            _ => at + 2 + usize::from(self.rest[at + 1]),
+        }
+    }
+
+    /// Where the number after the header ends.
+    fn past_number(&self) -> usize {
+        self.rest.len() - read_number(&self.rest[1..]).1.len()
+    }
+}
+
+/// The network message `message` with no extension on it or on what it holds, as what reads one here
+/// takes it. A message that nothing here reads with an extension is given back as it is.
+fn without_extensions(message: &[u8]) -> Vec<u8> {
+    const RESPONSE_FINAL: u8 = 0x1a;
+    const RESPONSE: u8 = 0x1b;
+    const REQUEST: u8 = 0x1c;
+    const PUSH: u8 = 0x1d;
+    const DECLARE: u8 = 0x1e;
+    const REPLY: u8 = 0x04;
+    let mut of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    match message[0] & 0x1f {
+        PUSH => {
+            of.takes(of.past_key(1));
+            of.takes(1);
+        }
+        REQUEST | RESPONSE => {
+            of.takes(of.past_key(of.past_number()));
+            let replies = of.rest[0] & 0x1f == REPLY;
+            of.takes(1);
+            if replies {
+                of.takes(1);
+            }
+        }
+        RESPONSE_FINAL => of.takes(of.past_number()),
+        DECLARE if message[0] & 0x20 == 0 => {
+            of.takes(1);
+            if of.rest[0] & 0x1f == 0 {
+                of.takes(of.past_key(of.past_number()));
+            }
+        }
+        _ => return message.to_vec(),
+    }
+    [&of.plain[..], of.rest].concat()
 }
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
@@ -1655,6 +1784,13 @@ fn recorded(id: &str, fault: Fault) -> (TestCaseResult, Record) {
 }
 
 fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
+    // Near the largest of 8 bits, so that a few Frames pass it.
+    recorded_from(prepared, fault, 120)
+}
+
+/// The run of a case over an implementation that states the initial sequence number `begins` in a
+/// session of 8 bits.
+fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResult, Record) {
     let case = executable(prepared).unwrap();
     let implementation = Implementation {
         fault,
@@ -1669,6 +1805,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         numbered: 5,
         cut: 5,
         largest: 0,
+        begins,
         peer_takes: 0,
         patched: false,
         declared: None,
@@ -1757,6 +1894,26 @@ fn every_fault_is_judged_by_a_case_and_stands_in_the_order_of_the_names() {
     for (name, fault) in FAULTS {
         let mut judged = verdicts.iter().flat_map(|(_, faults)| faults);
         assert!(judged.any(|(of, _)| of == fault), "{name}");
+    }
+}
+
+/// A library picks its initial number at random, and the first message passes the largest number
+/// where it begins near it.
+#[test]
+fn a_skipped_number_is_found_wherever_the_numbers_begin() {
+    let prepared = prepared("TP-FRAG-6");
+    for begins in 121..=127 {
+        for (fault, verdict) in [
+            (Fault::None, Verdict::Pass),
+            (Fault::CountsFragments, Verdict::Fail),
+        ] {
+            let (result, _) = recorded_from(&prepared, fault, begins);
+            assert_eq!(
+                result.verdict, verdict,
+                "{fault:?} from {begins}: {:#?}",
+                result.log
+            );
+        }
     }
 }
 

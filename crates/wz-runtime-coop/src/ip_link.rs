@@ -590,6 +590,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.unit_over(unit, after)
     }
 
+    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+        self.0.unit_after(unit)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
     }

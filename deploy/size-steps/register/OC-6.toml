@@ -1,0 +1,16 @@
+title = "the key ids, link statements and groups a config states lie in one value"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-statements-beside-1226"
+change = "Ib49c81bc595665b6f06b7627d8d38e524de8fdd5"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# About 350 instructions of a second session's prepare: a question, a write and a drop for each of the
+# three tables a config that states none of them had.
+estimate = [-150, 60]
+deletes = [
+    "the write, the copy and the drop of three tables in a config that states none",
+]
+adds = []

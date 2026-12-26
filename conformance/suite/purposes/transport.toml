@@ -157,6 +157,65 @@ when = "The UT opens a client session, and the LT answers with an InitAck carryi
 then = "The implementation sends no OpenSyn for that InitAck."
 
 [[purpose]]
+id = "TP-EXT-3"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-EXT-1", words = ["bit 7 is Z (another extension follows this one)", "bits 6 and 5 ... 0b10 byte sequence"] },
+    { of = "B-EXT-2", words = ["A unit extension has no body. ... one variable-length integer."] },
+    { of = "B-OPEN-1", words = ["and Z.", "then the extensions when Z is set."] },
+    { of = "B-FRAME-1", words = ["and Z", "the extensions when Z is set"] },
+    { of = "B-PUSH-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-PUT-1", words = ["and Z.", "the extensions when Z is set;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established with an OpenAck carrying two extensions of ids the base does not define, M clear, a unit and a 64-bit integer, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Frame with a Push on a/b, in which the Frame, the Push and the Put each carry such extensions: a 64-bit integer, a byte sequence, and a unit followed by a byte sequence."
+then = "The UT indicates the sample of the Push."
+
+[[purpose]]
+id = "TP-EXT-4"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-REQ-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-QUERY-1", words = ["and Z.", "and the extensions when Z is set:"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b in which the Request and the Query each carry an extension of an id the base does not define, M clear, a byte sequence and a 64-bit integer."
+then = "The UT indicates the query."
+
+[[purpose]]
+id = "TP-EXT-5"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-RESP-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-RESP-2", words = ["header flag Z", "and the extensions when Z is set."] },
+    { of = "B-REPLY-1", words = ["and Z", "the extensions when Z is set"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/b."
+when = "The LT answers the Request it reads with a Response in which the Response, the Reply and the Put each carry an extension of an id the base does not define, M clear, a unit, a byte sequence and a 64-bit integer, and with a ResponseFinal carrying one, a 64-bit integer."
+then = "The UT indicates the reply, then the end of the get."
+
+[[purpose]]
+id = "TP-EXT-6"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-DECL-1", words = ["and Z", "the extensions when Z is set"] },
+    { of = "B-DECL-3", words = ["and Z.", "then the extensions."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under expression id 7, with an extension of an id the base does not define, M clear, on the Declare, a byte sequence, and one on the declaration, a unit; then it sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
@@ -443,7 +502,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established whose InitAck states sequence numbers of 8 bits, and a batch size of 512 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The UT puts 2000 bytes on a/b with congestion control block, again and again, each time once the LT has read the last Fragment of the put before."
-then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, and a Fragment is of 0 after 127."
+then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, a Fragment is of 0 after 127, and the Fragments of one put follow those of another."
 
 [[purpose]]
 id = "TP-FRAG-7"

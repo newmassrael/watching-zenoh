@@ -648,9 +648,10 @@ enum Command {
     /// Hold a queryable on the key that answers each query with the payload, on the query's key.
     #[cfg(feature = "query")]
     Answer(&'static str, &'static [u8]),
-    /// [`Command::Answer`] with each reply stamped by the router's clock.
+    /// Hold a queryable on the key `.0` that answers each query, on the query's key, once with each
+    /// payload of `.1`, stamped by the router's clock so many ticks past its first stamp.
     #[cfg(all(feature = "push", feature = "query"))]
-    AnswerStamped(&'static str, &'static [u8]),
+    AnswerStamped(&'static str, &'static [(u64, &'static [u8])]),
     /// Hold a queryable on the key `.0` that answers each query once on each of the keys `.1`,
     /// each with the payload `.2`, as a get on a wildcard is answered by a key of each.
     #[cfg(feature = "query")]
@@ -2702,8 +2703,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.seen.lock().unwrap().settled = true;
             }
             #[cfg(all(feature = "push", feature = "query"))]
-            Command::AnswerStamped(key, value) => {
-                let stamp = router_stamp(self.zid);
+            Command::AnswerStamped(key, values) => {
+                let first = router_stamp(self.zid);
                 self.observer
                     .borrow_mut()
                     .with_app(|app| {
@@ -2713,12 +2714,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                                    let _ = out.send(AnswerParts::keyed_stamped(
-                                        query.keyexpr,
-                                        value,
-                                        None,
-                                        (&stamp).into(),
-                                    ));
+                                    for (later, value) in values {
+                                        let mut stamp = first.clone();
+                                        stamp.time += later;
+                                        let _ = out.send(AnswerParts::keyed_stamped(
+                                            query.keyexpr,
+                                            value,
+                                            None,
+                                            (&stamp).into(),
+                                        ));
+                                    }
                                 },
                             ),
                         )
@@ -8458,6 +8463,10 @@ mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(all(feature = "push", wz_one_lock))]
 mod one_lock;
+// The program's calls beside a read that takes the session's lost link apart, on two threads of the
+// model checker's run.
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
+mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;

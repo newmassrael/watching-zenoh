@@ -3688,41 +3688,41 @@ config WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON
 
 choice WZ_POLICY_REPLY_EXT_CHAIN
 	prompt "reply-ext-chain"
-	default WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	default WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with a Reply whose own extension chain carries an extension.
-	  No extension is declared on a Reply. `refuse` refuses the message for any
-	  extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
-	  the query is not handed that reply. `read-past` reads past one that is not
+	  No extension is declared on a Reply. `read-past` reads past one that is not
 	  mandatory, as zenoh does, and refuses the message only for a mandatory one.
-	  A build without the zenoh-session-rules capability has only refuse.
+	  `refuse` refuses the message for any extension there, mandatory or not, as
+	  zenoh-pico's reader of a Reply does, so the query is not handed that reply.
+	  A build without the zenoh-session-rules capability has only read-past.
 	  Upstream: Reads past an extension a Reply carries that is not mandatory, as
 	  every other zenoh body's reader does, and refuses the Reply only for a
 	  mandatory one.
 
-config WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	bool "refuse"
-
 config WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	bool "read-past"
 
-endchoice
+config WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	bool "refuse"
 
-config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE
-	bool "reply-ext-chain allows refuse" if !WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	default y
-	help
-	  Whether `refuse` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+endchoice
 
 config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST
 	bool "reply-ext-chain allows read-past" if !WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `read-past` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE
+	bool "reply-ext-chain allows refuse" if !WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `refuse` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
