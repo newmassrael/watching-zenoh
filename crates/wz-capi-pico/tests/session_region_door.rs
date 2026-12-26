@@ -167,7 +167,8 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
 #[cfg(feature = "queryable")]
 mod queryables {
     use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
+    use std::backtrace::Backtrace;
+    use std::cell::{Cell, RefCell};
     use std::ffi::{c_void, CString};
 
     use wz_capi_pico::{
@@ -184,6 +185,8 @@ mod queryables {
     thread_local! {
         /// How many blocks the thread took of the heap while it counts; none while it does not.
         static TAKEN: Cell<Option<usize>> = const { Cell::new(None) };
+        /// Where the last block counted was taken: what an assertion on the count names.
+        static TAKEN_AT: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
     }
 
     /// Count a block the thread takes, but for those of the test's own streams as they carry what a
@@ -191,6 +194,10 @@ mod queryables {
     fn taken() {
         let _ = TAKEN.try_with(|taken| {
             if let Some(blocks) = taken.get().filter(|_| !carrying()) {
+                // The trace's own blocks are not the call's.
+                taken.set(None);
+                let at = Backtrace::force_capture();
+                TAKEN_AT.with(|last| last.replace(Some(at)));
                 taken.set(Some(blocks + 1));
             }
         });
@@ -242,6 +249,8 @@ mod queryables {
         declares: [usize; QUERYABLES],
         undeclares: [usize; QUERYABLES],
         keys: [usize; QUERYABLES],
+        /// Where the last of those blocks was taken.
+        taken_at: String,
     }
 
     unsafe extern "C" fn no_answer(_query: *const z_loaned_query_t, _context: *mut c_void) {}
@@ -250,6 +259,7 @@ mod queryables {
     /// then undeclare them in that order.
     unsafe fn declare_all(world: &World, streams: &Streams, node: &Node) -> Declared {
         let mut read = Declared::default();
+        TAKEN_AT.take();
         let mut held = Vec::new();
         for at in 0..QUERYABLES {
             let text = CString::new(format!("region/queryable/{at}")).expect("a key");
@@ -287,6 +297,9 @@ mod queryables {
             assert_eq!(undeclared, Z_OK);
             *blocks = took;
             world.turn();
+        }
+        if let Some(at) = TAKEN_AT.take() {
+            read.taken_at = at.to_string();
         }
         read
     }
@@ -341,8 +354,16 @@ mod queryables {
                 (&in_region, "the region"),
                 (&elsewhere, "the build's memory"),
             ] {
-                assert_eq!(read.declares, [0; QUERYABLES], "declared in {memory}");
-                assert_eq!(read.undeclares, [0; QUERYABLES], "undeclared in {memory}");
+                for (blocks, done) in [
+                    (&read.declares, "declared"),
+                    (&read.undeclares, "undeclared"),
+                ] {
+                    assert_eq!(
+                        *blocks, [0; QUERYABLES],
+                        "{done} in {memory}, the last block taken at {}",
+                        read.taken_at
+                    );
+                }
             }
             let arena = base as usize + ZEXT_SESSION_REGION_HEAD_BYTES..base as usize + bytes;
             assert!(

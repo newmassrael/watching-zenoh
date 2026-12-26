@@ -8,3 +8,4 @@ families = ["payload"]
 cases = ["*"]
 owner = "get-1222"
 # A door the owner asked for (2026-12-26), in builds with encoding-parts alone.
+# Its bytes are in ET-1's row, one branch with it.

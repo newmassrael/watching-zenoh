@@ -813,9 +813,9 @@ struct BatchLoss {
     fragment: Option<bool>,
     /// Whether a fragment of the chain being sent was lost, which loses its message.
     chain_lost: bool,
-    /// What the message being written adds to `data`: one, or nothing for a control message.
+    /// Whether the message being written adds one to `data`, which a control message does not.
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
-    writes: u32,
+    writes_data: bool,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
     #[cfg(feature = "link-loss-detail")]
     data: u32,
@@ -827,7 +827,7 @@ impl BatchLoss {
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     #[inline]
     fn writes(&mut self, message: &PlaceMessage) {
-        self.writes = u32::from(!message.control);
+        self.writes_data = !message.control;
     }
 
     /// The batch is a frame.
@@ -836,7 +836,7 @@ impl BatchLoss {
         self.fragment = None;
         #[cfg(feature = "link-loss-detail")]
         {
-            self.data = self.writes;
+            self.data = u32::from(self.writes_data);
         }
     }
 
@@ -844,7 +844,7 @@ impl BatchLoss {
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     fn joined(&mut self) {
         // No batch holds messages enough to wrap the count.
-        self.data = self.data.wrapping_add(self.writes);
+        self.data = self.data.wrapping_add(u32::from(self.writes_data));
     }
 
     /// A fragment written, the chain's first where `first` says so, followed by more where
@@ -859,7 +859,7 @@ impl BatchLoss {
             self.chain_lost = false;
             #[cfg(feature = "link-loss-detail")]
             {
-                self.data = self.writes;
+                self.data = u32::from(self.writes_data);
             }
         }
         self.fragment = Some(more);
@@ -877,7 +877,7 @@ impl BatchLoss {
         }
         #[cfg(feature = "link-loss-detail")]
         {
-            self.data = self.data.saturating_sub(self.writes);
+            self.data = self.data.saturating_sub(u32::from(self.writes_data));
         }
         messages.saturating_sub(own)
     }

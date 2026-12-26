@@ -498,8 +498,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         // meaning, and until this round nothing read it. `WriterGone` is
         // produced by SEVEN production drivers — five tokio pipelines
         // (stream, udp, ws, serial, quic-datagram), the accept-side glue, and
-        // the lwIP driver; the eighth, `wz-capi-core`'s `InertLinkDriver`, feeds
-        // no channel and so has no writer to lose. A send whose link was retired
+        // the lwIP driver. A send whose link was retired
         // under its half answers `WriterGone` too (`LinkTx::hold`), which is the
         // case that needs this disposition most: a RECONNECTING session is the
         // likeliest one to be holding a dead writer.

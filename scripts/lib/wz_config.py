@@ -187,9 +187,8 @@ limit and binds the name the code uses to the generated value.
   1. Each generated file equals what `--emit` prints now.
   2. For each ABI crate (pico, c): every capability the declaration gives it is a feature, and
      the capability-to-capability edges of that feature are EXACTLY the declared `implies`
-     restricted to the capabilities the crate has; it forwards nothing to `wz-capi-core`: each
-     ABI's sessions run on the cooperative engine, which takes nothing from the core, and a line
-     naming the core's engine is what `tokio_exit_ratchet.py` refuses.
+     restricted to the capabilities the crate has. A line naming the tokio engine is what
+     `tokio_exit_ratchet.py` refuses.
   3. The model is the declaration and no crate's: an engine has a feature only for a capability
      whose code it carries, and its feature of that name turns on what its own code needs. A crate
      that opens an original's sessions straight on the engine, with no ABI crate between (the Rust
@@ -9889,13 +9888,6 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
         declared = set(caps[cid]["implies"]) & mine
         if edges != declared:
             out.append(f"{abi}: `{cid}` implies {sorted(edges)}, declared {sorted(declared)}")
-        # An ABI's sessions run on the cooperative engine (`statement_engine`), which takes nothing
-        # from the core: a forward to it (`wz-capi-core?/<cid>`) names the tokio engine and hands
-        # a build of the ABI nothing it runs.
-        forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
-        if statement_engine(abi) == "coop" and forwards:
-            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the ABI's sessions run "
-                       "on the cooperative engine, which takes nothing from the core")
         for feat in caps[cid].get("off_features", {}).get(abi, []):
             if feat not in feats:
                 out.append(f"{abi}: `{cid}` left out turns `{feat}` on, which is no feature")
@@ -12974,21 +12966,14 @@ def cmd_selftest() -> int:
     expect("a manifest whose peer brings the scout back is a finding",
            any("peer" in f for f in check_manifest(decl, "pico", coupled)))
     extra = dict(good)
-    extra["group"] = ["wz-capi-core/group"]
+    extra["group"] = []
     expect("a feature the ABI does not have is a finding",
            any("group" in f for f in check_manifest(decl, "pico", extra)))
     expect("a pico default that names a feature the declaration does not is a finding",
            any("default is" in f for f in check_manifest(
                decl, "pico", {**good, "default": [*good["default"], "no-such-feature"]})))
     c_good = manifest_features(MANIFESTS["c"])
-    fwd = dict(c_good)
-    fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]
-    expect("an ABI on the cooperative engine forwards nothing to the core: the declared c manifest "
-           "names no forward, and one that forwards a capability is a finding",
-           check_manifest(decl, "c", c_good) == []
-           and check_manifest(decl, "c", fwd)
-           == ["c: `query` forwards wz-capi-core?/query, and the ABI's sessions run on the "
-               "cooperative engine, which takes nothing from the core"])
+    expect("the declared c manifest is the declaration's", check_manifest(decl, "c", c_good) == [])
     toy = {"default": ["a", "os-host", "b"], "os-host": [], "a": [], "b": []}
     expect("the zenoh-c ABI's default on its engine names os-host first and the rest of the "
            "default in order",

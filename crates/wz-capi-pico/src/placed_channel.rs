@@ -1451,6 +1451,21 @@ mod tests {
         assert_eq!(DEFAULT_CAPACITY, (admitted / 2).max(1));
     }
 
+    /// The area the build states for its arena is the area an arena laid over its bytes has.
+    /// Turned red by an area that keeps the allocator's control among the blocks
+    /// (`process_pool::area_of`).
+    #[test]
+    fn the_builds_arena_area_is_the_area_its_arena_lays() {
+        use crate::bytes::block_tests::blocks_of_an_arena;
+
+        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+            assert_eq!(
+                room + crate::bytes::HEAD,
+                crate::process_pool::BUILT_ARENA_AREA
+            );
+        });
+    }
+
     /// The default capacity of each named profile, from the arena bytes and the default element
     /// its file states (`configs/profiles/`): the limits' defaults half of 31 places of 4,352
     /// bytes; host-peer, host-peer-ext and host-dtls half of 42; the profiles of 300,000-byte
