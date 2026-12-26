@@ -15142,8 +15142,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
 /// (`claim_room`), the rows of the engine's own tables (`owed`, `waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
-/// slots (`taken`) where they lie inline in the engine, the bound of the node's clock, which is
-/// built where the engine keeps it (`node_clock`), the row
+/// slots (`taken`) where they lie inline in the engine, the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
 /// of received samples (`sample_judge`), each where its build has it.
 struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
@@ -15164,8 +15163,6 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
         feature = "reassembly-router"
     ))]
     router: Option<SessionReassembly>,
-    #[cfg(feature = "node-clock")]
-    node_clock: Option<wz_node_time::node_clock::NodeClockBound>,
     #[cfg(any(feature = "listen", feature = "group"))]
     taken: direct::FaceSlots<L, C, Abi>,
     #[cfg(any(feature = "engine-rows", test))]
@@ -15209,16 +15206,10 @@ struct TakenOpen<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     /// The row the engine is reached through.
     #[cfg(any(feature = "engine-rows", test))]
     row: RowClaim,
-    /// The bound of the node's clock.
-    #[cfg(feature = "node-clock")]
-    node_clock: Option<wz_node_time::node_clock::NodeClockBound>,
     /// What the session's links wait for (`held`).
     links_held: u8,
     /// Whether the program's own steps drive the session (`ProgramDrive`).
     program_drives: bool,
-    /// The session's closed key set ([`Prepared::hold_key_set`]).
-    #[cfg(feature = "key-set-closed")]
-    key_set: Option<KeyCatalogue<'static>>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -15297,13 +15288,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// arrays stay readable while the session stands.
     #[cfg(feature = "key-set-closed")]
     pub fn hold_key_set(&mut self, catalogue: KeyCatalogue<'static>) {
-        self.taken.key_set = Some(catalogue);
+        // SAFETY: the claim holds the engine's place, whose key set the prepare wrote as none and
+        // which nothing else reaches before the build.
+        unsafe {
+            let core = Session::state_place(self.taken.claim.value()).as_ptr();
+            addr_of_mut!((*core).engine.key_set).write(Some(catalogue));
+        }
     }
 
     /// Leave what the prepare took in the session's own memory, where its build finds it
     /// ([`Session::build_parked`]), and answer the engine's first holder, for an owner whose place
-    /// is written now and whose session is built later. It lies in the records the build makes
-    /// (`Session::PARKED_BYTES`), so it takes no byte of its own.
+    /// is written now and whose session is built later. It lies in the span of the session's
+    /// runtime, which the build makes, so it takes no byte of its own.
     ///
     /// # Safety
     /// The holder is not cloned, dropped or read through before [`Session::build_parked`] was handed
@@ -15313,10 +15309,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub unsafe fn park(self) -> EngineHold<Session<L, C, Abi>> {
         const {
             assert!(
-                core::mem::size_of::<Self>() <= Session::<L, C, Abi>::PARKED_BYTES
-                    && core::mem::align_of::<Self>() <= wz_session_core::bounded::ARENA_ALIGN,
-                "what a prepare took lies ahead of the ABI's records"
-            )
+                core::mem::align_of::<Self>() <= wz_session_core::bounded::ARENA_ALIGN,
+                "what a prepare took lies on an arena's alignment"
+            );
+            // A difference, not an assertion: the build whose prepare takes more fails on it, and
+            // the compiler states both numbers.
+            let _left = Session::<L, C, Abi>::RUNTIME_BYTES - core::mem::size_of::<Self>();
         };
         let this = core::mem::ManuallyDrop::new(self);
         let claim = &this.taken.claim;
@@ -15489,12 +15487,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// faces' rooms, which lie past the transport's records.
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
         crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
-
-    /// The bytes at the front of every arena of this engine that its open leaves to the build: the
-    /// transport's records, the faces' rooms and the runtime's span, up to the ABI's records.
-    const PARKED_BYTES: usize = Self::RUNTIME_AT
-        .offset()
-        .saturating_add(Self::RUNTIME_BYTES);
 
     /// Where every plan of this engine lays out the ABI's records, past the runtime's span, and
     /// the ABI's places of the session's own, which the open writes, first in the body, which no row
@@ -15994,8 +15986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Where a prepared session at `engine` is parked ([`Prepared::park`]): the front of its arena,
-    /// which nothing writes before the build ([`Self::PARKED_BYTES`]).
+    /// Where a prepared session at `engine` is parked ([`Prepared::park`]): the span of its runtime.
     ///
     /// # Safety
     /// `engine` is the place of an engine whose prepare ended, and its memory stands.
@@ -16006,8 +15997,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // first byte whatever the head's length, so the whole arena is read as one.
         // SAFETY: the arena holds every byte named.
         let laid = unsafe { arena.laid(arena.bytes()) };
-        laid.span(wz_session_core::bounded::At::START, Self::PARKED_BYTES)
-            .cast()
+        laid.span(Self::RUNTIME_AT, Self::RUNTIME_BYTES).cast()
     }
 
     /// Build the session `engine` was promised of ([`Prepared::park`]): every table made in the
@@ -16407,18 +16397,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.policy).write(SettingsRoom::keep_policy(settings_at, policy));
             #[cfg(feature = "link-tasks")]
             addr_of_mut!((*engine_at.as_ptr()).paths).write(paths);
+            #[cfg(feature = "node-clock")]
+            addr_of_mut!((*engine_at.as_ptr()).node_clock).write(node_clock_of(
+                &(*at).engine.clock,
+                &(*at).engine.config,
+                &wire,
+                &(*at).engine.policy,
+                node_clock,
+            ));
+            #[cfg(feature = "key-set-closed")]
+            addr_of_mut!((*at).engine.key_set).write(None);
         }
         Ok(TakenOpen {
             claim,
             own,
             #[cfg(any(feature = "engine-rows", test))]
             row,
-            #[cfg(feature = "node-clock")]
-            node_clock,
             links_held: held::NONE,
             program_drives: false,
-            #[cfg(feature = "key-set-closed")]
-            key_set: None,
         })
     }
 
@@ -16434,12 +16430,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own,
             #[cfg(any(feature = "engine-rows", test))]
             row,
-            #[cfg(feature = "node-clock")]
-            node_clock,
             links_held,
             program_drives,
-            #[cfg(feature = "key-set-closed")]
-            key_set,
         } = taken;
         let plan = rows.plan;
         // The engine's place, whose state's parts the prepare wrote, the links among them. The rest
@@ -16763,8 +16755,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
-            #[cfg(feature = "key-set-closed")]
-            addr_of_mut!((*at).engine.key_set).write(key_set);
             #[cfg(feature = "entity-link-rules")]
             addr_of_mut!((*at).engine.peer_table).write(peer_table);
             #[cfg(feature = "open-plan")]
@@ -17031,8 +17021,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     feature = "reassembly-router"
                 ))]
                 router,
-                #[cfg(feature = "node-clock")]
-                node_clock,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 taken,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -17080,8 +17068,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "reassembly-router"
             ))]
             router,
-            #[cfg(feature = "node-clock")]
-            node_clock,
             #[cfg(any(feature = "listen", feature = "group"))]
             taken,
             #[cfg(any(feature = "engine-rows", test))]
@@ -17389,14 +17375,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ))]
             addr_of_mut!((*at).decl_watches).write(decl_watches);
             addr_of_mut!((*at).zid).write(wire);
-            #[cfg(feature = "node-clock")]
-            addr_of_mut!((*at).node_clock).write(node_clock_of(
-                &core.engine.clock,
-                &core.engine.config,
-                &wire,
-                &core.engine.policy,
-                node_clock,
-            ));
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(CloseMark::new());
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
