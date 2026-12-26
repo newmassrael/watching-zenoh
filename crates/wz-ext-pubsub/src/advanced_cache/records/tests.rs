@@ -51,8 +51,14 @@ pub(crate) fn bytes_of_blocks(blocks: usize) -> usize {
 /// `sample` and not one more.
 #[cfg(all(feature = "advanced-recovery", feature = "engine-host"))]
 pub(crate) fn bytes_of_records(count: usize, sample: &SampleRef<'_>) -> usize {
+    bytes_of_blocks(count * block_holding(sample)) + GRANULE - SPAN_ALIGN
+}
+
+/// The block a record of `sample` alone takes, no stamp counted it does not have.
+#[cfg(feature = "advanced-recovery")]
+pub(crate) fn block_holding(sample: &SampleRef<'_>) -> usize {
     let record = Record::bytes(sample, 0).expect("a short sample");
-    bytes_of_blocks(count * record.next_multiple_of(GRANULE)) + GRANULE - SPAN_ALIGN
+    record.next_multiple_of(GRANULE).max(LEAST_BLOCK)
 }
 
 /// A Put of `payload` with nothing beside it.
