@@ -4209,6 +4209,7 @@ mod tests {
             PeerPoolRows {
                 aliases: 16,
                 remote_decls: 16,
+                shared_decls: 0,
                 interests: 16,
             },
         )
@@ -4325,6 +4326,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(1, pools);
@@ -4344,6 +4346,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let stride =
@@ -4407,6 +4410,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(3, pools);
@@ -4482,7 +4486,7 @@ mod tests {
             made.source
                 .pool_counts()
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used
         };
         assert_eq!(
@@ -4681,8 +4685,13 @@ mod tests {
                 "face {id} holds its peer's tokens"
             );
         }
-        let tokens_used =
-            |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
+        let tokens_used = |made: &Sets| {
+            made.source
+                .pool_counts()
+                .expect("shared pools")
+                .declarations
+                .used
+        };
         let mut places = std::vec::Vec::new();
         for id in [5, 6] {
             held.state.departed.lose_tokens(&mut held.state.faces, id);

@@ -1083,8 +1083,9 @@ fn a_key_expression_declaration_names_its_row() {
 pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
-    fn release_keyexpr(&self, _: KeyexprHandle) {
+    fn release_keyexpr(&self, _: KeyexprHandle) -> bool {
         self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        false
     }
 
     fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {
@@ -7130,49 +7131,42 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
     any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
 }
 
-/// Whether a kind of get has room is told by how many rows the table holds while they are fewer
-/// than its bound, with none walked, and by a count of its kind past that: a query asked beside as
-/// many rows as its bound, one of them a snapshot's, is counted and held. Turned red by a question
-/// that walks the rows at every get.
+/// The snapshots a table of many gets holds are found by themselves: each by its Interest's id
+/// whatever queries lie around it, the latest first, and as many of each kind are held against its
+/// bound as are not retired yet, whichever of them is. The CONTROL is the queries, which no
+/// Interest's id names. Turned red by a retired snapshot that takes those asked before it along, or
+/// that stays counted.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn a_get_under_its_kinds_bound_walks_no_row_of_another_get() {
+fn snapshots_are_found_by_themselves_whichever_is_retired() {
     let mut tables = of_build::<Calls>();
-    tables.limit_to(&TableRows {
-        pending_queries: 3,
-        pending_snapshots: 2,
-        ..rows()
-    });
-    let mut begun = |kind, callback| {
-        super::quota_counts::of(|| {
-            tables
-                .begin_get(
-                    PendingGetAsk {
-                        kind,
-                        accept: ReplyAcceptance::Any,
-                        mode: ConsolidationMode::None,
-                        deadline: u64::MAX,
-                        told: DeadlineTold::Reply,
-                    },
-                    callback,
-                )
-                .is_ok()
-        })
-    };
-    assert_eq!(begun(GetKind::Snapshot, 1), (0, true));
-    assert_eq!(begun(GetKind::Query, 2), (0, true));
-    assert_eq!(begun(GetKind::Query, 3), (0, true));
+    let mut held = Vec::new();
+    for callback in 0..4 {
+        begun_get(&mut tables, GetKind::Query, callback);
+        held.push(begun_get(&mut tables, GetKind::Snapshot, callback).handle);
+    }
+    let found = |tables: &Tables| tables.snapshots().map(|(get, _)| get).collect::<Vec<_>>();
+    // One in the middle, the latest, the first, and the one left.
+    for retired in [1, 2, 0, 0] {
+        assert_eq!(
+            found(&tables),
+            held.iter().rev().copied().collect::<Vec<_>>()
+        );
+        for get in &held {
+            let id = tables.snapshot_interest(*get).expect("a snapshot's id");
+            assert_eq!(tables.snapshot_get(id), Some(*get));
+        }
+        assert_eq!(tables.gets_held.snapshots as usize, held.len());
+        assert!(tables.cancel_get(held.remove(retired), |_| {}).is_some());
+    }
+    assert_eq!(found(&tables), []);
     assert_eq!(
-        begun(GetKind::Query, 4),
-        (1, true),
-        "three rows, two of its kind"
+        (tables.gets_held.queries, tables.gets_held.snapshots),
+        (4, 0),
+        "CONTROL: the queries stand"
     );
-    assert_eq!(begun(GetKind::Query, 5), (1, false), "its bound is reached");
-    assert_eq!(
-        begun(GetKind::Snapshot, 6),
-        (1, true),
-        "and the other's is not"
-    );
+    let next = begun_get(&mut tables, GetKind::Snapshot, 9).handle;
+    assert_eq!(found(&tables), [next]);
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine

@@ -1,3 +1,7 @@
+# READ BY NOTHING. Layer C1bnl's shards are dealt by the layer's record of times
+# (deploy/test-sets/times, scripts/lib/nondefault_legs.py), so a new leg writes no row here. The file is
+# kept only so that a branch that holds a row of it still merges, and goes once those have landed.
+#
 # The cost of each leg of Layer C1bnl in seconds, by the leg's key (`nondefault-tests-gate.sh
 # --list-legs`). A build key weighs these rows of its legs plus its build in
 # `c1bnl_build_weights.tsv`, and `nondefault_legs.py` deals the keys to the hosted C1bnl shards by
