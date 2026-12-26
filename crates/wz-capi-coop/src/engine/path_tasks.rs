@@ -43,6 +43,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
+use super::own_msg::OwnMsg;
 use super::start_refusal;
 #[cfg(feature = "task-deadlines")]
 use super::wait_by;
@@ -743,7 +744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// tick of the session's lease; `None` once the session is closed.
     pub(crate) fn path_lease_turn(&self, path: u8) -> Option<u64> {
         let lease = OnLease::new();
-        let tick_ms = self.planned_with(Some(&lease), |core, legs| {
+        let tick_ms = self.planned_with(Some(&OwnMsg::Lease(&lease)), |core, legs| {
             let config = &core.engine.config;
             let tick_ms = config
                 .keep_alive

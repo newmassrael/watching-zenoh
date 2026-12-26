@@ -308,6 +308,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/open/ahead.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/own_msg.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/parked.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks/dispatch.rs` | S7 | |
@@ -599,6 +600,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/scouting_responder.rs` | S7 | |
 | `crates/wz-capi-core/src/session_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/abi.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/owned_rule.rs` | S7 | |
 | `crates/wz-capi-pico/src/additional.rs` | S12 | |
@@ -626,6 +628,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_plan.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_plan/record.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_policy/kept.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/conformance.rs` | S7 | |
 | `crates/wz-capi-pico/src/connectivity.rs` | S7 | |
@@ -1644,6 +1647,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/policy.rs` | S3 | |
 | `crates/wz-session-core/src/policy_binding.rs` | S10 | |
 | `crates/wz-session-core/src/policy_document.rs` | S10 | |
+| `crates/wz-session-core/src/policy_env.rs` | S10 | |
 | `crates/wz-session-core/src/policy_generated.rs` | S3 | |
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |

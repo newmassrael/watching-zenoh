@@ -5,22 +5,25 @@
 //! that is dialled or is not there.
 
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use sce_rust_runtime::test::SystemAdapter;
-use wz_conformance_lt::adapter::{LinkEnd, LiveAdapter};
+use sce_rust_runtime::json::Value;
+use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
+use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
-use wz_conformance_lt::fault::{Fault, HostError, Opening, Unmade};
-use wz_conformance_lt::stream_link::Heard;
+use wz_conformance_lt::fault::{Fault, HostError, Opening, Unmade, Unsent};
+use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
+use wz_conformance_lt::stream_link::{Heard, LinkEvent};
 use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
-use crate::world::{batch, environment, linked, listening, octets, rest, Full, KEY};
+use crate::world::{batch, environment, linked, listening, octets, rest, Full, Kept, KEY};
 
 /// The refusal of [`Full`].
 fn full() -> HostError {
@@ -146,4 +149,146 @@ fn the_channel_to_the_upper_tester_is_dialled() {
     adapter.send("ut", &octets("TmpLower", &[0xa1]), 0);
     drop(adapter);
     assert_eq!(rest(&mut peer), [0, 0, 0, 1, 0xa1]);
+}
+
+/// How many octets `peer` writes, over and over those of `message`, before its host takes no more.
+fn fills(peer: &mut TcpStream, message: &[u8]) -> usize {
+    /// More than any host holds for one connection.
+    const PAST_ANY: usize = 1 << 30;
+    peer.set_nonblocking(true).expect("a stream that is asked");
+    let mut written = 0;
+    while written < PAST_ANY {
+        match peer.write(&message[written % message.len()..]) {
+            Ok(taken) => written += taken,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                peer.set_nonblocking(false).expect("a stream that waits");
+                return written;
+            }
+            Err(error) => panic!("the write failed: {error}"),
+        }
+    }
+    panic!("a line nobody reads took {written} octets");
+}
+
+/// The message of the next arrival in `heard`, waited for.
+fn message(heard: &Receiver<Heard>) -> Vec<u8> {
+    match until("a message", || heard.try_recv().ok()) {
+        Heard::Link(arrival) => match arrival.event {
+            LinkEvent::Message { octets, .. } => octets,
+            other => panic!("{other:?} is no message"),
+        },
+        other => panic!("{other:?} is no arrival"),
+    }
+}
+
+/// The peer writes until its host takes no more, which a link that is read never comes to, and of
+/// it the held link has heard no more than the message its reader waited for as the hold began.
+/// All of it is heard once the hold ends.
+#[test]
+fn a_held_link_fills_and_is_heard_whole_once_its_hold_ends() {
+    let (link, heard, mut peer) = linked(Arc::new(Kept::default()), &Cancel::default());
+    link.hold(true);
+    let one = batch(&[7; 5000]);
+    let written = fills(&mut peer, &one);
+    let early = heard.try_iter().count();
+    assert!(early <= 1, "{early} messages of a held link");
+    link.hold(false);
+    let left = one.len() - written % one.len();
+    peer.write_all(&one[one.len() - left..]).expect("the rest");
+    for at in early..(written + left) / one.len() {
+        assert_eq!(message(&heard), one, "message {at}");
+    }
+}
+
+/// Each of the two ends a hold with a reader inside it, whose link is then gone.
+#[test]
+fn a_held_link_ends_by_a_cancel_and_by_its_drop() {
+    for cancels in [true, false] {
+        let cancel = Cancel::default();
+        let (link, heard, mut peer) = linked(Arc::new(Kept::default()), &cancel);
+        link.hold(true);
+        // The message the reader may wait for already, after which it is held.
+        peer.write_all(&batch(&[1])).expect("a batch");
+        if cancels {
+            cancel.cancel();
+            let closed = |heard: Heard| match heard {
+                Heard::Link(arrival) => matches!(arrival.event, LinkEvent::Closed { .. }),
+                _ => false,
+            };
+            until("the end of the link", || heard.try_iter().any(closed));
+        }
+        let going = thread::spawn(move || drop(link));
+        until("the end of the reader", || going.is_finished());
+        going.join().expect("the link goes");
+    }
+}
+
+/// A link of each end is dialled and not read, and the peer writes until its host takes no more.
+#[cfg(target_os = "linux")]
+#[test]
+fn little_fills_a_narrow_link() {
+    let [wide, narrow] = [ComponentEnd::Accepts, ComponentEnd::AcceptsNarrow].map(|end| {
+        let pixit = TestLinkPixit {
+            lt_locator: Some("tcp/127.0.0.1:0".to_string()),
+            ..TestLinkPixit::default()
+        };
+        let Ok(LinkEnd::Accept(listener)) = LinkEnd::of_pixit(end, &pixit) else {
+            panic!("{end:?} is a listener's");
+        };
+        let address = listener.local_addr().expect("its address");
+        let mut peer = TcpStream::connect(address).expect("the dial");
+        let _unread = listener.accept().expect("the dial is taken");
+        fills(&mut peer, &[7; 4096])
+    });
+    assert!(4 * narrow < wide, "{narrow} octets of {wide}");
+}
+
+/// What a component asks on the control port of these tests.
+struct Asks(Asked);
+
+/// The crossing that asks `asked`.
+fn asks(asked: Asked) -> Crossing {
+    Crossing::Value(Message::new("ac.asks", Asks(asked), "AcAsks", |_| {
+        Value::Null
+    }))
+}
+
+fn control() -> Option<AdapterControl> {
+    Some(AdapterControl {
+        port: "ac".to_string(),
+        link_closed: |_| panic!("no link of these tests is ended"),
+        asked_of: |message| message.value_as::<Asks>().map(|asks| asks.0),
+    })
+}
+
+/// The reading of a link is held and let go of by its control port. A hold before the
+/// implementation dialled is a fault.
+#[test]
+fn a_control_port_holds_the_reading_of_its_link() {
+    let (listener, address) = listening();
+    let mut adapter = LiveAdapter::new(environment(None));
+    adapter
+        .link("link", LinkEnd::Accept(listener), "StreamBatch", control())
+        .expect("the link");
+    adapter.send("ac", &asks(Asked::Hold(true)), 0);
+    let faults = adapter.faults();
+    let before = Fault::Unsent {
+        port: "link".to_string(),
+        why: Unsent::BeforeDial,
+    };
+    assert_eq!(*faults.lock().unwrap(), [before]);
+
+    let mut peer = TcpStream::connect(address).expect("the dial");
+    let one = batch(&[7; 5000]);
+    peer.write_all(&one).expect("a batch");
+    until("the first batch", || !adapter.take_inputs_due(0).is_empty());
+    adapter.send("ac", &asks(Asked::Hold(true)), 0);
+    fills(&mut peer, &one);
+    let held = adapter.take_inputs_due(0).len();
+    assert!(held <= 1, "{held} batches of a held link");
+    adapter.send("ac", &asks(Asked::Hold(false)), 0);
+    until("the batches after the hold", || {
+        adapter.take_inputs_due(0).len() > 1
+    });
+    assert_eq!(faults.lock().unwrap().len(), 1, "no other fault");
 }
