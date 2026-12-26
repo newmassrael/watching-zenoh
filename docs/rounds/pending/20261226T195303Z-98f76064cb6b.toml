@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A message dropped for want of room part-way leaves its first fragments at the peer. A listening zenoh-pico answers the patch level it was offered and then reads its peer's fragments without the start marker, so a cut chain and the one behind it were read as one value that neither carried. Every cut now leaves exactly one number out, whatever the peer said of itself, and a fragment that carries nothing follows it: the stop of the cut chain where the build sends one, else a First that leads the next chain. A receive that ends its link at a gap of the reliable channel (reliable-gap-reconnect) judges the gap a drop, and not a loss, where exactly one number is missing and the fragment that shows it carries nothing.
+'''
+changes = '''
+- crates/wz-session-core/src/send_place.rs: PlaceState::chain, cut_chain and owe_stop leave one number out for every peer
+- deleted: PlaceWire::reads_markers, LinkTx::reads_markers and settle_markers, the flag they kept and its settle at the establishment
+- crates/wz-session-core/src/drive.rs: refuse_frame passes one number missing before a fragment that carries nothing
+- deploy/wz-config.toml: the help of reliable-gap-reconnect says so
+- crates/wz-integration-tests/tests/system/files/pico_listener_reads_no_joined_chains.rs: a real zenoh-pico listens behind a narrow relay
+'''
+verification = '''
+- the system test before the fix: a value torn at 64482 of 148000 octets; after it, passed
+- wz-session-core unit tests of the send place, the gap and the cut chains: 86 passed
+- wz-runtime-tokio with transport-fragmentation, the two tests of an abandoned chain: 2 passed
+- clippy -D warnings: wz-session-core in three forms, wz-capi-coop, wz-session-mcu, wz-integration-tests, wz-runtime-tokio
+'''
+carry = '''
+- None.
+'''
