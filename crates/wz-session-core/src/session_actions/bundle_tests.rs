@@ -10048,7 +10048,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, LinkKeys};
         use core::sync::atomic::Ordering;
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
         actions.enter_established();
         actions.keep_no_keyexprs();
