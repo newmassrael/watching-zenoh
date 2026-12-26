@@ -11993,6 +11993,48 @@
       "carry_forward_bullets": [
         "once bx 46 is installed: ask bx --land-preview again, take the worktree door-generates out, and test that the merge attributes other worktrees read are the same before and after a preview"
       ]
+    },
+    "Round 7846": {
+      "decision_summary": "An Interest names the kinds of declaration it asks for. The walk that answers it read every row a peer may be told of, and what was handed a row then dropped one of a kind not asked. The walk is told the kinds and goes past a table not asked without reading a row there. Each table keeps its place in the order, so an answer that stopped for want of room goes on from where it was, and the kinds reach the wire in the order they did. The test of the kind each answer made of what it was handed, a link's and a group's, is gone.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/told.rs: the walk of what a peer is told takes the tables it reads (`ToldPasses`), and one table maps each kind to its pass",
+        "crates/wz-capi-coop/src/engine/replay.rs, replay/at_once.rs: an Interest's answer names the kinds it was asked, a face's replay every one",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 17 and the row of the step, with its images read"
+      ],
+      "verification_bullets": [
+        "On e79ab0413b2: cargo test --lib by name with every feature, wz-session-core ran 52 and wz-capi-coop ran 346; none failed",
+        "On e79ab0413b2: wz-capi-coop by name with put, query, the queryable, the liveliness get and the shared key ids alone ran 36; none failed",
+        "On f4374e69290, before main was merged in: wz-session-core ran 41 in the declaring form and wz-capi-coop ran 38 in the default; none failed",
+        "On f4374e69290: clippy --all-targets with warnings denied, wz-session-core and wz-capi-coop each in the default and with every feature, exit 0",
+        "On e79ab0413b2: the static gates and the landing preflight, exit 0",
+        "Not run: the instruction counts"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of the step are not measured",
+        "The no-std image holds 12 bytes more; the three others 144 to 180 fewer"
+      ]
+    },
+    "Round 7847": {
+      "decision_summary": "One thread keeps a declared id's name by its place, as a list's",
+      "changes_bullets": [
+        "A kept name says by a bit that its place is the declared id itself",
+        "The text is read off the peer's row in the hold that begins the call",
+        "A turn of declared ids tells each key once, not once a message"
+      ],
+      "verification_bullets": [
+        "Tests: one thread 25, both lists 27, read team 25, core 33 passed",
+        "Clippy exit 0: engine in three forms, core in two",
+        "Land preflight on the tip: rc 0; image sizes and counts not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The default's eight gathered cells still lack L1 lines after this"
+      ]
     }
   },
   "inventory_entries": {
