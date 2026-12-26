@@ -13287,6 +13287,28 @@
         "No case asks what a receiver does with the consolidation it read: the upper tester reports none of a query.",
         "A Reply with a consolidation, an Err with an encoding, and the extensions of a Put and of a Query are in no case yet."
       ]
+    },
+    "Round 7908": {
+      "decision_summary": "Gate 1n (host_test_rule_gate) parsed every test file of two trees on every submission, the largest share of processor time of the landing door. It now keeps what each file gave it, by the file's content, by the sources of the gate and by what the file was asked with: whether all of it is test code, whether its crate can be built over the model checker, and what each of its modules may reach. The reading is handed nothing else, so a kept one is the one a run would make. On one tip the gate took 46.6 processor seconds when it read all and 18.8 when it read what had moved. No rule reads less and none is looser.",
+      "changes_bullets": [
+        "Parts::of_asked keeps what a file gives by a question too, and hands the reading that question and the file alone",
+        "host_test_rule_gate reads its files through it, for the landing's tree and for the base it is counted against",
+        "held_counts.py names the seconds of gate 1o for what they are, the counting of two trees, not the making of a binary",
+        "PORTING.md says how a gate keeps what each file gave it"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify host_test_rule: 4 passed; every fixture file reads back equal to a fresh reading, and four questions of one file give four readings",
+        "cargo test -p wz-verify what_: 53 passed, among them that a question that moved is read again",
+        "cargo clippy -p wz-verify --all-targets with -D warnings: clean",
+        "land_preflight.py --tip: rc 0 onto 4d818114fc11, nothing NOT JUDGED"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "About 11 of the 18.8 processor seconds left are the test layer gate's own reading, which gate 1g makes a second time; it can be kept by file and by target the same way",
+        "A change of a document under tools/wz-verify makes the gates' binary again, though no build reads it"
+      ]
     }
   },
   "inventory_entries": {
