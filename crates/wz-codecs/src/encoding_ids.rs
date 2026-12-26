@@ -155,6 +155,20 @@ static NAMED_AT: [u8; 1 << PLACE_BITS] = {
     ids
 };
 
+/// Whether two texts of eight bytes or more are one, a word at a time: a name is too short for a
+/// call to compare it by.
+fn is_same_name(name: &[u8], candidate: &[u8]) -> bool {
+    /// The words of a text from its start, and its last, which begins inside the word before it
+    /// where the length is no whole number of words.
+    fn words(text: &[u8]) -> impl Iterator<Item = [u8; 8]> + '_ {
+        text.chunks_exact(8)
+            .filter_map(|word| word.first_chunk::<8>().copied())
+    }
+    name.len() == candidate.len()
+        && name.last_chunk::<8>() == candidate.last_chunk::<8>()
+        && words(name).eq(words(candidate))
+}
+
 /// The table index for `candidate`, or `None`.
 ///
 /// zenoh-pico compares with `strncmp(schema, TABLE[i], len)` — a PREFIX compare
@@ -172,7 +186,8 @@ static NAMED_AT: [u8; 1 << PLACE_BITS] = {
 /// separator is kept whole.
 pub fn lookup_id(candidate: &[u8]) -> Option<u16> {
     if let Some(id) = place_of(candidate).and_then(|place| NAMED_AT.get(place)) {
-        if ENCODING_NAMES.bytes(usize::from(*id)) == Some(candidate) {
+        let named = ENCODING_NAMES.bytes(usize::from(*id));
+        if named.is_some_and(|name| is_same_name(name, candidate)) {
             return Some(u16::from(*id));
         }
     }

@@ -442,12 +442,22 @@ impl_owned_family!(
 pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     crate::abi::owned_row!(drop z_owned_encoding_t, z_encoding_drop, live live_for_rows);
     let owned = this_.cast::<z_owned_encoding_t>();
-    // The id is read before the drop gives back the slot that holds it.
-    if let Some(view) = encoding_view(owned.cast()) {
-        let kept = handle_after_drop(view.packed_id);
-        let_go(owned);
-        (*owned).handle = kept;
-    }
+    // SAFETY: the caller's: null or an owned encoding.
+    let Some(owned) = (unsafe { owned.as_mut() }) else {
+        return;
+    };
+    let handle = owned.handle;
+    let packed_id = if is_mark(handle) {
+        (handle.addr() & ID_BITS) as u32
+    } else if handle.is_null() {
+        return;
+    } else {
+        // SAFETY: the address of a live state, whose id is read before its slot is given back.
+        let packed_id = unsafe { (*handle.cast::<EncodingState>()).packed_id };
+        free_encoding(handle);
+        packed_id
+    };
+    owned.handle = handle_after_drop(packed_id);
 }
 
 /// Write a live encoding into the zeroed block at `block`, for the test of the one rule after a
@@ -465,14 +475,50 @@ unsafe fn live_for_rows(block: *mut u8) {
 /// The handle word a dropped encoding of wire word `packed_id` is left with: its id's, with no schema;
 /// null for the default id, which zenoh-pico's dropped encoding reads as unset.
 fn handle_after_drop(packed_id: u32) -> *mut c_void {
-    let id = EncodingRef {
+    let bare = EncodingRef {
         packed_id: packed_id & !1,
         schema: None,
     };
-    if id == NULL_READS_AS {
-        return core::ptr::null_mut();
+    mark_for(bare)
+        .filter(|_| bare != NULL_READS_AS)
+        .unwrap_or(core::ptr::null_mut())
+}
+
+/// Copy the `len` bytes at `from`, at most [`HERE_BYTES`], to `to`, which may be some of the same
+/// bytes: the first and the last of the widest word the length holds, which meet or overlap, each
+/// read before either is written.
+///
+/// # Safety
+/// `from` is `len` readable bytes and `to` as many writable ones.
+#[inline(always)]
+unsafe fn copy_here(from: *const u8, to: *mut u8, len: usize) {
+    /// The two of a `T` each, at the ends of at least one's bytes.
+    ///
+    /// # Safety
+    /// As [`copy_here`]'s, `len` a `T`'s size or more and at most two of them.
+    #[inline(always)]
+    unsafe fn ends<T: Copy>(from: *const u8, to: *mut u8, len: usize) {
+        let last = len.wrapping_sub(core::mem::size_of::<T>());
+        // SAFETY: the caller's.
+        unsafe {
+            let head = from.cast::<T>().read_unaligned();
+            let tail = from.add(last).cast::<T>().read_unaligned();
+            to.cast::<T>().write_unaligned(head);
+            to.add(last).cast::<T>().write_unaligned(tail);
+        }
     }
-    mark_for(id).unwrap_or(core::ptr::null_mut())
+    const _: () = assert!(HERE_BYTES <= 2 * core::mem::size_of::<[u64; 2]>());
+    // SAFETY: the caller's, each arm of a size its length holds and twice of which holds it.
+    unsafe {
+        match len {
+            16.. => ends::<[u64; 2]>(from, to, len),
+            8.. => ends::<u64>(from, to, len),
+            4.. => ends::<u32>(from, to, len),
+            2.. => ends::<u16>(from, to, len),
+            1 => to.write(from.read()),
+            0 => {}
+        }
+    }
 }
 
 /// Keep `encoding` in the owned encoding at `dst`: here, in its own words, where they hold it, else in
@@ -500,7 +546,7 @@ pub(crate) unsafe fn store_encoding(
         Some(mark) => {
             // SAFETY: the mark's length is within the words, which the caller's `dst` holds; the
             // schema may lie in them already.
-            core::ptr::copy(
+            copy_here(
                 schema.as_ptr(),
                 core::ptr::addr_of_mut!((*dst)._pad).cast(),
                 schema.len(),
