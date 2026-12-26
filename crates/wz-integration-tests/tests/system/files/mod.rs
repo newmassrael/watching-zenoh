@@ -21,6 +21,8 @@ mod pico_dropped_facts_twice_and_diff;
 mod pico_encoding_values_twice_and_diff;
 mod pico_key_past_session_twice_and_diff;
 mod pico_link_timeout_twice_and_diff;
+#[cfg(target_os = "linux")]
+mod pico_listener_reads_no_joined_chains;
 mod pico_lost_link_options_twice_and_diff;
 mod pico_missing_fragment_twice_and_diff;
 mod pico_node_lists_twice_and_diff;
