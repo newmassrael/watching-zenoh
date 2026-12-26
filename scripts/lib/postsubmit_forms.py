@@ -405,6 +405,7 @@ class Crates:
     def __init__(self, root: Path, tip: str, tree: GitTree) -> None:
         self.root, self.tip = root, tip
         self.spaces = lane_graph.workspaces(tree)
+        self._owners = lane_graph.owners_in(self.spaces)
         self._since: dict[str, frozenset[tuple[str, str]] | None] = {}
         self._first: dict[tuple[str, frozenset[tuple[str, str]]], float] = {}
 
@@ -416,7 +417,7 @@ class Crates:
         if commit not in self._since:
             try:
                 paths = _changed(self.root, commit, self.tip)
-                self._since[commit] = frozenset(o for p in paths if not p.endswith(".md") for o in lane_graph.owners(self.spaces, p))
+                self._since[commit] = frozenset(o for p in paths if not p.endswith(".md") for o in self._owners(p))
             except GitError:
                 self._since[commit] = None
         return self._since[commit]
