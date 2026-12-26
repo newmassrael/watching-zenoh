@@ -9087,6 +9087,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::transport_refusal::HandshakeLoss::Unanswered,
             |records| records.actions.handshake_loss(),
         );
+        // The face goes with the link, so whoever dialled it for a node reads who answered here.
+        #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+        if records_of(self.slot).is_some_and(|records| records.actions.reached_another_node()) {
+            if let Some(face) = state.faces.get(at).map(|place| place.id) {
+                state.engine.other_nodes.answered(face);
+            }
+        }
         let why = state
             .engine
             .transport
@@ -9945,6 +9952,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         links
+    }
+
+    /// Have the life of each face a read turns at one of the places `at` looked at, at once.
+    /// Called with nothing of the session held.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn look_at(&self, at: &[usize]) {
+        for face in self.turned().filter(|face| at.contains(&face.at())) {
+            self.arm_life(face, 0);
+            self.wake_face(face);
+        }
+    }
+
+    /// The zid the key of the link on the face at the place `at` proved its peer's.
+    /// Called with nothing of the session held.
+    #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+    pub(super) fn proven_at(
+        &self,
+        at: usize,
+    ) -> Option<wz_session_core::locator_directory::DirectoryZid> {
+        #[cfg(wz_one_lock)]
+        let _session = self.live();
+        self.turned()
+            .find(|face| face.at() == at)?
+            .lend_actions(|actions| actions.verified_peer_zid())
+            .flatten()
     }
 
     /// The number of the next take of a publish that reads which faces are up

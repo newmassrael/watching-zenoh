@@ -2775,9 +2775,13 @@ impl Session {
 impl Session {
     /// Answer, for as long as the node lives, the queries by which a commander `policy` grants
     /// closes or resets the sessions the node has with a peer and reads what it holds with one
-    /// (`@/<zid>/<whatami>/session/**`). A close ends the links the peer has now and holds no peer
-    /// away: one that dials again is taken again. Refused where the node hosts them already, and
-    /// where the host gives no entropy, in place of a node a peer could crowd or replay to.
+    /// (`@/<zid>/<whatami>/session/**`). A close ends the links the peer has now and dials it no
+    /// more, whatever endpoint of the node's reached it; a peer that dials the node again is taken
+    /// again. A router also takes an `open`: it dials the peer a zid names where the routers and
+    /// peers it knows say the peer listens, or waits for the peer's own session in the passive
+    /// form, and does so again after each loss until a close. Refused where the node hosts them
+    /// already, and where the host gives no entropy, in place of a node a peer could crowd or
+    /// replay to.
     pub fn host_session_lifecycle(
         &self,
         policy: crate::api::session_lifecycle::LifecyclePolicy,

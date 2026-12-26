@@ -3259,6 +3259,17 @@ mod machine_class_tests;
 #[cfg(feature = "session-unicast")]
 pub mod peer_planner;
 
+// The peers a host was asked to hold by their zid, over the machines of `peer_planner`: the
+// locators known of each, the waits between its dials and the names of the host's faces, the
+// host's sessions reached through a port. Gated with the `open` that asks for them
+// (`lifecycle_query`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    feature = "session-close-ingress"
+))]
+pub mod held_peers;
+
 /// SCE-generated session-slot table config (Round 3278): how many sessions a
 /// fixed-memory machine holds at once (`SLOT_COUNT`, MAX_SESSIONS) and the byte
 /// ceiling of ONE session slot (`SLOT_SIZE`), so the RAM of every session of
