@@ -10373,7 +10373,6 @@ impl<'k> PinnedFanOut<'k> {
     /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
     /// row declared since holds a later id, found the token standing, and is reached by its history
     /// alone, so no row hears the token twice.
-    #[cfg(feature = "liveliness-subscriber")]
     pub fn declared_as(mut self, id: EntityId) -> Self {
         self.place.fence = id;
         self
