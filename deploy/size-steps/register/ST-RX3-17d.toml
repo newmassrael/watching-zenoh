@@ -11,6 +11,7 @@ owner = "st-rx"
 # 205.9 against 202.1 in the default form, 188.8 against 153.0 and 192.9 against 188.5 with a list given at the open. Estimated: 4 lines
 # less a turn of sixteen. It wins none of them alone: the steps of the insert path are to bring the most of it. RAM +0.
 estimate = [0, 0]
+measured = ["nostd=-160", "pdef=+0", "api=+0"]
 deletes = [
     "the read of a stretch's first Push apart from the read of those behind it (RepeatedPush::first)",
     "the hand-out's second call inside a delivery (OneThreadDeliveries::within)",
