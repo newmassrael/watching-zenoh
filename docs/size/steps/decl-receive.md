@@ -1791,6 +1791,40 @@ Bodies deleted: `OwedSend` and its send, `Said`, `Told`, `Beside`, `lend_on`, `s
 
 The step itself is not measured.
 
+## 33. A declaration told as it was answered: DRX-36
+
+A declaration found or made its key's declaration, wrote the entity's row, and answered the two rows. Its caller then told
+each by reading the row again: which kind it is, whether it is told to a peer, its key, the declaration that names the key and
+whether the peers hold that, the links it is told on, and once more for the groups. All of it was known where the row was
+written.
+
+`SessionTables::declare` now answers it (`MadeSays`): the declaration of the key by its id and how many bytes of the key it
+covers, and the entity by its id, how its key is named (`KeyShape`, which a plan kept already) and the facts it is told with,
+with the links of both. It holds no text. The key is the caller's own, which the operation's legs carry, so what is told is
+built where it is sent with no look at the tables. A key declared alone answers the same.
+
+Both telling paths read it: the one that sends each change as it is made and the one that tells the rows once the operation
+has decided. A liveliness subscriber handed its history first asks in a later take: it keeps the value, which stays true while
+its row stands, as that row holds the declaration its key is named by. One whose row holds another is left to the reader.
+
+The reader (`declared_as`) stays the one body for what no declaration has just answered: the replay of a new link, a row owed
+to a link that had no room, a key told again, a write filter, an aggregate. Where the operation takes its declaration back
+the value is dropped, so a row that went is told by nobody.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run | lines if they lay together |
+|---|---:|---:|---:|
+| `say_declared`, four calls | 586 | 13 | 9.2 |
+| `tell_groups_declared` | 54 | 3 | 0.8 |
+
+The estimate is 7.6 lines: seven tenths of the two bodies, less three lines that write and read the value.
+
+Body deleted: `untold_entity`. In each declaration's call `say_declared`, `entity_as`, `told_on` and `links_of` no longer run for the
+rows it made. No row and no table grows; the value is `MadeSays` on the stack of the declaration and of what tells it.
+
+A test build holds every value told to what its row says, on both paths.
+
+The step itself is not measured.
+
 ## 34. A history read by the facts its row keeps: DRX-37
 
 A liveliness subscriber declared with a history is handed the tokens its session knows. The walk that finds them asked each
