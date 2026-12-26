@@ -1895,18 +1895,20 @@ pub(crate) fn fragment_in_face<
     const SLOTS: usize,
     const CAP: usize,
     S,
+    P,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     fragment: FragmentUnit<'_>,
     read_for: ReadFor<'_, R, T>,
     engine: &mut SessionEngine<R, T>,
-    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
+    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>,
     on_event: &mut F,
 ) -> UnitRead
 where
     R: SessionRuntime,
     T: TimeSource,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: core::borrow::BorrowMut<crate::face_rejoin::PeerRejoin<S::Chain>>,
 {
     use crate::face_rejoin::{FaceFragment, Rejoin};
     let FragmentUnit {
