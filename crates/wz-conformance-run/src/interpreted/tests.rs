@@ -22,9 +22,11 @@ use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Pics, PicsAnswer, Re
 use super::*;
 
 mod member;
+mod pair;
 mod router;
 
 use member::Member;
+use pair::Pair;
 use router::Router;
 
 /// The faults, by name: a test case's file of `conformance/suite/ats/expected` names those the case
@@ -135,6 +137,8 @@ faults! {
     KeepsByFrames,
     /// It sends a KeepAlive before its Join.
     KeepsFirst,
+    /// It begins a session with the Fragments the one before it left.
+    KeepsFragments,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
     /// It takes a Close of the link alone for none.
@@ -251,6 +255,8 @@ faults! {
     SharesNumbers,
     /// It holds all that its peer sends for one priority.
     SharesPriorities,
+    /// It has one set of channels for all its sessions.
+    SharesSessions,
     /// It dials and says nothing.
     Silent,
     /// It sends a message after its Close.
@@ -1422,7 +1428,7 @@ impl Implementation {
                 }
                 let (sizes, extensions) = message[11..].split_at(SIZES.len());
                 assert_eq!(sizes[1..], SIZES[1..], "the batch size of the PICS");
-                assert_eq!(extensions, [0x27, 1], "the patch 1");
+                assert!(matches!(extensions, [] | [0x27, 1]), "no patch or 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
                 let least = |of: u8| (sizes[0] & of).min(SIZES[0] & of);
                 let stated = match self.fault {
@@ -1855,8 +1861,8 @@ impl SystemAdapter for Implementation {
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
-            if *at <= now && *port == "ac" {
-                let ended = (control::control("ac".to_string()).link_closed)(Closed::Eof);
+            if *at <= now && port.starts_with("ac") {
+                let ended = (control::control(port.to_string()).link_closed)(Closed::Eof);
                 due.push((port.to_string(), Crossing::Value(ended)));
             } else if *at <= now {
                 let type_name = if *port == "ut" {
@@ -1933,6 +1939,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
         "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
+        "CF-UC-TWO-DIAL" => Box::new(Pair::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
@@ -2078,13 +2085,17 @@ fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
 
 #[test]
 fn a_link_has_the_control_port_of_its_component() {
-    let control = |id: &str| {
+    let controls = |id: &str| -> Vec<Option<String>> {
         let case = executable(&prepared(id)).unwrap();
-        let control = case.links[0].control.as_ref();
-        control.map(|control| control.port.clone())
+        let controls = case.links.iter().map(|link| link.control.as_ref());
+        controls
+            .map(|control| control.map(|control| control.port.clone()))
+            .collect()
     };
-    assert_eq!(control("TP-BATCH-1").as_deref(), Some("ac"));
-    assert_eq!(control("TP-SN-1"), None);
+    assert_eq!(controls("TP-BATCH-1"), [Some("ac".to_string())]);
+    assert_eq!(controls("TP-SN-1"), [None]);
+    // Of two links, the one it is named after.
+    assert_eq!(controls("TP-FRAG-15"), [Some("ac_lt1".to_string()), None]);
 }
 
 #[test]

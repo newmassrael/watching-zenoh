@@ -32,6 +32,16 @@ selection = "T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
 lower = [{ name = "lt", role = "client", link = "stream", end = "dials" }]
 
 [[configuration]]
+id = "CF-UC-TWO-DIAL"
+summary = "Two lower tester components dial the implementation, which listens, on stream links, as two clients."
+iut = "peer"
+selection = "T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
+lower = [
+    { name = "lt1", role = "client", link = "stream", end = "dials" },
+    { name = "lt2", role = "client", link = "stream", end = "dials" },
+]
+
+[[configuration]]
 id = "CF-UC-FOUR-DIAL"
 summary = "Four lower tester components dial the implementation, which listens, on stream links, as four clients."
 iut = "peer"

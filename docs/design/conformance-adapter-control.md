@@ -40,8 +40,8 @@ reproduces the verdict.
 ## The port and its messages
 
 Each LT component has a third port, `ac`, beside `ut` (TMP) and `link` (wire). Its configuration
-maps it to a system port `ac`. CF-ROUTER-TWO has two LT components and so two `ac` ports, named
-the way their `link` ports are.
+maps it to a system port `ac`. A component that has several links has a port for each link it needs
+one of, named after the link: `ac_lt1` is the port of `lt1`.
 
 The messages are event schemas, shaped like the TMP documents: one union per direction, one
 record per message, and names in lower-case words joined by hyphens. They are declared in
@@ -148,7 +148,7 @@ The branches are:
 
 - `gap-us` is a field of `split-next-write`. A case can still take its value from a module
   parameter, so a PIXIT item can supply it on top of the field.
-- There is one `ac` port per LT component.
+- There is at most one `ac` port per link.
 - `wz-conformance-lt` adds no CI job and no leg. It is a workspace member, so the workspace test
   layer that already runs every member's tests runs its tests too.
 - The adapter's own tests write a split over loopback TCP and assert, byte by byte, that nothing
