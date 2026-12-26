@@ -7,12 +7,9 @@
 //! ## Why it lives here
 //!
 //! The id table (`wz_codecs::encoding_ids`) is wire vocabulary; these conversions are what every
-//! C ABI needs over it, and the id they produce is what goes on the WIRE. They lived in
-//! `wz-capi-core`, the session model both C ABIs share, beside the table until R311y617 moved the
-//! table down. They moved down too when the pico ABI over the cooperative engine
-//! (`docs/capi-pico-on-coop-engine.md`) had to reach them without the tokio engine that crate
-//! sits on, and they sit beside the type they build. `wz-capi-core::encoding_ids` re-exports this
-//! module, so every caller reads the one implementation.
+//! C ABI needs over it, and the id they produce is what goes on the WIRE. They
+//! sit beside the type they build, below every engine, so every caller reads the one
+//! implementation.
 //!
 //! ## The id lives PACKED, because that is what wz already had
 //!

@@ -556,11 +556,6 @@
 "off_axis wz-capi-coop transport-stats" = "`transport-stats` gates `Session::transport_stats`, the session's transport counters, a Rust surface neither C ABI reports, which the crate's own `tests::congestion` reads"
 "off_axis wz-capi-coop udp-listen" = "`udp-listen` gates `PlanShape::over_udp` and `group` gates `PlanShape::joining`, the shapes of a session that listens on `udp/` and of a group's member, by which the pico ABI's `udp-listen` and `multicast-transport` builds lay out the regions of those sessions when they are compiled (`session::preset_shapes`), and which the crate's own `tests::arena` holds to the shape of the config each stands for (`a_listeners_shape_is_the_shape_of_its_config`, `a_group_members_shape_is_the_shape_of_its_config`)"
 "off_axis wz-capi-coop unixpipe-host" = "`unixpipe-host` gates `host_unixpipe`'s `PipeStream`, `PipePlace`, `WithUnixpipe` and `with_unixpipe`, the `unixpipe/` links every ABI composes over the host's named FIFOs, which the crate's own `tests::host_unixpipe` runs between a listener and two clients"
-"off_axis wz-capi-core" = "the ABI-neutral session model: a workspace-internal rlib whose only consumers are the two C ABI crates, and the one of them that turns the shared-memory feature on does it from its own shared-memory arm (`wz-capi-c`'s `zenoh-c-shared-memory`). What a C program can reach is that crate's symbol set, graded against upstream's own library, and the gated methods are exercised by that arm's legs against upstream's own subscriber"
-"off_axis wz-capi-core advanced" = "`advanced` gates `pub mod column` and the ticker the advanced plane's periodic jobs run on (`faces`'s `start_ticker` and `stop_ticker`), which the zenoh-c ABI's advanced doors reach and its leg with `advanced` tests"
-"off_axis wz-capi-core resource-snapshot" = "`resource-snapshot` gates the accessor `SharedSession::message_reading`, the node's received-message count, which the pico crate's `snapshot_doors` test reads through the doors"
-"off_axis wz-capi-core shared-key-ids" = "`shared-key-ids` gates `faces::KeyIdPlan`, the key ids and each face's key-wire form the registry hands its face sessions, and `SharedSession::names_keys_by_link`, which the pico crate's `key_ids` test drives through the doors in its tokio build"
-"off_axis wz-capi-core transport-shm" = ""
 
 # R3416 -- `admin-space` (pico's `Z_FEATURE_ADMIN_SPACE`, off by default as upstream's is)
 # gates `pub mod admin_space`, whose two public items are pico's `zp_start_admin_space` and
@@ -1105,7 +1100,7 @@
 "off_axis wz-node-time supervision" = ""
 "off_axis wz-node-time time-base" = ""
 "off_axis wz-node-time time-hlc" = ""
-"off_axis wz-open-plan" = "the reader of a node's configuration document and the open plan it makes, a crate with no runtime in it; reached through the tokio runtime's re-exports at the paths it had there (`zenoh_config`, `zenoh_config_finding`, `accept_bounds`) and through the tokio engine's C ABI crate (`wz-capi-core`: its open plan, session defaults, dial and listen phases, and the node's policy and authentication), whose features of the same names forward here; it is not a surface the analyzer's diagnostic axis probes. What each gates: `zenoh-config` (the document's reader, its findings, the gossip and scouting plans), the four interceptor capabilities `access-acl`, `access-downsampling`, `access-quota` and `access-qos-overwrite` (their part of the policy statement; their rule types are the router core's, which this crate re-exports), `interceptors` (the router core's interceptor configuration a statement builds), `access-extauth-usrpwd` and `access-extauth-pubkey` (the dictionary file and the RSA identity of the authentication statement), `adminspace-core` (the first key of upstream's document the reader leaves unhonoured, which the admin space reports), `session-defaults` (the publication QoS rules a session applies itself), `transport-unicast` (the timeouts left to an accept, the dial phase) and `open-plan` (the plan an open runs and the facilities it asks of the system). All but `open-plan` are run by this crate's own lane leg of `nondefault-tests-gate.sh` at every feature it has"
+"off_axis wz-open-plan" = "the reader of a node's configuration document and the open plan it makes, a crate with no runtime in it; reached through the tokio runtime's re-exports at the paths it had there (`zenoh_config`, `zenoh_config_finding`, `accept_bounds`) and by the cooperative engine and the zenoh-c ABI (their open plan, and the node's policy and authentication); it is not a surface the analyzer's diagnostic axis probes. What each gates: `zenoh-config` (the document's reader, its findings, the gossip and scouting plans), the four interceptor capabilities `access-acl`, `access-downsampling`, `access-quota` and `access-qos-overwrite` (their part of the policy statement; their rule types are the router core's, which this crate re-exports), `interceptors` (the router core's interceptor configuration a statement builds), `access-extauth-usrpwd` and `access-extauth-pubkey` (the dictionary file and the RSA identity of the authentication statement), `adminspace-core` (the first key of upstream's document the reader leaves unhonoured, which the admin space reports), `session-defaults` (the publication QoS rules a session applies itself), `transport-unicast` (the timeouts left to an accept, the dial phase) and `open-plan` (the plan an open runs and the facilities it asks of the system). All but `open-plan` are run by this crate's own lane leg of `nondefault-tests-gate.sh` at every feature it has"
 "off_axis wz-open-plan access-acl" = ""
 "off_axis wz-open-plan access-downsampling" = ""
 "off_axis wz-open-plan access-extauth-pubkey" = ""
@@ -1616,24 +1611,6 @@
 "off_axis zenoh-ext serialize-quota" = ""
 "off_axis zenoh-ext unstable" = ""
 
-# R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and
-# `publish_shm_aliased_all`, the model's shared-memory publish, which exists only where
-# the runtime's own `transport-shm` does. The row is PROSE and sits in `PROSE_ONLY`
-# while it is: the claim is about who consumes the crate, not about what the feature
-# gates. The node-config features join it: `access-extauth-usrpwd` gates `NodeAuth` (the
-# credentials a node's config states) and `interceptors` gates `NodePolicy` (its
-# `access_control`, `low_pass_filter` and `downsampling`). The zenoh-c ABI crate turns both
-# on unconditionally and the pico ABI crate neither, so what a program reaches is that
-# crate's symbols, and the items are exercised through `z_open` by its `listener_auth` and
-# `interceptors*` legs, with a control beside every refusal.
-# R3418 -- the two node-config features left the row when Round 3417 made them
-# capabilities, on in this crate's default build: a default feature is not on this
-# census's axis, and a row that keeps naming one waits for nothing.
-# 2026-11-05 -- `router-node` (and the `routing-namespace` it implies) left the `wz-capi-core`
-# row when it became a capability on in the default build (`deploy/wz-config.toml`): the
-# router node (`drive::RouterState`, `OpenArguments::run_router`) and the namespace of the
-# node are what a default build holds, the top crate `zenoh` still turning both on for its
-# own router and namespace tests.
 # R3494 -- a member of the zenoh compatibility family (`api-compat-rust`): its features are
 # the arms of upstream's own surface. Held to `FAMILY_GRADED` below.
 "off_axis zenoh-keyexpr" = "a crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`internal`, the doc-hidden set upstream's `zenoh` turns on for this crate in every build, read with its hidden items), and `conformance/differential` enables both on both crates. Held to `FAMILY_GRADED` below rather than to this sentence"

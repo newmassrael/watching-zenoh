@@ -12,8 +12,7 @@
 //! round the match rested entirely on two `Locality::Remote` pins written at
 //! `put_options` / the declare sites, argued in comments.
 //!
-//! R311y557 then put a FACE-INDEPENDENT LOCAL PLANE into `wz-capi-core`, which
-//! both C ABIs share. The plane's whole job is to deliver a session's own put to
+//! The session engine both C ABIs share has a FACE-INDEPENDENT LOCAL PLANE. The plane's whole job is to deliver a session's own put to
 //! its own subscriber — precisely the behaviour this ABI must NOT have. The
 //! zenoh-c side wants it; the pico side would be a fidelity regression. A
 //! comment asserting they stay apart is exactly the shape this workspace has

@@ -6054,8 +6054,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// again. What is left is the message's own (past the fragment budget), and the caller it
     /// would have reached, a thread that sends under its owner's
     /// lock, belongs to an owner whose sends there are best effort per sender: a node's registry
-    /// discards a face's refused declaration and keeps the entity for every later face
-    /// (`wz-capi-core`'s `SharedSession::declare_subscriber`). The one error known without
+    /// discards a face's refused declaration and keeps the entity for every later face.
+    /// The one error known without
     /// waiting, the body's own refusal, is still answered to the caller, which encodes the body
     /// before it is queued.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
@@ -7408,8 +7408,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Vec<u8>, CodecError> {
         // R311y816 — the ring origin is DERIVED here, not carried from
         // construction. `params.initial_sn` is a literal `0` at every host
-        // (`wz-ap-demo/src/args.rs`, `wz-capi-core/src/drive.rs`,
-        // `wz-replay/src/live.rs`, `wz-mcu-session-acceptor/src/lib.rs`), so
+        // (`wz-session-lwip/src/session_drive.rs`,
+        // `wz-mcu-session-acceptor/src/lib.rs`), so
         // before this every wz session announced the same origin; both
         // upstreams announce a per-session one. This is zenoh's Open seam
         // exactly — `compute_sn(mine, other, resolution)` runs while BUILDING

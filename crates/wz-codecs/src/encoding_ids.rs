@@ -1,29 +1,27 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The zenoh ENCODING id table — the wire vocabulary, hoisted here in R311y617.
+//! The zenoh ENCODING id table — the wire vocabulary.
 //!
-//! ## Why it moved
+//! ## Why it lives here
 //!
 //! The table INDEX is the wire value, so this is protocol vocabulary in exactly
-//! the sense [`crate::wire_const`] is, and it lived in `wz-capi-core` only
-//! because the C ABIs needed it first. That crate sits on `wz-runtime-tokio`,
-//! which put the table out of reach of every `no_std` consumer — including
-//! `wz-capture`, whose payload sub-decoder has to name the encoding a Put
-//! DECLARES before it can say whether the bytes match the declaration.
+//! the sense [`crate::wire_const`] is. In a crate above this one it would be out of
+//! reach of a `no_std` consumer — including `wz-capture`, whose payload
+//! sub-decoder has to name the encoding a Put DECLARES before it can say
+//! whether the bytes match the declaration.
 //!
 //! The alternative was a second transcription, which is the one thing the
 //! table's own documentation refuses: two copies of one wire table drift
 //! silently, invisible to every test either crate writes about itself and
-//! visible to every peer. So the table moved DOWN to the crate both halves
-//! already depend on, and `wz_capi_core::encoding_ids` re-exports it — the
-//! pico oracle (`wz-capi-pico/tests/pico_pure_function_oracle.rs`, which feeds
-//! entry `i` to the REAL `libzenohpico.so` and asserts pico assigns id `i`)
-//! keeps its grip on the SAME constant rather than on a copy of it.
+//! visible to every peer. So the table is in the crate every consumer
+//! already depends on, and the pico oracle
+//! (`wz-capi-pico/tests/pico_pure_function_oracle.rs`, which feeds entry `i`
+//! to the REAL `libzenohpico.so` and asserts pico assigns id `i`) has its grip on the SAME constant rather than on a copy of it.
 //!
-//! ## What did NOT move
+//! ## What is not here
 //!
-//! `EncodingHint` construction and `EncodingDialect` stay in `wz-capi-core`.
+//! `EncodingHint` construction and `EncodingDialect` are `wz_session_core::encoding_hint`'s.
 //! They are ABI-shaped: the dialect exists because zenoh-c and zenoh-pico
 //! disagree about how to render an unrecognised label, which is a question
 //! about the two C libraries and not about the wire.

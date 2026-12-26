@@ -840,11 +840,9 @@ fn upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico() {
 /// face had declared, or a C application is left believing the resource is alive
 /// forever.
 ///
-/// That synthesis is `face_down`'s liveliness flush plus its deferred-fire drain
-/// (`wz_capi_core::faces`), shared with the zenoh-pico ABI. The drain is the
-/// load-bearing half: the registry slot holds a DEFERRED-FIRE staging sink, so a
-/// flush alone stages Deletes that nothing delivers — it measures as one slot
-/// fired and reaches the application as silence.
+/// That synthesis is the session engine's, shared with the zenoh-pico ABI. A
+/// Delete the engine stages and never fires reaches the application as silence,
+/// so the leg reads the application's own output and not the engine's counts.
 ///
 /// The calibration behind LEG 6 is what makes this leg's verdict meaningful: two
 /// real picos in the mirrored arrangement print NOTHING on the holder's death, so
@@ -1555,7 +1553,7 @@ fn upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong() {
 /// ## Why `text/plain` discriminates
 ///
 /// The label is the zenoh wire id 4, which wz packs as `4 << 1 = 8` through the
-/// ABI-neutral table in `wz-capi-core::encoding_ids` — the same table
+/// ABI-neutral table in `wz_codecs::encoding_ids` — the same table
 /// `wz-capi-pico` pins against the real `libzenohpico.so`. A wz that emitted the
 /// wrong id would print some OTHER label here rather than nothing, and a wz that
 /// emitted no encoding at all prints `zenoh/bytes`. Both failure modes are

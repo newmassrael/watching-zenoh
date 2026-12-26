@@ -7,9 +7,9 @@ the tokio engine may only fall, and a row that reached nothing stays there.
 ## The target
 
 docs/design/tokio-engine-exit.md, section 0. The C libraries and the Rust API run on one engine, the
-cooperative one, and the tokio engine's two crates leave the workspace: `wz-capi-core` (A1) and
-`wz-runtime-tokio` (A2, all but the thin driver of that note's section 2.5, a crate of its own). On
-the way, no feature of the three libraries reaches either crate (A6). Each step of that note's
+cooperative one, and the tokio engine's crates leave the workspace: its session model has (A1), and
+`wz-runtime-tokio` is to (A2, all but the thin driver of that note's section 2.5, a crate of its
+own). On the way, no feature of the three libraries reaches it (A6). Each step of that note's
 section 3 moves rows of this table down, and writes the table in the same commit.
 
 ## The reading
@@ -17,11 +17,11 @@ section 3 moves rows of this table down, and writes the table in the same commit
 The workspace's own manifests, as `cargo metadata --no-deps` reports them (it reads them as cargo
 does, and resolves nothing, so it needs no registry). Two kinds of row:
 
-- **dependents**: for each of the two crates, every other workspace member whose manifest declares
-  a dependency on it, with the kinds it declares (`normal`, `build`, `dev`), optional or not,
-  under any target. A1 and A2 are both of these at no member.
+- **dependents**: for each crate of the engine still in the workspace, every other member whose
+  manifest declares a dependency on it, with the kinds it declares (`normal`, `build`, `dev`),
+  optional or not, under any target. A2 is this at no member.
 - **features**: for each of the three libraries (`wz-capi-pico`, `wz-capi-c`, and `zenoh`, the
-  package of `crates/wz-zenoh`), the features whose definition reaches either crate, in two lists:
+  package of `crates/wz-zenoh`), the features whose definition reaches such a crate, in two lists:
   `activate`, the features that turn the tokio engine on or turn on a feature of it, and `forward`,
   the features that reach it only by the weak form `<it>?/<feature>`, which hands a feature on
   when something else turned the engine on. A6 is all six lists empty.
@@ -56,8 +56,7 @@ features.
 `deploy/tokio_exit_ratchet.json`, schema `wz-tokio-exit-ratchet/1`:
 
     {"about": ..., "schema": ...,
-     "dependents": {"wz-capi-core": {"<member>": ["<kind>", ...], ...},
-                    "wz-runtime-tokio": {...}},
+     "dependents": {"wz-runtime-tokio": {"<member>": ["<kind>", ...], ...}},
      "features": {"wz-capi-pico": {"activate": ["<feature>", ...], "forward": [...]},
                   "wz-capi-c": {...}, "zenoh": {...}},
      "router_reach": ["<preset>", ...]}
@@ -172,8 +171,8 @@ TABLE = Path("deploy/tokio_exit_ratchet.json")
 # The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
 MARKER_SIZE = 7
 SCHEMA = "wz-tokio-exit-ratchet/1"
-# The tokio engine's two crates (A1, A2).
-TARGETS = ("wz-capi-core", "wz-runtime-tokio")
+# The tokio engine's crates still in the workspace (A2).
+TARGETS = ("wz-runtime-tokio",)
 # The libraries whose features A6 counts, by package name (`zenoh` is crates/wz-zenoh's package).
 LIBRARIES = ("wz-capi-pico", "wz-capi-c", "zenoh")
 KINDS = ("normal", "build", "dev")
@@ -182,7 +181,7 @@ KINDS = ("normal", "build", "dev")
 LISTS = ("activate", "forward")
 TABLE_KEYS = {"about", "schema", "dependents", "features", "router_reach"}
 ABOUT = ("The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the "
-         "workspace members that depend on its two crates, and the features of the three libraries "
+         "workspace members that depend on its crates, and the features of the three libraries "
          "that reach them, read off the manifests; and the presets of the pico C library and the "
          "MCU images whose build turns on the router (router_reach, held empty). Held by "
          "scripts/lib/tokio_exit_ratchet.py; written with its --fill.")
@@ -672,25 +671,26 @@ def _fixture(**over: dict) -> dict:
     """A workspace that holds every shape of reach once; `over` replaces a package by name."""
     pkgs = {
         "wz-runtime-tokio": _pkg("wz-runtime-tokio", features={"rt-x": [], "default": []}),
-        "wz-capi-core": _pkg("wz-capi-core", [{"name": "wz-runtime-tokio"}],
-                             features={"core-x": ["wz-runtime-tokio/rt-x"]}),
+        # A member between a library and the engine, on which it always depends.
+        "model": _pkg("model", [{"name": "wz-runtime-tokio"}],
+                      features={"model-x": ["wz-runtime-tokio/rt-x"]}),
         # A member with no dependency on the engine whose one feature forwards to it.
         "mid": _pkg("mid", [{"name": "wz-runtime-tokio", "optional": True}],
                     features={"via": ["dep:wz-runtime-tokio"], "plain": []}),
-        # A member that depends on the engine without any feature.
-        "always": _pkg("always", [{"name": "wz-capi-core"}], features={"quiet": []}),
+        # A member that reaches the engine without any feature.
+        "always": _pkg("always", [{"name": "model"}], features={"quiet": []}),
         "wz-capi-pico": _pkg("wz-capi-pico", [
-            {"name": "wz-capi-core", "optional": True},
+            {"name": "model", "optional": True},
             {"name": "mid"},
             {"name": "always", "optional": True},
             {"name": "serde"},
         ], features={
-            "engine-tokio": ["dep:wz-capi-core"],          # names the crate
+            "engine-tokio": ["dep:model"],                 # names a member that always reaches
             "chain": ["engine-tokio"],                     # through its own feature
             "through-mid": ["mid/via"],                    # through a member's feature
             "mid-plain": ["mid/plain"],                    # a member's feature that does not
             "opt-always": ["dep:always"],                  # an optional member that always reaches
-            "weak": ["wz-capi-core?/core-x"],              # the weak form
+            "weak": ["model?/model-x"],                    # the weak form
             "weak-via-mid": ["mid?/via"],                  # the weak form into a member's feature
             "loop-a": ["loop-b"], "loop-b": ["loop-a"],    # a cycle reaches nothing
             "serde-only": ["serde/std"],                   # an external crate
@@ -732,9 +732,8 @@ def selftest() -> int:
            feats["zenoh"] == {"activate": ["bare-optional"], "forward": []})
     expect("dependents are every member that declares the crate, with its kinds",
            read["dependents"] == {
-               "wz-capi-core": {"always": ["normal"], "wz-capi-pico": ["normal"]},
-               "wz-runtime-tokio": {"mid": ["normal"], "wz-capi-c": ["normal"],
-                                    "wz-capi-core": ["normal"]}})
+               "wz-runtime-tokio": {"mid": ["normal"], "model": ["normal"],
+                                    "wz-capi-c": ["normal"]}})
     clean = render(read)
     expect("the table a reading writes holds against that reading", judge(clean, read) == [])
     expect("the table a reading writes parses back to it", parse_table(clean) == read)
@@ -761,7 +760,7 @@ def selftest() -> int:
            fails_with(seeded_feature, "grew: feature wz-capi-c/none is in activate"))
     pico = next(p for p in _fixture()["packages"] if p["name"] == "wz-capi-pico")
     hardened = _pkg("wz-capi-pico", pico["dependencies"],
-                    dict(pico["features"], weak=["wz-capi-core/core-x"]))
+                    dict(pico["features"], weak=["model/model-x"]))
     expect("a forward that starts activating fails in both lists",
            fails_with(_fixture(**{"wz-capi-pico": hardened}),
                       "grew: feature wz-capi-pico/weak is in activate")
@@ -771,9 +770,9 @@ def selftest() -> int:
                                             features={"bare-optional": [], "none": []})})
     expect("a feature that stops reaching fails until the table is written",
            fails_with(seeded_fall, "fell: feature zenoh/bare-optional is no longer in activate"))
-    seeded_drop = _fixture(**{"always": _pkg("always", features={"quiet": []})})
+    seeded_drop = _fixture(model=_pkg("model", features={"model-x": []}))
     expect("a member that stops depending fails until the table is written",
-           fails_with(seeded_drop, "fell: always no longer depends on wz-capi-core (normal)"))
+           fails_with(seeded_drop, "fell: model no longer depends on wz-runtime-tokio (normal)"))
     expect("a dev dependency on a member that reaches does not make a feature reach",
            "none" not in feats["wz-capi-c"]["activate"])
 
@@ -803,10 +802,10 @@ def selftest() -> int:
     bad["dependents"]["always"] = {}
     expect("a table naming another crate is refused", refused(json.dumps(bad)))
     bad = json.loads(clean)
-    bad["dependents"]["wz-capi-core"]["always"] = ["dev", "normal"]
+    bad["dependents"]["wz-runtime-tokio"]["mid"] = ["dev", "normal"]
     expect("kinds out of their order are refused", refused(json.dumps(bad)))
     bad = json.loads(clean)
-    bad["dependents"]["wz-capi-core"]["always"] = []
+    bad["dependents"]["wz-runtime-tokio"]["mid"] = []
     expect("a member row with no kind is refused", refused(json.dumps(bad)))
     expect("a table that is not JSON is refused", refused("{"))
 
@@ -825,9 +824,9 @@ def selftest() -> int:
                                                                 "workspace_members": []}))
     outsider = _fixture()
     outsider["workspace_members"] = [i for i in outsider["workspace_members"]
-                                     if "newcomer" not in i and "/always#" not in i]
+                                     if "newcomer" not in i and "/mid#" not in i]
     expect("a package outside the workspace is not a member",
-           "always" not in reading(read_workspace(outsider))["dependents"]["wz-capi-core"])
+           "mid" not in reading(read_workspace(outsider))["dependents"]["wz-runtime-tokio"])
 
     # The router's reach, over builds and a closure of the fixture's own: the reading of a control
     # that reaches nothing is held by the table it writes, and one preset that turns the router on
@@ -925,7 +924,7 @@ def selftest() -> int:
                                                      "through-mid"]
 
     def drop_member(t: dict) -> None:
-        del t["dependents"]["wz-capi-core"]["always"]
+        del t["dependents"]["wz-runtime-tokio"]["model"]
 
     def dropped(t: dict) -> None:
         drop_chain(t)
@@ -980,8 +979,8 @@ def selftest() -> int:
     # written by programs that knew different keys. Our side's program knew `router_reach`, and
     # the ancestor's and their side's did not: our side rewrote `about` and added that key;
     # their side moved features of wz-capi-c from activate to forward, and in the last three also
-    # stopped wz-capi-pico depending on wz-capi-core and emptied its two lists. Each merge's
-    # result is the one the text merge and the committed merge hold.
+    # stopped a member depending on the engine (here `model`) and emptied the two lists of
+    # wz-capi-pico. Each merge's result is the one the text merge and the committed merge hold.
     replayed = (
         ("341e848227", ("identity-make", "transport_serial", "transport_tls",
                         "transport_unixpipe", "transport_vsock", "transport_ws"), False),
@@ -1015,7 +1014,7 @@ def selftest() -> int:
             del t["router_reach"]
             t["features"]["wz-capi-c"] = {"activate": ["renamed"], "forward": sorted(moved)}
             if pico_leaves:
-                del t["dependents"]["wz-capi-core"]["wz-capi-pico"]
+                del t["dependents"]["wz-runtime-tokio"]["model"]
                 t["features"]["wz-capi-pico"] = {"activate": [], "forward": []}
 
         def merged_case(t: dict) -> None:

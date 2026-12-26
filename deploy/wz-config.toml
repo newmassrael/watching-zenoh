@@ -261,11 +261,8 @@ schema_version = 1
 catalog_version = 2
 
 [base]
-# `open-plan`: what a zenoh configuration document means for an open, one value for every client
-# of the tokio engine (`wz_capi_core::open_plan`, docs/zenoh-api-on-the-engine.md section 5.2). It
-# is not a capability: no build chooses it, the zenoh-c ABI and the Rust API always have it, and
-# the pico ABI, which reads no zenoh configuration, names the features it wants and so never does.
-core = ["rx-busy-poll", "open-plan"]
+# The Rust API has no manifest of capabilities, so its base names no feature.
+core = []
 # `os-host`: the engine a pico build runs its sessions on, the cooperative one on the host's own
 # calls without `std` (docs/c-abi-engine-and-memory.md, E1 and P1; docs/size/win-budget/std-heap.md,
 # S1: a C library has no `std` form). It is not a capability: no plane comes or goes with it, and
@@ -4179,11 +4176,7 @@ default = "off"
 # join whose transfer repairs what it missed. In neither form is a change taken back from the
 # destinations that took it, and a client's one link refusing a declaration fails it whole in both,
 # as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a change
-# (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The tokio
-# engine's feature carries the name alone: a link that refuses an announcement there goes untold and
-# is not ended (`crates/wz-capi-core/src/faces.rs` @
-# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form with
-# the capability off.
+# (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -13883,11 +13876,10 @@ states it with the transport_compression capability instead.
 id = "request-id-resolution"
 pico = "32"
 c = "32"
-holds = ["crates/wz-capi-core/src/drive.rs @ req_id_res: 2,", "crates/wz-capi-coop/src/engine.rs @ req_id_res: 2,", "crates/wz-session-core/src/handshake_encode.rs @ sn_res: pack_sn_res(caps.seq_num_res, caps.req_id_res),"]
+holds = ["crates/wz-capi-coop/src/engine.rs @ req_id_res: 2,", "crates/wz-session-core/src/handshake_encode.rs @ sn_res: pack_sn_res(caps.seq_num_res, caps.req_id_res),"]
 help = '''
 The request id resolution, in bits, a session states in its Init: 32 (the code
-0b10). Both engines give every session the code 2 (the tokio engine's
-`init_params`, the cooperative engine's session parameters), and the Init
+0b10). The engine gives every session the code 2 (its session parameters), and the Init
 always carries its size parameters, so the resolution is on the wire whatever
 the frame resolution policy says. An InitAck states the smaller of its own and
 the peer's.
@@ -13910,11 +13902,10 @@ states it with the router-node capability instead.
 id = "tcp-link"
 pico = "yes"
 c = "yes"
-holds = ["crates/wz-capi-core/Cargo.toml @ transport-link-tcp", "crates/wz-runtime-posix/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, PosixTcpDial,", "crates/wz-runtime-zephyr/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<ZephyrUdpSocket, ZephyrTcpDial,"]
+holds = ["crates/wz-runtime-posix/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, PosixTcpDial,", "crates/wz-runtime-zephyr/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<ZephyrUdpSocket, ZephyrTcpDial,"]
 help = '''
 Whether a session runs over the tcp link, a link that does not keep message
-boundaries. Every engine and platform the ABIs build for has it: the tokio
-engine takes the tcp link in every build, and the cooperative engine's links on
+boundaries. Every platform the ABIs build for has it: the engine's links on
 a host and on Zephyr dial and accept tcp beside udp.
 '''
 
