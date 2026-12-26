@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send that finds no room on a link whose peer was already told gone answers that the link is lost, in the build that writes each frame whole in the call that sends it (the pico C library's form). The session tells a link its peer is gone as its lease ends, and the link then waits for no room. A send already waiting ended as the link lost; one that began its wait a moment later waited for nothing and answered no room, which a put is told as its wait spent. Its caller cannot tell the two apart, and no room will come. zenoh-pico's send fails in both cases as the transport's failure to send (`vendor/zenoh-pico/src/link/link.c` @ `if ((wb == SIZE_MAX) || (wb > n)) {`). A link the session gave a wait of nothing, whose peer is there, still answers no room. A stream that ends inside the link's own wait was right on a host already: its stack wakes the wait for the write that fails. The simulated world spent the whole wait there instead, and now wakes it, so a test holds the answer.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/stream_link.rs: the word a link keeps once it waits for its stream no more is apart from a wait of nothing, and StreamFlow::took_nothing answers the writer gone by it
+- crates/wz-capi-coop/src/tests/sim.rs: a wait for room on a stream the world ended wakes at once, as one on an end its own side shut did
+- crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: a put whose stream ends in its link's own wait is asked its answer under refuse and under accept
+'''
+verification = '''
+- the link's test is red before the change: a send that found no room after its peer was told gone answered no room, and passes after it with 73 tests of the stream link in the form that writes in the call and 77 in the QUIC form
+- the session's test is red on the simulated world before its change, whose wait slept through the stream's end, and passes after it with the 1278 session tests of the pico C library's form
+- 1071 session tests of the pico form without threads, 173 tests beside a lost link and of puts, steps and opens in the pico form with every put it can state, and the pico library's 7 writes of a lost link pass
+- clippy with all targets, no warning: wz-runtime-coop in two forms, wz-capi-coop in two
+- the stream link's 73 and 77 tests, the 1278 session tests, the 173 tests and the 7 writes of a lost link pass again after the merge of the change before this one and of the gateway repair
+- flash against main at the merge before the last: nostd +64, RAM +0, a link reading that its peer is gone
+'''
+carry = '''
+- the whole path, a lease that ends between a put's write and its wait, is held by the link's test alone: no session test times a lease to that point
+- a stream whose peer ends only its own sending half wakes no wait, in this build as in zenoh-pico: the put waits its bound out and answers its wait spent
+'''
