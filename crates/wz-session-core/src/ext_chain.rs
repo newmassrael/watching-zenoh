@@ -251,32 +251,6 @@ impl<T> Drop for OneDrop<T> {
     }
 }
 
-#[cfg(test)]
-mod one_drop_tests {
-    use super::OneDrop;
-    use core::cell::Cell;
-    use core::mem::ManuallyDrop;
-
-    struct Counted<'a>(&'a Cell<u32>);
-
-    impl Drop for Counted<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    /// A kept value is read where it lies and dropped once, with its keeper. Turned red by a
-    /// keeper that forgets its value, or one that drops it beside the drop of its field.
-    #[test]
-    fn a_kept_value_is_dropped_once_with_its_keeper() {
-        let drops = Cell::new(0);
-        let kept = [(); 2].map(|()| OneDrop(ManuallyDrop::new(Counted(&drops))));
-        assert_eq!(kept[0].get().0.get(), 0, "CONTROL: nothing dropped yet");
-        drop(kept);
-        assert_eq!(drops.get(), 2);
-    }
-}
-
 /// See the growable form of this alias.
 ///
 /// `repr(C)`: its places are laid out in the order they are declared with nothing between them,
@@ -1375,6 +1349,32 @@ pub(crate) fn encode_ext_chain(entries: &[ExtEntryOwned]) -> Vec<u8> {
 // Every staged chain, on both forms. The fixed form holds the kinds the build stages, so the tests
 // that run on it stage the one every build has, the patch level. A build that stages no handshake
 // extension holds no chain, so there is none to test.
+#[cfg(test)]
+mod one_drop_tests {
+    use super::OneDrop;
+    use core::cell::Cell;
+    use core::mem::ManuallyDrop;
+
+    struct Counted<'a>(&'a Cell<u32>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// A kept value is read where it lies and dropped once, with its keeper. Turned red by a
+    /// keeper that forgets its value, or one that drops it beside the drop of its field.
+    #[test]
+    fn a_kept_value_is_dropped_once_with_its_keeper() {
+        let drops = Cell::new(0);
+        let kept = [(); 2].map(|()| OneDrop(ManuallyDrop::new(Counted(&drops))));
+        assert_eq!(kept[0].get().0.get(), 0, "CONTROL: nothing dropped yet");
+        drop(kept);
+        assert_eq!(drops.get(), 2);
+    }
+}
+
 #[cfg(all(test, feature = "session-unicast", wz_ext_chains))]
 mod canonical_order_tests {
     use super::*;
