@@ -239,6 +239,7 @@ use wz_session_core::session_init_params::{
     ZidError, ZID_MAX,
 };
 use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
+use wz_session_core::session_tables::told::ToldFace;
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::KeyIds;
@@ -334,9 +335,10 @@ mod direct;
 #[cfg(feature = "interest-answer")]
 mod link_writer;
 // The face's row's acts that a module beside `direct` takes: a group's where its place is taken
-// apart from the session's lock, the router's, and a send's wait that reads the one its link states.
+// apart from the session's lock and where a get is asked on it, the router's, and a send's wait that
+// reads the one its link states.
 #[cfg(any(
-    all(feature = "group", not(wz_one_lock)),
+    all(feature = "group", any(feature = "query", not(wz_one_lock))),
     feature = "router",
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
@@ -8789,6 +8791,20 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     fn facts(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
         face.facts.standing().filter(|_| Self::up(face).is_some())
     }
+
+    /// The face as a declaration's row is asked whether it is told to it: its link, and how that
+    /// link names keys to its peer.
+    #[inline(always)]
+    fn told_face(face: &FaceLocked<C, L, Abi>) -> ToldFace {
+        let told = ToldFace::of(link_sets::face_link(&face.row));
+        #[cfg(feature = "shared-key-ids")]
+        let told = told.naming(
+            face.facts
+                .get()
+                .is_some_and(|facts| facts.names_by_shared_ids),
+        );
+        told
+    }
 }
 
 /// What a face's link said of its peer when it came up, copied into the face's row by the one
@@ -8801,6 +8817,10 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
+    /// Whether the link names keys to its peer by the ids every node holds
+    /// (`SessionLinkActions::names_by_shared_ids`): such a peer is told no key of those.
+    #[cfg(feature = "shared-key-ids")]
+    names_by_shared_ids: bool,
     /// Whether the link's peer is a client this session holds south of it
     /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
     #[cfg(feature = "interest-answer")]
@@ -8929,6 +8949,8 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: actions.names_by_shared_ids(),
             #[cfg(feature = "interest-answer")]
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
@@ -13699,7 +13721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             None
         };
         if retraction.is_some() {
-            self.retract(gone.row, retraction, gone.links, legs);
+            self.retract(gone.row, retraction, gone.links.into(), legs);
         }
         if let Some(key) = gone.key.as_ref() {
             self.tell_key_gone(key, legs);
@@ -13726,7 +13748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     {
         if key.told {
             let gone = Delta::KeyexprGone(key.id);
-            self.retract(DeclaredRow::of(key.handle), Some(gone), key.links, legs);
+            self.retract(DeclaredRow::of(key.handle), Some(gone), key.on, legs);
         }
     }
 
@@ -23409,11 +23431,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let sink = ListenerRow::listening(sink);
             let watching =
                 tables_mut(&mut core.app).declare_matching(on, sink, &mut refused_call)?;
-            // The listener's row holds a place in the replay's order that tells nothing, counted
-            // by each face as it is declared, so the places after it stay where the faces count
-            // them; then a listener on a key asks its own Interest of each link from its row, and
-            // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), false, legs);
+            // The listener's row tells no peer anything: one on a key asks its own Interest of
+            // each link from that Interest's row, and one on a filter asks nothing.
             if let Some(opened) = watching.interest {
                 core.announce(DeclaredRow::of(opened), false, legs);
             }
@@ -25429,7 +25448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ToldChange::Again => core.announce_again(declared, legs),
                     ToldChange::Withdrawn(facts) => {
                         let gone = retraction_of(declared.table, changed.id, Some(&facts));
-                        core.retract(declared, gone, changed.links, legs);
+                        core.retract(declared, gone, changed.links.into(), legs);
                         // The faces' writer finds the retraction each face it was told to is owed;
                         // the router speaks for the session on the faces where it is made.
                         #[cfg(feature = "router")]
@@ -29163,6 +29182,8 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: false,
             #[cfg(feature = "interest-answer")]
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
