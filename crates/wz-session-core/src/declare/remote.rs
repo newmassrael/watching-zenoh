@@ -2624,7 +2624,7 @@ mod tests {
                 came,
                 "declaration {id}"
             );
-            assert_eq!(peer.refusals(&keys, sub), counted, "CONTROL: {id}");
+            assert_eq!(peer.refusals(keys, sub), counted, "CONTROL: {id}");
         }
         assert!(refusing.refused() && refusing.moved());
         assert!(!DeclareCame::MOVED.refused() && !DeclareCame::REFUSED.moved());
