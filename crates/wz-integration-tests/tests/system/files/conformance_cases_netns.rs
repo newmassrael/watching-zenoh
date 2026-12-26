@@ -3,7 +3,10 @@
 
 //! The test cases of the zenoh conformance test suite, run over a link on wz and on upstream's
 //! library of the same API, side by side: what each implementation's own answers select is run on
-//! it, and its verdicts are held to the ones `conformance/suite/ats/expected` states.
+//! it, and its verdicts are held to the ones `conformance/suite/ats/expected` states. A test case
+//! that judges when something comes is run on none: the library reads the host's clock, and one the
+//! host holds back would fail for it. The made implementation of `wz_conformance_run`'s own tests
+//! and the records run those.
 //!
 //! The test system is this file: it starts the upper tester above the library for each case and
 //! stops it after, and calls `wz_conformance_run` as any test system does. Each test runs in a
@@ -28,6 +31,9 @@ use wz_conformance_suite::{CitedAnswers, Suite};
 use wz_integration_tests::tcp_queues::{Held, TABLE};
 
 const NETWORK: &str = "multicast-loopback";
+
+/// What a test case that judges a time has here for a verdict.
+const NOT_TIMED: &str = "not timed";
 
 /// The program of an upper tester while one test case runs.
 struct Running(Child);
@@ -144,8 +150,26 @@ fn environment() -> Pixit {
     configured.chain(of_the_test).chain([batch]).collect()
 }
 
-/// Each test case of the suite with its verdict on the library of the upper tester `id`, or
-/// `excluded` where the library's answers do not select it. The record of a run, and the log of one
+/// Whether the test case `case` judges when something comes: a component of it starts a timer for a
+/// time it reckons from the parameters.
+fn judges_a_time(case: &str) -> bool {
+    let of_case = format!("{}_", case.to_lowercase().replace('-', "_"));
+    let components = data_dir("conformance/suite/ats/components");
+    let entries = std::fs::read_dir(&components).expect("the components of the suite");
+    let texts = entries.filter_map(|entry| {
+        let path = entry.expect("a component").path();
+        let name = path.file_name()?.to_str()?;
+        let is_of_case = name.starts_with(&of_case);
+        is_of_case.then(|| std::fs::read_to_string(&path).expect("a component's text"))
+    });
+    let texts: Vec<String> = texts.collect();
+    assert!(!texts.is_empty(), "{case} has no component of its name");
+    texts.iter().any(|text| text.contains(" durationexpr="))
+}
+
+/// Each test case of the suite with its verdict on the library of the upper tester `id`,
+/// `excluded` where the library's answers do not select it and `not timed` where the test case
+/// judges a time ([`judges_a_time`]). The record of a run, and the log of one
 /// that did not pass, go to the standard output.
 fn verdicts(id: &str) -> Vec<(String, String)> {
     let suite = Suite::committed().expect("the suite");
@@ -196,6 +220,7 @@ fn verdicts(id: &str) -> Vec<(String, String)> {
     let listed = cases(&pics).expect("the cases of the suite");
     let verdict_of = |case: wz_conformance_run::CaseEntry| {
         let verdict = match case.selected {
+            Selected::Yes if judges_a_time(&case.id) => NOT_TIMED.to_owned(),
             Selected::Yes => one(&case.id),
             Selected::No(_) => "excluded".to_owned(),
         };
@@ -219,8 +244,14 @@ fn hold(ids: &[&str]) {
     };
     let lines: Vec<String> = (0..ran[0].len()).map(line).collect();
     let said = |(case, of): &(String, Expected)| {
+        let is_timed = judges_a_time(case);
         ids.iter().fold(case.clone(), |line, id| {
-            format!("{line} {}", of.libraries[*id])
+            let expected = match of.libraries[*id].as_str() {
+                "excluded" => "excluded",
+                _ if is_timed => NOT_TIMED,
+                expected => expected,
+            };
+            format!("{line} {expected}")
         })
     };
     let said: Vec<String> = expected.iter().map(said).collect();
