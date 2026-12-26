@@ -461,6 +461,155 @@ fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
     });
 }
 
+/// A get for any destination whose request the session's one link did not take is refused with why,
+/// and asks none of the session's own queryables, as zenoh-pico's get asks them only once its send
+/// succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && allow_local) {`): its callback is told it was refused before its drop,
+/// whatever the issue hands out between that hold and the call's return
+/// (`Takes::hands_out_mid_issue`), and the one row of a Final goes back with the get, so the get
+/// after it is refused as the link's and not as one past a full table. The link's writer is lost
+/// (`Sim::lose_writes_to`) after the first get. The CONTROL is that first get, which goes out and
+/// asks the queryable, and the last, made for the session alone, which it answers. Turned red by a
+/// get that asks the session's own after a send that failed, or by an own leg left owed by one
+/// refused (`Session::issue_order`).
+#[test]
+fn a_get_no_link_took_is_refused_and_asks_no_queryable_of_the_session() {
+    use wz_capi_port::GetOutcome;
+    for hands_out in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering_on(SESSION_HOST, sim.config().under(limits));
+            settle(&sim, &router, &engine, Command::Silence);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            declare(
+                &engine,
+                "demo/lq/**",
+                Locality::Any,
+                move |engine, query, row| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+                },
+            );
+            sim.rest(&engine);
+            let (issued, _first) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+            assert_eq!(
+                issued,
+                Ok(2),
+                "CONTROL: the peer's leg and the session's own"
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "CONTROL: its own is asked");
+            sim.lose_writes_to(super::sim::STAND_IN_AT);
+
+            engine
+                .takes
+                .hands_out_mid_issue
+                .store(hands_out, Ordering::SeqCst);
+            for key in ["demo/lq/b", "demo/lq/c"] {
+                let (refused, told) =
+                    super::get::ask_told(&engine, key, &get_unconsolidated(), None);
+                assert_eq!(refused, Err(Refusal::Unavailable), "{key}: told why");
+                assert!(told.dropped(), "{key}: over before the call returned");
+                assert_eq!(told.end(), Some(GetOutcome::Refused), "{key}");
+                assert_eq!(told.ends(), 1, "{key}: told its end once");
+                assert_eq!(
+                    asked.load(Ordering::SeqCst),
+                    1,
+                    "{key}: no queryable is asked of a get no link took"
+                );
+            }
+            engine
+                .takes
+                .hands_out_mid_issue
+                .store(false, Ordering::SeqCst);
+
+            let (own, leg) = ask(&engine, "demo/lq/d", &get_for(Locality::SessionLocal), None);
+            assert_eq!(
+                own,
+                Ok(1),
+                "CONTROL: a get for the session alone is sent nowhere"
+            );
+            assert!(leg.lock().unwrap().ended);
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        });
+    }
+}
+
+/// A get on a session with a link to each of two peers, one of which takes nothing, goes out on
+/// the other and asks the session's own queryables, as zenoh-pico writes each peer of its transport
+/// and answers by none of their writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). The CONTROL is the get
+/// before the second link's writer is lost (`Sim::lose_writes_to`), which both peers are sent.
+/// Turned red by one link's failure read as the get's, which refuses it and asks no queryable.
+#[cfg(feature = "listen")]
+#[test]
+fn a_get_one_of_two_links_took_asks_the_sessions_own_queryables() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::WhatAmI;
+    const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+    const SECOND_ZID: u8 = 0xc5;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open_delivering_on(
+            SESSION_HOST,
+            sim.config()
+                .with(|config| CoopConfig {
+                    dial_set: crate::DialSet::Every,
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{}", super::sim::STAND_IN_AT),
+                    format!("udp/{SECOND_AT}"),
+                ]),
+        );
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 2, "CONTROL: a link to each peer");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, query, row| {
+                count.fetch_add(1, Ordering::SeqCst);
+                reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+            },
+        );
+        sim.rest(&engine);
+        let (issued, _leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+        assert_eq!(issued, Ok(3), "CONTROL: both peers' legs and the session's");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "CONTROL: its own is asked");
+        sim.rest(&engine);
+        assert_eq!(
+            (first.seen(|s| s.queries), second.seen(|s| s.queries)),
+            (1, 1),
+            "CONTROL: both peers are sent it"
+        );
+        sim.lose_writes_to(SECOND_AT);
+        for (at, key) in ["demo/lq/b", "demo/lq/c"].into_iter().enumerate() {
+            let (issued, _leg) = ask(&engine, key, &get_unconsolidated(), None);
+            assert!(issued.is_ok(), "{key}: {issued:?}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2 + at,
+                "{key}: the session's own is asked"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                (first.seen(|s| s.queries), second.seen(|s| s.queries)),
+                (2 + at, 1),
+                "{key}: the link that stands is sent it"
+            );
+        }
+    });
+}
+
 /// A get for any destination on a session that delivers locally and declared no queryable is the
 /// link's alone: it takes the session once, as one with the policy off, and ends with the peer's
 /// Final. The CONTROL is the same get once a queryable stands, on a key it does not reach, which

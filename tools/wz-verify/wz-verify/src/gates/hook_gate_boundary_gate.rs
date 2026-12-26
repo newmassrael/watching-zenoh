@@ -97,6 +97,8 @@ static RANGE_CONTENT: LazyLock<Vec<Re>> = LazyLock::new(|| {
         r"\bpush_shas\b",
         r#""\$\w+\.\.\$\w+""#,
         r"\$\{?\w*base\}?\.\.\$",
+        // The two ends of the range as two arguments.
+        r#""\$\{?\w*base\}?"\s+"\$\{?\w*sha\}?""#,
     ]
     .iter()
     .map(|p| Re::new(p, pyre::NONE))
@@ -318,7 +320,7 @@ pub fn check(hook_text: &str) -> (bool, Vec<String>) {
         if surface == "pushed-range" && !rng {
             ok = false;
             lines.push(format!(
-                "hook-gate-boundary FAIL: `gate {gid}` declares `pushed-range` and reads no pushed commit. Naming a range is not reading one -- the verdict has to take its input from `$sha:`, `push_shas` or a `a..b` spec."
+                "hook-gate-boundary FAIL: `gate {gid}` declares `pushed-range` and reads no pushed commit. Naming a range is not reading one -- the verdict has to take its input from `$sha:`, `push_shas`, a `a..b` spec or its two ends."
             ));
         } else if surface == "worktree" && !wt {
             ok = false;
@@ -396,6 +398,8 @@ fn cases() -> Vec<Case> {
     let range_verdict = "for sha in \"@@{push_shas[@]}\"; do\n    if ! wz_schema_pin_gate \"@@{sha}:\"; then\n        echo \"pre-push: [gate 1] the pin refused a commit.\" >&2\n        exit 1\n    fi\ndone\n";
     let hosted_verdict = "if ! gh run view \"$rid\" --json jobs; then\n    echo \"pre-push: [gate 2c] the previous run is red.\" >&2\n    exit 1\nfi\n";
     let script_verdict = "if ! python3 -I -B scripts/lib/x.py --check; then\n    echo \"pre-push: [gate 5] x is refused.\" >&2\n    exit 1\nfi\n";
+    let ends_verdict = "if ! python3 -I -B scripts/lib/x.py --ahead \"${main_base}\" \"${main_sha}\"; then\n    echo \"pre-push: [gate 1p] x is refused.\" >&2\n    exit 1\nfi\n";
+    let one_end = ends_verdict.replace("\"${main_base}\" ", "");
     let w = Some("worktree");
     let s = |n: &str| Some(n.to_string());
     vec![
@@ -474,6 +478,18 @@ fn cases() -> Vec<Case> {
             true,
             sec("gate 1 — the schema pin", range_verdict, Some("pushed-range")),
             None,
+        ),
+        (
+            "pushed-range declared and the two ends of the range handed on",
+            true,
+            sec("gate 1p — a landing compiles", ends_verdict, Some("pushed-range")),
+            None,
+        ),
+        (
+            "pushed-range declared and one end of the range handed on",
+            false,
+            sec("gate 1p — a landing compiles", &one_end, Some("pushed-range")),
+            s("reads no pushed commit"),
         ),
         (
             "pushed-range declared, only the checkout read",
@@ -774,7 +790,7 @@ mod tests {
     #[test]
     fn hook_gate_boundary_gate_every_selftest_case_holds() {
         assert_eq!(selftest_failures(), Vec::<Vec<String>>::new());
-        assert_eq!(cases().len(), 29);
+        assert_eq!(cases().len(), 31);
     }
 
     #[test]

@@ -20,8 +20,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::linkstate_list::LinkstateListView;
+use wz_router_core::gateway_handover::Asked;
 use wz_router_core::gossip::rows::{GossipTable, GrowingGossipStore, Owed, OwedDials};
-use wz_router_core::handled_lists::Asked;
 use wz_routing_graph::WhatAmI;
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -168,6 +168,12 @@ impl GossipPlane {
 /// The messages that carry what `table` owes its faces, one for each. A list the codec cannot
 /// carry is not sent: a node that cannot be told rather than one that is lied to.
 fn take_lists(table: &mut GossipTable<GrowingGossipStore>) -> Vec<Outbound> {
+    // This engine asks no new gateway whether it holds what the session declares: each is let in at
+    // once, as upstream lets it.
+    let asking: Vec<u64> = table.asking_faces().collect();
+    for face in asking {
+        table.ask(face, || Asked::Never);
+    }
     let faces: Vec<u64> = table.owing_faces().collect();
     let mut sends = Vec::with_capacity(faces.len());
     let mut room = Vec::new();
@@ -181,8 +187,6 @@ fn take_lists(table: &mut GossipTable<GrowingGossipStore>) -> Vec<Outbound> {
             }
             true
         });
-        // This engine asks no gateway whether it has handled a list.
-        table.ask_handled(face, || Asked::Never);
     }
     sends
 }

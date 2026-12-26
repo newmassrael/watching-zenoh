@@ -448,7 +448,16 @@ fn zid_nibble(zid: &[u8]) -> u8 {
     (zid.len() as u8).wrapping_sub(1).wrapping_shl(4)
 }
 
-/// A length as the VLE that writes it.
+/// A length as the VLE that writes it: of the control messages and a chain's entries, which the
+/// storage profile builds, and of [`Layout::zbuf`] and `Layout::zbuf_run`, each under its own gate.
+#[cfg(any(
+    feature = "storage-profile",
+    feature = "codec-response",
+    feature = "request-query",
+    all(feature = "codec-push", feature = "alloc"),
+    feature = "codec-init-body",
+    feature = "codec-open-body"
+))]
 pub(crate) fn len_of(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }

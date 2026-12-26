@@ -125,7 +125,9 @@ every integer is written as text:
 
 The kinds between them are `message-sent`, `message-detected` and `message-received` with the decoded
 message, and those of the timers and the components. `octets` beside a line says which reads or writes
-of the link held the message, as the tap counts them.
+of the link held the message, as the tap counts them. No line says that the implementation ended a
+link whose configuration has no adapter control port, nor how it did: the tap is told
+(`crates/wz-conformance-lt/src/tap.rs` @ `fn ended(`).
 
 The lines after the first wait for the end because the pinned runtime gives its records with the
 result of a run (`crates/wz-conformance-run/src/execute.rs` @ `let result = TestCaseRun::new(`). A

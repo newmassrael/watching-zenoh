@@ -172,7 +172,11 @@ no row declares whose control fails its play is judged on pairs too, that play t
 control, since one failure does not tell a host that cannot carry it from a rare one: the control
 failing at a carrying host's rate leaves the library to the same rate test, PASS or FAIL; at the
 rate of a host that does not carry it, the scenario is NOT-MEASURED, with the counts a row would be
-read from. One that zenoh-pico passes on some machines of a host and not on others is declared by its
+read from. A play of zenoh-pico's whose own session did not open (`unopened`) is no play of its
+scenario, which nothing then asked of the machine: it is a sample of no rate, the pair it began leaves the
+library unplayed and counts to the cap, and a scenario no row declares is then read on the library's own
+play, PASS where it passes and NOT-MEASURED where it does not (`Runner.beside_unopened`). One that
+zenoh-pico passes on some machines of a host and not on others is declared by its
 cause in zenoh-pico's text and by no host (`MACHINE_CANNOT_CARRY`): it passes on one pair where the
 control and the library both pass, and either failing its play is the first pair of more, since the cause
 loses zenoh-pico's plays and the library's alike. Where the control failed, it is judged the same way, and
@@ -1875,8 +1879,6 @@ def machine_gives(room: int | None, cpus: int, load: float | None) -> str:
 
 
 HOST_CANNOT_CARRY = {
-    ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
-                                                "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
     ("windows", "tests/z_open_test"): _refused_open(),
     ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
@@ -2479,6 +2481,22 @@ def judge(sc: Scenario, records: list[Record], bound_s: float, port: int | None 
     for role, pattern in missing_witnesses(sc, texts, port):
         why.append(f"the {role} printed no line matching /{witness_pattern(pattern, port)}/")
     return why
+
+
+# What zenoh-pico's examples and tests print of a session that did not open, before they end.
+SESSION_UNOPENED = "Unable to open session!"
+UNOPENED = "zenoh-pico did not open its session"
+
+
+def unopened(sc: Scenario | ScriptCase, records: list[Record]) -> str:
+    """Why a play of zenoh-pico's own programs that did not pass was no play of its scenario: a session of
+    one of them did not open (`SESSION_UNOPENED`), so nothing after it was asked of the machine. Empty where
+    each opened, and for the script that runs its programs with no router to find, whose check that line is."""
+    if isinstance(sc, ScriptCase) and sc.script == NO_ROUTER:
+        return ""
+    count = {rec.role: rec.text.count(SESSION_UNOPENED) for rec in records if SESSION_UNOPENED in rec.text}
+    said = ", ".join(f"the {role} printed '{SESSION_UNOPENED}' {n} time(s)" for role, n in count.items())
+    return f"{UNOPENED}: {said}" if said else ""
 
 
 # What a timed play (`Runner.timed`) shows of a scenario's own bound: its processes that end all ended
@@ -5138,6 +5156,7 @@ class Paired:
     (`Runner.pairs`), read by three tests: whether the control's failure rate is a carrying host's or
     not (`host`), whether the library fails more often than the control (`rates`), and, for a
     scenario no row declares, whether the library's own failure rate is a carrying host's (`library`).
+    `unread` counts the pairs whose control measured nothing, the last for `last_unread`: no sample of any test.
     `stopped` is why the pairs stopped before a verdict (empty while none stopped them). `alone`: some
     machines cannot carry it, the control passed its first play and the library failed its own, so what is
     asked is whether the library fails it more often, and that test alone answers."""
@@ -5150,6 +5169,8 @@ class Paired:
     library: sequential_rates.RateTest = field(
         default_factory=lambda: sequential_rates.RateTest(HOST_CARRIES, HOST_CANNOT))
     pairs: int = 0
+    unread: int = 0
+    last_unread: str = ""
     library_failed: int = 0
     control_failed: int = 0
     last_library: str = ""
@@ -5164,6 +5185,11 @@ class Paired:
     @property
     def declared(self) -> bool:
         return bool(self.uncarried)
+
+    @property
+    def played(self) -> int:
+        """The pairs started, those that gave no sample among them."""
+        return self.pairs + self.unread
 
     def add(self, library_failed: bool, control_failed: bool) -> None:
         """One pair that measured the library, added to every test."""
@@ -5194,7 +5220,9 @@ class Paired:
 
     def counts(self) -> str:
         return (f"in {self.pairs} alternate pair(s) of plays the library failed {self.library_failed} "
-                f"and zenoh-pico in its place {self.control_failed}")
+                f"and zenoh-pico in its place {self.control_failed}"
+                + (f"; {self.unread} more pair(s) read nothing of zenoh-pico, the last because {self.last_unread}"
+                   if self.unread else ""))
 
     def undecided(self) -> str:
         """The counts of a scenario no verdict was reached on, and what stopped its pairs."""
@@ -5411,7 +5439,7 @@ class Runner:
             return played.unmeasured, False, self.shown(sc, tag, played), played.records
         why = judge(sc, played.records, sc.bound_s, played.port) + self.reported(
             sc, played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
-        return "; ".join(why), True, self.shown(sc, tag, played) if why else "", played.records
+        return self.read(sc, tag, played, why, LIBRARY in letters.values())
 
     def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str, list[Record]]:
         """One play of a script case with every program it starts built against the library `letter`
@@ -5427,7 +5455,14 @@ class Runner:
             return played.unmeasured, False, self.shown(case, tag, played), played.records
         why = played.findings + self.reported(case, played.records,
                                               {proc.role for proc in case.procs} if letter == LIBRARY else set())
-        return "; ".join(why), True, self.shown(case, tag, played) if why else "", played.records
+        return self.read(case, tag, played, why, letter == LIBRARY)
+
+    def read(self, sc: Scenario | ScriptCase, tag: str, played: PlayResult, why: list[str],
+             library: bool) -> tuple[str, bool, str, list[Record]]:
+        """What `play_once` answers of a play whose checks found `why`. One of zenoh-pico alone (not `library`)
+        whose session did not open is no failure of the scenario: it was not played (`unopened`)."""
+        never = "" if library or not why else unopened(sc, played.records)
+        return (never or "; ".join(why), not never, self.shown(sc, tag, played) if why else "", played.records)
 
     def work(self, sc: Scenario | ScriptCase, tag: str) -> pathlib.Path:
         """The directory of one play, `tag`'s of the scenario: what its processes write lies in it."""
@@ -5549,6 +5584,8 @@ class Runner:
                                       os.getloadavg()[0] if hasattr(os, "getloadavg") else None)
                 say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {gives}")
             why, control_measured, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
+            if why.startswith(UNOPENED) and not control_measured:
+                return self.beside_unopened(sc, why, shown)
             if not why and cause:
                 return self.carried_once(sc, cause, opened)
             if why and control_measured:
@@ -5590,6 +5627,23 @@ class Runner:
             print(shown, flush=True)
         return "NOT-MEASURED" if why else "PASS"
 
+    def beside_unopened(self, sc: Scenario | ScriptCase, control: str, control_shown: str) -> str:
+        """The verdict of a scenario whose control did not open its session (`control`), so nothing says whether
+        this machine carries it: the library's own play is read alone. One that passes PASSes; one that fails is
+        NOT-MEASURED, since the machine may be why."""
+        reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
+        self.line(sc, reference, f"NOT-MEASURED: {control}")
+        why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, "subject")
+        if not why:
+            self.line(sc, subject, "PASS")
+            return "PASS"
+        self.line(sc, subject, f"NOT-MEASURED: {why}" + ("; and no play of zenoh-pico says whether this machine carries "
+                                                         "the scenario" if measured else ""))
+        for said in (control_shown, shown):
+            if said:
+                print(said, flush=True)
+        return "NOT-MEASURED"
+
     def unbuilt(self, sc: Scenario | ScriptCase, letter: str) -> tuple[str, Built] | None:
         """The first program of the scenario, in the order a play builds them, that does not build
         against the library `letter` names, with its build; None when each builds."""
@@ -5622,13 +5676,18 @@ class Runner:
     def pair(self, paired: Paired, control: tuple[str, str] | None = None) -> None:
         """One more pair of plays of a scenario judged on pairs, the control's and then the library's,
         added to every test; `control` is the control's play already made (why it is not a pass and
-        what it printed), the first pair's of a scenario no row declares. A library's play that
-        measured nothing ends the sampling."""
-        n = paired.pairs + 1
+        what it printed), the first pair's of a scenario no row declares. A control's play that measured
+        nothing is no sample of a rate and leaves the library unplayed; a library's play that measured nothing
+        ends the sampling."""
+        n = paired.played + 1
         sc = paired.sc
         if control is None:
-            control_why, _, control_shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE},
-                                                         f"control-{n}")
+            control_why, control_measured, control_shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE},
+                                                                        f"control-{n}")
+            if control_why and not control_measured:
+                paired.unread, paired.last_unread = paired.unread + 1, control_why
+                paired.shown_control = paired.shown_control or control_shown
+                return
         else:
             control_why, control_shown = control
         why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, f"subject-{n}")
@@ -5653,10 +5712,10 @@ class Runner:
         fewest = deciding_pairs(paired.declared)
         what = "of its turn" if paired.alone else "that can decide it"
         need = self.need_s(paired.sc, False)
-        while not paired.decided() and paired.pairs < fewest:
+        while not paired.decided() and paired.played < fewest:
             left = self.left_s()
             if left is not None and left < need:
-                paired.stopped = (f"after {paired.pairs} of the {fewest} {what}: the run's deadline "
+                paired.stopped = (f"after {paired.played} of the {fewest} {what}: the run's deadline "
                                   f"left {max(left, 0.0):.0f} s, less than the {need:.0f} s a pair can take")
                 break
             self.pair(paired)
@@ -5677,11 +5736,11 @@ class Runner:
         left = self.left_s()
         share_s = None if left is None else max(left, 0.0) / max(share, 1)
         while not paired.decided() and not paired.stopped:
-            if paired.pairs >= SEQUENTIAL_PAIRS:
+            if paired.played >= SEQUENTIAL_PAIRS:
                 paired.stopped = f"at the cap of {SEQUENTIAL_PAIRS} pairs"
                 break
             if share_s is not None and left is not None and share_s - (left - self.left_s()) < need:
-                paired.stopped = (f"after {paired.pairs}: its share of the time the run's deadline left was less "
+                paired.stopped = (f"after {paired.played}: its share of the time the run's deadline left was less "
                                   f"than the {need:.0f} s a pair can take")
                 break
             self.pair(paired)
@@ -7964,7 +8023,7 @@ def selftest() -> int:
             self.lines.append(verdict)
 
     by_id = {sc.id: sc for sc in selected("windows", None, None, True)}
-    carried, uncarried = by_id["tests/z_api_bytes_test"], by_id["tests/z_test_peer_multicast"]
+    carried, uncarried = by_id["tests/z_api_bytes_test"], by_id["tests/z_open_test"]
     with contextlib.redirect_stdout(io.StringIO()):
         alone = Played(False, {"subject": "the peer did not end"})
         expect("a run without the control plays no scenario its host is declared not to carry",
@@ -7996,6 +8055,36 @@ def selftest() -> int:
         expect("a library's play that measured nothing ends the pairs, not measured",
                lost.scenario(uncarried) == "NOT-MEASURED" and lost.played == pairs_of(1)
                and "router" in lost.lines[-1], (lost.played, lost.lines))
+        never = f"{UNOPENED}: the subject printed '{SESSION_UNOPENED}' 4 time(s)"
+
+        class Unopened(Played):
+            """A runner whose control did not open its session on each of its plays that `never` is given for."""
+
+            def attempt(self, sc, letters, tag):
+                why, measured, shown = super().attempt(sc, letters, tag)
+                return why, measured and why != never, shown
+
+        # Red when a play zenoh-pico did not open is a sample of the rate its host's row is read from.
+        absent = Unopened(True, {"control": [never, "", never, *[""] * 99], "subject": ""})
+        expect("a control's play that did not open its session is no sample of the host's rate, and the library is "
+               "not played beside it",
+               absent.scenario(uncarried) == "FAIL" and "in 20 alternate pair(s)" in absent.lines[-1]
+               and "zenoh-pico in its place 0; 2 more pair(s) read nothing" in absent.lines[-1]
+               and absent.played.count("subject-1") == absent.played.count("subject-3") == 0
+               and absent.played[0] == "control-1" and absent.played[-1] == "subject-22", (absent.played, absent.lines))
+        closed = Unopened(True, {"control": never, "subject": ""})
+        expect("a control that opens its session on none of its plays decides nothing, and stops at the cap",
+               closed.scenario(uncarried) == "NOT-MEASURED"
+               and closed.played == [f"control-{i}" for i in range(1, SEQUENTIAL_PAIRS + 1)]
+               and "at the cap" in closed.lines[-1] and never in closed.lines[-1], (len(closed.played), closed.lines))
+        for library, verdict in (("", "PASS"), ("the peer did not end", "NOT-MEASURED")):
+            beside = Unopened(True, {"control": never, "subject": library})
+            expect(f"a scenario no row declares whose control did not open its session is read on the library's own "
+                   f"play alone, to {verdict}",
+                   beside.scenario(carried) == verdict and beside.played == ["control", "subject"]
+                   and beside.lines[0] == f"NOT-MEASURED: {never}"
+                   and beside.lines[-1].startswith(verdict) and library in beside.lines[-1],
+                   (beside.played, beside.lines))
         pair_s = Played(True, {}).need_s(uncarried, False)
         expect("the fewest pairs that can decide a scenario judged on pairs are three, declared or not: the "
                "control failing each and the library none decides both the host's rate and the library's",
@@ -8293,7 +8382,7 @@ def selftest() -> int:
         expect("a declared script case whose program the host's compiler refuses is not carried, with no pairs",
                scripted.scenario(by_id["scripts/attachment/query_and_queryable"]) == "NOT-CARRIED"
                and scripted.attempts == 0, (scripted.attempts, scripted.lines))
-        other = Unbuilt(test("z_test_peer_multicast").path)
+        other = Unbuilt(test("z_open_test").path)
         expect("a declared scenario whose control does not build a program no host's compiler is declared to "
                "refuse is not measured, and says so",
                other.scenario(uncarried) == "NOT-MEASURED" and other.attempts == 0
@@ -9244,6 +9333,28 @@ def selftest() -> int:
         keeper.played = play_of(ran)  # type: ignore[method-assign]
         expect("a play of a script case hands back what each of its programs did, as a scenario's does",
                keeper.play_once(case, letters, "records") == ("", True, "", ran.records))
+        # Red when zenoh-pico's play whose session did not open is a failure of its scenario, or the library's is not.
+        absent = [replace(rec, status=1, text=f"Opening session...\n{SESSION_UNOPENED}\n") for rec in good]
+        alone = replace(case, script=NO_ROUTER)
+        ran_absent = [replace(rec, text=SESSION_UNOPENED) for rec in ran.records]
+        control = {"subject": REFERENCE, "peer": REFERENCE}
+        passing = [replace(good[0], text=good[0].text + SESSION_UNOPENED), good[1]]
+        reads = {}
+        for word, one, result, given in (
+                ("control", sc, PlayResult("", absent, 7447, None), control),
+                ("library", sc, PlayResult("", absent, 7447, None), letters),
+                ("passing", sc, PlayResult("", passing, 7447, None), control),
+                ("script", case, replace(ran, records=ran_absent, findings=["a line is not there"]), control),
+                ("no router", alone, replace(ran, records=ran_absent, findings=["a line is not there"]), control)):
+            keeper.played = play_of(result)  # type: ignore[method-assign]
+            reads[word] = keeper.attempt(one, given, f"unopened-{word}")[:2]
+        expect("a play of zenoh-pico alone that fails with a session of its own unopened measured nothing and says "
+               "whose; one with the library in it or that passes is read by its checks, and so is the script "
+               "that looks for no router",
+               reads["control"][0].startswith(UNOPENED) and "subject" in reads["control"][0]
+               and not reads["control"][1] and reads["library"][1] and "exited 1" in reads["library"][0]
+               and reads["passing"] == ("", True) and not reads["script"][1]
+               and reads["no router"] == ("a line is not there", True), reads)
         kept_at = {tag: keep / one.id.replace("/", "-") / tag
                    for one, tag in ((sc, "failed"), (sc, "unmeasured"), (case, "unmeasured"))}
         held = {tag: {p.name: p.read_text(encoding="utf-8") for p in at.iterdir()} if at.is_dir() else {}
