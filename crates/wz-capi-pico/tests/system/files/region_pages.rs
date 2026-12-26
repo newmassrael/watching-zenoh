@@ -1232,9 +1232,10 @@ impl Joined {
 }
 
 /// The most pages the blocks of two joined sessions hold, `[listener, dialler]`: once the two are
-/// open and at rest, and once each has done the first of what it does while it runs. A page is held whole for one byte written, so a row an open or a first call writes apart
-/// from the others is one more here. A step that brings two of them onto one page lowers its number.
-/// The process's pools are not counted: this harness states their share by the host's threads.
+/// open and at rest, and once each has done the first of what it does while it runs. A page is held
+/// whole for one byte written, so a row an open or a first call writes apart from the others is one
+/// more here. A step that brings two of them onto one page lowers its number. The process's pools
+/// are not counted: this harness states their share by the host's threads.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1242,7 +1243,7 @@ impl Joined {
     feature = "query",
     feature = "queryable"
 ))]
-const MOST_PAGES_HELD: [(&str, [usize; 2]); 2] = [("joined", [8, 6]), ("running", [12, 9])];
+const MOST_PAGES_HELD: [(&str, [usize; 2]); 2] = [("joined", [8, 6]), ("running", [12, 8])];
 
 /// Two joined sessions hold no more pages than counted ([`MOST_PAGES_HELD`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
