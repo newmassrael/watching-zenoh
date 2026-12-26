@@ -11522,6 +11522,89 @@
       "carry_forward_bullets": [
         "The judge does not ask that a leg runs the test a reason names, nor reads a reason that names a test by its bare name."
       ]
+    },
+    "Round 7823": {
+      "decision_summary": "One thread keeps the ids of a list given at the open, by place",
+      "changes_bullets": [
+        "A link of one thread keeps 16 listed ids, each with its one row",
+        "A name is a place of the session's list or the build's, 3 B",
+        "It is learned in the hold that found the row, off no extra take",
+        "A link that keeps no name is asked for none, once a frame",
+        "The length of a kept Push's room is gone, its front's end tells it",
+        "A test opens a session with a list given at run time"
+      ],
+      "verification_bullets": [
+        "Red first: one thread told each listed key again, 14 for 0",
+        "Engine tests in three forms: 27, 25 and 25 passed",
+        "Core names and kept Push: 284 passed",
+        "With names kept past a declaration the new tests fail, on each form",
+        "Clippy: engine in three forms, core in two, exit 0",
+        "Measured at 7164e81da2b: 37 of 40 cells of the profile win",
+        "A listed key's turn takes 14,664 instructions, 73,890 before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RAM grew 40 B a link until two other steps repay it",
+        "Two gathered cells still lose on L1 lines, by 16.6 and 15.2",
+        "A first key beside a wildcard gained 15 L1 lines, now undecided",
+        "The default's eight gathered turns gained 20 missed branches"
+      ]
+    },
+    "Round 7824": {
+      "decision_summary": "The test that a link answering no Interest leaves a peer's unanswered passed without an Interest being sent. Its stand-in announced itself a router, and a router asks a client nothing, so the silence it read was of a question never put. The stand-in now announces itself a client, as the sibling test in direct_receive.rs has it, and the test first reads that the session was handed the Interest. The answer stays off by default, as zenoh-pico does nothing with an Interest on a unicast link.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/peer_interests.rs: a_link_that_answers_no_interest_leaves_a_peers_unanswered opens to a client stand-in and holds that one Interest was handed to the session; three imports' cfg widened to interest-answer or wz_initial_final"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --features listen --lib, by the test's name: 1 passed; with --all-features: 1 passed",
+        "With the stand-in put back to a router the same test fails at its control: the session was handed 0 Interests, not 1",
+        "Clippy of wz-capi-coop, all targets, default and all features: rc 0",
+        "18 static gates and the land preflight over main 426eb0090df: rc 0",
+        "Not run: the whole suite of the crate; image sizes, as only a test file changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The answer to an Interest on a build that has it costs 5,398 instructions where 705 are planned; its body follows the retraction and verdict steps of the declaration lane"
+      ]
+    },
+    "Round 7825": {
+      "decision_summary": "The heap form of the coop runtime's tests builds again\n\nA test of the app-link module, receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end, still brought in a name whose one use the receive step before last had removed, so the heap form of the crate's tests did not build. The unused import is gone; no product code changes.",
+      "changes_bullets": [
+        "The unused AfterUnit import leaves one more test of crates/wz-runtime-coop/src/app_link.rs."
+      ],
+      "verification_bullets": [
+        "Clippy of the heap form passed; it failed before the change. The landing preflight of the tip passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7826": {
+      "decision_summary": "A config of the pico C ABI moved its link statements into the tables beside its keys, while the refusal of a path's lease task in a session the application drives still read them from the config itself. Only a build with both link-tasks and config-drive holds that refusal, so only that form stopped compiling. The refusal reads the tables now.",
+      "changes_bullets": [
+        "The open of a session the application drives reads its paths' lease tasks through the config's beside tables.",
+        "A test of the link statements names the refusal by its module, in the forms that import no name for it.",
+        "The listen test of a QUIC certificate lends its one entry in place of a copy."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-capi-pico in the host form that holds link-tasks and config-drive, every target: exit 0, and exit 101 before the repair.",
+        "The tests of the link statements and the two of an application-driven open whose path asks a task, in that form: 18 passed.",
+        "The landing preflight of the tip: exit 0.",
+        "Not run: the whole suite of the crate, its other forms and the QUIC listen test itself."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The stop came of two items that each compiled alone, and only a form built on the merged tree shows such a one."
+      ]
     }
   },
   "inventory_entries": {
