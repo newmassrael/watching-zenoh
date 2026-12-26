@@ -1970,7 +1970,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when what was taken back is submitted once it is made.
         expect("land.sh: one that is being made is taken back, and is not submitted when it is made",
                rc == 0 and taken.returncode == 0 and "is not submitted" in taken.stdout and ends.returncode == 3
-               and "cancelled" in ends.stderr and (tools / "submitted").read_text(encoding="utf-8").split() == [], (said, taken, ends))
+               and "cancelled" in ends.stderr and not (tools / "submitted").exists(), (said, taken, ends))
         nobody = subprocess.run(["bash", "scripts/land.sh", "--cancel", "id9"], cwd=root, env=env, capture_output=True, text=True, check=False)
         expect("land.sh: an item's id is none to cancel here", nobody.returncode == 2 and "whole commit id" in nobody.stderr, nobody)
         # The arms of what an item changes, beside the round this call wrote. The copy of the scripts is no
