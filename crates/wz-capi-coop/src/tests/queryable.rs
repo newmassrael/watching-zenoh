@@ -2665,6 +2665,105 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
     });
 }
 
+/// The replies a callback makes on the thread that reads its session's links, while the link to the
+/// router takes no bytes and is owed a declaration it had no room for, are held for the link as any
+/// reply it has no room for is, and one past those held is refused to the callback: once the link
+/// takes bytes again the router hears the declaration, then every reply answered `Ok`, then the
+/// query's Final. The CONTROLs are the declaration owed as the callback runs, and the reply past
+/// those held. Turned red by a write that lets a reply go, answered `Ok`, because the declaration
+/// goes first (`Session::write_leg_on`), or by a held reply or a Final sent ahead of the
+/// declaration (`Session::send_owed_at`).
+#[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+#[test]
+fn a_reply_made_while_its_link_is_owed_a_declaration_is_held_behind_it() {
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    /// More declarations than a link of one frame takes while its stream takes nothing.
+    const DECLARATIONS_AT_MOST: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xe3),
+                    tx_queue: TxQueueConf {
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let owed: Arc<Mutex<Option<bool>>> = Arc::default();
+        let (into, owing) = (made.clone(), owed.clone());
+        declare(&engine, "demo/behind/**", move |engine, query, row| {
+            *owing.lock().unwrap() = Some(engine.told_owes(0));
+            let mut made = into.lock().unwrap();
+            for _ in 0..REPLIES_AT_MOST {
+                let answer = reply_own(engine, query, row, &[0x5a; 512]);
+                let refused = answer.is_err();
+                made.push(answer);
+                if refused {
+                    break;
+                }
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        let before = router.seen(|s| s.declares);
+        sim.withhold_room(STAND_IN_AT);
+        let mut declared = 0;
+        while !engine.told_owes(0) {
+            assert!(
+                declared < DECLARATIONS_AT_MOST,
+                "CONTROL: a declaration the link has no room for (seed {seed:#x})"
+            );
+            declare(&engine, &format!("demo/owed/{declared}"), |_, _, _| {});
+            declared += 1;
+        }
+        router.send(Command::Query(5, "demo/behind/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *owed.lock().unwrap(),
+            Some(true),
+            "CONTROL: the link is owed the declaration as the callback runs (seed {seed:#x})"
+        );
+        let made = made.lock().unwrap().clone();
+        let (last, sent) = made.split_last().expect("the callback replied");
+        assert_eq!(
+            *last,
+            Err(ReplyError::NoRoom),
+            "a reply past those held (seed {seed:#x})"
+        );
+        assert!(
+            !sent.is_empty() && sent.iter().all(Result::is_ok),
+            "each reply before it is held (seed {seed:#x})"
+        );
+        assert_eq!(engine.replies_unheld(), 1, "the refused reply is counted");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let mut heard = vec!["reply"; sent.len()];
+        heard.push("final");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            heard,
+            "every reply answered `Ok` reaches the router, the Final after them (seed {seed:#x})"
+        );
+        assert_eq!(
+            router.seen(|s| s.declares_before.clone()),
+            vec![before + declared; heard.len()],
+            "every answer after the declarations made before it (seed {seed:#x})"
+        );
+    });
+}
+
 /// The policies of a session of `config`, with `unwritable-reply` at `value`.
 fn answering_unwritable(config: &CoopConfig, value: UnwritableReply) -> SessionPolicy {
     let mut policy = crate::engine::resolve_policy(config);
