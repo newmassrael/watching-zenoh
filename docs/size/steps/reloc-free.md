@@ -435,7 +435,7 @@ the caller once per implementor:
 | `Transport` (TLS) | `Below` | 40 | the stream by its type (3.6.7) | RL-8d1 |
 | `LinkQueueMemory` | `HostLinkPages` | 40 | its calls in a value (3.6.6) | RL-8d2 |
 | `DrawsEntropy` | `DrawnShared` | 32 | its call in a value (3.6.7) | RL-8d1 |
-| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
+| `BodyPlace` | `MaybeUninit` | 32 | stays: some 200 places name it, and the cell is won without it | |
 | `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
 
 RL-8b deletes the traits of its rows with their `dyn` places, `LinkReport` apart: it stays the
