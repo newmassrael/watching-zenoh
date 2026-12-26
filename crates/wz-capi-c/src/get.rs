@@ -549,25 +549,6 @@ pub unsafe extern "C" fn z_closure_reply_drop(closure_: *mut z_moved_closure_rep
     });
 }
 
-/// Adopt a moved reply closure and null the source.
-///
-/// From here the returned `Arc` owns the C `drop(context)`, and because that
-/// drop IS the get's completion signal, releasing it on an error path correctly
-/// reports "this get is over". Shared with [`crate::querier`] and
-/// [`crate::liveliness`], which have the same contract.
-///
-/// # Safety
-/// `callback` must be a non-null, valid moved reply closure.
-pub(crate) unsafe fn adopt_reply_closure(
-    callback: *mut z_moved_closure_reply_t,
-) -> Arc<CReplyClosure> {
-    // SAFETY: the caller's contract.
-    let owned = unsafe { &mut (*callback)._this };
-    let adopted = Arc::new(CReplyClosure::new(owned.context, owned.call, owned.drop));
-    *owned = z_owned_closure_reply_t::null_value();
-    adopted
-}
-
 // --- the reply accessors ----------------------------------------------------
 
 /// `true` iff the reply carries data rather than an error (zenoh-c
@@ -1101,7 +1082,7 @@ pub(crate) fn issue_get(
 /// The get's one callback, made of its C closure: each reply the get's row admitted is handed to
 /// the C function through [`fire_reply`], and the engine's letting go of it, the get's end, runs
 /// the closure's `drop(context)`.
-pub(crate) fn reply_callback(closure: Arc<CReplyClosure>) -> ReplyCallback {
+pub(crate) fn reply_callback(closure: CReplyClosure) -> ReplyCallback {
     ReplyCallback::shared(move |view: &ReplyRef<'_>| fire_reply(&closure, view))
 }
 
@@ -1465,13 +1446,11 @@ pub(crate) unsafe fn get_with_selector(
     stated: Result<QueryStatement, ZResult>,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Adopt the closure FIRST (consume-on-all-paths): from here every early
-        // return completes the get, which is upstream's behaviour.
+        // return completes the get, which is upstream's behaviour: the C
+        // `drop(context)` IS the get's completion signal.
         // SAFETY: the caller's contract.
-        let closure = unsafe { adopt_reply_closure(callback) };
+        let closure = unsafe { CReplyClosure::take(callback) };
         // The options' moved payload / attachment are consumed here too, on
         // every path, for the same reason.
         // SAFETY: the caller's contract.
@@ -1479,6 +1458,9 @@ pub(crate) unsafe fn get_with_selector(
         // R2949 — the token too, on the same every-path line.
         // SAFETY: the caller's contract.
         let token = unsafe { take_get_token(options) };
+        let Some(closure) = closure else {
+            return Z_ENULL;
+        };
         let opts = match opts {
             Ok(opts) => opts,
             Err(refusal) => return refusal,
