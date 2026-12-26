@@ -222,24 +222,6 @@ session.
 '''
 
 [[unasked]]
-requirement = "B-KA-2"
-because = "waits"
-purpose = "TP-KA-1"
-why = '''
-The case waits a time the PICS or the case states, and a timer takes one from a parameter only
-from a later pin of the test profile on.
-'''
-
-[[unasked]]
-requirement = "B-LEASE-1"
-because = "waits"
-purpose = "TP-LEASE-1"
-why = '''
-The case waits a time the PICS or the case states, and a timer takes one from a parameter only
-from a later pin of the test profile on.
-'''
-
-[[unasked]]
 requirement = "B-TOAM-1"
 because = "unwritten"
 why = "No case sends or reads a transport OAM."

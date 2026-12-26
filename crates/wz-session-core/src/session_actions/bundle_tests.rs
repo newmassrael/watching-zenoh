@@ -5493,8 +5493,9 @@ mod lent_frame_refusal {
     /// A Put sent from the head its link kept leaves as the frame its parts make, for every QoS
     /// byte, for a key's id of each length it is written in and for a payload of none, of one byte
     /// and past what a length of one byte counts; its parts' writer runs only for a Put its head's
-    /// word does not lay. Turned red by a kept put whose message rides, sizes or writes otherwise
-    /// than the one send of its parts (`KeptPut::of`), or one that writes the parts.
+    /// word does not lay, and once for each where the link judges it by its parts (an egress gate).
+    /// Turned red by a kept put whose message rides, sizes or writes otherwise than the one send of
+    /// its parts (`KeptPut::of`), or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5546,12 +5547,13 @@ mod lent_frame_refusal {
                 value.len()
             );
             // A head and a payload's length past a word, or a Put short of one, are the parts' to
-            // write (`PutHead::write`).
+            // write (`PutHead::write`), and so is every Put of a link that may judge it: its gate
+            // reads the parts and may set another QoS than the head's (`send_kept`).
             let laid = kept.0.len_with(&parts.value);
             let word = core::mem::size_of::<u64>();
             assert_eq!(
                 runs() - before,
-                usize::from(laid < word || laid - value.len() > word),
+                usize::from(cfg!(wz_egress_gate) || laid < word || laid - value.len() > word),
                 "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
                 value.len()
             );
@@ -5813,11 +5815,13 @@ mod lent_frame_refusal {
 
     /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
     /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
-    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames. A
+    /// link that judges the put (an egress gate) sends its parts, whose writer counts them past
+    /// the batch's end.
     #[cfg(all(
         feature = "storage-profile",
         feature = "transport-batching",
-        not(feature = "transport-stats")
+        not(any(wz_egress_gate, feature = "transport-stats"))
     ))]
     #[test]
     fn a_stream_of_long_puts_lays_each_of_them_once() {

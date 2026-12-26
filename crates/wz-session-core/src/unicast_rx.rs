@@ -20,7 +20,7 @@
 
 use core::mem::MaybeUninit;
 
-#[cfg(feature = "codec-frame")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use wz_runtime_core::TimeSource;
 
 #[cfg(feature = "reassembly")]
@@ -36,11 +36,11 @@ use crate::drive::{FragmentUnit, UnitRead};
 use crate::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::IterationEvent;
-#[cfg(feature = "codec-frame")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use crate::link::SessionRuntime;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
-#[cfg(feature = "codec-frame")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use crate::session_actions::SessionLinkActions;
 
 /// What a unicast receive stages its fragments in: a reassembly Router (`ReassemblyDispatcher`,
