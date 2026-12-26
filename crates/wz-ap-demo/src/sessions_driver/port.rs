@@ -10,7 +10,7 @@
 //!
 //! The advanced entities and the group are the tokio engine's own on that engine and zenoh-ext's
 //! over the zenoh API on the cooperative one (`wz::zenoh_family::zenoh_ext`): a role reads its keys
-//! into one ask (`PublisherAsk`, `SubscriberAsk`, `MemberAsk`), which each engine maps onto its
+//! into one ask (`PublisherAsk`, `SubscriberAsk`, `GroupMemberAsk`), which each engine maps onto its
 //! options.
 
 use std::any::Any;
@@ -34,7 +34,7 @@ use super::roles::advanced_publish::PublisherAsk;
 #[cfg(feature = "advanced")]
 use super::roles::advanced_subscribe::{Recovery, SubscriberAsk};
 #[cfg(feature = "group")]
-use super::roles::group_member::MemberAsk;
+use super::roles::group_member::GroupMemberAsk;
 #[cfg(feature = "scouting-active")]
 use super::survey::{Heard, SurveyAsk, Surveyed};
 use super::{Ctx, Play, RoleDef};
@@ -210,7 +210,7 @@ pub(crate) trait DriverSession: Clone + 'static {
     fn join_group(
         &self,
         group: &str,
-        ask: &MemberAsk,
+        ask: &GroupMemberAsk,
     ) -> impl Future<Output = Result<Self::Group, String>> + Send;
 
     /// The function that plays `def` on this engine.
@@ -510,7 +510,7 @@ impl DriverSession for TokioSession {
     type Group = TokioGroup;
 
     #[cfg(feature = "group")]
-    async fn join_group(&self, group: &str, ask: &MemberAsk) -> Result<Self::Group, String> {
+    async fn join_group(&self, group: &str, ask: &GroupMemberAsk) -> Result<Self::Group, String> {
         use wz::runtime_tokio::group::{Group, GroupOptions, Member};
         let mut member = Member::new(ask.id.clone());
         if let Some(lease) = ask.lease {
@@ -932,7 +932,7 @@ impl DriverSession for CoopSession {
     type Group = CoopGroup;
 
     #[cfg(feature = "group")]
-    async fn join_group(&self, group: &str, ask: &MemberAsk) -> Result<Self::Group, String> {
+    async fn join_group(&self, group: &str, ask: &GroupMemberAsk) -> Result<Self::Group, String> {
         use wz::zenoh_family::zenoh_ext::group::{Group, Member};
         let mut member = Member::new(ask.id.clone()).map_err(|e| e.to_string())?;
         if let Some(lease) = ask.lease {

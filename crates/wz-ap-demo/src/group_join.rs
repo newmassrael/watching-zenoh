@@ -10,7 +10,7 @@ use crate::args::GroupJoinSpec;
 #[cfg(feature = "group")]
 use crate::sessions_driver::port::{DriverGroup, DriverSession, GroupNews};
 #[cfg(feature = "group")]
-use crate::sessions_driver::roles::group_member::MemberAsk;
+use crate::sessions_driver::roles::group_member::GroupMemberAsk;
 
 /// Join what `spec` asks on `session`, which reached its node, and hold the membership until the
 /// caller drops this: leaving would retract what a peer's view is to show. A change of the view
@@ -27,7 +27,7 @@ pub(crate) async fn group_join<S: DriverSession>(
         member_id,
         lease_secs,
     } = spec;
-    let member = MemberAsk {
+    let member = GroupMemberAsk {
         id: member_id.clone(),
         lease: lease_secs.map(core::time::Duration::from_secs),
     };

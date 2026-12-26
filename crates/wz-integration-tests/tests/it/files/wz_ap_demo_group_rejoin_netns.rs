@@ -154,11 +154,18 @@ impl Witness {
 #[test]
 #[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored"]
 fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_member() {
-    a_group_session_rejoins(
-        &TOKIO_RUN,
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
         &wz_codegen_build::libtest_name!(
             in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_member
         ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    a_group_session_rejoins(
+        &TOKIO_RUN,
         &["link lost (", "re-join failed ("],
         &["rejoined "],
     );
@@ -168,24 +175,22 @@ fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_me
 #[test]
 #[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface + engine-coop; Layer M runs via --ignored"]
 fn in_a_netns_a_group_session_rejoins_a_reattached_interface_on_the_coop_engine() {
-    a_group_session_rejoins(
-        &COOP_RUN,
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
         &wz_codegen_build::libtest_name!(
             in_a_netns_a_group_session_rejoins_a_reattached_interface_on_the_coop_engine
         ),
-        &["peer lost b2b2 (it is gone)"],
         &[],
-    );
-}
-
-/// The sequence of the module doc on the engine of `run`, for the test named `test`: the subject
-/// says the lines `absent` in order once its interface is gone, and `back` once it is back.
-fn a_group_session_rejoins(run: &DemoRun, test: &str, absent: &[&str], back: &[&str]) {
-    if wz_codegen_build::enter_network("multicast-loopback", test, &[])
-        == wz_codegen_build::NetworkRun::RanInChild
+    ) == wz_codegen_build::NetworkRun::RanInChild
     {
         return;
     }
+    a_group_session_rejoins(&COOP_RUN, &["peer lost b2b2 (it is gone)"], &[]);
+}
+
+/// The sequence of the module doc on the engine of `run`: the subject says the lines `absent` in
+/// order once its interface is gone, and `back` once it is back.
+fn a_group_session_rejoins(run: &DemoRun, absent: &[&str], back: &[&str]) {
     let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grprejoin", HOST_CIDR, PEER_CIDR);
@@ -275,33 +280,38 @@ fn a_group_session_rejoins(run: &DemoRun, test: &str, absent: &[&str], back: &[&
 #[test]
 #[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored"]
 fn in_a_netns_two_group_members_on_one_address_are_both_admitted() {
-    two_members_on_one_address_are_admitted(
-        &TOKIO_RUN,
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
         &wz_codegen_build::libtest_name!(
             in_a_netns_two_group_members_on_one_address_are_both_admitted
         ),
-    );
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    two_members_on_one_address_are_admitted(&TOKIO_RUN);
 }
 
 /// The two members with every demo on the cooperative engine.
 #[test]
 #[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface + engine-coop; Layer M runs via --ignored"]
 fn in_a_netns_two_group_members_on_one_address_are_admitted_on_the_coop_engine() {
-    two_members_on_one_address_are_admitted(
-        &COOP_RUN,
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
         &wz_codegen_build::libtest_name!(
             in_a_netns_two_group_members_on_one_address_are_admitted_on_the_coop_engine
         ),
-    );
-}
-
-/// The two members of one address on the engine of `run`, for the test named `test`.
-fn two_members_on_one_address_are_admitted(run: &DemoRun, test: &str) {
-    if wz_codegen_build::enter_network("multicast-loopback", test, &[])
-        == wz_codegen_build::NetworkRun::RanInChild
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
     {
         return;
     }
+    two_members_on_one_address_are_admitted(&COOP_RUN);
+}
+
+/// The two members of one address on the engine of `run`.
+fn two_members_on_one_address_are_admitted(run: &DemoRun) {
     let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grptwo", HOST_CIDR, PEER_CIDR);

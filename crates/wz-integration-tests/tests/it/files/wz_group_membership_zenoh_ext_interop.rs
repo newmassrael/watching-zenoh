@@ -92,8 +92,9 @@
 
 use std::fs::File;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use wz_host_test_support::stall::lasted_at_least;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wait_for_substring,
     zenoh_ext_example_binary, ChildGuard, DemoRun, COOP_RUN, TOKIO_RUN,
@@ -757,34 +758,30 @@ fn evicts_a_departed_member_on_the_lease_it_advertised(run: &DemoRun) {
     // Timed from the moment wz HAS the member, not from the spawn: the oracle's
     // own start-up is not part of the lease, and folding it in would make the
     // window a measurement of process launch cost.
-    let joined_at = Instant::now();
-
-    let expired = wait_for_substring(
-        &mut observed.wz_out,
-        &format!("event=LeaseExpired mid='{ORACLE_MEMBER}' size=1"),
-        EVICTION_DEADLINE,
-    )
-    .unwrap_or_else(|snapshot| {
-        panic!(
-            "wz still held the departed zenoh-ext member after {EVICTION_DEADLINE:?}. \
-             The oracle exits on its own {OBSERVER_ORACLE_TIMEOUT_SECS}s timeout and \
-             advertised a 3s lease, so an eviction timed on the FOREIGN lease is due \
-             at ~5.25s; wz advertised {JOIN_ISOLATION_LEASE_SECS}s, so this is the \
-             shape of wz timing the sweep on its own lease (or on DEFAULT_LEASE) \
-             instead of the decoded one\n--- wz ---\n{snapshot}\n--- wz at join ---\n{}",
-            observed.seen
-        )
-    });
-    let elapsed = joined_at.elapsed();
-
-    // Not a second spelling of the wait above: the wait proves an eviction landed
-    // in the window, this proves it was not ALREADY there when the window opened.
-    // A wz that evicted the member the instant it learned it would satisfy the
-    // wait and is a different defect entirely.
-    assert!(
-        elapsed >= Duration::from_secs(1),
-        "wz evicted the foreign member {elapsed:?} after folding it in, which is \
-         shorter than any lease either side advertises — the sweep is not waiting \
-         for a lease at all\n--- wz ---\n{expired}"
+    //
+    // The wait proves an eviction landed in the window, and its least length that it was
+    // not ALREADY there when the window opened. A wz that evicted the member the instant
+    // it learned it is a different defect: its sweep waits for no lease at all.
+    lasted_at_least(
+        "wz's eviction of the foreign member it had folded in",
+        Duration::from_secs(1),
+        || {
+            wait_for_substring(
+                &mut observed.wz_out,
+                &format!("event=LeaseExpired mid='{ORACLE_MEMBER}' size=1"),
+                EVICTION_DEADLINE,
+            )
+            .unwrap_or_else(|snapshot| {
+                panic!(
+                    "wz still held the departed zenoh-ext member after {EVICTION_DEADLINE:?}. \
+                     The oracle exits on its own {OBSERVER_ORACLE_TIMEOUT_SECS}s timeout and \
+                     advertised a 3s lease, so an eviction timed on the FOREIGN lease is due \
+                     at ~5.25s; wz advertised {JOIN_ISOLATION_LEASE_SECS}s, so this is the \
+                     shape of wz timing the sweep on its own lease (or on DEFAULT_LEASE) \
+                     instead of the decoded one\n--- wz ---\n{snapshot}\n--- wz at join ---\n{}",
+                    observed.seen
+                )
+            });
+        },
     );
 }

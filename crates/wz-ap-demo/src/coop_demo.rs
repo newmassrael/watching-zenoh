@@ -3035,13 +3035,15 @@ mod tests {
                 time.block_on(async {
                     let (first_ask, second_ask) = (asks("demo/g", "a"), asks("demo/g", "b"));
                     let turned = async {
-                        for _ in 0..20 {
+                        while first.borrow().len() < 2 || second.borrow().is_empty() {
                             world.turns_to_rest();
-                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            tokio::task::yield_now().await;
                         }
                     };
                     let joins_after = async {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        while first.borrow().is_empty() {
+                            tokio::task::yield_now().await;
+                        }
                         crate::group_join::group_join(&*dialler, &second_ask, |_, line| {
                             says(&second, line);
                         })

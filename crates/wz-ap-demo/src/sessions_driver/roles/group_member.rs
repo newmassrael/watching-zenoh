@@ -45,16 +45,16 @@ pub(crate) static ROLE: RoleDef = RoleDef::gated(
 /// is named, the group module's own default where none is.
 #[cfg(feature = "group")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MemberAsk {
+pub(crate) struct GroupMemberAsk {
     pub(crate) id: String,
     pub(crate) lease: Option<Duration>,
 }
 
 #[cfg(feature = "group")]
-impl MemberAsk {
+impl GroupMemberAsk {
     /// The member an entry joins as.
     pub(crate) fn of(args: &Args) -> Self {
-        MemberAsk {
+        GroupMemberAsk {
             id: args
                 .text("member_id")
                 .unwrap_or(DEFAULT_MEMBER_ID)
@@ -70,7 +70,7 @@ async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 #[cfg(feature = "group")]
 async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let group = ctx.text("group");
-    let member = MemberAsk::of(ctx.args());
+    let member = GroupMemberAsk::of(ctx.args());
     match ctx.session.join_group(&group, &member).await {
         Ok(_held) => {
             ctx.say
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn the_member_id_and_lease_default_as_the_one_shot_join_does() {
         let joins_as = |role: &str| {
-            let MemberAsk { id, lease } = MemberAsk::of(&entry(role).args);
+            let GroupMemberAsk { id, lease } = GroupMemberAsk::of(&entry(role).args);
             (id, lease)
         };
         assert_eq!(

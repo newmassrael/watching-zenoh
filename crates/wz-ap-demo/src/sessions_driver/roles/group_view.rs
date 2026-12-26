@@ -24,7 +24,7 @@
 use std::time::Duration;
 
 #[cfg(feature = "group")]
-use super::group_member::MemberAsk;
+use super::group_member::GroupMemberAsk;
 use crate::sessions_driver::port::both_engines;
 #[cfg(feature = "group")]
 use crate::sessions_driver::port::{DriverGroup, GroupNews};
@@ -78,7 +78,7 @@ async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 #[cfg(feature = "group")]
 async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let name = ctx.text("group");
-    let member = MemberAsk::of(ctx.args());
+    let member = GroupMemberAsk::of(ctx.args());
     let mut group = match ctx.session.join_group(&name, &member).await {
         Ok(group) => group,
         Err(e) => {
