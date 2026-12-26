@@ -148,10 +148,12 @@ plus it. The branches are:
 
 ### TP-KA-1
 
-The LT states a lease longer than the case and sends nothing more, so the implementation keeps the
-link by the lease it stated itself, the shorter of the two, and has no cause to end it. The LT
-starts a timer of T-LEASE divided by T-KA-PER-LEASE, plus X-TIMER-TOLERANCE-MS, at its OpenAck and
-again at each batch, and one of three times T-LEASE once. The branches are:
+The LT states a lease longer than the case, so the implementation keeps the link by the lease it
+stated itself, the shorter of the two. The LT sends a KeepAlive for each batch it reads and nothing
+else, so the implementation has no cause to end the link: which lease it ends the link of a silent
+peer by is asked by another case. The LT starts a timer of T-LEASE divided by T-KA-PER-LEASE, plus
+X-TIMER-TOLERANCE-MS, at its OpenAck and again at each batch, and one of three times T-LEASE once.
+The branches are:
 
 - a batch on `link`: start the first timer again, and note a KeepAlive;
 - `link-closed` on `ac`, or the first timer expiring: fail;

@@ -4,13 +4,14 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  The lower tester of TP-KA-1, in CF-UC-IUT-DIALS: it opens the session the client dials, and sends
-  nothing more for three of the leases the client stated. The lease of its own OpenAck is longer
-  than the case, so what the client owes is reckoned from the client's own, and the client has no
-  cause to end the link, which the adapter control port would say. Each batch of the client starts
-  t_due anew: the link is idle no longer than the lease divided by T-KA-PER-LEASE, and
-  X-TIMER-TOLERANCE-MS more. A client that keeps the link by other messages owes no KeepAlive, so
-  one that sent none is not judged. Nor is one whose three leases the guard leaves no time for.
+  The lower tester of TP-KA-1, in CF-UC-IUT-DIALS: it opens the session the client dials with an
+  OpenAck of a lease longer than the case, so what the client owes is reckoned from the client's
+  own. For three of those leases it sends a KeepAlive for each batch it reads and nothing else: the
+  client has no cause to end the link, which the adapter control port would say. Each batch of the
+  client starts t_due anew: it leaves the link idle no longer than the lease divided by
+  T-KA-PER-LEASE, and X-TIMER-TOLERANCE-MS more. A client that keeps the link by other messages
+  owes no KeepAlive, so one that sent none is not judged. Nor is one whose three leases the guard
+  leaves no time for.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -31,6 +32,7 @@
   <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
   <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
   <sce:import kind="test-template" src="../templates/send_open_ack.scxml" as="SendOpenAck"/>
+  <sce:import kind="test-template" src="../templates/send_keep_alive.scxml" as="SendKeepAlive"/>
   <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
@@ -53,6 +55,7 @@
     <data id="session" sce:type="uint64" expr="1"/>
     <data id="opened" sce:type="bool" expr="false"/>
     <data id="kept" sce:type="bool" expr="false"/>
+    <data id="closed" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="fitting">
     <transition cond="T_LEASE &gt; 15000" target="done">
@@ -141,7 +144,13 @@
         <if cond="transport.arm.arm === transport_message_arm_tag.keep_alive">
           <assign location="kept" expr="true"/>
         </if>
+        <if cond="transport.arm.arm === transport_message_arm_tag.close">
+          <assign location="closed" expr="true"/>
+        </if>
       </foreach>
+      <if cond="!closed">
+        <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendKeepAlive"/>
+      </if>
       <sce:start-timer timer="t_due" durationexpr="(T_LEASE / T_KA_PER_LEASE + X_TIMER_TOLERANCE_MS) / 1000"/>
     </transition>
     <transition sce:receive="ac" cond="opened" target="resetting">
