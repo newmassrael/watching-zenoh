@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A token a peer declares or undeclares was offered to every plane of a declaration, read by a body apart from the one that writes its news, and pinned by a third before a fourth called its listeners. The dispatch now ends at the token's own planes, the reading is written where its news is, and the hand-out makes the first pin itself, under the hold its producer hands it. A hand-out whose rows its caller pinned says so and is made as before.
+'''
+changes = '''
+- crates/wz-session-core/src/driver_loop.rs, slot_observer.rs: a token's record leaves the dispatch after its own planes
+- crates/wz-session-core/src/declare/liveliness_subscriber.rs: a token is read in the body that writes its news
+- crates/wz-capi-coop/src/engine/pinned.rs, queries.rs, router_role.rs, push/repeats.rs: `FirstPin` says who makes the first pin of a hand-out, and the body between a producer and the hand-out is gone
+- docs/size/steps/decl-receive.md, deploy/size-steps: sections 24 to 26 and the rows of the three steps
+- crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: the stand-in router holds no catch-all, which a build that answers Interests is told and which opened the filter the test's control holds a put back by
+'''
+verification = '''
+- On bf7ad59ef3d: cargo test -p wz-session-core --lib, all features, 1164 ran, none failed; the lent-send form (tx-lend-only, link-loss-detail), 1122 ran, none failed; the form of a link that keeps no keys, 53 ran, none failed
+- On bf7ad59ef3d: cargo test -p wz-capi-coop --lib, default features, 248 ran, none failed; all features, 1132 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 303 ran, none failed. An earlier all-features run was ended by its machine for memory and is no verdict
+- On bf7ad59ef3d: clippy --all-targets with warnings denied, exit 0: wz-session-core default and all features, wz-capi-coop default, all features and the one-link form
+- On bf7ad59ef3d: the static gates and the landing preflight, exit 0
+- Size against 63f5c2993d: nostd +48, pdef +32, api +64, ship +80 bytes of flash, RAM +0
+- Not run: the instructions and the cache misses of the three steps; the whole suites
+'''
+carry = '''
+- The instructions and the cache misses of the three steps are not measured
+'''
