@@ -1,0 +1,18 @@
+title = "a get's request leaves by one pass, its link lent once in it"
+design = "docs/size/steps/session2-stack.md"
+section = "9.20"
+status = "branch"
+branch = "s2w1-1226"
+change = "I4bd47da10c447e33c6c68192c60bd618fa6199e8"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The images are read after the step and recorded here; the instructions and the lines are the
+# measuring lane's.
+deletes = [
+    "Session::own_after_take as a body, and its later passes' copy of its first",
+    "the second lend of a face in a request's pass",
+    "GetSend::send_to as a call where a request is written after its take",
+]
+adds = ["Session::own_pass", "FaceSite::lend_where"]
+after = ["S2G-1"]
