@@ -15302,8 +15302,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Leave what the prepare took in the session's own memory, where its build finds it
     /// ([`Session::build_parked`]), and answer the engine's first holder, for an owner whose place
-    /// is written now and whose session is built later. It lies in the span of the session's
-    /// runtime, which the build makes, so it takes no byte of its own.
+    /// is written now and whose session is built later. It lies in the records the build makes
+    /// (`Session::PARKED_BYTES`), so it takes no byte of its own.
     ///
     /// # Safety
     /// The holder is not cloned, dropped or read through before [`Session::build_parked`] was handed
@@ -15313,9 +15313,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub unsafe fn park(self) -> EngineHold<Session<L, C, Abi>> {
         const {
             assert!(
-                core::mem::size_of::<Self>() <= Session::<L, C, Abi>::RUNTIME_BYTES
+                core::mem::size_of::<Self>() <= Session::<L, C, Abi>::PARKED_BYTES
                     && core::mem::align_of::<Self>() <= wz_session_core::bounded::ARENA_ALIGN,
-                "what a prepare took lies in the span of the session's runtime"
+                "what a prepare took lies ahead of the ABI's records"
             )
         };
         let this = core::mem::ManuallyDrop::new(self);
@@ -15489,6 +15489,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// faces' rooms, which lie past the transport's records.
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
         crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
+
+    /// The bytes at the front of every arena of this engine that its open leaves to the build: the
+    /// transport's records, the faces' rooms and the runtime's span, up to the ABI's records.
+    const PARKED_BYTES: usize = Self::RUNTIME_AT
+        .offset()
+        .saturating_add(Self::RUNTIME_BYTES);
 
     /// Where every plan of this engine lays out the ABI's records, past the runtime's span, and
     /// the ABI's places of the session's own, which the open writes, first in the body, which no row
@@ -15988,7 +15994,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Where a prepared session at `engine` is parked ([`Prepared::park`]): the span of its runtime.
+    /// Where a prepared session at `engine` is parked ([`Prepared::park`]): the front of its arena,
+    /// which nothing writes before the build ([`Self::PARKED_BYTES`]).
     ///
     /// # Safety
     /// `engine` is the place of an engine whose prepare ended, and its memory stands.
@@ -15999,7 +16006,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // first byte whatever the head's length, so the whole arena is read as one.
         // SAFETY: the arena holds every byte named.
         let laid = unsafe { arena.laid(arena.bytes()) };
-        laid.span(Self::RUNTIME_AT, Self::RUNTIME_BYTES).cast()
+        laid.span(wz_session_core::bounded::At::START, Self::PARKED_BYTES)
+            .cast()
     }
 
     /// Build the session `engine` was promised of ([`Prepared::park`]): every table made in the

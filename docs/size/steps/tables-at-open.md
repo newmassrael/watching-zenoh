@@ -1059,9 +1059,10 @@ judged together: the sum of the prepare and the start does not grow over the tre
 Step `ALLOC-start-builds`, of the cell `open-close`, step 2 of the three. An open that prepares a
 session and starts it later pays for what may refuse and for nothing else.
 
-- **`Prepared::park`** leaves what `prepare_over` took where the session's runtime will lie, in the
-  session's own memory, and hands out the holder the session will have. Until the tables are made the
-  session counts no holder, so a weak holder of it finds nothing.
+- **`Prepared::park`** leaves what `prepare_over` took at the front of the session's own memory, where
+  the build makes the transport's records, the faces' rooms and the runtime, and hands out the holder
+  the session will have. Until the tables are made the session counts no holder, so a weak holder of
+  it finds nothing.
 - **`Session::build_parked`** runs `build_over` over what was parked. It refuses nothing and takes no
   memory, as 6.14 holds it to.
 - **The first door makes them.** The place of a pico session's handle says that the session is
