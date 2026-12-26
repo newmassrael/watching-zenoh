@@ -781,7 +781,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     OneSided {
         name: "the release of a read .proto schema",
         handle: "wz_dissect_proto_schema_close",
-        reason: concat!("DELIBERATE: it releases what the row above hands out.",),
+        reason: "DELIBERATE: it releases what the row above hands out.",
         scope: &[],
     },
     OneSided {
@@ -798,7 +798,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
     OneSided {
         name: "the release of a planned protobuf message",
         handle: "wz_dissect_proto_plan_close",
-        reason: concat!("DELIBERATE: it releases what the row above hands out.",),
+        reason: "DELIBERATE: it releases what the row above hands out.",
         scope: &[],
     },
     OneSided {
