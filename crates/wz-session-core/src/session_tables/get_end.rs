@@ -216,7 +216,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if ends {
                 // Asked of the get found and not in the walk, which would be laid out once for a
                 // claim of one get and once for the rest.
-                if matches!(picked, GetsPicked::Claim(EndedGets(word))
+                if matches!(picked, GetsPicked::Claim(EndedGets { word, .. })
                     if word.get() & EndedGets::COUNT == 1)
                 {
                     *cursor = usize::MAX;

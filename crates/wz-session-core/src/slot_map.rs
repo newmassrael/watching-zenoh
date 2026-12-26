@@ -1108,12 +1108,12 @@ impl ChainSlots {
 
     /// [`Self::take`] for a chain that holds what the table keeps for it: refused, counted, where
     /// the slots the chains share are all taken, however many the others have left of their own.
-    pub(crate) fn take_shared(self, stride: usize) -> Option<u16> {
+    pub(crate) fn take_shared(self) -> Option<u16> {
         if self.with(|head| head.shared) == 0 {
             self.with(|head| head.refused = head.refused.saturating_add(1));
             return None;
         }
-        let at = self.take(stride)?;
+        let at = self.take()?;
         self.with(|head| head.shared = head.shared.saturating_sub(1));
         Some(at)
     }

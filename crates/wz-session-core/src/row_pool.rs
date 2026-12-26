@@ -352,9 +352,9 @@ impl RawRows {
     #[inline(always)]
     fn take_row(&self, pool: Pool, shape: &RowShape) -> Option<u16> {
         if INDEXES && shape.keyed && self.len() >= OWN_ROWS {
-            pool.take_shared(shape.slot_bytes)
+            pool.take_shared()
         } else {
-            pool.take(shape.slot_bytes)
+            pool.take()
         }
     }
 
