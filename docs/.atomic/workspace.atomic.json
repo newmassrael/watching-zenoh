@@ -13517,6 +13517,55 @@
         "the 272 and 128 bytes api and ship still owe, 148 of api's in the declaration of a matching listener",
         "the reading of the declaration cells on the landed change"
       ]
+    },
+    "Round 7919": {
+      "decision_summary": "One thread reads a stretch of repeats by one body and hands it once",
+      "changes_bullets": [
+        "A stretch writes its first sample as it writes those behind it",
+        "A sink given a stretch asks for each sample before its call",
+        "The hand-out of one thread has one call, told if it is the outer one",
+        "A stretch begun with a let-go owed is handed by a cold body, one Push",
+        "A leg builds the test of that body, which no leg had built",
+        "The names' RAM row says what a shared list repays, and what is owed"
+      ],
+      "verification_bullets": [
+        "One thread with a list of ids: 32 tests of repeats and hand-outs pass",
+        "Threads with query and a read team: 50 tests of the same names pass",
+        "Each new cut taken out turns one test red, the owed one and the outer",
+        "Sizes: nostd 160 bytes less, the api and pdef images the same",
+        "Clippy passes on the engine in two forms, the pico library in one"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "32 bytes a link of one thread kept for names have no repaying step",
+        "The lines missed are measured by the measuring lane after landing"
+      ]
+    },
+    "Round 7920": {
+      "decision_summary": "A token a peer declares or undeclares was offered to every plane of a declaration, read by a body apart from the one that writes its news, and pinned by a third before a fourth called its listeners. The dispatch now ends at the token's own planes, the reading is written where its news is, and the hand-out makes the first pin itself, under the hold its producer hands it. A hand-out whose rows its caller pinned says so and is made as before.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/driver_loop.rs, slot_observer.rs: a token's record leaves the dispatch after its own planes",
+        "crates/wz-session-core/src/declare/liveliness_subscriber.rs: a token is read in the body that writes its news",
+        "crates/wz-capi-coop/src/engine/pinned.rs, queries.rs, router_role.rs, push/repeats.rs: `FirstPin` says who makes the first pin of a hand-out, and the body between a producer and the hand-out is gone",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: sections 24 to 26 and the rows of the three steps",
+        "crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: the stand-in router holds no catch-all, which a build that answers Interests is told and which opened the filter the test's control holds a put back by"
+      ],
+      "verification_bullets": [
+        "On bf7ad59ef3d: cargo test -p wz-session-core --lib, all features, 1164 ran, none failed; the lent-send form (tx-lend-only, link-loss-detail), 1122 ran, none failed; the form of a link that keeps no keys, 53 ran, none failed",
+        "On bf7ad59ef3d: cargo test -p wz-capi-coop --lib, default features, 248 ran, none failed; all features, 1132 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 303 ran, none failed. An earlier all-features run was ended by its machine for memory and is no verdict",
+        "On bf7ad59ef3d: clippy --all-targets with warnings denied, exit 0: wz-session-core default and all features, wz-capi-coop default, all features and the one-link form",
+        "On bf7ad59ef3d: the static gates and the landing preflight, exit 0",
+        "Size against 63f5c2993d: nostd +48, pdef +32, api +64, ship +80 bytes of flash, RAM +0",
+        "Not run: the instructions and the cache misses of the three steps; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the three steps are not measured"
+      ]
     }
   },
   "inventory_entries": {
