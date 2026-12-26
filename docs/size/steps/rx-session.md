@@ -833,7 +833,7 @@ over twenty layouts and with both linkers. One layout spreads by 10 misses, so a
 instructions and L1 by twenty. A code line a receive need not read again is one miss less: the misses are of
 the cache's size, not of where the lines lie, as d9 measured with a cache that knows no conflict.
 
-**The one look.** `stands_quiet` answers one of three: nothing came; input came on marked links and all else
+**The one look.** `Session::door` answers one of three: nothing came; input came on marked links and all else
 stands; look. In the second everything a look would read was read, so the step sits, checks that the kept
 due is the one the door read, and turns the rows its marks name. No other row is reached: each was seen quiet.
 

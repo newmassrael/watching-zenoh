@@ -19,8 +19,7 @@
 // its own.
 
 //! The cooperative engine's session (`engine-coop`, docs/design/tokio-engine-exit.md, T7): opened
-//! from the configuration through the engine's factory of the open plan, as the tokio engine's is
-//! through its own, over the host's sockets and clock. On a POSIX host it is read by a task of the
+//! from the configuration through the engine's factory of the open plan, over the host's sockets and clock. On a POSIX host it is read by a task of the
 //! receive runtime and its keep-alives are sent by a task of the transmit runtime (the async driver
 //! of 2.3 and 2.5, `wz-driver-tokio`), as upstream's receive and transmit tasks run there; on
 //! Windows, where the reactor cannot wait on the stack's handles, by a read task and a keep-alive
@@ -469,6 +468,12 @@ pub(super) struct CoopSession {
     /// The runtime admin space the document enables (`adminspace/enabled`), declared once the
     /// session stands ([`CoopSession::host_admin_space`]); `None` where it does not.
     admin_space: Option<wz_capi_coop::admin_space::AdminSpace>,
+    /// The role the node opened as, which its lifecycle queries' keys name.
+    #[cfg(feature = "session-lifecycle")]
+    whatami: wz_session_core::WhatAmI,
+    /// Whether the node hosts its lifecycle queries ([`CoopSession::host_session_lifecycle`]).
+    #[cfg(feature = "session-lifecycle")]
+    hosts_lifecycle: std::sync::atomic::AtomicBool,
     /// The row of each entity the session declared, by the id the API names it by: the engine
     /// names an entity by its row and the wire by its id ([`SessionApi::entity_id_of`]), and an
     /// undeclaration is handed the id.
@@ -557,7 +562,7 @@ impl CoopSession {
             // Upstream's wire, where zenoh and zenoh-pico write an act apart.
             wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
-            // its own liveliness gets with them, as the tokio engine's does.
+            // its own liveliness gets with them.
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
             // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
             clock_moves: None,
@@ -749,6 +754,10 @@ impl CoopSession {
                 policy,
                 publication_qos: session.publication_qos,
                 admin_space,
+                #[cfg(feature = "session-lifecycle")]
+                whatami,
+                #[cfg(feature = "session-lifecycle")]
+                hosts_lifecycle: std::sync::atomic::AtomicBool::new(false),
                 rows: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 shm_promotion: session.shm_promotion,
@@ -894,6 +903,78 @@ impl CoopSession {
         }
     }
 
+    /// Host the lifecycle queries of the node under `policy`, a queryable on each of their key
+    /// expressions as the node's own, which its close ends. A node whose policy holds no key of its
+    /// zid hosts them and refuses every sealed command, saying why.
+    #[cfg(feature = "session-lifecycle")]
+    pub(super) fn host_session_lifecycle(
+        &self,
+        policy: crate::api::session_lifecycle::LifecyclePolicy,
+    ) -> ZResult<crate::api::session_lifecycle::HostedLifecycle> {
+        use std::sync::atomic::Ordering;
+
+        use wz_capi_coop::lifecycle::{SessionLifecycle, COMPLETE};
+        use wz_capi_port::{ListenerAsk, QueryRow, QueryableSink};
+        use wz_open_plan::lifecycle_seal::{
+            lifecycle_reset_seed_from_os_entropy, lifecycle_seal_from_os_entropy,
+            LifecycleSealError,
+        };
+        use wz_session_core::query_sink::QueryRef;
+
+        // Read before the node is marked, so a refused host leaves it free to be asked again.
+        let seed = lifecycle_reset_seed_from_os_entropy()
+            .map_err(|error| zerror!("no entropy for the table of the resets taken: {error}"))?;
+        let zid = wz_session_core::zid_hex::zid_to_zenoh_hex(&self.drive.zid());
+        let seal = match policy.node_key {
+            None => Err(String::from("the node was given no key of its zid")),
+            Some(key) => match lifecycle_seal_from_os_entropy(&zid, &policy.grants, key) {
+                Ok(seal) => Ok(seal),
+                Err(error @ LifecycleSealError::Entropy(_)) => {
+                    return Err(zerror!("{error}").into());
+                }
+                Err(error) => Err(error.to_string()),
+            },
+        };
+        if self.hosts_lifecycle.swap(true, Ordering::Relaxed) {
+            return Err(zerror!("the node hosts its lifecycle queries already").into());
+        }
+        let queries =
+            SessionLifecycle::new(self.drive.engine_hold(), self.whatami, policy.grants, seed);
+        let (queries, unsealed) = match seal {
+            Ok(seal) => (queries.with_seal(seal), None),
+            Err(why) => (queries, Some(why)),
+        };
+        let key_exprs = queries.patterns();
+        let queries = std::sync::Arc::new(queries);
+        for key in &key_exprs {
+            let queries = std::sync::Arc::clone(&queries);
+            let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _| {
+                if let Some(answered) = queries.answer(query, row) {
+                    tracing::debug!("lifecycle query {}: {answered:?}", query.keyexpr);
+                }
+            });
+            SessionApi::declare_entity_on_wire(
+                self.drive.engine_ref(),
+                key,
+                port_glue::wire_key_of(0, None),
+                None,
+                ListenerAsk::queryable(
+                    port_glue::engine_locality(Locality::Any),
+                    COMPLETE,
+                    false,
+                    sink,
+                ),
+            )
+            .map_err(|refused| {
+                zerror!("the lifecycle queries on {key} are not hosted: {refused}")
+            })?;
+        }
+        Ok(crate::api::session_lifecycle::HostedLifecycle {
+            key_exprs,
+            unsealed,
+        })
+    }
+
     /// The quality of service `qos/publication` sets for a publication on `key_expr`, from the
     /// rules the open compiled ([`port_glue::publisher_qos_overwrite`]): what a put, a delete and
     /// a publisher's declaration write over what the application states, as upstream's builders
@@ -918,7 +999,7 @@ impl CoopSession {
         peers
     }
 
-    /// Declare `keyexpr` on the session, as the tokio engine's session declares one: `None` once
+    /// Declare `keyexpr` on the session: `None` once
     /// the engine has no entity id left, which names the key whole.
     pub(super) fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
         match SessionApi::acquire_keyexpr_id(self.drive.engine_ref(), keyexpr) {
@@ -967,7 +1048,7 @@ impl CoopSession {
     }
 
     /// Put or delete `publication` on every link and to the session's own subscribers its
-    /// destination allows, as the tokio engine's session does through the same port. A put whose
+    /// destination allows. A put whose
     /// payload is a buffer of shared memory, or one its promotion copies into the provider, is sent
     /// as the buffer: its descriptor to a peer that negotiated shared memory, its bytes to any
     /// other, and the buffer to a subscriber of the session.
@@ -1057,8 +1138,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            retry: _,
-            atomic: _,
         } = publisher;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1237,7 +1316,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            peer: _,
         } = querier;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1411,8 +1489,7 @@ impl CoopSession {
         }
     }
 
-    /// The next timestamp off the node's clock, or `None` for a node that holds none, as the
-    /// tokio engine's session reads it through the port.
+    /// The next timestamp off the node's clock, or `None` for a node that holds none.
     pub(super) fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
         SessionApi::node_timestamp(self.drive.engine_ref())
             .as_ref()
@@ -1496,7 +1573,7 @@ impl CoopClock {
 /// and hands every answer on (`zenoh/src/api/scouting.rs` @
 /// `let scout = Runtime::scout(&sockets, what, &addr, move |hello| {`), run on a thread of its own
 /// where upstream runs a task. A Hello that names no role or an id of no length is left out, and so
-/// is a locator that does not parse, as the tokio engine's scout leaves them out.
+/// is a locator that does not parse.
 pub(super) fn start_scout(
     what: zenoh_protocol::core::WhatAmIMatcher,
     config: &Config,
@@ -1863,6 +1940,13 @@ mod tests {
         feature = "time-base"
     ))]
     mod routers;
+    #[cfg(all(
+        feature = "session-lifecycle",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod session_lifecycle;
     #[cfg(all(
         feature = "shared-memory",
         feature = "app-transport",
@@ -2269,8 +2353,8 @@ mod tests {
     }
 
     /// A set of links stated on each entity and operation the engine carries is taken where the
-    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off,
-    /// as on the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// link sets, which refuses every set; and where it is off, by a set that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "link-restriction")]
@@ -2315,8 +2399,8 @@ mod tests {
     }
 
     /// A retry stated on a put and on a delete is taken where the build's
-    /// `publisher-admission-retry` is on and refused in the policy's words where it is off, as on
-    /// the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `publisher-admission-retry` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// retry, which refuses every one; and where it is off, by a retry that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "admission-retry")]
@@ -2339,8 +2423,8 @@ mod tests {
     }
 
     /// The all-or-none form stated on a put and on a delete is taken where the build's
-    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off, as on the
-    /// tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// `atomic-tx`, which refuses the form; and where it is off, by a form that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "atomic-publish")]
@@ -2362,7 +2446,7 @@ mod tests {
     }
 
     /// A get addressed to one node is taken where the build's `targeted-query` is on and refused
-    /// in the policy's words where it is off, as on the tokio engine. Turned red, where the policy
+    /// in the policy's words where it is off. Turned red, where the policy
     /// is on, by an engine built without its gets to a peer, which refuses every one; and where it
     /// is off, by a node that reaches the engine unjudged, which the engine refuses in its own
     /// words.
@@ -2398,7 +2482,7 @@ mod tests {
     }
 
     /// `qos/publication` on this engine: every case the surfaces of the key are held to (the C ABI
-    /// and the tokio engine run the same ones), through what a put writes over its own QoS before
+    /// runs the same ones), through what a put writes over its own QoS before
     /// it is handed to the engine. A setting the case leaves unset is the builder's own. Turned
     /// red by a session that gives a put nothing (`CoopSession::publisher_qos_overwrite`
     /// answering the default), or by an open that refuses the key.

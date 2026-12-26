@@ -37,7 +37,7 @@ needs = ["actionlint", "shellcheck"]
 
 [[lane]]
 # Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)" (scripts/verify.sh,
-# which installs the nightly crates/wz-fuzz pins through it). Vcov, Vtsan, Vasan: the C library's feature set is the
+# which asks it for the nightly crates/wz-fuzz pins and the components of it the lane needs). Vcov, Vtsan, Vasan: the C library's feature set is the
 # profile the pinned Kconfig interpreter resolves (scripts/lib/verify_plan.py), which scripts/verify.sh provisions.
 id = "Vcov"
 needs = ["rustup"]
@@ -254,11 +254,6 @@ modules = ["vsock_loopback"]
 id = "Z8"
 part_key = "WZ_Z8_PART"
 parts = ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]
-
-[[lane]]
-id = "Z8c"
-part_key = "WZ_Z8C_PART"
-parts = ["python3", "scripts/lib/z8_upstream_suite.py", "parts", "--engine", "coop"]
 
 # The scripts other than scripts/run-ci.sh that source scripts/lib/guarded-test.sh: a lane that runs one runs its
 # tests in the isolated network, a stack made in the sandbox the lane then asks for.

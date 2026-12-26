@@ -3458,14 +3458,15 @@ const ENDED_LEFT: u64 = 1 << 32;
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
 /// held it to hand out once the tables are let go: no other take of the ended gets picks them
 /// ([`SessionTables::take_get`]), so what a get held is handed by the thread that ended it,
-/// whatever gets another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
-/// say whether it holds one get or more.
+/// whatever gets another thread ends meanwhile.
 #[must_use = "the gets named are handed out by no one else"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndedGets {
+    /// The claim's number, which each row of it keeps, over two bits that say whether it holds one
+    /// get or more.
     word: core::num::NonZeroU32,
-    /// The place of the first row of the claim: its hand-out reads no row before it.
-    from: u16,
+    /// The get of a claim of one, so its take walks no row; `None` for a claim of more.
+    one: Option<PendingGetHandle>,
 }
 
 impl EndedGets {
@@ -3534,17 +3535,40 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// Every token standing, in the table's order.
+    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_token`]).
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        #[cfg(any(test, feature = "liveliness-token"))]
+        let held = usize::from(self.0.own_tokens);
+        #[cfg(not(any(test, feature = "liveliness-token")))]
+        let held = 0;
+        held
+    }
+
+    /// Whether the session holds no token of its own.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every token standing, in the table's order: no row past the last of them is read, and none
+    /// at all where none stands.
     pub fn iter(&self) -> impl Iterator<Item = (TokenHandle, &Subscriber<F, P>)> + '_ {
         self.0
             .entity_rows()
             .filter(|(_, row)| row.callback.kind() == ListenerKind::Token)
+            .take(self.len())
             .map(|(handle, row)| (handle.tag(), row))
     }
 
     /// The next token standing at or after `cursor`, the cursor moved past it, so a walk goes on in
-    /// a later hold: one that stands all along is read once ([`SessionTables::next_entity`]).
+    /// a later hold: one that stands all along is read once ([`SessionTables::next_entity`]), and no
+    /// row where none stands.
+    #[inline(always)]
     pub fn next_from(&self, cursor: &mut usize) -> Option<&Subscriber<F, P>> {
+        if self.is_empty() {
+            return None;
+        }
         while let Some((_, row)) = self.0.next_entity(cursor) {
             if row.callback.kind() == ListenerKind::Token {
                 return Some(row);
@@ -5098,6 +5122,10 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The one table of entities: the subscribers, the liveliness subscribers, the tokens, the
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
+    /// The tokens standing in the table of entities, so a session that holds none reads no row to
+    /// find it so ([`Self::count_token`]). No wider than the count of the table's rows is.
+    #[cfg(any(test, feature = "liveliness-token"))]
+    own_tokens: u16,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
@@ -5119,8 +5147,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The claim the gets that end now are of, as its word ([`EndedGets`]): what a hold that may
     /// have ended one reads with no walk ([`Self::take_ended_gets`]).
     ending: u32,
-    /// The place of the first row of that claim, while it counts one ([`Self::note_ended`]).
-    ended_from: u16,
+    /// The get that ended last, for the claim that holds it alone.
+    last_ended: Option<PendingGetHandle>,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -5585,6 +5613,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             drops_interests: false,
             keyexprs: SlotMap::new(),
             subscribers: SlotMap::new(),
+            #[cfg(any(test, feature = "liveliness-token"))]
+            own_tokens: 0,
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
@@ -5595,7 +5625,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             gets_held: GetsHeld::default(),
             get_due: 0,
             ending: 0,
-            ended_from: 0,
+            last_ended: None,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
             rows: Default::default(),
@@ -6741,6 +6771,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.declared_epoch = self
                     .declared_epoch
                     .wrapping_add(u64::from(kind.judges_writes()));
+                self.count_token(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, number, owner, links) => {
@@ -7407,6 +7438,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.declared_epoch = self
             .declared_epoch
             .wrapping_add(u64::from(kind.judges_writes()));
+        self.count_token(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7417,6 +7449,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let _ = self.end_filter(filter, None, gone);
         }
         Some(())
+    }
+
+    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens, where it
+    /// is one ([`OwnTokens::len`]): the one write of a row and the one end of it alone do.
+    #[inline(always)]
+    fn count_token(&mut self, kind: ListenerKind, by: i16) {
+        #[cfg(any(test, feature = "liveliness-token"))]
+        if Self::TOKEN_ROWS && kind == ListenerKind::Token {
+            self.own_tokens = self.own_tokens.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token")))]
+        let _ = (kind, by);
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
@@ -8564,29 +8608,44 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         mark: impl FnOnce(&ReplyCallback<F>),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        let mut mark = Some(mark);
-        self.retire_marked(handle, &mut |callback| {
-            if let Some(mark) = mark.take() {
-                mark(callback);
-            }
-        })
+        let lend = self.pending_gets_lend();
+        #[cfg(feature = "storage-profile")]
+        let held = self.held_lend();
+        let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
+        Self::retire_entry(
+            entry,
+            #[cfg(feature = "storage-profile")]
+            self.held.lend(held),
+            mark,
+        )
     }
 
-    /// [`Self::cancel_get`], its mark lent.
-    // Out of line and over a lent mark: a cancellation, the hand-out of an ended get and a walk
-    // that ends many each inlined the retirement with its own mark.
-    #[inline(never)]
-    fn retire_marked(
-        &mut self,
+    /// The live get `handle` names, found once in `gets`, the pending gets' table alone, so what
+    /// the row's get holds back is let go of beside it.
+    fn get_entry<'t>(
+        gets: &'t mut PendingGetsKept<F, P>,
+        lend: SlotsLend<PendingGet<F, P>, PENDING_GET_ROWS, P>,
         handle: PendingGetHandle,
-        mark: &mut dyn FnMut(&ReplyCallback<F>),
+    ) -> Option<Entry<'t, kind::PendingGet, PendingGet<F, P>>> {
+        <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(gets)?
+            .lend(lend)
+            .into_entry(handle)
+    }
+
+    /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
+    /// still holds back in `held` ([`Self::cancel_get`]).
+    // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
+    #[inline]
+    fn retire_entry(
+        mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
+        #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
+        mark: impl FnOnce(&ReplyCallback<F>),
     ) -> Option<Removal<PendingGet<F, P>>> {
-        let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
-        let mut held = row.held.get();
+        let mut chain = row.held.get();
         #[cfg(feature = "liveliness-get")]
         let (kind, before) = (
             if row.is_query() {
@@ -8603,10 +8662,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "liveliness-get")]
         self.let_go_of_get(kind, handle.place(), before);
         #[cfg(feature = "storage-profile")]
-        {
-            let lend = self.held_lend();
-            self.held.lend(lend).let_go(&mut held);
-        }
+        held.let_go(&mut chain);
         removed
     }
 
@@ -8693,7 +8749,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(GetFate::Answered);
         row.until = EndedGets::number(ending);
-        self.note_ended(handle);
+        self.ending = EndedGets::with_one(ending);
+        self.last_ended = Some(handle);
         Some(LegEnded::Over)
     }
 
@@ -8856,7 +8913,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
-        self.note_ended(handle);
+        self.ending = EndedGets::with_one(ending);
+        self.last_ended = Some(handle);
         true
     }
 
@@ -8872,8 +8930,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         self.ending = (claim | EndedGets::COUNT).wrapping_add(1);
-        let from = self.ended_from;
-        core::num::NonZeroU32::new(claim).map(|word| EndedGets { word, from })
+        let one = if claim & EndedGets::COUNT == 1 {
+            self.last_ended
+        } else {
+            None
+        };
+        core::num::NonZeroU32::new(claim).map(|word| EndedGets { word, one })
     }
 
     /// Leave the gets that ended since the last claim to the thread that takes what was left

@@ -21,7 +21,7 @@
 //! The simulated world as a crate above this one has it (`zenoh::test_support`, the feature
 //! `test-support`): through the crate's public paths alone, with no `cfg(test)` of the crate.
 
-#![cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
+#![cfg(feature = "test-support")]
 
 use wz_test_panics as _;
 

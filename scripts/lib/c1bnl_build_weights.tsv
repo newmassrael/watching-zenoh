@@ -1079,7 +1079,6 @@ wz-runtime-tokio:ce6f6a2f 25
 wz-runtime-tokio:d5444f7e 15
 wz-runtime-tokio:f8d7dc85 27
 wz-runtime-tokio:face_pump::tests:::02dad6f1 66 wz-runtime-tokio:1518e00e
-wz-runtime-tokio:lifecycle_seal:::feee384c 39 wz-runtime-tokio:5f4757e9
 wz-runtime-tokio:multicast_glue:4c31cf14 51 wz-runtime-tokio:05ba8304
 wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 53 wz-runtime-tokio:4bf74d27
 wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 40 wz-runtime-tokio:4f60a7a1
@@ -1400,7 +1399,6 @@ zenoh:api::config::tests:::393d45d5 56 zenoh:5e184710
 zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 62 zenoh:fe07958a
 zenoh:api::loader:::8fa37c02 54 zenoh:26e0c2f4
 zenoh:api::plugins:::5b69e0e8 70 zenoh:893ee6d6
-zenoh:api::receive_watch:::d3b899f3 55 zenoh:a9230d61
 zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
 zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
 zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797
@@ -1410,14 +1408,11 @@ zenoh:api::session::coop_engine::tests::handshake:::908a7560 46 zenoh:011e47a7
 zenoh:api::session::coop_engine::tests::plugins:::9739ad13 54 zenoh:0691537c
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 59 zenoh:6cda65e2
 zenoh:api::session::tests:::393d45d5 47 zenoh:e4d34a3b
-zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 71 zenoh:4d9c0a36
 zenoh:api::session::tests::admin_bytes:::3057e504 53 zenoh:825cf0a2
-zenoh:api::time_base::tests:::0a17fd74 50 zenoh:cc4e9841
 zenoh:e4d34a3b 52
 zenoh:f7743964 53
 zenoh:fe07958a 31
 zenoh:files:::9c18b97a 49 zenoh:3750bfed
-zenoh:files::spans:::04183806 44 zenoh:b7c5abcb
 zenoh:files::spans:::e90a09c9 63 zenoh:1d67e508
 zenoh:links:::2043d774 57 zenoh:543d799a
 zenoh:links:::cb9002a0 72 zenoh:f7743964

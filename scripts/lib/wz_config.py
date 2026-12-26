@@ -5726,11 +5726,11 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "each domain bundle of the facade",
             {bundle: bundle for bundle in bundles}),
         "zenoh-examples": (
-            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the cooperative arm of the Rust examples",
-             "# builds it (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
+            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the Rust examples build it over the family",
+             "# (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
              "# `--resolve-stand-in-env` gives that build (C1cn)."),
-            "the family's zenoh as the Rust examples build it on an engine its default does not name",
-            {"coop": ",".join(z8_upstream_suite.examples_zenoh_features("coop"))}),
+            "the family's zenoh as the Rust examples build it",
+            {"wz": ",".join(z8_upstream_suite.examples_zenoh_features())}),
     }
     # A set with no form is left out, not written empty: a lane that reads it fails on a set the
     # tables do not hold (`row_table.forms`), where an empty one would build nothing and pass.
@@ -10671,11 +10671,11 @@ def stand_in_domain_findings(decl: dict, abi: str, carries: set[str], env: dict[
 
 def stand_in_builds() -> list[tuple[str, str, list[str]]]:
     """The builds a lane resolves with `--resolve-stand-in-env`, as (ABI, crate, features): the
-    family's zenoh of the cooperative arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
+    family's zenoh of the wz arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
     with the features its examples package builds (`z8_upstream_suite.examples_zenoh_features`)."""
     import z8_upstream_suite
 
-    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features("coop"))]
+    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features())]
 
 
 def stand_in_build_findings(decl: dict) -> list[str]:
@@ -12691,7 +12691,7 @@ def cmd_selftest() -> int:
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
-               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "coop").split(","))]
+               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "wz").split(","))]
                == stand_in_builds())
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
@@ -15245,13 +15245,11 @@ Close early.
            "keeps none, without its defaults",
            ("y", "g") in fixture_on(["named"]) and ("y", "default") not in fixture_on(["named"]))
     coop_examples = features_turned_on("wz-zenoh", ["", "engine-coop", "transport_tcp", "transport_udp"])
-    expect("the family's zenoh on the cooperative engine does not carry what only its tokio "
-           "engine's crate turns on, through a weak edge of its transports; its default does",
+    expect("the family's zenoh does not carry a feature of the session core that none of its "
+           "crates turns on, and carries what its own manifest does",
            (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask") not in coop_examples
            and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "tls-material-at-link") not in coop_examples
-           and (SESSION_CORE, "original-zenoh") in coop_examples
-           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask")
-           in features_turned_on("wz-zenoh", ["", "default"]))
+           and (SESSION_CORE, "original-zenoh") in coop_examples)
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
     expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
            "session core, with what the entry turns on",
@@ -16941,19 +16939,18 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    _run_here("--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop")
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
-            # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
-            # default moved to that engine, transports and all (`parity_stand_in_env`), under this
-            # environment. Red when it states a policy of code that build does not carry: Cargo takes
+            # The wz arm of pico-compare's Rust examples builds the family's zenoh at its default,
+            # transports and all (`parity_stand_in_env`), under this environment. Red when it states a policy of code that build does not carry: Cargo takes
             # no weak edge (`x?/f`) into a crate the build leaves out, and a default stated outside
             # the build's domain stops it (`default_is_allowed` of the generated module).
             import z8_upstream_suite
 
-            examples_coop = z8_upstream_suite.examples_zenoh_features("coop")
-            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_coop))
-            expect("the cooperative examples arm is stated no policy whose code its build does not carry",
+            examples_feats = z8_upstream_suite.examples_zenoh_features()
+            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_feats))
+            expect("the examples' wz arm is stated no policy whose code its build does not carry",
                    "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
                    and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
-            examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
+            examples_carries = stand_in_session_core("wz-zenoh", examples_feats, "zenoh")
             over_read = examples_carries | {"keyexpr-declare-on-interest", "scout-wildcard-ask", "tls-material-at-link"}
             over_findings = stand_in_domain_findings(
                 decl, "core", examples_carries,

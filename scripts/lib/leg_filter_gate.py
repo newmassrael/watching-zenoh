@@ -55,7 +55,7 @@ computes, or whose package no workspace of the tree reads, is read without them 
 
 A test behind a non-default feature runs only where a leg turns the feature on, and one that landed
 with no such leg was named first by the night's census, which builds every package twice
-(`nondefault-tests-census.sh --census`). The other direction of the same reading builds nothing: of
+(`nondefault-tests-census.sh`). The other direction of the same reading builds nothing: of
 each package of the legs' workspace, every test the sources spell in the library, the binaries and
 the test targets is one a leg of the table or a call of `run-ci.sh` selects in a build that meets its
 needs, and is not one that leg hands off, or is a row of the census's `SKIPS`. A test the census

@@ -46,6 +46,15 @@ pub enum GetsPicked {
 }
 
 impl GetsPicked {
+    /// The one get the pick names itself, which its take reads with no walk of the table.
+    const fn named(self) -> Option<PendingGetHandle> {
+        match self {
+            Self::One(get) => Some(get),
+            Self::Claim(claim) => claim.one,
+            Self::Owner(_) | Self::Each => None,
+        }
+    }
+
     /// The fate an end of these gets stops each it takes with, written to the get's row before
     /// its mark, so no call of it made after hands anything: a cancel's (of one get, or of one
     /// owner's) or the close's. `None` for the hand-out of a claim, whose rows keep how each ended.
@@ -124,18 +133,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at_deadline: HeldRepliesAtDeadline,
         ender: &mut impl EndsGets<F>,
     ) -> Option<TakenGet<F, P>> {
-        let (handle, end) = self.next_to_end(picked, cursor)?;
+        let handle = match picked.named() {
+            // Taken once: no row past it is read, for it or for another.
+            Some(get) if core::mem::replace(cursor, usize::MAX) == 0 => get,
+            Some(_) => return None,
+            None => self.next_to_end(picked, cursor)?.0,
+        };
         let claim = matches!(picked, GetsPicked::Claim(_));
+        #[cfg(feature = "storage-profile")]
+        let held_lend = self.held_lend();
+        let lend = self.pending_gets_lend();
+        let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
         // Read in place: a call that runs names the whole row, which a reference that may change
         // it would end.
-        let row = self.kept_pending_get(handle)?;
+        let row = entry.get()?;
         // A stop is written before anything is lent or begun, so no call made after it hands.
         let end = match picked.stops() {
             Some(stop) => {
                 row.give_fate(stop);
                 stop
             }
-            None => end,
+            None => row.fate(),
         };
         let told = row.told;
         let expose = row.expose;
@@ -149,8 +167,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             } else {
                 crate::reply_hold::HeldChain::default()
             };
-            let lend = self.held_lend();
-            let held = self.held.lend(lend).lend_chain(&mut chain);
+            let held = self.held.lend(held_lend).lend_chain(&mut chain);
             let hands = hands || !held.is_empty();
             (held, hands)
         };
@@ -159,18 +176,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Begun before the retirement, which no call begins after: the row stays where it lies
         // until the last call of it ends, this one among them.
         let call = if hands && running {
-            self.begin_reply(handle)
+            Self::begin_on(row)
         } else {
             None
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let callback =
-            match self.retire_marked(handle, &mut |callback| ender.mark(callback, end))? {
-                Removal::Taken(GetRow { callback, .. }) => Some(callback),
-                Removal::AfterCalls => None,
-            };
-        // A claim of one get reads no row past it.
+        let callback = match Self::retire_entry(
+            entry,
+            #[cfg(feature = "storage-profile")]
+            self.held.lend(held_lend),
+            |callback| ender.mark(callback, end),
+        )? {
+            Removal::Taken(GetRow { callback, .. }) => Some(callback),
+            Removal::AfterCalls => None,
+        };
         let mut next = *cursor;
         let more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {
@@ -186,11 +206,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// The next get at or after `cursor` that `picked` names, and how it stands, the cursor moved
-    /// past it: the one get a cancel names, once; else the next ended get of a claim, still to be
-    /// handed out, or the next get of the owner it names, or the next get, standing or ended. Reads
-    /// from cursor `0` to `None` find each such get once, and a get retired on the way is not
-    /// found again; a read of a claim of one get reads no row past it.
+    /// The next get at or after `cursor` that `picked` picks, and how it stands, the cursor moved
+    /// past it: an ended get of a claim, still to be handed out, a get of the owner it names, or
+    /// any get, standing or ended. Reads from cursor `0` to `None` find each such get once, and a
+    /// get retired on the way is not found again. A pick that names its get walks nothing
+    /// ([`Self::take_get`]).
     // Out of line: a take finds its get and the next by this one read of the table.
     #[inline(never)]
     pub(super) fn next_to_end(
@@ -198,29 +218,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         picked: GetsPicked,
         cursor: &mut usize,
     ) -> Option<(PendingGetHandle, GetFate)> {
-        if let GetsPicked::One(get) = picked {
-            return (core::mem::replace(cursor, 1) == 0).then_some((get, GetFate::Standing));
-        }
-        if let GetsPicked::Claim(claim) = picked {
-            *cursor = (*cursor).max(usize::from(claim.from));
-        }
         loop {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
             let ends = match picked {
-                GetsPicked::Claim(EndedGets { word, .. }) => {
-                    row.fate() != GetFate::Standing && row.until == EndedGets::number(word.get())
+                GetsPicked::Claim(claim) => {
+                    row.fate() != GetFate::Standing
+                        && row.until == EndedGets::number(claim.word.get())
                 }
+                GetsPicked::One(get) => handle == get,
                 GetsPicked::Owner(owner) => row.owner == Some(owner),
-                GetsPicked::One(_) | GetsPicked::Each => true,
+                GetsPicked::Each => true,
             };
             if ends {
-                // Asked of the get found and not in the walk, which would be laid out once for a
-                // claim of one get and once for the rest.
-                if matches!(picked, GetsPicked::Claim(EndedGets { word, .. })
-                    if word.get() & EndedGets::COUNT == 1)
-                {
-                    *cursor = usize::MAX;
-                }
                 return Some((handle, row.fate()));
             }
         }

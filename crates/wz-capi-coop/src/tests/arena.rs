@@ -2265,15 +2265,15 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_its_claims_and_the_sna
     }
 }
 
-/// A group's member rows declare the chain buffers they claim at once, a pair for each member row
-/// (`MAX_GROUP_MEMBERS`), or the larger of that and a Router's where the session may hold one,
+/// A group's member rows declare the chain buffers they claim at once, one for each channel of each
+/// member row (`MAX_GROUP_MEMBERS`), or the larger of that and a Router's where the session may hold one,
 /// and a session claims them for the groups its plan makes a place for (`arena::group_rows`), not
 /// for each group its config names. Turned red by a declaration other than what the rows hold, or
 /// by claims counted for a group past `GROUP_FACES`, which the open refuses.
 #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
 #[test]
 fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
-    let rows = caps::MAX_GROUP_MEMBERS * 2;
+    let rows = caps::MAX_GROUP_MEMBERS * wz_session_core::sn::PEER_CHANNELS;
     let each = if cfg!(feature = "reassembly-router") {
         rows.max(wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS)
     } else {
@@ -2291,8 +2291,8 @@ fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
 }
 
 /// A session whose transport is a group holds its table of chains for the group's member rows,
-/// which hold a pair for each member, as zenoh-pico's member entries hold a buffer for each
-/// reliability: the table is every chain its links and its group claim, and never empty where a
+/// which hold one for each channel of each member, as zenoh-pico's member entries hold a buffer for
+/// each reliability: the table is every chain its links and its group claim, and never empty where a
 /// member may fragment. Turned red by a table that counts the links' claims alone, which lays none
 /// out for a session of no link beside its group, or one held to the stated `REASSEMBLY_CHAINS`.
 #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
@@ -2339,15 +2339,16 @@ fn a_build_without_groups_counts_no_claim_for_a_group_it_refuses() {
     );
 }
 
-/// A link's stage declares the chain buffers it claims at once: one for each reliability where
-/// the link rejoins in its own buffers, and a Router's slots with the message it keeps where the
-/// session may hold a Router. Turned red by a declaration other than what the stage holds.
+/// A link's stage declares the chain buffers it claims at once: one for each channel its peer
+/// numbers its fragments on where the link rejoins in its own buffers, and the larger of those and a
+/// Router's slots with the message it keeps where the session may hold a Router. Turned red by a declaration other than what the stage holds.
 #[test]
 fn a_links_stage_claims_a_buffer_a_reliability_or_a_routers_slots_and_its_kept_message() {
+    use wz_session_core::sn::PEER_CHANNELS;
     let expected = if cfg!(feature = "reassembly-router") {
-        wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS
+        PEER_CHANNELS.max(wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS)
     } else {
-        2
+        PEER_CHANNELS
     };
     assert_eq!(crate::engine::LINK_CHAINS, Some(expected));
 }

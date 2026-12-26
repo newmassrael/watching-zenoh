@@ -145,13 +145,8 @@ mod on_the_wire {
     /// enough for the stand-in to rejoin (its chains are held to zenoh-pico's bound).
     static CHAIN: [u8; 3_500] = [b'f'; 3_500];
 
-    /// The sending times of the fragments a session under `pacing` sent the stand-in for one put of
-    /// [`CHAIN`], once the stand-in rejoined it.
-    fn fragment_times(pacing: DatagramFragmentPacing) -> Vec<u64> {
-        let sim = Sim::new(SEED);
-        let router = sim.stand_in(CatchAll::Held);
-        let policy = under(pacing);
-        let mut config = sim.config();
+    /// State [`BURST`] and [`GAP_US`] in the limits of `config`.
+    fn pace(config: &mut crate::tests::Stated) {
         config
             .limits
             .select_datagram_fragment_burst(BURST)
@@ -160,6 +155,25 @@ mod on_the_wire {
             .limits
             .select_datagram_fragment_gap_us(usize::try_from(GAP_US).expect("a small gap"))
             .expect("a gap in the domain");
+    }
+
+    /// The sending times of the fragments among `timed`, each a time and a first byte.
+    fn fragments_of(timed: Vec<(u64, u8)>) -> Vec<u64> {
+        timed
+            .into_iter()
+            .filter(|&(_, header)| is_fragment(&[header]))
+            .map(|(sent_us, _)| sent_us)
+            .collect()
+    }
+
+    /// The sending times of the fragments a session under `pacing` sent the stand-in for one put of
+    /// [`CHAIN`], once the stand-in rejoined it.
+    fn fragment_times(pacing: DatagramFragmentPacing) -> Vec<u64> {
+        let sim = Sim::new(SEED);
+        let router = sim.stand_in(CatchAll::Held);
+        let policy = under(pacing);
+        let mut config = sim.config();
+        pace(&mut config);
         let engine = sim.open_ip_under(config, policy);
         sim.steps_until(&engine, 10, "the link to come up", || {
             engine.faces_up() == 1
@@ -182,12 +196,7 @@ mod on_the_wire {
                     .any(|(_, payload)| payload.as_slice() == CHAIN.as_slice())
             })
         });
-        let times: Vec<u64> = sim
-            .timed_to(STAND_IN_AT)
-            .into_iter()
-            .filter(|&(_, header)| is_fragment(&[header]))
-            .map(|(sent_us, _)| sent_us)
-            .collect();
+        let times = fragments_of(sim.timed_to(STAND_IN_AT));
         assert!(
             times.len() > BURST,
             "CONTROL: the put left as more fragments than a burst: {times:?}"
@@ -195,14 +204,72 @@ mod on_the_wire {
         times
     }
 
-    /// With the policy on, the fragments of a burst leave back to back and the first of the next
-    /// burst no sooner than the gap after the last write: no fragment is on the wire after a burst
-    /// before the gap. Turned red by a session that never hands its link the pacer
-    /// (`SessionLinkActions::enter_established`'s `pace_fragments`), or a link that writes a fragment
-    /// whose wait is not spent (`StreamFlow::keep_paced`).
-    #[test]
-    fn a_paced_session_leaves_the_gap_after_each_burst_of_fragments() {
-        let times = fragment_times(DatagramFragmentPacing::On);
+    /// The sending times of the fragments a member of a group under `pacing` sent the group for one
+    /// put of [`CHAIN`], read as another member's host receives them.
+    #[cfg(feature = "group")]
+    fn group_fragment_times(pacing: DatagramFragmentPacing) -> Vec<u64> {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        use wz_session_core::locality::Locality;
+        use wz_session_core::wire_const::FLAG_T_FRAGMENT_M;
+
+        use super::super::sim::SESSION_HOST;
+        use super::super::world_group::{open_member_under, GROUP_AT};
+
+        /// The group's batch: a fourth of [`CHAIN`] at the most.
+        const BATCH: u16 = 1_024;
+        const OTHER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+
+        let sim = Sim::new(SEED);
+        let member = |host, id| {
+            open_member_under(
+                &sim,
+                host,
+                id,
+                |config| {
+                    pace(config);
+                    config.batch_size = BATCH;
+                    let profile = &mut config.groups[0].profile;
+                    profile.batch_size = BATCH;
+                    // No beacon but the open's leaves in the test.
+                    profile.lease_ms = 180_000;
+                    profile.join_interval_ms = 60_000;
+                },
+                |policy| {
+                    policy
+                        .select_datagram_fragment_pacing(pacing)
+                        .expect("a build of the feature keeps both values in its domain");
+                },
+            )
+        };
+        let sender = member(SESSION_HOST, 1);
+        let _receiver = member(OTHER_HOST, 2);
+        sim.spend_idle_waits();
+        sim.time_datagrams();
+        sender
+            .publish_on_wire_all(
+                "demo/chain",
+                &WireKey::literal(),
+                &CHAIN,
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the group carries");
+        let sent = || sim.timed_to(SocketAddr::new(OTHER_HOST, GROUP_AT.port()));
+        sim.steps_with_time(&sender, 1, "the last fragment to leave", || {
+            sent()
+                .iter()
+                .any(|&(_, header)| is_fragment(&[header]) && header & FLAG_T_FRAGMENT_M == 0)
+        });
+        let times = fragments_of(sent());
+        assert!(
+            times.len() > BURST,
+            "CONTROL: the put left as more fragments than a burst: {times:?}"
+        );
+        times
+    }
+
+    /// The bursts of `times` lie [`GAP_US`] apart at the least, and the fragments of one closer.
+    fn lies_in_bursts(times: &[u64]) {
         for (at, pair) in times.windows(2).enumerate() {
             let next = at + 1;
             let apart = pair[1] - pair[0];
@@ -220,15 +287,40 @@ mod on_the_wire {
         }
     }
 
+    /// The fragments of `times` left with no gap between them.
+    fn lies_back_to_back(times: &[u64]) {
+        assert!(
+            times.windows(2).all(|pair| pair[1] - pair[0] < GAP_US),
+            "no gap between fragments with the policy off: {times:?}"
+        );
+    }
+
+    /// With the policy on, the fragments of a burst leave back to back and the first of the next
+    /// burst no sooner than the gap after the last write: no fragment is on the wire after a burst
+    /// before the gap. Turned red by a session that never hands its link the pacer
+    /// (`SessionLinkActions::enter_established`'s `pace_fragments`), or a link that writes a fragment
+    /// whose wait is not spent (`StreamFlow::keep_paced`).
+    #[test]
+    fn a_paced_session_leaves_the_gap_after_each_burst_of_fragments() {
+        lies_in_bursts(&fragment_times(DatagramFragmentPacing::On));
+    }
+
+    /// A group's fragments are paced as a link's are, by the policy and the limits of the session
+    /// that joined it. The CONTROL is the same put with the policy off, whose fragments leave back
+    /// to back. Turned red by a group's link never handed the pacer, or handed another burst or gap
+    /// than the session's limits state (`SessionLinkActions::enter_established`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_paced_group_leaves_the_gap_after_each_burst_of_fragments() {
+        lies_in_bursts(&group_fragment_times(DatagramFragmentPacing::On));
+        lies_back_to_back(&group_fragment_times(DatagramFragmentPacing::Off));
+    }
+
     /// With the policy off, as upstream's, the fragments leave back to back: no gap is left. The
     /// CONTROL of the test above. Turned red by a session that paces its link with the policy off
     /// (`SessionLinkActions::enter_established` reading the policy).
     #[test]
     fn an_unpaced_session_leaves_its_fragments_back_to_back() {
-        let times = fragment_times(DatagramFragmentPacing::Off);
-        assert!(
-            times.windows(2).all(|pair| pair[1] - pair[0] < GAP_US),
-            "no gap between fragments with the policy off: {times:?}"
-        );
+        lies_back_to_back(&fragment_times(DatagramFragmentPacing::Off));
     }
 }

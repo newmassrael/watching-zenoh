@@ -175,7 +175,7 @@ if [[ ${#with_nondefault[@]} -eq 0 ]]; then
 fi
 
 # R2156 (open-debt item 543) — hand the derived set out instead of letting a
-# second reader copy the derivation. `nondefault-tests-census.sh --census` needs
+# second reader copy the derivation. `nondefault-tests-census.sh` needs
 # exactly this list, and a copy of `derive_py` over there would be one more
 # thing to keep in step with cargo's metadata. Tier-3 members are printed with
 # their exclusion so the caller sees what this gate does NOT check rather than

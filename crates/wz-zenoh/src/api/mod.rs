@@ -42,6 +42,9 @@ pub(crate) mod cancellation;
 // What the peers of a session's links declare and retract, wz's own door.
 #[cfg(feature = "declaration-watch")]
 pub(crate) mod declaration_watch;
+// The lifecycle queries a session's node hosts, wz's own door.
+#[cfg(feature = "session-lifecycle")]
+pub(crate) mod session_lifecycle;
 // R3688: the notifier's user, `Session::config`, is slice Z1 of docs/zenoh-api-on-the-engine.md;
 // until it lands a build without `unstable`, which exports the notifier, holds it unused.
 #[allow(dead_code)]
@@ -67,8 +70,7 @@ pub(crate) mod queryable;
     any(test, feature = "test-support"),
     feature = "app-transport",
     feature = "program-driver",
-    feature = "time-base",
-    not(feature = "engine-tokio")
+    feature = "time-base"
 ))]
 pub(crate) mod sim_world;
 // R3706: the sample's remaining user, the reply, is slice Z3; until it lands the constructor from a
@@ -82,7 +84,7 @@ pub(crate) mod sample;
 pub(crate) mod key_expr;
 // The watch of the receive runtime, whose workers call the callbacks of the cooperative engine's
 // sessions on a POSIX host.
-#[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "engine-coop"))]
 pub(crate) mod receive_watch;
 pub(crate) mod scouting;
 #[cfg(feature = "shared-memory")]

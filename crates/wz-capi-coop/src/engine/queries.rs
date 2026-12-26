@@ -243,6 +243,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut hand = held.0.hand();
         let mut arriving = Arriving::of(self, records);
+        #[cfg(feature = "session-close-ingress")]
+        hand.ask_as(records.face, records.answer.proven_peer());
         let mut pinned =
             hand.pin_owned_query(records.face, request, &mut room, &mut asked, &mut arriving);
         let Some(query) = &mut pinned else {
@@ -286,7 +288,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             generation: from.generation,
             rid,
         };
-        self.ask_queryable(entity, &PeerQuery { query, from }, row);
+        self.ask_queryable(
+            entity,
+            &PeerQuery { query, from },
+            row,
+            #[cfg(feature = "link-history-gate")]
+            from.generation,
+        );
         if MARKS
             && self
                 .plane
