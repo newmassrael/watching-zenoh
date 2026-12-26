@@ -889,9 +889,12 @@ impl Reactor {
 
     fn run(&self, generation: u64) {
         ON_REACTOR.with(|on| on.set(core::ptr::from_ref(self)));
+        // The thread's own word, so one told to end beside its tick marks nothing due for the
+        // thread a later hold starts.
+        let mut left = false;
         loop {
             let mut state = self.state.lock();
-            while state.generation == generation && !state.due {
+            while state.generation == generation && !state.due && !left {
                 state = self.told.wait(state);
             }
             let (mut state, _) = self
@@ -905,9 +908,7 @@ impl Reactor {
             // Before the tick: a wake that comes beside it is for what the tick may have passed.
             state.due = false;
             drop(state);
-            if (self.tick)() {
-                self.wake();
-            }
+            left = (self.tick)();
         }
     }
 
