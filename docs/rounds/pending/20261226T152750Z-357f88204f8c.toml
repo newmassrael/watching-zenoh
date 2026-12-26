@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine's own C ABI session model, crates/wz-capi-core, is deleted. No crate has depended on it since the Rust API and both C ABIs moved to the cooperative engine, so no library or image changes. Of its 264 tests, 227 have a named test elsewhere in the tree that holds the same fact, 36 judged only the deleted code, and one fact had no test and got one. The workspace test forms now name the features that the crate had turned on for the other members, so each remaining crate is tested with the features it was tested with before.
+'''
+changes = '''
+- crates/wz-capi-core is deleted whole: 29 source files, its manifest and its workspace membership
+- lane_forms.toml: the C1 workspace set names 35 features, and a new row names the 33 of the linked-crates leg of C1p32
+- Registers, weights, censuses, gate tables and the lanes of run-ci.sh and platform.yml lose their rows for the crate
+- tokio_exit_ratchet.py holds one crate, wz-runtime-tokio, where it held two
+- expired_blocker_lint and limit_read_gate no longer read the crate's files
+- The design notes that said what the crate does now say that it is deleted; dated histories are left as they were
+'''
+verification = '''
+- cargo test -p wz-runtime-tokio --features routing-router-hat --lib generic_router: 2 passed
+- cargo test -p wz-conformance-build --lib the_: 11 passed
+- cargo test -p wz-verify, expired_blocker: 5 passed, 1 ignored; limit_read: 19 passed, 1 ignored
+- cargo clippy --all-targets with -D warnings: wz-conformance-build, wz-verify, and wz-runtime-tokio with routing-router-hat, clean
+- cargo tree before and after: every remaining workspace crate resolves to the same features in the C1 and C1p32 selections
+- The selftests of the thirteen changed gate modules and the static gates: exit 0
+- land_preflight.py --tip: rc 0 onto main
+'''
+carry = '''
+- What only the deleted crate called in wz-capi-port and wz-session-core is still there; it goes in the next item
+- Three comments of wz-runtime-tokio still name the crate; that crate is another lane's
+- Ten active inventory reasons, api-compat-c the longest, still cite files of the crate in clauses the citation gate accepts
+'''

@@ -8712,7 +8712,7 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // `z_result_t zp_stop_read_task(z_loaned_session_t *zs) {`), and while it is
 // stopped the session reads nothing and sends no keep-alive; the lease pair is a
 // literal no-op (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
-// The same gate answers all of it: see `wz_capi_core::drive::ReadGate`. pico declares
+// The engine's read task answers all of it (`SessionDrive::start_read_task`). pico declares
 // the family only in its multi-threaded arm (`Z_FEATURE_MULTI_THREAD == 1`), and so
 // does this crate, under `multi-thread`.
 //

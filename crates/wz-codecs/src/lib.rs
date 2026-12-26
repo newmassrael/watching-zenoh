@@ -1184,9 +1184,8 @@ pub mod lent {
 // Both consumer modules now `pub use wz_codecs::wire_const::*;` and
 // keep their local `wire_const` shim purely as a re-export so callsite
 // references (`wire_const::N_MID_PUSH` etc.) stay untouched.
-// R311y617 — the zenoh ENCODING id table, hoisted from `wz-capi-core` so a
-// `no_std` consumer can name the encoding a Put declares. See the module's own
-// header for why a second transcription was not an option.
+// The zenoh ENCODING id table, here so a `no_std` consumer can name the encoding
+// a Put declares. See the module's own header for why a second transcription was not an option.
 #[path = "encoding_ids.rs"]
 pub mod encoding_ids;
 
@@ -1195,8 +1194,8 @@ pub mod encoding_ids;
 #[path = "packed_names.rs"]
 pub mod packed_names;
 
-// The VLE (`zint`) codec of zenoh's serialization format, which both C ABIs export, moved down
-// from `wz-capi-core` for the encoding id table's reason (see the module's own header).
+// The VLE (`zint`) codec of zenoh's serialization format, which both C ABIs export, here for the
+// encoding id table's reason (see the module's own header).
 #[path = "vle.rs"]
 pub mod vle;
 

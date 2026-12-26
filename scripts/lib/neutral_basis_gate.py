@@ -87,10 +87,8 @@ CLASSES = {
     "target": "it serves one comparison target alone and is owed a move to a package",
     "target-candidate": "read as a general use, its default and its words held until it is decided",
 }
-#: The manifests whose feature of a capability's name is that capability: the ABI crates', and the
-#: tokio engine's until that crate is deleted.
-CAPABILITY_MANIFESTS = ("crates/wz-capi-core/Cargo.toml", "crates/wz-capi-pico/Cargo.toml",
-                        "crates/wz-capi-c/Cargo.toml")
+#: The manifests whose feature of a capability's name is that capability: the ABI crates'.
+CAPABILITY_MANIFESTS = ("crates/wz-capi-pico/Cargo.toml", "crates/wz-capi-c/Cargo.toml")
 #: The citations an `upstream:` basis may stand on: the anchored forms, each resolved at the pin.
 ANCHORED = (anchors.ANCHOR_CITE, anchors.PICO_ANCHOR_CITE, anchors.ZENOH_C_ANCHOR_CITE)
 #: A path and a line, a form the citation gate counts and no landing may add to.
