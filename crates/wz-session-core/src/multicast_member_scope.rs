@@ -163,8 +163,16 @@ impl MemberRows {
     }
 
     /// The least of `ids` the walk has not passed.
+    // Counted down from past every member's id and not `Iterator::min`, which lays the walk of
+    // each table out twice: once to the first id, once past it.
     fn first(&self, ids: impl Iterator<Item = u64>) -> Option<u64> {
-        ids.filter(|id| (self.from..=self.end).contains(id)).min()
+        let mut least = MEMBER_IDS_END;
+        for id in ids {
+            if (self.from..=self.end).contains(&id) {
+                least = least.min(id);
+            }
+        }
+        (least < MEMBER_IDS_END).then_some(least)
     }
 }
 
@@ -279,6 +287,24 @@ mod tests {
             "no id names another member's row"
         );
         assert_eq!(subscriber_from(1, 0), 0, "0 names no id");
+    }
+
+    /// The least id a walk has not passed is found whatever the order the table answers in, and an
+    /// id before the walk's place or of another member is none of it. Turned red by a walk that
+    /// takes the first id it meets, or one whose range leaves out either end.
+    #[test]
+    fn a_walk_finds_the_least_id_it_has_not_passed() {
+        let id = |sender: u64, id: u64| (sender << 32) | id;
+        let mut rows = MemberRows::of(2);
+        let held = [id(2, 9), id(1, 3), id(2, 4), id(3, 1), id(2, 7)];
+        assert_eq!(rows.first(held.into_iter()), Some(id(2, 4)));
+        rows.from = id(2, 5);
+        assert_eq!(rows.first(held.into_iter()), Some(id(2, 7)));
+        let last = id(2, u64::from(u32::MAX));
+        rows.from = last;
+        assert_eq!(rows.first(held.into_iter()), None);
+        assert_eq!(rows.first([last, id(3, 0)].into_iter()), Some(last));
+        assert_eq!(rows.first(core::iter::empty()), None);
     }
 
     /// A member's keyexprs are counted by its tag: at its bound one more is past it, while one it

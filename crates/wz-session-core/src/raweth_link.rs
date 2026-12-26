@@ -744,7 +744,7 @@ pub fn parse_reth_locator(
     // The text is the endpoint, and each row below what its length lets in, so a push that does
     // not fit is the length check above missing a case, refused by the same name.
     let mut text = heapless::String::new();
-    text.push_str(locator).map_err(|()| RawEthError::TooLong)?;
+    crate::bounded::push_text(&mut text, locator).map_err(|_| RawEthError::TooLong)?;
     let iface = value_of(LinkKey::Iface)
         .map(|iface| span_in(locator, iface).ok_or(RawEthError::TooLong))
         .transpose()?;

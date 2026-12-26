@@ -77,11 +77,16 @@ pub enum KnownNode {
     GroupMember(SessionZid),
 }
 
-/// Hand `each` every established peer of `engine`'s session, then every member of the groups it
-/// joined, with nothing of the session held while it runs: one walk, so a door that lists both
-/// hands each to its callback from one place.
-pub fn each_known_node<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(KnownNode)) {
+/// Hand `each` every established peer of `engine`'s session, then, for a caller that asks for the
+/// `members`, every member of the groups it joined, with nothing of the session held while it runs:
+/// one walk, so a door that lists both hands each to its callback from one place.
+pub fn each_known_node<E: SessionApi + ?Sized>(
+    engine: &E,
+    members: bool,
+    each: impl FnMut(KnownNode),
+) {
     walk_peers_then_members(
+        members,
         |peers, from| {
             if peers {
                 engine
@@ -97,14 +102,28 @@ pub fn each_known_node<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(Know
     );
 }
 
-/// The walk of [`each_known_node`]: every item `next(true, ..)` answers, then every item
-/// `next(false, ..)` does, each run of keys from `0`, through one body.
+/// The walk of [`each_known_node`]: every item `next(true, ..)` answers, then, for `members`, every
+/// item `next(false, ..)` does, each run of keys from `0`. One loop over both runs and not a
+/// [`walk`] of each, which laid `each` out twice.
 fn walk_peers_then_members<T>(
+    members: bool,
     mut next: impl FnMut(bool, u64) -> Option<(u64, T)>,
     mut each: impl FnMut(T),
 ) {
-    for peers in [true, false] {
-        walk(|from| next(peers, from), &mut each);
+    let (mut peers, mut from) = (true, 0);
+    loop {
+        let after = next(peers, from).and_then(|(key, item)| {
+            each(item);
+            key.checked_add(1)
+        });
+        from = match after {
+            Some(after) => after,
+            None if peers && members => {
+                peers = false;
+                0
+            }
+            None => return,
+        };
     }
 }
 
@@ -137,21 +156,40 @@ mod tests {
     use super::{walk, walk_peers_then_members};
     use alloc::vec::Vec;
 
-    /// The peers are walked first, then the members, each run of keys asked from `0`. Turned red
-    /// by a walk that carries the last key of the peers into the members, or skips either.
+    /// The peers are walked first, then the members, each run of keys asked from `0`, a peer at the
+    /// last key ending its run alone. Turned red by a walk that carries the last key of the peers
+    /// into the members, or skips either.
     #[test]
     fn peers_are_walked_then_members_each_from_the_first_key() {
-        let peers = [(0u64, 'p'), (5, 'q')];
         let members = [(1u64, 'm')];
+        for last in [5, u64::MAX] {
+            let peers = [(0u64, 'p'), (last, 'q')];
+            let mut read = Vec::new();
+            walk_peers_then_members(
+                true,
+                |are_peers, from| {
+                    let items: &[(u64, char)] = if are_peers { &peers } else { &members };
+                    items.iter().copied().find(|(key, _)| *key >= from)
+                },
+                |item| read.push(item),
+            );
+            assert_eq!(read, ['p', 'q', 'm'], "the peers' last key {last}");
+        }
+    }
+
+    /// A walk of the peers alone asks for no member. Turned red by a walk that goes on to them.
+    #[test]
+    fn a_walk_of_the_peers_alone_asks_for_no_member() {
         let mut read = Vec::new();
         walk_peers_then_members(
+            false,
             |are_peers, from| {
-                let items: &[(u64, char)] = if are_peers { &peers } else { &members };
-                items.iter().copied().find(|(key, _)| *key >= from)
+                assert!(are_peers, "a member was asked for");
+                (from == 0).then_some((0, 'p'))
             },
             |item| read.push(item),
         );
-        assert_eq!(read, ['p', 'q', 'm']);
+        assert_eq!(read, ['p']);
     }
 
     /// A walk asks from 0 and then past each key answered, so it reads every item once in key

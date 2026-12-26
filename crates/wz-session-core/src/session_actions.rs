@@ -631,6 +631,11 @@ pub use crate::session_init_params::{
     TxQueueConf, TxQueueSizeOutOfRange, WAIT_BEFORE_CLOSE_US, WAIT_BEFORE_DROP_US,
 };
 
+/// A staged handshake chain as the session core keeps it: its mutex, dropped through one body for
+/// the four of them.
+#[cfg(wz_ext_chains)]
+type KeptChain<R> = crate::ext_chain::OneDrop<<R as wz_runtime_core::Runtime>::Mutex<ExtChainBuf>>;
+
 /// The link set an aggregated session routes by (`transport-multilink`), the one type its
 /// session core holds and every transmit route borrows.
 ///
@@ -823,13 +828,13 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Absent from a build that stages no handshake extension (`ext_chain`): each of its
     /// handshake messages carries what its parameters and facts name, written from them.
     #[cfg(wz_ext_chains)]
-    init_syn_ext: R::Mutex<ExtChainBuf>,
+    init_syn_ext: KeptChain<R>,
     #[cfg(wz_ext_chains)]
-    init_ack_ext: R::Mutex<ExtChainBuf>,
+    init_ack_ext: KeptChain<R>,
     #[cfg(wz_ext_chains)]
-    open_syn_ext: R::Mutex<ExtChainBuf>,
+    open_syn_ext: KeptChain<R>,
     #[cfg(wz_ext_chains)]
-    open_ack_ext: R::Mutex<ExtChainBuf>,
+    open_ack_ext: KeptChain<R>,
     /// R3b — the Z_EXT_AUTH dispatch (`session-extauth`). Holds the negotiated
     /// auth methods (usrpwd, ...) and mux/demuxes their per-stage sub-exts into
     /// the four handshake ext chains above. Default empty (no auth ext, admits
@@ -4983,7 +4988,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `at` is valid for writes of the chain's mutex and holds no live value.
     #[cfg(wz_ext_chains)]
     #[inline(never)]
-    unsafe fn init_ext_chain(at: *mut R::Mutex<ExtChainBuf>, patch: bool) {
+    unsafe fn init_ext_chain(at: *mut KeptChain<R>, patch: bool) {
+        // The chain's keeper is laid out as the chain's mutex (`OneDrop`).
+        let at = at.cast::<R::Mutex<ExtChainBuf>>();
         // The growable chain holds exactly what it starts with: a push onto an empty `Vec`
         // reserves room for four entries, and the two Init chains of the slim heap profile's
         // acceptor then took a few hundred bytes more of its 4 KB heap than they need, which
@@ -7488,6 +7495,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ExtChainRole::OpenSyn => &self.open_syn_ext,
             ExtChainRole::OpenAck => &self.open_ack_ext,
         }
+        .get()
     }
 
     /// R3b — install the configured Z_EXT_AUTH dispatch. The AP layer builds it
@@ -8496,18 +8504,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// stage has run. Reads only the staged chains, no wire capture.
     #[cfg(all(feature = "transport-multilink", wz_ext_chains))]
     pub fn staged_multilink_ext_count(&self) -> usize {
-        let count_in = |slot: &R::Mutex<ExtChainBuf>| {
-            R::with_mutex_mut(slot, |chain| {
+        [
+            ExtChainRole::InitSyn,
+            ExtChainRole::InitAck,
+            ExtChainRole::OpenSyn,
+            ExtChainRole::OpenAck,
+        ]
+        .into_iter()
+        .map(|role| {
+            R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                 chain
                     .iter()
                     .filter(|e| e.ext_id() == crate::extmultilink::MULTILINK_EXT_ID)
                     .count()
             })
-        };
-        count_in(&self.init_syn_ext)
-            .saturating_add(count_in(&self.init_ack_ext))
-            .saturating_add(count_in(&self.open_syn_ext))
-            .saturating_add(count_in(&self.open_ack_ext))
+        })
+        .sum()
     }
 
     /// Emit a LINK-ONLY close (`FLAG_T_CLOSE_S` = 0) on THIS binding's link with
@@ -9163,7 +9175,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn advertised_patch(&self) -> u8 {
         #[cfg(wz_ext_chains)]
         {
-            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+            R::with_mutex_mut(self.ext_chain_slot(ExtChainRole::InitSyn), |chain| {
                 crate::extpatch::peer_patch_in(chain.iter())
             })
         }
@@ -9188,7 +9200,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let entry = (level != crate::extpatch::NO_PATCH)
                 .then(|| crate::extpatch::encode_patch_ext_at(level));
-            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+            R::with_mutex_mut(self.ext_chain_slot(ExtChainRole::InitSyn), |chain| {
                 #[cfg(not(feature = "session-fixed-storage"))]
                 {
                     chain.retain(|staged| {
