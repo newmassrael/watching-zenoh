@@ -512,6 +512,15 @@ unsafe fn free_encoding(h: *mut c_void) {
     }
 }
 
+/// Let go of what the owned encoding at `owned` holds and leave it null, by the rule's one body in
+/// line.
+///
+/// # Safety
+/// `owned` is an owned encoding, null or live.
+unsafe fn let_go(owned: *mut z_owned_encoding_t) {
+    crate::abi::obj_drop_in_line(owned.cast(), <z_owned_encoding_t>::facts());
+}
+
 /// Whether the owned encoding at `obj` holds one, as zenoh-pico's check reads it
 /// (`vendor/zenoh-pico/include/zenoh-pico/net/encoding.h` @ `static inline bool _z_encoding_check(`):
 /// neither the null one nor the default id with no schema, whose word is the mark's bit alone.
@@ -562,22 +571,23 @@ pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     if owned.is_null() {
         return;
     }
-    let handle = (*owned).handle;
-    if handle.is_null() || is_whole(handle) {
-        return;
+    // SAFETY: the caller's: an owned encoding, null or live, and nothing else reads it here.
+    unsafe {
+        let handle = (*owned).handle;
+        if handle.is_null() || is_whole(handle) {
+            return;
+        }
+        let packed_id = if is_mark(handle) {
+            *owned = z_owned_encoding_t::null_value();
+            (handle.addr() & ID_BITS) as u32
+        } else {
+            // The id is read before the slot that holds it is given back.
+            let packed_id = (*handle.cast::<EncodingState>()).packed_id;
+            let_go(owned);
+            packed_id
+        };
+        (*owned).handle = handle_after_drop(packed_id);
     }
-    let packed_id = if is_mark(handle) {
-        (handle.addr() & ID_BITS) as u32
-    } else {
-        // SAFETY: the address of a live state, whose id is read before its slot is given back.
-        let packed_id = unsafe { (*handle.cast::<EncodingState>()).packed_id };
-        free_encoding(handle);
-        packed_id
-    };
-    *owned = z_owned_encoding_t {
-        handle: handle_after_drop(packed_id),
-        ..z_owned_encoding_t::null_value()
-    };
 }
 
 /// Write a live encoding into the zeroed block at `block`, for the test of the one rule after a
