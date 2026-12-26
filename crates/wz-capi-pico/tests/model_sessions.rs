@@ -115,6 +115,8 @@ mod models {
 
     use super::streams::{Answers, Handed, Streams};
 
+    mod shared_session;
+
     /// The search every scenario here runs under: every schedule that switches away from a thread
     /// that could go on at most once, then runs drawn by PCT's priorities for the faults that need
     /// more orderings than one, from one seed, so each run is the same on every host.
