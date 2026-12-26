@@ -14844,6 +14844,30 @@
         "Read the first night's join: the names each shard kept, the legs not heard, and the shards' minutes.",
         "The legs that a change reaches are still chosen by package and form, not by the leg's own reach."
       ]
+    },
+    "Round 7980": {
+      "decision_summary": "A get's end is taken by its handle: the claim of one get names it, and the row is found once, read, marked and retired through that one entry.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables.rs: EndedGets keeps the handle of a claim of one get; get_entry and retire_entry take the place of retire_marked",
+        "crates/wz-session-core/src/session_tables/get_end.rs: take_get reads the get its pick names with no walk of the table",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: the faces up are read again after a change of a link alone",
+        "docs/size/steps/session2-stack.md: section 9.23"
+      ],
+      "verification_bullets": [
+        "wz-session-core session_tables:: with all features at f1532c63681: 393 passed; in the lend-only form: 310 passed",
+        "wz-capi-coop tests:: with the full set of features: 1,837 passed, 2 failed, both red on main too and owned by another lane: keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock and the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once",
+        "the one-thread form whose faces have a send place each: 1,010 passed, 6 ignored; the narrow form with neither plans nor a group: 756 passed, 5 ignored",
+        "a_claim_of_one_get_is_taken_by_its_name is red where a claim names no get (GetsPicked::named, cursor 3 for usize::MAX)",
+        "clippy of wz-session-core and of wz-capi-coop with all features and targets: rc 0; check of wz-capture with no default features: rc 0",
+        "the static gates 0; land_preflight rc 0",
+        "not run: the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images of S2R-11 are to be read and written in its register row, and those of S2V-1, which were read: pico-client-coop-nostd +0, pico-default +160 and pico-api-coop-nostd +192 bytes of flash, no static RAM."
+      ]
     }
   },
   "inventory_entries": {
