@@ -21465,12 +21465,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The answer that judges the filter tells its key: its row keeps it for the verdict this
             // hold writes as it lets go.
             if tables(&core.app).holds_for_match() {
-                let meets = made.waits && heard && tables(&core.app).peers_meet(row, &core.peers());
-                if made.waits {
+                let waits = made.waits.get();
+                let meets = waits && heard && tables(&core.app).peers_meet(row, &core.peers());
+                if waits {
                     tables_mut(&mut core.app).tell_waiting(made, meets);
                 }
                 #[cfg(not(wz_told_at_once))]
-                legs.judged(meets, made.named);
+                legs.judged(meets, !made.in_part.get());
             }
             if let Some(again) = made.again.filter(|_| heard) {
                 core.announce_again(DeclaredRow::of(again), legs);

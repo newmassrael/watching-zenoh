@@ -1244,6 +1244,26 @@ pub const RETIRES: bool = cfg!(feature = "close-undeclarations")
 pub const HOLDS_FOR_MATCH: bool =
     DeclaredKeyAnnounce::DOMAIN.contains_index(DeclaredKeyAnnounce::AtFirstMatch as usize);
 
+/// What a declaration answers of a key that may wait for a peer's match: held in no byte, and
+/// never so, in a build that holds none back ([`HOLDS_FOR_MATCH`]), so an answer handed out of line
+/// is neither carried nor asked there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfMatch([bool; HOLDS_FOR_MATCH as usize]);
+
+impl OfMatch {
+    /// `so`, where the build holds a key back at all.
+    #[inline(always)]
+    fn new(so: bool) -> Self {
+        Self([so; HOLDS_FOR_MATCH as usize])
+    }
+
+    /// Whether it is so.
+    #[inline(always)]
+    pub fn get(self) -> bool {
+        matches!(self.0.first(), Some(true))
+    }
+}
+
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
 /// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
 /// build fixes to a value is held in no byte and read as a constant, and the branches of its other
@@ -4320,7 +4340,7 @@ pub struct KeyexprDeclared {
     pub told: bool,
     /// Whether it was told to the links that matched it alone, so one that stands may lack it
     /// ([`KeyDeclarationRow::told_in_part`]): read where the hold was taken, as `told` is.
-    pub in_part: bool,
+    pub in_part: OfMatch,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
     /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
     /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
@@ -6072,7 +6092,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     id: row.id(),
                     new: false,
                     told: true,
-                    in_part: row.told_in_part(held_by_peers),
+                    in_part: OfMatch::new(row.told_in_part(held_by_peers)),
                     at: row.held_at(),
                 });
             }
@@ -6083,7 +6103,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         id: row.id(),
                         new: false,
                         told: !holds_local || row.told(),
-                        in_part: row.told_in_part(held_by_peers),
+                        in_part: OfMatch::new(row.told_in_part(held_by_peers)),
                         at: row.held_at(),
                     })
                 }
@@ -6154,7 +6174,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             new: true,
             told: !holds_local || row.told(),
-            in_part: row.told_in_part(held_by_peers),
+            in_part: OfMatch::new(row.told_in_part(held_by_peers)),
             at: row.held_at(),
         })
     }

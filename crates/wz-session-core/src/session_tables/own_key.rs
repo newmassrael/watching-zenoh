@@ -27,8 +27,8 @@ use crate::session_zid::SessionZid;
 use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
-    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, RowWrite, SessionTables, TakenRow,
+    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane,
+    Retraction, RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -497,11 +497,11 @@ pub struct Made {
     /// ([`SessionTables::peers_meet`]) and moves them ([`SessionTables::tell_waiting`]). Read where
     /// the session holds a key for that alone ([`SessionTables::holds_for_match`]), so a build that
     /// holds none compiles the asking out.
-    pub waits: bool,
-    /// Whether no link that stands may lack a declaration the entity's key is named by, its own or
-    /// the one the caller named it by, once those of `told` are told: not where one was told
-    /// before, to the links that matched it alone. Read as `waits` is.
-    pub named: bool,
+    pub waits: OfMatch,
+    /// Whether a link that stands may lack a declaration the entity's key is named by, its own or
+    /// the one the caller named it by, once those of `told` are told: where one was told before, to
+    /// the links that matched it alone. Read as `waits` is.
+    pub in_part: OfMatch,
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -510,7 +510,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// other entity, whose own declaration names it, on every one
     /// ([`Self::told_by_match`]).
     fn told_for(&self, handle: KeyexprHandle, told: bool, filters: bool) -> bool {
-        told && (filters || !self.told_by_match(handle))
+        told && (!HOLDS_FOR_MATCH || filters || !self.told_by_match(handle))
     }
 
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
@@ -574,7 +574,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // whether its row is handed that hold, and whether it was made now.
         let (mut made, mut taken) = (false, None);
         let held_by_peers = usable.held_by_peers();
-        let mut in_part = false;
+        let mut in_part = OfMatch::new(false);
         let own = match cut.named {
             None => {
                 let declared = self
@@ -594,7 +594,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let own_row = taken.or_else(|| {
             let (handle, row) = self.keyexpr_row_at(own)?;
             let told = self.told_for(handle, !self.holds_local() || row.told(), filters);
-            in_part = row.told_in_part(held_by_peers);
+            in_part = OfMatch::new(row.told_in_part(held_by_peers));
             Some((handle, row.held_at(), told))
         });
         // Found once where the caller's key names both by one.
@@ -603,7 +603,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             true => own_row.map(|(handle, _, told)| (handle, told)),
             false => self.keyexpr_row_at(named).map(|(handle, row)| {
                 let told = !self.holds_local() || row.told();
-                in_part |= row.told_in_part(held_by_peers);
+                in_part = OfMatch::new(in_part.get() || row.told_in_part(held_by_peers));
                 (handle, self.told_for(handle, told, filters))
             }),
         };
@@ -737,29 +737,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // one for a peer's match, which the caller asks for as it judges the filter.
         let untold =
             || own_row.is_some_and(|(.., told)| !told) || given.is_some_and(|(_, told)| !told);
-        let waits = filters && self.holds_for_match() && untold();
-        let tell = |tables: &mut Self, key| match waits {
-            true => Some(key),
-            false => tables.tell_keyexpr(key),
-        };
+        let waits = OfMatch::new(self.holds_for_match() && filters && untold());
         let own_told = own_row.and_then(|(own, _, told)| match told {
             true => made.then_some(own),
-            false => tell(self, own),
+            false if waits.get() => Some(own),
+            false => self.tell_keyexpr(own),
         });
         let own_row = own_row.map(|(handle, ..)| handle);
         let again = own_row
             .filter(|_| taken.is_some())
-            .filter(|_| own_told.is_none() && !waits && self.tells_again());
+            .filter(|_| own_told.is_none() && !waits.get() && self.tells_again());
         let given_told = given
             .filter(|&(given, told)| !told && Some(given) != own_row)
-            .and_then(|(given, _)| tell(self, given));
+            .and_then(|(given, _)| match waits.get() {
+                true => Some(given),
+                false => self.tell_keyexpr(given),
+            });
         Ok(Made {
             entity,
             made,
             again,
             told: [own_told, given_told],
             waits,
-            named: !in_part,
+            in_part,
         })
     }
 }
