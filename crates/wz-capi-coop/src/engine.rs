@@ -11830,15 +11830,10 @@ impl RuntimeTables {
 /// are told of a link, the gates it puts the link behind, and what the link's task hands its reads
 /// to.
 struct LinkMaking<'a, Abi: EngineCallbacks> {
-    /// The plane the session's queryables answer through, which a link's dispatch reads.
-    #[cfg(feature = "queryable")]
-    plane: &'a Placed<QueryPlane<Abi>>,
     /// The key ids every node of the deployment shares, which the session was opened with.
     #[cfg(feature = "shared-key-ids")]
     key_ids: &'a Option<KeyIds>,
-    /// The borrow of the session's state held by its lifetime alone, in a build where no field
-    /// reads the plane.
-    #[cfg(not(feature = "queryable"))]
+    /// The borrow of the session's state and its callbacks, which a build may read no field of.
     lent: core::marker::PhantomData<&'a Abi>,
     /// The face whose link is made, by its place and id: what the link's records are dispatched
     /// to, its set found in its record by the face table.
@@ -11985,12 +11980,6 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
             // The face's record holds its set before its link is made.
             self.face,
             actions.clone(),
-            // SAFETY: the records are held beside the link's session in the engine's face, which
-            // lets them go before the session's state, which owns the plane.
-            #[cfg(feature = "queryable")]
-            unsafe {
-                self.plane.share()
-            },
         ));
         (written, LinkSession { actions })
     }
