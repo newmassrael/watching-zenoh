@@ -1208,7 +1208,7 @@ impl Told {
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
 /// set its door stated, which a door that stated none finds replaced by the set its own row names
-/// ([`crate::link_table::EntitySets::entity_set`]). One body out of line every such door calls
+/// ([`crate::link_table::LinkSets::entity_set`]). One body out of line every such door calls
 /// once, so the reads, their order and their codes are not copied into each door, and an entity's
 /// set is read by this one way whatever door declares it.
 ///
@@ -1241,7 +1241,10 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     #[cfg(feature = "entity-link-table")]
     {
         let (kind, set) = entity;
-        *set = handle.ext.entity_sets.entity_set(kind, key, *set);
+        *set = handle
+            .ext
+            .link_sets
+            .entity_set(*set, || engine_held(handle).named_link_set(kind?, key));
     }
     Ok((handle, key))
 }
@@ -7495,7 +7498,7 @@ unsafe fn assemble_read(
                     #[cfg(wz_limits_told)]
                     limits: limits_told,
                     #[cfg(feature = "entity-link-table")]
-                    entity_sets: crate::link_table::EntitySets::of_config(
+                    link_sets: crate::link_table::LinkSets::of_config(
                         cfg,
                         #[cfg(feature = "named-link-sets")]
                         reading.group,

@@ -472,19 +472,6 @@ type AppStore<Abi> = RegionField<AppHold<Abi>>;
 )))]
 struct NoDeclWatches;
 
-/// How the session's state holds its gets' part (`SessionParts::Gets`), by value in every form: the
-/// read of its own queryables' replies where it answers its own gets, nothing otherwise. A get's
-/// legs are a column of its row (`registry::GetColumn`), not a part of the state.
-#[cfg(feature = "local-queryable")]
-type GetsStore = registry::OwnReplies;
-#[cfg(not(feature = "local-queryable"))]
-type GetsStore = NoGets;
-
-/// The gets' part of a session that asks nothing of its own queryables: every leg is its get's row.
-#[cfg(not(feature = "local-queryable"))]
-#[derive(Default)]
-struct NoGets;
-
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
 /// (`SessionParts::Keys`): the session's key arena, where the tables take their memory at the open.
 type KeyStore = KeySpace;
@@ -8831,8 +8818,6 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
     type Queryables = Placed<QueryPlane<Abi>>;
     #[cfg(not(feature = "queryable"))]
     type Queryables = ();
-    /// A get is a row of the session's tables; the legs it is asked by on each face are kept apart.
-    type Gets = GetsStore;
     #[cfg(feature = "shared-key-ids")]
     type KeyIds = Option<KeyIds>;
     #[cfg(not(feature = "shared-key-ids"))]
@@ -13455,9 +13440,9 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool;
 
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
-    /// key it declares and a local declaration are judged, and on the replies of its own
-    /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
-    /// first link is opened, so nothing reaches the session past a gate it has not.
+    /// key it declares, a reply (a peer's, the router's or of the session's own queryables) and a
+    /// local declaration are judged: the session's one gate, held nowhere else. Before the first
+    /// link is opened, so nothing reaches the session past a gate it has not.
     #[cfg(feature = "key-set-closed")]
     fn install_key_gates(&mut self)
     where
@@ -13767,8 +13752,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     {
         let gate = self.engine.key_gate();
         tables_mut(&mut self.app).set_key_gate(gate);
-        #[cfg(feature = "local-queryable")]
-        self.gets.set_key_gate(gate);
     }
 
     #[cfg(wz_interest_future)]
@@ -14740,8 +14723,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn link_tables(&mut self, face: HeldFace, of: TablesOf) {
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
-        #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        let gate = self.engine.key_gate();
         // A link begins with no shared memory negotiated, whatever an earlier link of the face
         // had, and its handshake stamps what it negotiates (`direct::RecordsLent`). A group of
         // shared memory negotiates nothing with its members: its face reads every descriptor a
@@ -14793,8 +14774,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     stamp.stamp(set);
                 }
             }
-            #[cfg(all(feature = "key-set-closed", feature = "query"))]
-            set.replies.set_key_gate(gate);
             #[cfg(feature = "multicast-declarations")]
             if members_keyexprs {
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -15231,8 +15210,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match (self.policy.key_set(), &self.key_set) {
             (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
             // SAFETY: the catalogue lies in the session's state, which is not moved once the open
-            // placed it, and is written once, before any gate borrows it; every gate made here is
-            // held by that state (its tables, its faces' and its own replies), dropped with it.
+            // placed it, and is written once, before any gate borrows it; the one gate made here is
+            // held by that state's tables, dropped with it.
             (wz_session_core::policy::KeySet::Closed, Some(catalogue)) => {
                 KeyGate::closed(unsafe { &*core::ptr::from_ref(catalogue) })
             }
@@ -17156,7 +17135,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: _,
                 replay_pacing: _,
                 plane: _,
-                gets: _,
                 holds:
                     StateHolds {
                         places: _,
@@ -18179,6 +18157,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.count_unsent_write();
         true
+    }
+
+    /// The number of the set of links the session's closed key set states for its entity of `kind`
+    /// on exactly `key` (`EntityRow::link_set`), read off the one catalogue the session holds
+    /// ([`Prepared::hold_key_set`]): 0 for a row that names none, `None` for an entity the key set
+    /// declares no row of, a session that holds none, and a closed one, which tells no link of a
+    /// declaration.
+    #[cfg(feature = "key-set-closed")]
+    pub fn named_link_set(
+        &self,
+        kind: wz_session_core::key_gate::EntityKind,
+        key: &str,
+    ) -> Option<u8> {
+        let core = self.live()?;
+        let row = core.0.engine.key_set.as_ref()?.declared(kind, key)?;
+        Some(row.link_set)
     }
 
     /// Whether a declaration made now cannot be told to the session's links: a client whose link

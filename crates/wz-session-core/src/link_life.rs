@@ -2759,7 +2759,6 @@ mod state_look_tests {
         type Delivery = ();
         type Entities = ();
         type Queryables = ();
-        type Gets = ();
         type KeyIds = ();
         type LocalRequests = LocalRequests;
         type Holds = ();

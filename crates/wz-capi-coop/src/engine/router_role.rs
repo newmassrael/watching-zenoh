@@ -1690,13 +1690,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The router routes a node's telling of the query's timeout as any reply: a get past its
         // deadline ends before it is admitted (`Self::time_out_due_gets`).
         self.time_out_due_gets(&mut held.0);
-        let mut receive = role.local.replies();
-        let inbound = match read {
-            Some(payload) => receive.take_response_read(response, &aliases, payload),
-            None => receive.take_response(response, &aliases),
+        let inbound = {
+            let mut receive = role.local.replies();
+            match read {
+                Some(payload) => receive.take_response_read(response, &aliases, payload),
+                None => receive.take_response(response, &aliases),
+            }
         };
         let Some(inbound) = inbound else {
-            drop(receive);
             self.end_held(held);
             return;
         };
@@ -1717,9 +1718,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ts_stack: arrived.as_ref().or(reply.ts_stack),
             ..reply
         };
-        let call = held.0.hand().admit_routed_reply(&mut receive, &reply);
+        let call = held.0.hand().admit_routed_reply(&reply);
         let ended = self.ended_gets(&mut held.0);
-        drop(receive);
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));

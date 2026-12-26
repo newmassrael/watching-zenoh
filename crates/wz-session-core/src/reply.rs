@@ -1200,7 +1200,10 @@ pub struct ReplyRegistry<C: ReplySink, P: Storage = Profile> {
     /// session's key arena on the lent policy ([`Self::lent`]). A keyexpr with no room there is
     /// refused as a full table refuses the query ([`RegisterError::TableFull`]).
     keys: P::Keys,
-    /// How a Response from a peer is read: the key gate and shared memory.
+    /// Which keys a reply from a peer may be on: open takes every key, closed takes the keys of the
+    /// image's key set. Starts as the build's `key-set` policy; see [`Self::set_key_gate`].
+    key_gate: KeyGate<'static>,
+    /// How a Response from a peer is read: the receive side of shared memory.
     receive: ReplyReceive,
 }
 
@@ -1212,18 +1215,18 @@ impl<C: ReplySink, P: Storage> Default for ReplyRegistry<C, P> {
             quota: Default::default(),
             key_quota: Default::default(),
             keys: Default::default(),
+            key_gate: KeyGate::of_build(),
             receive: ReplyReceive::default(),
         }
     }
 }
 
-/// How a Response from a peer is read into the reply its gets are handed: the gate on the keys a
-/// reply may be on, and the receive side of shared memory for a reply's value. Whatever holds a
-/// face's pending gets holds one, so a reply is read the same whichever table finds its get.
+/// How a Response from a peer is read into the reply its gets are handed: the receive side of
+/// shared memory for a reply's value, and nothing in a build with none. Whatever holds a face's
+/// pending gets holds one, so a reply is read the same whichever table finds its get; which keys a
+/// reply may be on is the gate's of the table its get lies in ([`ReplyRef::admitted_by`]).
+#[derive(Default)]
 pub struct ReplyReceive {
-    /// Which keys a reply from a peer may be on: open takes every key, closed takes the keys of the
-    /// image's key set. Starts as the build's `key-set` policy; see [`Self::set_key_gate`].
-    key_gate: KeyGate<'static>,
     /// transport-shm -- the receive side of shared memory for a reply: the same
     /// state a push has (the negotiated capability, the resolver, the means of
     /// acknowledging the peer's slices, the drop counters, the un-swap). Upstream
@@ -1237,36 +1240,7 @@ pub struct ReplyReceive {
     shm: crate::extshm::ShmReceiveState,
 }
 
-impl Default for ReplyReceive {
-    fn default() -> Self {
-        Self {
-            key_gate: KeyGate::of_build(),
-            #[cfg(feature = "transport-shm")]
-            shm: crate::extshm::ShmReceiveState::default(),
-        }
-    }
-}
-
 impl ReplyReceive {
-    /// Whether a reply from a peer is on a key the gate takes, the refusal counted: an Err names
-    /// no key and is always taken.
-    pub fn admits_key(&mut self, reply: &ReplyRef<'_>) -> bool {
-        reply.kind == crate::reply_sink::ReplyKind::Err
-            || self.key_gate.admit_key(reply.keyexpr).is_ok()
-    }
-
-    /// Replace the gate that decides which keys a reply from a peer may be on; it starts as what the
-    /// build's `key-set` policy states. A closed image gives the gate over its own table, the one its
-    /// subscriber table holds. The counts of the gate it replaces are not carried over.
-    pub fn set_key_gate(&mut self, gate: KeyGate<'static>) {
-        self.key_gate = gate;
-    }
-
-    /// How many replies from a peer the key gate dropped, by reason.
-    pub const fn key_gate_refused(&self) -> crate::key_gate::Refused {
-        self.key_gate.refused()
-    }
-
     /// transport-shm -- install the resolver a reply's shared-memory slices are read
     /// through. Shared with the subscriber registry by the session, so a reply is
     /// read by the same resolver a push is. Without one a reply whose slice names a
@@ -1575,20 +1549,21 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         self.key_quota = quota;
     }
 
-    /// How the registry reads a Response from a peer: its key gate and shared memory.
+    /// How the registry reads a Response from a peer: the receive side of shared memory.
     pub fn receive_mut(&mut self) -> &mut ReplyReceive {
         &mut self.receive
     }
 
-    /// Replace the gate that decides which keys a reply from a peer may be on
-    /// ([`ReplyReceive::set_key_gate`]).
+    /// Replace the gate that decides which keys a reply from a peer may be on; it starts as what the
+    /// build's `key-set` policy states. A closed image gives the gate over its own table, the one its
+    /// subscriber table holds. The counts of the gate it replaces are not carried over.
     pub fn set_key_gate(&mut self, gate: KeyGate<'static>) {
-        self.receive.set_key_gate(gate);
+        self.key_gate = gate;
     }
 
     /// How many replies from a peer the key gate dropped, by reason.
     pub const fn key_gate_refused(&self) -> crate::key_gate::Refused {
-        self.receive.key_gate_refused()
+        self.key_gate.refused()
     }
 
     /// transport-shm -- install the resolver a reply's shared-memory slices are read
@@ -1797,7 +1772,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// entry was handed it. For a table whose ids each name one entry; a table whose ids its
     /// callers chose, two of which may share one, hands a reply to each ([`Self::dispatch_borrowed`]).
     pub fn reply_to_one(&mut self, reply: &ReplyRef<'_>) -> bool {
-        if !self.receive.admits_key(reply) {
+        if !reply.admitted_by(&mut self.key_gate) {
             return false;
         }
         let Some(at) = self.row_of(reply.rid) else {
@@ -2155,7 +2130,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// so no path skips it: an error reply names no key and a reply of the application's own
     /// (loopback) is not a peer's, so neither is gated.
     fn fire_replies_for(&mut self, reply: &ReplyRef<'_>, from_peer: bool) -> usize {
-        if from_peer && !self.receive.admits_key(reply) {
+        if from_peer && !reply.admitted_by(&mut self.key_gate) {
             return 0;
         }
         let rid = reply.rid;
@@ -5991,21 +5966,13 @@ mod tests {
         assert_eq!(reg.due_ms(), u64::MAX, "its deadline left with it");
     }
 
-    /// The read a face's gets share takes a peer's reply on a key of a closed set and an error
-    /// reply, which names no key, and drops and counts one on a key outside the set, as the
-    /// registry that holds it does.
-    #[cfg(feature = "key-set-closed")]
+    /// The read a face keeps of its peer's Responses holds no byte in a build with no shared memory:
+    /// what every face would hold alike (the key gate) is its session's. Turned red by a field of
+    /// the read that is no part of shared memory's receive side.
+    #[cfg(not(feature = "transport-shm"))]
     #[test]
-    fn a_receive_alone_gates_a_peers_reply_by_its_key() {
-        use crate::key_catalogue::tests::TABLE;
-        use crate::reply_sink::ReplyRef;
-        let mut receive = ReplyReceive::default();
-        receive.set_key_gate(crate::key_gate::KeyGate::closed(&TABLE));
-        let reply = |keyexpr, kind| ReplyRef::new(5, keyexpr, kind, b"v");
-        assert!(receive.admits_key(&reply("a/b", ReplyKind::Put)));
-        assert!(!receive.admits_key(&reply("a/c", ReplyKind::Put)));
-        assert!(receive.admits_key(&reply("", ReplyKind::Err)));
-        assert_eq!(receive.key_gate_refused().outside_set, 1);
+    fn a_faces_read_of_responses_holds_nothing_the_session_holds_once() {
+        assert_eq!(core::mem::size_of::<ReplyReceive>(), 0);
     }
 
     /// A closed key set drops a reply a peer sent on a key outside the set, on every path that

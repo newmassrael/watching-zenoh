@@ -350,7 +350,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     parts.push(("matching", offset_of!(State, matching)));
     parts.push(("replay_pacing", offset_of!(State, replay_pacing)));
     parts.push(("plane", offset_of!(State, plane)));
-    parts.push(("gets", offset_of!(State, gets)));
     parts.push(("holds", offset_of!(State, holds)));
     lay_level(
         &mut laid,

@@ -30,8 +30,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "named-link-sets")]
 use wz_session_core::link_restriction::LinkName;
 
-use wz_session_core::key_catalogue::{EntityId, KeyCatalogue};
-use wz_session_core::key_gate::EntityKind;
+use wz_session_core::key_catalogue::EntityId;
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::z_loaned_config_t;
@@ -180,58 +179,23 @@ impl LinkSets {
         let row = usize::from(number).checked_sub(1)?;
         restriction_of(self.rows().get(row)?).ok()
     }
-}
 
-/// What a session reads an entity's set off when the entity is declared: the config's sets and
-/// the entity rows of its closed key set, which name them by number.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct EntitySets {
-    sets: LinkSets,
-    entities: Option<KeyCatalogue<'static>>,
-}
-
-impl EntitySets {
-    /// What a session opened from `cfg` reads: its sets ([`LinkSets::of_config`], the group
-    /// its listen key names being `listened`) and its closed key set's entities.
-    pub(crate) fn of_config(
-        cfg: &ConfigState,
-        #[cfg(feature = "named-link-sets")] listened: Option<&str>,
-    ) -> Self {
-        Self {
-            sets: LinkSets::of_config(
-                cfg,
-                #[cfg(feature = "named-link-sets")]
-                listened,
-            ),
-            entities: cfg.key_set,
-        }
-    }
-
-    /// The set the entity of `kind` on `key` is declared on: the one its door stated, and for a
-    /// door that stated none the set its row of the closed key set names, or none. An entity of no
-    /// kind the key set declares (`None`, a liveliness subscriber's), and one the key set does
-    /// not declare, keeps what its door stated. Read by every door that declares an entity through
+    /// The set an entity is declared on: the one its door stated, and for a door that stated none
+    /// the set numbered as `named` answers, what the entity's row of the session's closed key set
+    /// names (`wz_capi_coop::Session::named_link_set`), or none. `named` is asked only where a
+    /// table stands and the door stated no set. Read by every door that declares an entity through
     /// its prologue (`crate::session::declaration_prologue`), the one way an entity's set is read.
     pub(crate) fn entity_set(
         &self,
-        kind: Option<EntityKind>,
-        key: &str,
         stated: LinkRestriction,
+        named: impl FnOnce() -> Option<u8>,
     ) -> LinkRestriction {
-        if stated.is_restricted() || self.sets.is_empty() {
+        if stated.is_restricted() || self.is_empty() {
             return stated;
         }
-        kind.and_then(|kind| self.number_of(kind, key))
-            .and_then(|number| self.sets.set(number))
+        named()
+            .and_then(|number| self.set(number))
             .unwrap_or(stated)
-    }
-
-    /// The number of the set the key set's entity of `kind` on exactly `key` names: its row,
-    /// found as the key set's gate finds the entity a declaration is of.
-    fn number_of(&self, kind: EntityKind, key: &str) -> Option<u8> {
-        let entities = self.entities?;
-        let id = entities.find_entity(kind, entities.find_exact(key)?)?;
-        entities.entity(id).map(|row| row.link_set)
     }
 }
 
@@ -442,8 +406,8 @@ pub(crate) mod tests {
     /// `demo/k/x` the pattern includes on no set, and a subscriber on `demo/k/x` on set 2. The
     /// keys sorted by their bytes, and each key's selection of each kind the rows whose key
     /// intersects it.
-    fn overlapping_entities() -> KeyCatalogue<'static> {
-        use wz_session_core::key_catalogue::{EntityKind as Kind, EntityRow, KeyId};
+    fn overlapping_entities() -> wz_session_core::key_catalogue::KeyCatalogue<'static> {
+        use wz_session_core::key_catalogue::{EntityKind as Kind, EntityRow, KeyCatalogue, KeyId};
         static ENTITIES: [EntityRow; 3] = [
             EntityRow::new(Kind::Publisher, KeyId::new(0)).on_link_set(1),
             EntityRow::new(Kind::Publisher, KeyId::new(1)),
@@ -478,41 +442,40 @@ pub(crate) mod tests {
     fn each_entity_takes_the_set_its_own_row_names() {
         use wz_session_core::key_gate::EntityKind as Kind;
         let lent = [slots(1 << 1), slots(0b101)];
-        let sets = EntitySets {
-            sets: LinkSets::Lent {
-                sets: lent.as_ptr(),
-                count: lent.len(),
-            },
-            entities: Some(overlapping_entities()),
+        let table = LinkSets::Lent {
+            sets: lent.as_ptr(),
+            count: lent.len(),
+        };
+        let entities = overlapping_entities();
+        let set_of = |table: &LinkSets, kind: Option<Kind>, key: &str, stated| {
+            table.entity_set(stated, || {
+                entities.declared(kind?, key).map(|row| row.link_set)
+            })
         };
         let any = LinkRestriction::Any;
         let publisher = Some(Kind::Publisher);
-        assert_eq!(sets.entity_set(publisher, "demo/k/*", any), only(&[1]));
+        assert_eq!(set_of(&table, publisher, "demo/k/*", any), only(&[1]));
         assert_eq!(
-            sets.entity_set(publisher, "demo/k/x", any),
+            set_of(&table, publisher, "demo/k/x", any),
             any,
             "the concrete key's publisher names no set"
         );
         assert_eq!(
-            sets.entity_set(Some(Kind::Subscriber), "demo/k/x", any),
+            set_of(&table, Some(Kind::Subscriber), "demo/k/x", any),
             only(&[0, 2])
         );
         assert_eq!(
-            sets.entity_set(publisher, "demo/k/*", only(&[3])),
+            set_of(&table, publisher, "demo/k/*", only(&[3])),
             only(&[3]),
             "a stated set wins"
         );
-        assert_eq!(sets.entity_set(None, "demo/k/*", any), any);
-        assert_eq!(sets.entity_set(Some(Kind::Querier), "demo/k/*", any), any);
-        assert_eq!(sets.entity_set(publisher, "demo/k/y", any), any);
-        let no_table = EntitySets {
-            sets: LinkSets::EMPTY,
-            entities: Some(overlapping_entities()),
-        };
-        assert_eq!(no_table.entity_set(publisher, "demo/k/*", any), any);
+        assert_eq!(set_of(&table, None, "demo/k/*", any), any);
+        assert_eq!(set_of(&table, Some(Kind::Querier), "demo/k/*", any), any);
+        assert_eq!(set_of(&table, publisher, "demo/k/y", any), any);
         assert_eq!(
-            EntitySets::default().entity_set(publisher, "demo/k/*", any),
-            any
+            set_of(&LinkSets::EMPTY, publisher, "demo/k/*", any),
+            any,
+            "no table"
         );
     }
 
@@ -692,9 +655,14 @@ pub(crate) mod tests {
         static ENTITIES: [EntityRow; 1] =
             [EntityRow::new(Kind::Publisher, KeyId::new(0)).on_link_set(1)];
         static MEMBERS: [EntityId; 1] = [EntityId::new(0)];
-        let entities =
-            KeyCatalogue::try_new("demo/k", &[6], &[0, 1, 1, 1, 1, 1], &MEMBERS, &ENTITIES)
-                .expect("a key set");
+        let entities = wz_session_core::key_catalogue::KeyCatalogue::try_new(
+            "demo/k",
+            &[6],
+            &[0, 1, 1, 1, 1, 1],
+            &MEMBERS,
+            &ENTITIES,
+        )
+        .expect("a key set");
         for (id, refused) in [("cell", false), ("gone", true)] {
             let mut config = Owned::new();
             for (policy, value) in [(c"entity-link-restriction", c"on"), (c"key-set", c"closed")] {
@@ -925,7 +893,7 @@ pub(crate) mod tests {
         /// the pattern includes on none, so that one's puts go on every link and reach the
         /// listener. The CONTROL is the set the pattern's publisher reads back. Turned red by a set
         /// chosen by key, which hands the concrete key's publisher the pattern's set and sends its
-        /// puts on no link, or by a declaration that reads no row (`EntitySets::entity_set`).
+        /// puts on no link, or by a declaration that reads no row (`LinkSets::entity_set`).
         #[test]
         fn a_publisher_on_a_key_a_patterns_row_includes_keeps_every_link() {
             static SETS: [zext_link_set_t; 1] = [zext_link_set_t {

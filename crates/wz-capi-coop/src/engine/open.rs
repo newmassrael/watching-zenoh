@@ -222,7 +222,6 @@ pub(in crate::engine) unsafe fn let_go_state<
             matching: _,
             replay_pacing: _,
             plane: _,
-            gets: _,
             holds:
                 StateHolds {
                     places: _,
@@ -264,7 +263,6 @@ pub(in crate::engine) unsafe fn let_go_state<
         drop_part(addr_of_mut!((*core).matching));
         drop_part(addr_of_mut!((*core).replay_pacing));
         drop_part(addr_of_mut!((*core).plane));
-        drop_part(addr_of_mut!((*core).gets));
         drop_part(addr_of_mut!((*core).holds.places));
         #[cfg(feature = "link-admission")]
         drop_part(addr_of_mut!((*core).holds._admission));

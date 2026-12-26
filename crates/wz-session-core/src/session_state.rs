@@ -70,8 +70,6 @@ pub trait SessionParts {
     type Entities;
     /// The plane the session's queryables answer through.
     type Queryables;
-    /// The plane the session's gets are handed their replies through.
-    type Gets;
     /// The key ids every node of the deployment shares, which the session was opened with
     /// (`shared_key_ids`, an `Option` of them where the engine keeps them).
     type KeyIds;
@@ -158,8 +156,6 @@ pub struct SessionState<P: SessionParts> {
     pub replay_pacing: Option<ReplayPacing>,
     /// The plane the session's queryables answer through.
     pub plane: P::Queryables,
-    /// The plane the session's gets are handed their replies through.
-    pub gets: P::Gets,
     /// What is held only to be dropped after every other part ([`SessionParts::Holds`]).
     pub holds: P::Holds,
 }
@@ -353,7 +349,6 @@ mod tests {
                 type Delivery = ();
                 type Entities = ();
                 type Queryables = ();
-                type Gets = ();
                 type KeyIds = ();
                 type LocalRequests = LocalRequests;
                 type Holds = ();
@@ -459,7 +454,6 @@ mod tests {
             Delivery = (),
             Entities = (),
             Queryables = (),
-            Gets = (),
             KeyIds = (),
             Keys = KeySpace,
             LocalRequests = LocalRequests,
@@ -483,7 +477,6 @@ mod tests {
             matching: MatchingRead::default(),
             replay_pacing: None,
             plane: (),
-            gets: (),
             holds: (),
         }
     }

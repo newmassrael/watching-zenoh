@@ -120,6 +120,12 @@ pub struct ReplyRef<'a> {
 }
 
 impl<'a> ReplyRef<'a> {
+    /// Whether `gate` admits this reply, come from a peer: one on a key the gate takes, its refusal
+    /// counted there. An Err names no key and is always admitted.
+    pub fn admitted_by(&self, gate: &mut crate::key_gate::KeyGate<'_>) -> bool {
+        self.kind == ReplyKind::Err || gate.admit_key(self.keyexpr).is_ok()
+    }
+
     /// A reply of `kind` to the request `rid` under `keyexpr` with `payload`, carrying nothing
     /// else: no encoding, side-band, stamp or responder.
     pub const fn new(
@@ -693,6 +699,23 @@ impl ReplyHold for HeapHold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reply from a peer on a key of a closed set and an error reply, which names no key, are
+    /// admitted; one on a key outside the set is refused and counted. Turned red by a reply
+    /// admitted with no look at its key, or an error asked for the key it does not name
+    /// (`ReplyRef::admitted_by`).
+    #[cfg(feature = "key-set-closed")]
+    #[test]
+    fn a_reply_is_admitted_by_its_key_and_an_error_always() {
+        use crate::key_catalogue::tests::TABLE;
+        let mut gate = crate::key_gate::KeyGate::closed(&TABLE);
+        let reply = |keyexpr, kind| ReplyRef::new(5, keyexpr, kind, b"v");
+        assert!(reply("a/b", ReplyKind::Put).admitted_by(&mut gate));
+        assert!(!reply("a/c", ReplyKind::Put).admitted_by(&mut gate));
+        assert!(!reply("a/c", ReplyKind::Del).admitted_by(&mut gate));
+        assert!(reply("", ReplyKind::Err).admitted_by(&mut gate));
+        assert_eq!(gate.refused().outside_set, 2);
+    }
 
     /// A get told by reply is handed zenoh's timeout reply for its request, one told silently is
     /// handed none, and a get that says nothing is told by reply. Turned red by
