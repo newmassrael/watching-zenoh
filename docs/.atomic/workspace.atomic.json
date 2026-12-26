@@ -5155,6 +5155,26 @@
         "the facade's io_uring name is open as debt-facade-io-uring-feature-turns-nothing-on until the ring's place is settled",
         "the demo says where it listens before its entities stand; under a 2 s stall that order was not seen to fail"
       ]
+    },
+    "Round 8027": {
+      "decision_summary": "A link's place still at zero is not zeroed for its first link\n\nA session's block comes zero from the system, and the first link made in a row had its room there\nzeroed twice more: the whole room before its parameters, then each field that starts at zero. The\nfirst kernel of a row is now made in the zero it lies in, and a later one zeroes the room once.",
+      "changes_bullets": [
+        "The kernel's own token counter, which starts at 1 and only grows, says whether a kernel was made in the place",
+        "Fields that start at zero are left as they lie, for the types that state that zero bytes are their empty value",
+        "Locator of the accepted links' table deleted: the one placed text of the crate writes its length alone"
+      ],
+      "verification_bullets": [
+        "123 tests of the accepted links' table and 105 of the sessions' bundle, exit 0; 1082 of the engine in a threaded form, exit 0",
+        "Clippy with all targets, exit 0: wz-session-core with its default and selection features, wz-capi-coop in a threaded form with group and listen",
+        "Sizes against the merge base: nostd -16, pdef -16, api -16, ship -32, RAM +0 on all four",
+        "Two tests of the one-thread form of the engine fail with and without this step; they are in the known list of links-pico.md"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lines of the second session's first link after this step are to be counted; 13 lines of data are the estimate"
+      ]
     }
   },
   "inventory_entries": {
