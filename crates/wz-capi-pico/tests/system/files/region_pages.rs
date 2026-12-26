@@ -302,6 +302,25 @@ fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
     (sum, each.join(","))
 }
 
+/// The held pages of `present` past the session's body, which lies first in its block: the body is
+/// the held pages from the first on, to the last before two in a row that are not. A single page not
+/// held inside it is a field as long as a page that nothing wrote.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+fn pages_apart(present: &[bool]) -> usize {
+    let end = present
+        .windows(2)
+        .position(|pair| pair == [false, false])
+        .unwrap_or(present.len());
+    present[end..].iter().filter(|held| **held).count()
+}
+
 /// The runs of held pages of `present`, each `first-last` by page index (`first` alone for a
 /// run of one), in page order: where in a reservation its resident pages lie.
 fn held_runs(present: &[bool]) -> String {
@@ -1209,14 +1228,15 @@ impl Joined {
         }
     }
 
-    /// The pages the process holds of the listener's block and of the dialler's.
+    /// The pages the process holds of the listener's block and of the dialler's apart from the
+    /// session's body.
     #[cfg(not(feature = "gossip"))]
     fn held(&self) -> [usize; 2] {
         [
             self.listener.reservation.expect("the listener's block"),
             self.dialler.reservation.expect("the dialler's block"),
         ]
-        .map(|(start, end)| resident_pages(start, end))
+        .map(|(start, end)| pages_apart(&present_pages(start, end)))
     }
 
     /// End both sessions and what they were opened over.
@@ -1232,10 +1252,12 @@ impl Joined {
     }
 }
 
-/// The most pages the blocks of two joined sessions hold, `[listener, dialler]`: once the two are
+/// The most pages the blocks of two joined sessions hold apart from the session's own body
+/// ([`pages_apart`]), `[listener, dialler]`: once the two are
 /// open and at rest, and once each has done the first of what it does while it runs. A page is held
 /// whole for one byte written, so a row an open or a first call writes apart from the others is one
-/// more here. A step that brings two of them onto one page lowers its number. The process's pools
+/// more here. A step that brings two of them onto one page lowers its number. The body's pages are
+/// not judged: their number is the size the build's features give it. The process's pools
 /// are not counted: this harness states their share by the host's threads. Not judged in a build with
 /// gossip, whose tables of nodes and faces an open writes whole.
 #[cfg(all(
@@ -1246,9 +1268,9 @@ impl Joined {
     feature = "queryable",
     not(feature = "gossip")
 ))]
-const MOST_PAGES_HELD: [(&str, [usize; 2]); 2] = [("joined", [8, 6]), ("running", [12, 8])];
+const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
 
-/// Two joined sessions hold no more pages than counted ([`MOST_PAGES_HELD`]), once open and once
+/// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
 /// put twice (the second as the first prepared it) and asked once: what was written is read off
 /// the process's page map, so neither the time a step took nor where a block lies is judged.
@@ -1352,10 +1374,10 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     joined.report("running");
     held.push(joined.held());
     joined.close();
-    for ((point, most), held) in MOST_PAGES_HELD.iter().zip(&held) {
+    for ((point, most), held) in MOST_PAGES_APART.iter().zip(&held) {
         assert!(
             held.iter().zip(most).all(|(held, most)| held <= most),
-            "{point}: [listener, dialler] hold {held:?} pages, at most {most:?}"
+            "{point}: [listener, dialler] hold {held:?} pages apart from the body, at most {most:?}"
         );
     }
 }
@@ -1486,6 +1508,38 @@ fn held_pages_are_read_as_runs() {
         "0-1,3,6-8"
     );
     assert_eq!(held_runs(&[false, false]), "");
+}
+
+/// The held pages past the first run are counted, and a single page left unwritten inside that run
+/// does not end it. Turned red by a count that takes the run's own pages, that ends it at the first
+/// page not held, or that carries it over two.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+#[test]
+fn the_pages_held_apart_from_the_first_run_are_counted() {
+    let _program = crate::programs::admit();
+    let held = |pages: &[usize]| {
+        let mut present = [false; 16];
+        for &page in pages {
+            present[page] = true;
+        }
+        pages_apart(&present)
+    };
+    assert_eq!(held(&[]), 0);
+    assert_eq!(held(&[0, 1, 2]), 0);
+    assert_eq!(
+        held(&[0, 1, 3, 4]),
+        0,
+        "one page inside the body is not held"
+    );
+    assert_eq!(held(&[0, 1, 4]), 1, "two are its end");
+    assert_eq!(held(&[0, 1, 4, 5, 9]), 3, "each page past it is one");
 }
 
 /// A range behind a mapping that grants no access is a stack, and one behind any other mapping or

@@ -10024,7 +10024,8 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
     /// and a region's open at the build's bounds
     /// ([`write_laid_out`](crate::bounded::write_laid_out)).
     pub const fn places(at: usize) -> RegionLines<SESSION_TABLE_LINES> {
-        // The tables a declaration takes a row of may lie beside one another; a get's lies alone.
+        // The tables a declaration takes a row of may lie beside one another; a get's lies alone, its
+        // first row beside the first of the replies held for it.
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
         let subscriber_rows = if Self::OTHER_ROWS {
@@ -10062,7 +10063,8 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
                 <PendingGets<F, P>>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, pending_gets)),
                 )
-                .counted(RowCount::PendingGets),
+                .counted(RowCount::PendingGets)
+                .of_slots(SlotsLie::Down),
             );
         }
         #[cfg(feature = "storage-profile")]
