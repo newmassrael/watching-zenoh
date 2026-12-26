@@ -2863,6 +2863,18 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         )
     }
 
+    /// Whether it declares or undeclares a token, which moves no row of a peer's subscribers or
+    /// queryables.
+    #[cfg(feature = "liveliness-token")]
+    #[inline(always)]
+    pub fn of_token(self) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        matches!(
+            self.declare.body,
+            V::CodecZenohDeclToken(_) | V::CodecZenohUndeclToken(_)
+        )
+    }
+
     /// Whether it declares a key under an id, of whichever space: the wire says no space for a
     /// declared key's scope, so a dispatch lends the reader's own for one that has a scope. A key
     /// spelt out and an undeclaration have none.
