@@ -1,16 +1,8 @@
 title = "the trait tables left, a declaration's send first"
 design = "docs/size/steps/reloc-free.md"
 section = "3.6.2"
-status = "not-started"
+status = "withdrawn"
 families = ["payload", "links", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
-# Read on the shared library at 12b609b2c825: SendTo 192 B. A get and an answer pass SendTo:
-# counted in instructions first. Withdrawn from the step: BodyPlace, 32 B, whose trait some 200
-# places of the links' code name, and a constant of assemble_read, 24 B. The library's written data
-# is under the reference's by 536 B without them once the generated chain sites are numbers.
-estimate = [0, 192]
-deletes = [
-    "the dyn places of SendTo",
-]
-after = ["RL-8d1"]
+reason = "the three tables of SendTo, 192 B, went with S2V-1; BodyPlace, 32 B, is named by some 200 places of the links' code, and the library's written data is under the reference's by 536 B without it, or a 24 B constant of assemble_read, once the generated chain sites are numbers"

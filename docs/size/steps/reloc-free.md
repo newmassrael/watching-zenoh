@@ -426,7 +426,7 @@ the caller once per implementor:
 | `GroupRowPlace` | `PeerRow` | 40 | thin callee | RL-8b |
 | `LegsOf` | `PumpRows` | 32 | thin callee | RL-8b |
 | `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
-| `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
+| `SendTo` | `OnLease`, `Answer` (2) | 192 | a closed list of an operation's messages | S2V-1 |
 | `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
 | `ArenaMemory` | `RegionHead`, `HostPages` | 112 | its calls in a value (3.6.6) | RL-8d2 |
 | `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
