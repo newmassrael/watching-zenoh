@@ -518,6 +518,9 @@ unsafe fn declare_entity(
         }
     };
     let engine = crate::session::engine_held(handle);
+    // Read before the ask, whose two arms would each read it.
+    // SAFETY: the caller's: `keyexpr` is a live loan, read above.
+    let existing = unsafe { crate::keyexpr::declared_of(keyexpr) };
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
     let mut order;
@@ -549,8 +552,7 @@ unsafe fn declare_entity(
         keys,
         Some(crate::write_filter::session_mode(handle)),
         key,
-        // SAFETY: the caller's: `keyexpr` is a live loan, read above.
-        unsafe { crate::keyexpr::declared_of(keyexpr) },
+        existing,
         facts.announced_on_callers(keys),
         ask,
         links,
