@@ -2800,17 +2800,17 @@
 
 # A session that joins a group under a routing namespace (`tests::group::namespace::`): its puts,
 # queries, replies, tokens, filters and all-or-none puts on the group, and a buffer of shared memory.
-"wz-capi-coop:tests::group::namespace:::701e7a4b" = "wz-capi-coop|hook|tests::group::namespace::|"
-"wz-capi-coop:tests::group::namespace:::701e7a4b app-transport" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b atomic-tx" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b group" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b listen" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b liveliness" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b multicast-declarations" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b query" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b queryable" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b routing-namespace" = ""
-"wz-capi-coop:tests::group::namespace:::701e7a4b transport-shm" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d" = "wz-capi-coop|hook|tests::group::namespace::|"
+"wz-capi-coop:tests::group::namespace:::16c3137d app-transport" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d atomic-tx" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d group" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d listen" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d liveliness" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d multicast-declarations" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d query" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d queryable" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d routing-namespace" = ""
+"wz-capi-coop:tests::group::namespace:::16c3137d transport-shm" = ""
 
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
 # the group's send part keeps nothing only a query's send reads (`GroupTx::is_shm`).

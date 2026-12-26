@@ -275,6 +275,7 @@ wz-capi-coop:tests::group::asked::a_get_to_a_node_that_falls_back_for_every_memb
 wz-capi-coop:tests::group::asked::a_gets_report_names_each_member_of_its_group_where_asked:64d630f6 1  # wz-capi-coop --features <5> tests::group::asked::a_gets_report_names_each_member_of_its_group_where_asked
 wz-capi-coop:tests::group::link_slots:::232a6708 0  # wz-capi-coop --features <6> tests::group::link_slots::
 wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a 1  # wz-capi-coop --features <3> tests::group::lost_messages_of_a_group_member_are_its_group_links
+wz-capi-coop:tests::group::namespace:::16c3137d 12  # wz-capi-coop --features <10> tests::group::namespace::
 wz-capi-coop:tests::group::shared_memory:::4415e362 1  # wz-capi-coop --features <3> tests::group::shared_memory::
 wz-capi-coop:tests::group::shared_memory:::9edda0e8 2  # wz-capi-coop --features <6> tests::group::shared_memory::
 wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 1  # wz-capi-coop --features <3> tests::group::watched::each_members_departure_is_told_once
