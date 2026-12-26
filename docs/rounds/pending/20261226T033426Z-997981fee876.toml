@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three rows of Layer C1cc ask one program at a time that dials the test itself: the two libraries' programs no longer look for each other, and the test waits for the program's own words or its end. The layer's six z_int programs find their peer by scouting and now run where the loopback carries multicast; the quiet-peer row is given the router it asks for. The pico library of the reference header is compiled as a form of its own, so a build that breaks only there is seen before a lane runs.
+'''
+changes = '''
+- tests/system droppable, group_leave, reply_ext_chain with four_libraries.rs: moved from tests/it and rewritten to wait on the program
+- zenoh_c_upstream_api_tests_on_wz.rs: six z_int programs are tests that enter the multicast-loopback network
+- run-ci.sh and nightly.yml: Layer C1cc's quiet-peer leg is given zenohd
+- Cargo.toml: a package under target is no stray member of the workspace
+- leg_forms.py: the reference header's build of wz-capi-pico is a form
+'''
+verification = '''
+- wz-integration-tests, the system target's droppable, group_leave and reply_ext_chain: 4 passed
+- wz-integration-tests, the it target's upstreams_int_: 7 passed
+- cargo clippy -p wz-integration-tests, all targets, warnings denied: exit 0
+- leg_forms.py --selftest: 0
+- land_preflight.py --tip: 0
+- not run: Layer C1cc itself, and the three rows on mutated code
+'''
+carry = '''
+- None.
+'''
