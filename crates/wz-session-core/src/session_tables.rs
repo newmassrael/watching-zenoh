@@ -4075,8 +4075,8 @@ impl GetBounds {
     const fn of(rows: &TableRows) -> Self {
         let build = TableRows::BUILD;
         Self {
-            under_queries: Self::under(build.pending_queries, rows.pending_queries),
-            under_snapshots: Self::under(build.pending_snapshots, rows.pending_snapshots),
+            under_queries: under(build.pending_queries, rows.pending_queries),
+            under_snapshots: under(build.pending_snapshots, rows.pending_snapshots),
         }
     }
 
@@ -4087,21 +4087,7 @@ impl GetBounds {
             GetKind::Query => (build.pending_queries, self.under_queries),
             GetKind::Snapshot => (build.pending_snapshots, self.under_snapshots),
         };
-        Self::rows(build).wrapping_sub(under)
-    }
-
-    /// What `rows` is under `build`, as [`under`], of the rows a table names.
-    const fn under(build: usize, rows: usize) -> u16 {
-        Self::rows(build).wrapping_sub(Self::rows(rows))
-    }
-
-    /// `rows`, or as many as a table names where that is fewer.
-    const fn rows(rows: usize) -> u16 {
-        if rows < u16::MAX as usize {
-            rows as u16
-        } else {
-            u16::MAX
-        }
+        table_most(build).wrapping_sub(under)
     }
 }
 
