@@ -41,7 +41,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     fn wait_room(&self, left_us: &mut u64) -> (bool, u64) {
         let spent = self.tx.wait_spent();
-        let told = Self::TOLD_BESIDE && !spent;
+        let told = StreamState::<C>::TOLD_BESIDE && !spent;
         if told {
             self.tx.note_waits();
             // A store and a load of two words, as `Self::end_wait`'s are: with a fence on each
@@ -73,7 +73,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// be written behind the frame it waits with; a link no sender waits on keeps that half, for
     /// its Close.
     pub(super) fn end_wait(&self) {
-        if !Self::TOLD_BESIDE {
+        if !StreamState::<C>::TOLD_BESIDE {
             return;
         }
         // The other side of `Self::wait_room`'s.
