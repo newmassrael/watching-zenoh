@@ -1,0 +1,12 @@
+title = "the assembly hands the build what it holds"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# It repays what OD-5 and OD-6 added: nostd 356, pdef 272, api 240 and ship 328 at least. About
+# 1,243 instructions of a prepare and 336 B of the open's deepest stack, estimated.
+estimate = [-600, -356]
+deletes = ["seeming_kind's second reading of the locators", "ValueNames::place_of_bytes over names of every length", "assemble_read's copies of what the build reads"]
+after = ["OD-6"]

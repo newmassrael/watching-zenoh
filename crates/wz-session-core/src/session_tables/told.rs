@@ -119,6 +119,99 @@ impl<const WORDS: usize> FaceBits<WORDS> {
     }
 }
 
+/// The faces a row is told to, as its own facts say: the links it is told on, and whether every
+/// node holds it already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToldOn {
+    links: RowLinks,
+    /// Of the declaration of a key the dictionary every node holds names, under the dictionary's
+    /// id for it: a peer that names keys by those ids learns nothing from it.
+    #[cfg(feature = "shared-key-ids")]
+    in_dictionary: bool,
+}
+
+impl From<RowLinks> for ToldOn {
+    fn from(links: RowLinks) -> Self {
+        Self {
+            links,
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary: false,
+        }
+    }
+}
+
+impl ToldOn {
+    /// The same, of a key expression's declaration, `in_dictionary` whether every node holds it
+    /// under the id it is declared by.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) const fn of_dictionary(self, in_dictionary: bool) -> Self {
+        Self {
+            in_dictionary,
+            ..self
+        }
+    }
+
+    /// The links it is told on.
+    pub const fn links(self) -> RowLinks {
+        self.links
+    }
+
+    /// Whether every node holds it already, so a face may be told nothing of it whatever its link.
+    pub const fn held_by_all(self) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.in_dictionary
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            false
+        }
+    }
+}
+
+/// A face as a row is asked whether it is told to it ([`Self::hears`]): the one answer for a
+/// declaration, its retraction and what the face is owed, so a face told nothing of a row is owed
+/// nothing of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToldFace {
+    link: FaceLink,
+    /// Whether its link names keys by the ids every node holds
+    /// (`SessionLinkActions::names_by_shared_ids`).
+    #[cfg(feature = "shared-key-ids")]
+    names_by_shared_ids: bool,
+}
+
+impl ToldFace {
+    /// The face of the link `link`, which names keys by what its peer is told.
+    pub const fn of(link: FaceLink) -> Self {
+        Self {
+            link,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: false,
+        }
+    }
+
+    /// The same face, `by_shared_ids` whether its link names keys by the ids every node holds.
+    #[cfg(feature = "shared-key-ids")]
+    pub const fn naming(self, by_shared_ids: bool) -> Self {
+        Self {
+            names_by_shared_ids: by_shared_ids,
+            ..self
+        }
+    }
+
+    /// Whether the face is told a row told on `on`: its links admit the face, and the face's peer
+    /// does not hold it already.
+    #[inline(always)]
+    pub const fn hears(self, on: ToldOn) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        if on.in_dictionary && self.names_by_shared_ids {
+            return false;
+        }
+        on.links.admits(self.link)
+    }
+}
+
 /// The most faces a row keeps a place for in its told set: every place of the face table of an engine
 /// that holds faces besides its dial (`peer-row-pools`), those of its groups among them, and the
 /// places one word names where it holds none.
@@ -912,36 +1005,77 @@ fn after(went: u32) -> u32 {
 /// that order splits into its pass and its slot by a shift.
 const ENTITY_PASS_PLACES: usize = (ENTITY_PLACE_WORDS * 64).next_power_of_two();
 
-/// How many passes of the one table of entities a face is told it in ([`entity_pass`]).
-const ENTITY_PASSES: usize = 4;
-
 /// Where the entities' passes start in the order of every told row: past the key expressions'.
 const ENTITIES_AT: usize = KEYEXPR_PLACE_WORDS * 64;
 
-/// Where the write filters start in the order of every told row: past the entities' passes.
-const FILTERS_AT: usize = ENTITIES_AT + ENTITY_PASSES * ENTITY_PASS_PLACES;
+/// The pass of the key expressions, the first ([`told_pass`]).
+const KEYEXPRS_PASS: usize = 0;
 
-/// The pass of the one table of entities in which a face is told a row of `table`, one kind to a
-/// pass: every subscriber, then every queryable, then every token, as zenoh-pico pushes its
+/// The pass of the write filters, the last, past the four of the one table of entities
+/// ([`told_pass`]).
+const FILTERS_PASS: usize = 5;
+
+/// The first place of `pass` in the order of every told row.
+const fn pass_starts(pass: usize) -> usize {
+    match pass.checked_sub(1) {
+        None => 0,
+        Some(before) => ENTITIES_AT.saturating_add(before.saturating_mul(ENTITY_PASS_PLACES)),
+    }
+}
+
+/// The pass of the walk of every told row in which a face is told a row of `table`: the key
+/// expressions, then the one table of entities one kind to a pass, then the write filters. Of the
+/// entities, every subscriber, then every queryable, then every token, as zenoh-pico pushes its
 /// declarations to a new peer (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`) and answers an
 /// Interest (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_queryable(zn, id, NULL, restr_key_opt);`), so the kinds reach
 /// the wire in that order whatever order they were declared in. A liveliness subscriber's ask
 /// follows them, as the Interests the write filters hold follow every declaration. `None` for a
-/// table whose rows are not the entities'.
-const fn entity_pass(table: DeclaredTable) -> Option<usize> {
+/// table no row of which is told.
+const fn told_pass(table: DeclaredTable) -> Option<usize> {
     match table {
-        DeclaredTable::Subscribers => Some(0),
+        DeclaredTable::Keyexprs => Some(KEYEXPRS_PASS),
+        DeclaredTable::Subscribers => Some(1),
         // An aggregate's row is told as a subscriber on the aggregate.
         #[cfg(feature = "declaration-aggregation")]
-        DeclaredTable::Aggregates => Some(0),
-        DeclaredTable::Queryables => Some(1),
-        DeclaredTable::Tokens => Some(2),
-        DeclaredTable::LivelinessSubscribers => Some(3),
-        DeclaredTable::Keyexprs | DeclaredTable::Interests | DeclaredTable::MatchingListeners => {
-            None
+        DeclaredTable::Aggregates => Some(1),
+        DeclaredTable::Queryables => Some(2),
+        DeclaredTable::Tokens => Some(3),
+        DeclaredTable::LivelinessSubscribers => Some(4),
+        DeclaredTable::Interests => Some(FILTERS_PASS),
+        DeclaredTable::MatchingListeners => None,
+    }
+}
+
+/// The tables a walk of what a peer is told reads ([`SessionTables::next_declared`]): it goes past
+/// the places of every other without reading a row there. A table's place in the order is its own
+/// whichever are read, so a walk that stopped goes on from its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToldPasses(u8);
+
+impl ToldPasses {
+    /// No table.
+    pub const NONE: Self = Self(0);
+
+    /// Every table: what a face that came up is told.
+    pub const EVERY: Self = Self((1 << (FILTERS_PASS + 1)) - 1);
+
+    /// These, and `table` where `read`. An aggregate is read with the subscribers, as it is told
+    /// among them.
+    #[must_use]
+    pub const fn with(self, table: DeclaredTable, read: bool) -> Self {
+        match told_pass(table) {
+            Some(pass) if read => Self(self.0 | 1 << pass),
+            _ => self,
         }
+    }
+
+    /// Whether `pass` is read.
+    // Every table is asked first, so a walk of all of them folds to one that asks nothing.
+    #[inline(always)]
+    fn reads(self, pass: usize) -> bool {
+        self == Self::EVERY || self.0 >> pass & 1 != 0
     }
 }
 
@@ -1257,20 +1391,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// The links a face is told the declaration `row` names on, `None` for a row no face is told: a
+    /// The faces that are told the declaration `row` names, `None` for a row no face is told: a
     /// write filter that asks the peers nothing (`WriteFilterRow::told_links`, which the walk of
     /// the rows a face is told asks too, [`Self::next_declared`]).
-    fn told_links(&self, row: DeclaredRow) -> Option<RowLinks> {
+    pub fn told_on(&self, row: DeclaredRow) -> Option<ToldOn> {
         match row.table {
             DeclaredTable::Interests => row
                 .handle::<super::kind::WriteFilter>()
                 .and_then(|handle| self.kept_write_filter(handle))?
-                .told_links(),
-            _ => Some(self.links_of(row)),
+                .told_links()
+                .map(ToldOn::from),
+            DeclaredTable::Keyexprs => Some(
+                super::KeyexprHandle::from_bits(row.row)
+                    .and_then(|handle| self.keyexpr(handle))
+                    .map_or_else(|| RowLinks::ANY.into(), |row| row.told_on()),
+            ),
+            _ => Some(self.links_of(row).into()),
         }
     }
 
-    /// What the declaration `row` names tells a face whose link is `link`, in the caller's form of
+    /// What the declaration `row` names tells `face`, in the caller's form of
     /// it and as `telling` says ([`Self::declared_as`]): what the walk of the rows a face is told
     /// ([`Self::next_declared`]) says of the row, `None` where it passes the row over. A face is
     /// held as told no row this answers `None` for, since such a row owes no retraction as it goes.
@@ -1278,45 +1418,44 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn told_as<'t, X: OwedAs<'t>>(
         &'t self,
         row: DeclaredRow,
-        link: FaceLink,
+        face: ToldFace,
         telling: Telling,
     ) -> Option<X> {
-        self.told_links(row)
-            .filter(|links| links.admits(link))
+        self.told_on(row)
+            .filter(|on| face.hears(*on))
             .and_then(|_| self.declared_as(row, telling))
     }
 
-    /// Whether a face whose link is `link` is told the declaration `row` names: its links admit the
-    /// face, and an entity's takes what a peer sends.
-    pub fn tells(&self, row: DeclaredRow, link: FaceLink) -> bool {
-        self.told_links(row).is_some_and(|links| links.admits(link))
+    /// Whether `face` is told the declaration `row` names: the row is told to it
+    /// ([`ToldFace::hears`]), and an entity's takes what a peer sends.
+    pub fn tells(&self, row: DeclaredRow, face: ToldFace) -> bool {
+        self.told_on(row).is_some_and(|on| face.hears(on))
             && self
                 .entity_row(row)
                 .is_none_or(|found| found.stated.origin.get().allows_remote())
     }
 
-    /// Whether the face at `at`, whose link is `link`, is owed the declaration of the key
-    /// expression or the entity `row` names: it stands, the link is told it ([`Self::tells`]) and
-    /// the face was not told it yet. Never where the tables keep nothing of what a face was told,
+    /// Whether `face`, the face at `at`, is owed the declaration of the key expression or the
+    /// entity `row` names: it stands, the face is told it ([`Self::tells`]) and was not told it yet. Never where the tables keep nothing of what a face was told,
     /// which owe no face anything.
-    pub fn owes_row(&self, at: usize, link: FaceLink, row: DeclaredRow) -> bool {
+    pub fn owes_row(&self, at: usize, face: ToldFace, row: DeclaredRow) -> bool {
         let stands = match row.table {
             DeclaredTable::Keyexprs => super::KeyexprHandle::from_bits(row.row)
                 .and_then(|handle| self.keyexpr(handle))
                 .is_some(),
             _ => self.entity_row(row).is_some(),
         };
-        Self::TOLD_KEPT && stands && self.tells(row, link) && !self.is_told(row, at)
+        Self::TOLD_KEPT && stands && self.tells(row, face) && !self.is_told(row, at)
     }
 
-    /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
+    /// What `face`, the face at `at`, is owed first, in the order a writer tells it:
     /// the retractions before the declarations, so an id is retracted before a declaration takes
     /// another; the retractions in the order the rows went, so an entity's goes before that of the
     /// key expression its key was named by, which its going let go of; then the declarations in
     /// the replay's order, the key expressions first, since an entity or an Interest may name one,
     /// then the entities, then the write filters' Interests. A retraction is owed where a row the
-    /// face was told went; a declaration where its row stands, its links admit the face and the
-    /// face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
+    /// face was told went; a declaration where its row stands, is told to the face
+    /// ([`ToldFace::hears`]) and the face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
     /// written into `said`, the writer's own place for it, where it is made, as `telling` says
     /// ([`Telling`]): a change is carried through no step's return. `said` is `None` where the face
     /// is owed nothing, which returns `None`.
@@ -1332,7 +1471,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn next_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
-        link: FaceLink,
+        face: ToldFace,
         telling: Telling,
         from: &mut usize,
         said: &mut Option<X>,
@@ -1347,7 +1486,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         *from = self.told.owed_from(*from)?;
-        self.next_untold(at, link, telling, from, said)
+        self.next_untold(at, face, telling, from, said)
             .map(Owed::Declared)
     }
 
@@ -1416,7 +1555,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn next_untold<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
-        link: FaceLink,
+        face: ToldFace,
         telling: Telling,
         from: &mut usize,
         said: &mut Option<X>,
@@ -1427,7 +1566,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         self.next_declared(
             from,
-            |links| links.admits(link),
+            ToldPasses::EVERY,
+            |on| face.hears(on),
             telling,
             |table, handle| !told(table, handle),
             said,
@@ -1437,37 +1577,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The place of the row `row` names in the order a face is told the rows that stand
     /// ([`Self::next_declared`]): `None` for a row of a table no row of which is told.
     pub fn told_place(row: DeclaredRow) -> Option<usize> {
-        let (table, handle) = told_slot(row)?;
-        let start = match table {
-            ToldTable::Keyexprs => 0,
-            ToldTable::Entities => entity_pass(row.table)?
-                .checked_mul(ENTITY_PASS_PLACES)?
-                .checked_add(ENTITIES_AT)?,
-            ToldTable::Filters => FILTERS_AT,
-        };
-        start.checked_add(handle.place())
+        let (_, handle) = told_slot(row)?;
+        pass_starts(told_pass(row.table)?).checked_add(handle.place())
     }
 
-    /// The first row at or after place `from` that stands, whose links `reaches` and that is
-    /// `wanted`, what its declaration tells written into `said`, `from` moved past it. The places
+    /// The first row of the tables `read` at or after place `from` that stands, that `reaches`
+    /// those it is told to and is `wanted`, what its declaration tells written into `said`, `from`
+    /// moved past it. The places
     /// are the key expressions' first, since an entity or an Interest may name one, then the
-    /// entities', one kind to a pass (`entity_pass`), then the write filters': the one walk of
+    /// entities', one kind to a pass (`told_pass`), then the write filters': the one walk of
     /// what a peer is told of the rows that stand, a face's replay and an Interest's answer alike,
     /// whether it is told each again or the one that was declared, as `telling` says. `None` past
     /// the last, with `said` emptied.
     pub fn next_declared<'t, X: OwedAs<'t>>(
         &'t self,
         from: &mut usize,
-        reaches: impl Fn(RowLinks) -> bool,
+        read: ToldPasses,
+        reaches: impl Fn(ToldOn) -> bool,
         telling: Telling,
         wanted: impl Fn(ToldTable, RawHandle) -> bool,
         said: &mut Option<X>,
     ) -> Option<DeclaredRow> {
         const ENTITIES: usize = ENTITIES_AT;
-        const FILTERS: usize = FILTERS_AT;
+        const FILTERS: usize = pass_starts(FILTERS_PASS);
         loop {
             *said = None;
             let row = if *from < ENTITIES {
+                if !read.reads(KEYEXPRS_PASS) {
+                    *from = ENTITIES;
+                    continue;
+                }
                 let Some(found) = self
                     .keyexprs
                     .next_headed_from_in(self.keyexprs_lend(), from)
@@ -1476,25 +1615,28 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     continue;
                 };
                 let (handle, row) = super::KeyexprRow::of(found);
-                if !reaches(row.links()) || !wanted(ToldTable::Keyexprs, handle.erase()) {
+                if !reaches(row.told_on()) || !wanted(ToldTable::Keyexprs, handle.erase()) {
                     continue;
                 }
                 DeclaredRow::of(handle)
             } else if *from < FILTERS {
                 let into = from.saturating_sub(ENTITIES);
-                let pass = into
-                    .checked_div(ENTITY_PASS_PLACES)
-                    .unwrap_or(ENTITY_PASSES);
+                let before = into.checked_div(ENTITY_PASS_PLACES).unwrap_or(FILTERS_PASS);
+                let first = ENTITIES.saturating_add(before.saturating_mul(ENTITY_PASS_PLACES));
+                let pass = before.saturating_add(1);
+                if !read.reads(pass) {
+                    *from = first.saturating_add(ENTITY_PASS_PLACES);
+                    continue;
+                }
                 let mut at = into.checked_rem(ENTITY_PASS_PLACES).unwrap_or(0);
-                let first = ENTITIES.saturating_add(pass.saturating_mul(ENTITY_PASS_PLACES));
                 let Some((handle, row)) = self.next_entity(&mut at) else {
                     *from = first.saturating_add(ENTITY_PASS_PLACES);
                     continue;
                 };
                 *from = first.saturating_add(at);
                 let table = DeclaredTable::of_listener(row.callback().kind());
-                if entity_pass(table) != Some(pass)
-                    || !reaches(row.links)
+                if told_pass(table) != Some(pass)
+                    || !reaches(row.links.into())
                     || !wanted(ToldTable::Entities, handle.erase())
                 {
                     continue;
@@ -1504,10 +1646,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     row: handle.to_bits(),
                 }
             } else {
+                if !read.reads(FILTERS_PASS) {
+                    return None;
+                }
                 let mut at = from.saturating_sub(FILTERS);
                 let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
                 *from = FILTERS.saturating_add(at);
-                if !row.told_links().is_some_and(&reaches)
+                if !row.told_links().is_some_and(|links| reaches(links.into()))
                     || !wanted(ToldTable::Filters, handle.erase())
                 {
                     continue;
@@ -1751,6 +1896,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut said = None;
         while let Some(row) = self.next_declared(
             &mut from,
+            ToldPasses::EVERY,
             |_| true,
             Telling::AsMade,
             |table, handle| {
