@@ -15,9 +15,9 @@ use wz_capi_pico::app_transport::{
     zext_transport_storage_t, zext_transport_t, ZEXT_LINK_OK,
 };
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
+    z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
+    z_session_move, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 
 /// zenoh-pico's `Z_CONFIG_MULTICAST_SCOUTING_KEY`
@@ -148,7 +148,8 @@ pub(crate) fn config() -> z_owned_config_t {
     }
 }
 
-/// A session that listens on `locator` over `transport`.
+/// A session that listens on `locator` over `transport`, which its caller steps: no read task of the
+/// library's runs beside it.
 ///
 /// # Safety
 /// `transport` is an open transport of the program's.
@@ -169,7 +170,13 @@ pub(crate) unsafe fn listening(
             Z_OK
         );
         let mut session: z_owned_session_t = std::mem::zeroed();
-        let opened = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
+        let mut options: z_open_options_t = std::mem::zeroed();
+        z_open_options_default(&mut options);
+        #[cfg(feature = "multi-thread")]
+        {
+            options.auto_start_read_task = false;
+        }
+        let opened = z_open(&mut session, z_config_move(&mut config), &options);
         assert_eq!(opened, Z_OK, "the session opens");
         session
     }

@@ -1087,6 +1087,57 @@ fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
 /// (`zenoh/src/net/routing/hat/mod.rs` @ `pub static ref TREES_COMPUTATION_DELAY_MS: u64 = 100;`).
 const TREES_MS: u64 = 100;
 
+/// A router node declares on to a router that joins it `TREES_MS` after the link came up, wherever in
+/// the period of its tick that was: links that come up within that time of each other are told in one
+/// recompute, not in two where a tick falls between them. The CONTROL is that the router that joined
+/// holds the subscriber then. Turned red by a tick that computes the trees whatever time has passed
+/// since the change (`Session::carry_router`), or by one whose next is not the trees' due
+/// (`Session::router_turn`).
+#[test]
+fn a_router_that_joins_is_declared_to_a_window_later_wherever_the_tick_stands() {
+    each_seed(|seed| {
+        for into_the_period in [0, 1, 40, TREES_MS - 1] {
+            let sim = Sim::new(seed);
+            let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let c = client(&sim, 3, 0xc3, &r1_at);
+            sim.turns_until("R1 to hold C", || r1.faces_up() == 1);
+            let _heard = hearing(&c, KEY);
+            sim.turns_to_rest();
+            sim.advance_ms(into_the_period);
+            sim.turns_to_rest();
+            let far = host(6);
+            let (r2, _) = handed_hub(
+                &sim,
+                sim.open_ip_on(
+                    far,
+                    node_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xa6),
+                            ..config
+                        })
+                        .dial(vec![r1_at.clone()])
+                        .listen(vec![format!("tcp/{far}:0")]),
+                ),
+            );
+            sim.turns_until("the two routers to hold each other", || {
+                r1.faces_up() == 2 && r2.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            let told = [TREES_MS - 1, 1].map(|ms| {
+                sim.advance_ms(ms);
+                sim.turns_to_rest();
+                r2.router_holds_remote_subscriber(KEY)
+            });
+            assert_eq!(
+                told,
+                [Some(false), Some(true)],
+                "seed {seed:#x}, {into_the_period} ms into the period: whether R2 holds the \
+                 subscriber before the window ended and at its end"
+            );
+        }
+    });
+}
+
 /// The weight a router node states for another router (`NodeAsk::link_weights`) is the one its
 /// link to it carries: it rides the link-state the node floods, so the router at the far end reads
 /// it as its neighbour's and both weigh the link by it. The CONTROL, run first under each seed, is

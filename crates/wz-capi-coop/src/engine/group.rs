@@ -58,6 +58,8 @@ use wz_session_core::multicast_stats::GroupStats;
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_interest, multicast_tx_publication,
 };
+#[cfg(feature = "routing-namespace")]
+use wz_session_core::namespace::Namespace;
 use wz_session_core::owned_send::with_send;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
@@ -2689,9 +2691,50 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// Send `message` on the group's link (`SessionLinkActions::send_message`). A frame the link
-    /// keeps after it leaves the row due, so a step writes it (`GroupPump::due_us`).
+    /// Send `message`, its keys as the session names them, on the group's link: under the session's
+    /// namespace where it has one, as upstream decorates a session's face whatever transport it is
+    /// of (`zenoh/src/net/routing/namespace.rs` @ `impl Primitives for Namespace {`). The one door
+    /// every message the group is sent whole leaves by; a put under a promise is decorated where it
+    /// is made (`LinkLeg::promise_to`).
     fn send(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = self.actions.egress_namespace() {
+            return self.send_under(namespace, message, at_once);
+        }
+        self.send_on_link(message, at_once)
+    }
+
+    /// [`Self::send`] under `namespace`: `message` read back as the owned message the decorator
+    /// rewrites. One the namespace takes past what a message holds is refused as one its own key does.
+    // Out of line: a session with no namespace, which most have, runs none of it.
+    #[cfg(feature = "routing-namespace")]
+    #[inline(never)]
+    fn send_under(
+        &self,
+        namespace: &wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
+        message: &OutboundMessage<'_>,
+        at_once: bool,
+    ) -> PushOutcome {
+        let decorated = OwnedSend::written(message).and_then(|mut send| {
+            wz_session_core::namespace::apply_egress(namespace, send.message_mut()?)?;
+            Ok(send)
+        });
+        match decorated {
+            Ok(send) => with_send(&send, self.actions.declare_form(), |message| {
+                self.send_on_link(&message, at_once)
+            })
+            // A kind this build frames no owned form of names no key, and no session sends one.
+            .unwrap_or(PushOutcome::Refused(
+                sce_forge_runtime::codec::CodecError::LengthOutOfRange,
+            )),
+            Err(refused) => PushOutcome::Refused(refused),
+        }
+    }
+
+    /// Send `message` as it is on the group's link (`SessionLinkActions::send_message`). A frame the
+    /// link keeps after it leaves the row due, so a step writes it (`GroupPump::due_us`).
+    #[inline(always)]
+    fn send_on_link(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
         let sent = self.actions.send_message(message, at_once);
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         if self.actions.link_pace_due_ms().is_some() {
@@ -3774,10 +3817,16 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// `due` lends (`None` keeps a word of its own): the dispatcher, the member table of `run`,
     /// comes up where it lies, built at the group's first session and renewed for each after,
     /// under the config the parameters of `run` make, and opens the transport as its link, and its
-    /// first JOIN is owed at once, at whatever reading of the clock its first step is made at. A
+    /// first JOIN is owed at once, at whatever reading of the clock its first step is made at. What
+    /// its members send is read under `namespace`, the session's own (`routing-namespace`). A
     /// transport that does not open is reported by the first step. Nothing where the place holds
     /// no session unopened.
-    fn open(&mut self, due: Option<DueLend<LinkWord>>, run: RunRow<'_>) {
+    fn open(
+        &mut self,
+        due: Option<DueLend<LinkWord>>,
+        run: RunRow<'_>,
+        #[cfg(feature = "routing-namespace")] namespace: Option<&Namespace>,
+    ) {
         let Self {
             transport, step, ..
         } = self;
@@ -3796,6 +3845,11 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
         // opened.
         let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
+        // Each session of the group is told it anew: the table lets go of the last one's.
+        #[cfg(feature = "routing-namespace")]
+        if let Some(namespace) = namespace {
+            dispatcher.set_namespace(namespace.clone());
+        }
         let step = step.insert(SessionStep::opened(
             dispatcher,
             &mut StepLink(transport),
@@ -4426,11 +4480,17 @@ impl<
     pub(super) fn open_join<'r>(
         &mut self,
         records: ValuePlace<'r, GroupRecords<K, C, G, Abi>>,
+        #[cfg(feature = "routing-namespace")] namespace: Option<&Namespace>,
     ) -> ValueWritten<'r, GroupRecords<K, C, G, Abi>> {
         let due = Self::due_lend(self.row.row_due);
         let mut place = self.row.place;
         // SAFETY: as `Self::place_mut`; the run reads the slot's row, apart from the place.
-        unsafe { place.as_mut() }.open(Some(due), self.row.slot.run());
+        unsafe { place.as_mut() }.open(
+            Some(due),
+            self.row.slot.run(),
+            #[cfg(feature = "routing-namespace")]
+            namespace,
+        );
         self.came = Came::Opened;
         records.write(self.row.records())
     }
@@ -5747,7 +5807,12 @@ mod place_tests {
         };
         let Placed { place, row } = placed;
         place.join(transport);
-        place.open(due, row.run());
+        place.open(
+            due,
+            row.run(),
+            #[cfg(feature = "routing-namespace")]
+            None,
+        );
     }
 
     /// A join's session over `wire`, sharing the cells `shared` with its face.

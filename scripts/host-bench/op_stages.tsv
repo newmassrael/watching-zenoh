@@ -655,6 +655,7 @@ get-peer	W	trigger	<wz_capi_pico::query::*
 get-peer	W	trigger	wz_capi_pico::queryable::*
 get-peer	W	trigger	<wz_capi_pico::queryable::*
 get-peer	W	trigger	wz_capi_pico::bytes::*
+get-peer	W	trigger	wz_capi_port::payload::*
 get-peer	W	trigger	wz_capi_pico::keyexpr::*
 get-peer	W	trigger	z_query_*
 get-peer	W	trigger	z_bytes_*
@@ -684,6 +685,7 @@ get-peer	W	trigger	<wz_session_core::session_tables::PinReach>::*
 get-peer	W	trigger	wz_session_core::query::admit_reply
 get-peer	W	trigger	wz_capi_coop::engine::direct::keep_final*
 get-peer	W	trigger	<wz_capi_pico::bytes::*
+get-peer	W	trigger	<wz_capi_port::payload::*
 get-peer	W	trigger	wz_capi_pico::process_pool::*
 get-peer	W	send	<wz_capi_coop::engine::replay::Answer<*>::send_to
 get-peer	W	send	wz_capi_coop::engine::group_at::*

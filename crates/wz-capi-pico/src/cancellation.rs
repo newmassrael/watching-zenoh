@@ -33,9 +33,8 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 /// one so that cancelling the token unregisters the get's pending query
 /// (`src/session/query.c:306-334`).
 ///
-/// R2949 — the model now lives in the C ABI's engine port (`wz_capi_port::cancellation`,
-/// written in `wz-capi-core`), shared with the zenoh-c ABI and with every engine that issues a
-/// get, and it gained what this crate's copy lacked: `cancel` WAITS for every registered get's
+/// R2949 — the model now lives in the C ABI's engine port (`wz_capi_port::cancellation`),
+/// shared with the zenoh-c ABI and with every engine that issues a get, and it gained what this crate's copy lacked: `cancel` WAITS for every registered get's
 /// callbacks to be dropped, which pico's `_z_cancellation_token_cancel` does
 /// (`_z_sync_group_wait` after running the handlers). A get's registration is its fan, which
 /// lies in the get's place and is linked into the token's list there, and a registration is

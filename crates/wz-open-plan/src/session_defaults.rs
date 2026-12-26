@@ -9,7 +9,7 @@
 //!   delete is made (`zenoh/src/api/builders/publisher.rs` @
 //!   `pub(crate) fn apply_qos_overwrites(self) -> Self {`).
 //! * [`ShmInit`], `transport/shared_memory/mode`: whether the open makes the shared-memory
-//!   subsystem of the process (an engine's `init_shared_memory`) or leaves it to the first buffer
+//!   subsystem of the process or leaves it to the first buffer
 //!   (`zenoh/src/net/runtime/mod.rs` @ `zenoh_config::ShmInitMode::Init => zenoh_shm::init::init(),`).
 //! * [`ShmPromotion`], `transport/shared_memory/transport_optimization/message_size_threshold`
 //!   and `messages`: which plain payloads are copied into the session's provider so that they

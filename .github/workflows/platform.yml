@@ -807,7 +807,7 @@ jobs:
           # object the first time it is taken, so the platform holds its in-place lock there. Its
           # unit tests count what a lock's first take allocates, which each host answers for its
           # own arm. `wz-capi-port` is the port both C ABIs stand on, over that lock.
-          for crate in wz-platform wz-capi-port wz-capi-core wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
+          for crate in wz-platform wz-capi-port wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
             # wz-capi-pico's default build is the cooperative engine, on both hosts: its host
             # runtime (wz-runtime-posix) is Winsock on Windows and the POSIX one on macOS.
             built=FAIL

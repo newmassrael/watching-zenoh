@@ -599,6 +599,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let named = stated.named(key);
         let given = match named == own {
             true => own_row.map(|(handle, _, told, in_part)| (handle, told, in_part)),
+            // The id `0` names no declaration, so none is looked for.
+            false if named.id == 0 => None,
             false => self.keyexpr_row_at(named).map(|(handle, row)| {
                 let told = !self.holds_local() || row.told();
                 let in_part = OfMatch::new(row.told_in_part(held_by_peers));
