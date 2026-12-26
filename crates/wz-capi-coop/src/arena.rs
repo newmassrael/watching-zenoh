@@ -5616,10 +5616,18 @@ pub struct AnyMemory {
     answer: Answer,
 }
 
-/// [`AnyMemory::answer`]: the memory, what is asked, the ask's own place ([`MemoryAsk`]) and the
-/// layout of the block it is about. Each is passed in a register where the platform has that many,
-/// so an ask writes no record of itself.
-type Answer = unsafe fn(NonNull<()>, MemoryAsk, *mut (), Layout) -> Option<NonNull<u8>>;
+/// [`AnyMemory::answer`]: the memory, the ask's own place, and a size and an alignment. The size and
+/// the alignment of a block, with no place, reserve it, and with one give back the block that lies
+/// there. An alignment of zero, which no block has, asks what the size numbers of the memory itself
+/// ([`MemoryFact`]). Each is passed in a register where the platform has that many, so an ask writes
+/// no record of itself.
+type Answer = unsafe fn(NonNull<()>, *mut (), usize, usize) -> Option<NonNull<u8>>;
+
+/// Set in the alignment of a block to reserve with the pages of its rows left to its owner
+/// ([`ArenaMemory::reserve_late`]), whose door is written at the ask's place, an
+/// `Option<CommitDoor>`. No alignment of a layout holds it: a block is no larger than an `isize`.
+#[cfg(feature = "commit-rows")]
+const RESERVED_LATE: usize = 1 << (usize::BITS - 1);
 
 // SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
 // address of a function.
@@ -5627,17 +5635,12 @@ unsafe impl Send for AnyMemory {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for AnyMemory {}
 
-/// What an [`AnyMemory`] asks of its memory, each the [`ArenaMemory`] call of its name. A call
-/// that answers a yes or a no is answered by a block, which nothing reads, or by none.
-#[derive(Clone, Copy)]
-enum MemoryAsk {
-    Reserve,
-    /// The ask's place is the block.
-    Release,
+/// What an [`AnyMemory`] asks of its memory itself, each the [`ArenaMemory`] call of its name. A yes
+/// is answered by a block, which nothing reads, and a no by none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum MemoryFact {
     ReservesZeroed,
-    /// The block's door is written at the ask's place, an `Option<CommitDoor>`.
-    #[cfg(feature = "commit-rows")]
-    ReserveLate,
     #[cfg(feature = "host-pages")]
     TakesAhead,
     /// The memory of the queues is written at the ask's place, an `Option<AnyQueueMemory>`.
@@ -5656,69 +5659,93 @@ impl AnyMemory {
         }
     }
 
-    /// Answer `ask` of the memory at `at`.
+    /// Answer what `size` and `align` ask ([`Answer`]) of the memory at `at`.
     ///
     /// # Safety
-    /// `at` is an `M` that is never moved nor dropped, `place` is what `ask` says of it, writable
-    /// where the answer is written there, and an [`MemoryAsk::Release`] keeps the contract of
+    /// `at` is an `M` that is never moved nor dropped. `align` is zero, `size` then a
+    /// [`MemoryFact`], or the two are those of a layout, `align` with [`RESERVED_LATE`] or without.
+    /// `place` is what the ask says of it: writable where the answer is written there, null where a
+    /// block is reserved whole, and a block given back is under the contract of
     /// [`ArenaMemory::release`].
     unsafe fn answer<M: ArenaMemory>(
         at: NonNull<()>,
-        ask: MemoryAsk,
         place: *mut (),
-        layout: Layout,
+        size: usize,
+        align: usize,
     ) -> Option<NonNull<u8>> {
         // SAFETY: the caller's.
         let memory = unsafe { at.cast::<M>().as_ref() };
-        let yes = match ask {
-            MemoryAsk::Reserve => return memory.reserve(layout),
-            MemoryAsk::ReservesZeroed => memory.reserves_zeroed(),
-            #[cfg(feature = "commit-rows")]
-            MemoryAsk::ReserveLate => {
-                let (block, door) = memory.reserve_late(layout)?;
+        if align == 0 {
+            #[cfg(feature = "app-transport")]
+            if size == MemoryFact::LinkQueues as usize {
+                let queues = memory.link_queues();
                 // SAFETY: the caller's.
-                unsafe { place.cast::<Option<CommitDoor>>().write(door) };
-                return Some(block);
+                unsafe { place.cast::<Option<AnyQueueMemory>>().write(queues) };
+                return None;
             }
             #[cfg(feature = "host-pages")]
-            MemoryAsk::TakesAhead => memory.takes_ahead(),
-            #[cfg(feature = "app-transport")]
-            MemoryAsk::LinkQueues => {
-                // SAFETY: the caller's.
-                unsafe {
-                    place
-                        .cast::<Option<AnyQueueMemory>>()
-                        .write(memory.link_queues())
-                };
-                false
+            if size == MemoryFact::TakesAhead as usize {
+                return memory.takes_ahead().then_some(NonNull::dangling());
             }
             #[cfg(wz_reads_out_beside)]
-            MemoryAsk::GoesBackAtTheDrop => memory.goes_back_at_the_drop(),
-            MemoryAsk::Release => {
-                // SAFETY: the caller's: the place is the block, which has an address.
-                unsafe { memory.release(NonNull::new_unchecked(place.cast()), layout) };
-                false
+            if size == MemoryFact::GoesBackAtTheDrop as usize {
+                return memory
+                    .goes_back_at_the_drop()
+                    .then_some(NonNull::dangling());
             }
+            return memory.reserves_zeroed().then_some(NonNull::dangling());
+        }
+        #[cfg(feature = "commit-rows")]
+        if align & RESERVED_LATE != 0 {
+            // SAFETY: the caller's: past the mark, the size and the alignment are a layout's.
+            let layout = unsafe { Layout::from_size_align_unchecked(size, align & !RESERVED_LATE) };
+            let (block, door) = memory.reserve_late(layout)?;
+            // SAFETY: the caller's.
+            unsafe { place.cast::<Option<CommitDoor>>().write(door) };
+            return Some(block);
+        }
+        // SAFETY: the caller's: the size and the alignment are a layout's.
+        let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
+        let Some(block) = NonNull::new(place) else {
+            return memory.reserve(layout);
         };
-        yes.then_some(NonNull::dangling())
+        // SAFETY: the caller's.
+        unsafe { memory.release(block.cast(), layout) };
+        None
     }
 
-    /// Whether the memory answers yes to `ask`, which has no place and no layout.
-    fn says(self, ask: MemoryAsk) -> bool {
+    /// What the memory answers to `fact`, whose place is `place`.
+    ///
+    /// # Safety
+    /// `place` is what the fact says of it, and writable there.
+    unsafe fn told(self, fact: MemoryFact, place: *mut ()) -> bool {
         // SAFETY: `answer` is that of the type of the memory `at` refers to for good
-        // (`Self::of`), and the ask reads neither.
-        unsafe { (self.answer)(self.at, ask, core::ptr::null_mut(), Layout::new::<()>()) }.is_some()
+        // (`Self::of`); the place is the caller's.
+        unsafe { (self.answer)(self.at, place, fact as usize, 0) }.is_some()
+    }
+
+    /// Whether the memory answers yes to `fact`, which has no place.
+    fn says(self, fact: MemoryFact) -> bool {
+        // SAFETY: the fact writes nothing.
+        unsafe { self.told(fact, core::ptr::null_mut()) }
     }
 
     /// See [`ArenaMemory::reserve`].
     pub fn reserve(self, layout: Layout) -> Option<NonNull<u8>> {
-        // SAFETY: as [`Self::says`]'s; the ask reads no place.
-        unsafe { (self.answer)(self.at, MemoryAsk::Reserve, core::ptr::null_mut(), layout) }
+        // SAFETY: as [`Self::told`]'s; the size and the alignment are the layout's.
+        unsafe {
+            (self.answer)(
+                self.at,
+                core::ptr::null_mut(),
+                layout.size(),
+                layout.align(),
+            )
+        }
     }
 
     /// See [`ArenaMemory::reserves_zeroed`].
     pub fn reserves_zeroed(self) -> bool {
-        self.says(MemoryAsk::ReservesZeroed)
+        self.says(MemoryFact::ReservesZeroed)
     }
 
     /// See [`ArenaMemory::reserve_late`].
@@ -5726,31 +5753,36 @@ impl AnyMemory {
     pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         let mut door: Option<CommitDoor> = None;
         let place = core::ptr::from_mut(&mut door).cast();
-        // SAFETY: as [`Self::says`]'s; the place is the door's own.
-        let block = unsafe { (self.answer)(self.at, MemoryAsk::ReserveLate, place, layout) }?;
+        let align = layout.align() | RESERVED_LATE;
+        // SAFETY: as [`Self::reserve`]'s; the place is the door's own.
+        let block = unsafe { (self.answer)(self.at, place, layout.size(), align) }?;
         Some((block, door))
     }
 
     /// See [`ArenaMemory::takes_ahead`].
     #[cfg(feature = "host-pages")]
     pub fn takes_ahead(self) -> bool {
-        self.says(MemoryAsk::TakesAhead)
+        self.says(MemoryFact::TakesAhead)
     }
 
     /// See [`ArenaMemory::link_queues`].
     #[cfg(feature = "app-transport")]
     pub fn link_queues(self) -> Option<AnyQueueMemory> {
         let mut queues: Option<AnyQueueMemory> = None;
-        let place = core::ptr::from_mut(&mut queues).cast();
-        // SAFETY: as [`Self::says`]'s; the place is the answer's own, and no layout is read.
-        unsafe { (self.answer)(self.at, MemoryAsk::LinkQueues, place, Layout::new::<()>()) };
+        // SAFETY: the place is the answer's own.
+        unsafe {
+            self.told(
+                MemoryFact::LinkQueues,
+                core::ptr::from_mut(&mut queues).cast(),
+            )
+        };
         queues
     }
 
     /// See `ArenaMemory::goes_back_at_the_drop`.
     #[cfg(wz_reads_out_beside)]
     pub fn goes_back_at_the_drop(self) -> bool {
-        self.says(MemoryAsk::GoesBackAtTheDrop)
+        self.says(MemoryFact::GoesBackAtTheDrop)
     }
 
     /// See [`ArenaMemory::release`].
@@ -5758,8 +5790,9 @@ impl AnyMemory {
     /// # Safety
     /// As that call's.
     pub unsafe fn release(self, base: NonNull<u8>, layout: Layout) {
-        // SAFETY: as [`Self::says`]'s; the block and its contract are the caller's.
-        unsafe { (self.answer)(self.at, MemoryAsk::Release, base.as_ptr().cast(), layout) };
+        let place = base.as_ptr().cast();
+        // SAFETY: as [`Self::reserve`]'s; the block and its contract are the caller's.
+        unsafe { (self.answer)(self.at, place, layout.size(), layout.align()) };
     }
 }
 
