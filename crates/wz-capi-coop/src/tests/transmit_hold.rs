@@ -347,6 +347,60 @@ fn a_close_read_behind_the_sample_that_keeps_the_hold_waits_for_the_let_go() {
     });
 }
 
+/// The peer's Close read behind the declaration whose matching listener keeps the hold stays with
+/// the link too: the listener is told as its declaration ends, before the step asks whether it reads
+/// on. The CONTROL is the listener's first verdict, told by its own declaration. Turned red by a
+/// status left untold until the hold of the declarations is let go of, which for a Close is as its
+/// answer is written.
+#[cfg(all(wz_transmit_hold, feature = "push"))]
+#[test]
+fn a_close_read_behind_the_declaration_whose_listener_keeps_the_hold_waits_for_the_let_go() {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{FilterPlane, MatchingSink};
+
+    use super::Command;
+
+    super::sim::each_seed(|seed| {
+        let sim = super::sim::Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (session, into) = (crate::EngineHold::downgrade(&engine), told.clone());
+        engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "demo/in",
+                MatchingSink::shared(move |matching: bool| {
+                    into.lock().unwrap().push(matching);
+                    if let (true, Some(engine)) = (matching, session.upgrade()) {
+                        assert_eq!(SessionDrive::hold_transmit(&*engine, true, 0), Ok(()));
+                    }
+                }),
+                false,
+            )
+            .expect("a row is free");
+        sim.rest(&engine);
+        assert_eq!(*told.lock().unwrap(), [false], "CONTROL: no peer matches");
+        router.send(Command::DeclareSubscriber(1, "demo/in"));
+        router.send(Command::Close);
+        sim.turn();
+        assert_eq!(
+            step_until_refused(&sim, &engine),
+            wz_capi_port::StepRefused::ReadUnderWay
+        );
+        assert_eq!(*told.lock().unwrap(), [false, true]);
+        assert_eq!(engine.faces_up(), 1, "the Close is not taken yet");
+        assert_eq!(SessionDrive::hold_transmit(&*engine, false, 0), Ok(()));
+        // The one link of a session that dials no other ends it.
+        assert_eq!(
+            step_until_refused(&sim, &engine),
+            wz_capi_port::StepRefused::Closed
+        );
+        assert_eq!(engine.faces_up(), 0);
+    });
+}
+
 /// A pass whose first face hands the sample that keeps the hold turns no face after it: the Close
 /// of the second face's peer, there to be read in the same pass, is taken once the hold is let go
 /// of. Turned red by a pass that goes on past the call, whose turn of the second face waits on the
