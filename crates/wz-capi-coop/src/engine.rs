@@ -30,6 +30,8 @@
 
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::any::Any;
+#[cfg(feature = "query")]
+use core::hint::cold_path;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
@@ -22061,10 +22063,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if life.waits_for_start() {
             return Err(Declined::NotStarted);
         }
-        if order.links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
+        // The arms a get of the session with a link up takes none of are told cold: the lines of
+        // the ones it takes then lie together, and as many gets as their callers ask at once stay
+        // in the first cache of code.
+        if order.links.is_restricted() {
+            cold_path();
+            if self.refuses_links() {
+                return Err(Declined::NotHonoured(
+                    wz_capi_port::StatementNotHonoured::Links,
+                ));
+            }
         }
         // A querier's get goes out on the links its filter's row keeps, read by their rule as the
         // querier was declared, and is asked by what the row counts under `link`; a row the
@@ -22072,6 +22080,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // build whose rows keep no set and that allows no `link` scope reads nothing of the row.
         let reads = cfg!(feature = "link-sets") || filter_scope::LINK_SCOPE_ALLOWED;
         let kept = order.filter.filter(|_| reads).and_then(|filter| {
+            cold_path();
             let core = self.live()?;
             let row = Self::filter_row(&core.0, Some(filter))?;
             let filtered = (core.0.engine.policy.write_filter_scope() == WriteFilterScope::Link)
@@ -22280,6 +22289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // (`Self::close_if_settled`): a get begun after that close found none would be ended
                 // by it.
                 if self.is_closing() {
+                    cold_path();
                     return Err(Err(Declined::Closed));
                 }
                 // The session's own queryables are not the node a query is addressed to, and are asked
@@ -22297,6 +22307,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // none of the session's own, asks nobody and is counted, read in this hold
                 // (`Self::write_unlinked`).
                 if query.is_some() && !asks_own && self.unlinked_under(core) {
+                    cold_path();
                     return Err(Ok(0));
                 }
                 // A key the program named by a declaration the session holds back still goes whole
@@ -22373,6 +22384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     core.engine.limits.querier_max_pending_queries().most(),
                     owner.filter(|owner| owner.is_querier()),
                 ) {
+                    cold_path();
                     if tables(&core.app).standing_gets_of(querier) >= most {
                         return Err(Err(Declined::TableFull));
                     }
@@ -22382,6 +22394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {
                     Ok(slot) => slot,
                     Err(why) => {
+                        cold_path();
                         let why = Declined::from(why);
                         #[cfg(feature = "advanced")]
                         if hold.is_some() && matches!(why, Declined::TableFull) {
@@ -22410,6 +22423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if asks_own {
                     own = query::OwnFinalHold::take(&self.plane, rid);
                     if own.is_none() {
+                        cold_path();
                         #[cfg(feature = "advanced")]
                         if hold.is_some() {
                             core.engine.get_refused(due);
@@ -22418,6 +22432,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 let Some(by) = by.take() else {
+                    cold_path();
                     return Err(Err(Declined::Closed));
                 };
                 let sink = get::GetSink::new(
@@ -22456,6 +22471,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         link.register(token, self.reach.canceller(), key)
                     });
                     if !registered {
+                        cold_path();
                         // A token already cancelling: nothing is asked, and the get is ended
                         // once the hold is let go of, its callback told it was cancelled.
                         cancelled = Some(get);
@@ -22531,6 +22547,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A face whose link was not told the declaration the key is named by is sent
                     // the key whole (`GetSend::to_face`).
                     if !core.names_on(at, send.abi.get().0) {
+                        cold_path();
                         let mut whole = send.whole_on.get();
                         let _ = whole.set(at);
                         send.whole_on.set(whole);
@@ -22660,12 +22677,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(Ok(get)) => get,
                 // Refused whole, or begun in the hold that began it under a token already cancelling.
                 Some(Err(answer)) => {
+                    cold_path();
                     if let Some(get) = cancelled {
                         self.cancel_get(get);
                     }
                     break 'legs answer;
                 }
-                None => break 'legs Err(Declined::Closed),
+                None => {
+                    cold_path();
+                    break 'legs Err(Declined::Closed);
+                }
             };
             #[cfg(feature = "router")]
             if let Some((rid, get)) = routed.get() {
@@ -22753,6 +22774,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None
             };
             while unsettled {
+                cold_path();
                 // Run between the rounds and after the last, never in one: a round holds its row's place
                 // and what it was taken after, the session's lock in the one-lock form, to its end.
                 #[cfg(test)]
@@ -22965,6 +22987,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !stated.states_rule() {
             return link_sets::of_set(query.links);
         }
+        cold_path();
         self.live().map_or(link_sets::of_set(query.links), |core| {
             core.0.engine.entity_links(stated)
         })
