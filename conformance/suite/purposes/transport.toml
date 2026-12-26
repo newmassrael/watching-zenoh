@@ -661,6 +661,30 @@ when = "The LT sends a Push on a/b in two Fragments of the reliable channel, the
 then = "The UT indicates the sample of the first Push, whole, and then that of the Frame."
 
 [[purpose]]
+id = "TP-FRAG-15"
+asks = [
+    { of = "B-SN-3", words = ["Each session ... counts in another", "or one after the other."] },
+    { of = "B-FRAG-3", words = ["On any other session it takes no account of either marker."] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on a/b, and lt1 has established a session with it whose InitSyn states no patch."
+when = "lt1 sends the first of the two Fragments of a Push on a/b and a Close; once the implementation has ended the link, lt2 establishes a session in the same way and sends another Push on a/b in two Fragments, of the same channel and the same first sequence number."
+then = "The UT indicates the sample of the Push of lt2, whole, and none before it."
+
+[[purpose]]
+id = "TP-FRAG-16"
+asks = [
+    { of = "B-SN-3", words = ["Each session ... counts in another, whether the two stand at once"] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on a/b, and lt1 and lt2 have each established a session with it whose InitSyn states no patch."
+when = "lt1 sends the first of the two Fragments of a Push on a/b, lt2 both Fragments of another, of the same channel and the same sequence numbers, and lt1 its last once the UT has indicated a sample."
+then = "The UT indicates the sample of the Push of lt2 and then that of lt1, each whole."
+
+[[purpose]]
 id = "TP-JOIN-1"
 asks = [
     { of = "B-JOIN-1", words = ["Join: ... two variable-length integers", "then the extensions when Z is set."] },

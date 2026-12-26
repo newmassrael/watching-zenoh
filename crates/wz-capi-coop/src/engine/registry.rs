@@ -2910,7 +2910,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &'s mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'r, 'f>,
-        room: &'s mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+        room: Option<&'s mut wz_session_core::wireexpr_resolve::KeyexprBuf>,
         finals: &mut impl RequestFinals,
     ) -> Result<
         Option<wz_session_core::query::pinned::PinnedQuery<'s>>,

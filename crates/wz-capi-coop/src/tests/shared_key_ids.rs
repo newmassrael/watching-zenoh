@@ -838,7 +838,7 @@ fn reply_key_under(
             ),
         )
         .expect("the engine has queryables in this build");
-    router.send(Command::QueryById(9, 43, "/x"));
+    router.send(Command::QueryById(9, 43, Some("/x")));
     sim.reads_until(&engine, "the peer to hear the reply", || {
         router.seen(|seen| seen.reply_keys.len()) == 1
     });
