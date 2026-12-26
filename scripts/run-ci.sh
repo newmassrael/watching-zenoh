@@ -17,7 +17,7 @@
 #
 # R311y710 — the SC2317 half of this directive is RETIRED. R311y707 added it
 # because shellcheck 0.9.0 (a developer's apt) emits SC2317 across this file's
-# dispatch while 0.11.0 (the pin ci.yml installs) does not, and a permanently
+# dispatch while 0.11.0 (the pin CI installs) does not, and a permanently
 # red lane is a lane nobody reads. Measured at the pin this round: SC2317 fires
 # ZERO times here, so the directive was suppressing nothing and costing a live
 # check. What replaces it is `scripts/install-shellcheck.sh` plus the version
@@ -3007,15 +3007,13 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
-    # the pin, it suppressed exactly zero findings -- and a developer running
+    # the version out of scripts/lint-binaries.pins), the SC2317 directive is
+    # GONE -- measured at the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
-        pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
-            head -1 | grep -oE '"[^"]+"' | tr -d '"')"
+        pinned_sc="$(sed -n 's/^SHELLCHECK_VERSION=//p' "$repo_root/scripts/lint-binaries.pins")"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
             echo "  Layer0 NOTE: shellcheck $have_sc on PATH, CI installs $pinned_sc." \

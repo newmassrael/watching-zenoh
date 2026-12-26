@@ -184,9 +184,9 @@ needed_by = ["Qz", "kit-size-delta"]
 # some shellcheck runs, and a machine whose system copy is older answered yes: on 2026-11-06 a fleet
 # run of Layer 0 landed on a machine whose fleet account found the apt 0.9.0 first, and redded on
 # 5,557 SC2317 false positives the pinned 0.11.0 does not report (the same tree passes Layer 0 under
-# 0.11.0). The version is CI's pin (`SHELLCHECK_VERSION`), read from the workflow that installs it,
+# 0.11.0). The version is the pin CI installs too (`SHELLCHECK_VERSION` of scripts/lint-binaries.pins),
 # so there is one source; the install is the repository's own script, which reads that same pin and
-# checks its digest, so the steps are not written twice. bx puts `~/.local/bin` first on a run's
+# checks its digest. A workflow is no input of it: an edit of one makes no store entry. bx puts `~/.local/bin` first on a run's
 # PATH, so the `shellcheck` Layer 0 calls by name is this one. A machine whose tool store lacks it is
 # not a candidate for a run whose command line names Layer 0; `bx-provision <host> --apply` builds it
 # there (in the run account, an owner's step). `needed_by` is the lane's own argument; a whole
@@ -199,11 +199,11 @@ needed_by = ["Qz", "kit-size-delta"]
 # prints each machine's `lacks_tools=`). `needed_by` is a substring: a lane id that begins another
 # (`E` of `E6i`) asks the same tool of both.
 [platform.linux.tools.shellcheck]
-version_file = ".github/workflows/nightly.yml"
-version_pattern = 'SHELLCHECK_VERSION: *"?([0-9.]+)"?'
+version_file = "scripts/lint-binaries.pins"
+version_pattern = 'SHELLCHECK_VERSION=([0-9.]+)'
 path = "~/.local/bin/shellcheck"
 install = "PREFIX={prefix} bash scripts/install-shellcheck.sh --force"
-install_inputs = ["scripts/install-shellcheck.sh", ".github/workflows/nightly.yml"]
+install_inputs = ["scripts/install-shellcheck.sh", "scripts/lint-binaries.pins"]
 prefix_file = "shellcheck"
 needed_by = ["--layer 0"]
 
