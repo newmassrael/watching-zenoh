@@ -11148,6 +11148,67 @@ mod socket_place_tests {
     }
 }
 
+/// Where the words of a step lie in this build's own layout, over the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod step_words_tests {
+    use super::*;
+    use crate::sim_world::World;
+
+    /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
+    /// most, and no two of the lines in one set of a cache of 64 sets, which a page of 4 KiB covers:
+    /// sessions that each start at a page, as each does from the pool, so keep the lines of one
+    /// step apart, however many of them the program steps. The handle's, the session's and the
+    /// dialling face's. Turned red by a field put among those words of the session
+    /// (`Session::step_words`) or of the row, or by a place of the arena that lays the row a whole
+    /// number of pages past the session's words.
+    #[test]
+    fn the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache() {
+        const LINE: usize = 64;
+        const SETS: usize = 64;
+        let world = World::new();
+        let listener = world.listening();
+        let client = world.driven();
+        let runs = {
+            // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+            let (place, handle) = unsafe {
+                (
+                    (*client.place())._val.addr(),
+                    session_handle(z_session_loan(client.place()))
+                        .expect("an open session has its handle"),
+                )
+            };
+            let [engine, face] = engine_ref(handle)
+                .step_words()
+                .expect("a dialling session has its face's row");
+            let drive = core::ptr::from_ref(&handle.drive).addr() + size_of::<usize>();
+            [
+                ("handle", (place, drive - place)),
+                ("session", engine),
+                ("face", face),
+            ]
+        };
+        world.end([listener, client]);
+        let mut lines = std::vec::Vec::new();
+        for (name, (at, bytes)) in runs {
+            std::eprintln!("step words {name}: {at:#x}, {bytes} bytes");
+            lines.extend((at / LINE..=(at + bytes - 1) / LINE).map(|line| line % SETS));
+        }
+        let count = lines.len();
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), count, "two lines lie in one set: {runs:x?}");
+        assert!(count <= 7, "the words lie in {count} lines: {runs:x?}");
+    }
+}
+
 #[cfg(all(
     test,
     feature = "app-transport",
@@ -11428,51 +11489,6 @@ mod session_holder_tests {
                 "the last hold let go of ended the engine"
             );
         }
-    }
-
-    /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
-    /// most, in this build's own layout, and no two of them in one set of a cache of 64 sets, which
-    /// a page of 4 KiB covers: sessions that each start at a page, as each does from the pool, so
-    /// keep those lines apart from their own, however many of them the program steps. The handle's
-    /// line, the session's and the first face's. Turned red by a field put among the words of the
-    /// session (`Session::step_words`) or of the row, or by a place of the arena that lays the row a
-    /// whole number of pages past the session's words.
-    #[cfg(all(feature = "peer", feature = "link-tcp"))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
-                  /proc and claims through files, and isolation keeps both from the interpreter"
-    )]
-    fn the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache() {
-        const LINE: usize = 64;
-        const SETS: usize = 64;
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame until the drop, which gives it up.
-        let runs = unsafe {
-            let handle =
-                session_handle(z_session_loan(&session)).expect("an open session has its handle");
-            let [engine, face] = engine_ref(handle)
-                .step_words()
-                .expect("the table holds the dial role's row");
-            let place = (
-                session._val.addr(),
-                core::ptr::from_ref(&handle.drive).addr() + size_of::<usize>()
-                    - session._val.addr(),
-            );
-            z_session_drop(z_session_move(&mut session));
-            [("handle", place), ("session", engine), ("face", face)]
-        };
-        let mut lines = std::vec::Vec::new();
-        for (name, (at, bytes)) in runs {
-            std::eprintln!("step words {name}: {at:#x}, {bytes} bytes");
-            lines.extend((at / LINE..=(at + bytes - 1) / LINE).map(|line| line % SETS));
-        }
-        let count = lines.len();
-        lines.sort_unstable();
-        lines.dedup();
-        assert_eq!(lines.len(), count, "two lines lie in one set: {runs:x?}");
-        assert!(count <= 7, "the words lie in {count} lines: {runs:x?}");
     }
 
     /// The bytes each holder of a session takes in this build, printed, and the place of the
