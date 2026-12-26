@@ -708,31 +708,24 @@ def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None,
 
 
 def only_part(legs: list[Leg], part: str | None) -> list[Leg]:
-    """The legs a run of one part of Layer C1bnl runs: the leg whose part (`row_table.leg_part`) is
-    `part`, or every leg for none. ValueError where no leg is that part's."""
+    """The legs a run of one part of Layer C1bnl runs: those of the build `part` names
+    (`row_table.names_by_part`), or every leg for none. ValueError where no build is that part."""
     if part is None:
         return legs
-    mine = [leg for leg in legs if row_table.leg_part(leg.key) == part]
-    if not mine:
-        raise ValueError(f"no leg of this run is the part {part} (row_table.leg_part)")
-    return mine
+    names = row_table.names_by_part((leg.key, (leg.pkg, frozenset(leg.env), requested(leg))) for leg in legs).get(part)
+    if names is None:
+        raise ValueError(f"no build of this run is the part {part} (row_table.names_by_part)")
+    return [leg for leg in legs if leg.key in names]
 
 
 def parts(table_text: str) -> list[str]:
-    """The parts of a lane that runs the table of legs `table_text`, one a leg, in table order;
-    ValueError where two legs would share one."""
-    out: list[str] = []
-    for leg in row_table.legs(row_table.parse(table_text)):
-        part = row_table.leg_part(leg.name)
-        if part in out:
-            raise ValueError(f"the leg {leg.name!r} is the part {part}, which another leg is")
-        out.append(part)
-    return out
+    """The parts of a lane that runs the table of legs `table_text`, one a build, in table order."""
+    return list(row_table.legs_by_part(row_table.legs(row_table.parse(table_text))))
 
 
 def weights_of(part: str | None, weights_file: Path, build_file: Path
                ) -> tuple[dict[str, int], dict[str, tuple[int, str | None]]]:
-    """The run and build weights a plan deals by. A run of one part is one leg on no shard, so nothing
+    """The run and build weights a plan deals by. A run of one part is one build on no shard, so nothing
     is dealt and neither table is opened: `lane_digest.LEG_WEIGHTS` leaves both out of its key."""
     if part is not None:
         return {}, {}
@@ -1390,8 +1383,11 @@ def selftest() -> int:
     )) + "\n"
     legs = parse_records(text)
     assert [leg.idx for leg in legs] == [0, 1, 2, 3, 4, 5], legs
-    # Red if a part runs another leg than its own, every leg, or nothing without saying so.
-    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:m:::2"))] == ["a:m:::2"], legs
+    # Red if a part leaves out a leg of its build, runs one of another (its package, its features or its environment differ),
+    # every leg, or nothing without saying so; and if the name of a leg that is not the first of its build is a part.
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:*:1"))] == ["a:*:1", "a:m:::2"], legs
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:--test=f:3"))] == ["a:--test=f:3", "a:--test=g:3"], legs
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:*:4"))] == ["a:*:4"], legs
     assert only_part(legs, None) == legs
     # Red if a run of one part opens a table of weights, which its key does not hold.
     no_file = Path("no-such-table.tsv")
@@ -1400,15 +1396,14 @@ def selftest() -> int:
         raise AssertionError(weights_of(None, no_file, no_file))
     except FileNotFoundError:
         pass
-    try:
-        only_part(legs, row_table.leg_part("c:*:9"))
-        raise AssertionError("a part no leg is was planned")
-    except ValueError:
-        pass
-    table = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||"])
-    listed = parts(table)
-    assert listed == [row_table.leg_part(leg.name) for leg in row_table.legs(row_table.parse(table))] \
-        and len(set(listed)) == 2, listed
+    for gone in ("c:*:9", "a:m:::2"):
+        try:
+            only_part(legs, row_table.leg_part(gone))
+            raise AssertionError(f"{gone}, which no part is named by, was planned")
+        except ValueError:
+            pass
+    listed = parts(row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||", "a|lane|x|n::|"]))
+    assert listed == [row_table.leg_part("a:m:::0"), row_table.leg_part("b:*:1")], listed
     # What cargo resolves each spelling to, as `cargo tree` would answer: the defaults joined.
     resolved = {("a", False, ("x", "y")): ("default", "x", "y"), ("a", False, ("x",)): ("default", "x"),
                 ("a", True, ("default", "x", "y")): ("default", "x", "y"), ("b", True, ("z",)): ("z",),
@@ -1951,7 +1946,7 @@ def run_arguments(sub) -> None:
         p.add_argument("--build-weights", type=Path, required=True)
         p.add_argument("--resolved", type=Path, default=None)
         p.add_argument("--only-part", metavar="PART",
-                       help="plan the one leg whose part (row_table.leg_part) is PART")
+                       help="plan the legs of the build PART names (row_table.names_by_part)")
         if mode == "run":
             p.add_argument("--repo", type=Path, required=True)
             p.add_argument("--target", type=Path, required=True)

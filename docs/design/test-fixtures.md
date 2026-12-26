@@ -568,9 +568,11 @@ test of this step is a change that moves the input of one form only (a source un
 feature, or its row) and selects that leg, and no other leg of the lane, in the change tier.
 
 As built (step 4). `runci_plan.LEG_TABLE_PARTED` names C1bnl, a lane of `INPUT_PARTED` whose part
-is one leg: `row_table.leg_part`, the package and twelve hex digits of the SHA-256 of the leg's
+is the legs of one build, those of one package and one set of tokens (`row_table.legs_by_part`), which
+so compile once: 1,225 legs were 990 builds on 2026-12-27. It is named by the first of them
+(`row_table.leg_part`): the package and twelve hex digits of the SHA-256 of the leg's
 name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
-`--only-part` plans that one leg; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
+`--only-part` plans the legs of one; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
 which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
 keys a part by the leg's name and row in place of the table's blob (`LEG_ROWS`), so a row of one
 leg moves that leg alone, and by what the leg's build reads (`_leg_reach`): the packages its
