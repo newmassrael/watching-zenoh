@@ -2123,6 +2123,31 @@
 "wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
+# The program's calls beside the read that drops a lost link, under the model checker (`model`) in
+# the pico C library's form: a send takes that form's send lock and the link's place, which the
+# default build's calls do not. Scope `lane`: its tests ran 32 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 -default" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 c-library-form" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 group-host" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 host-pages" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 host-sys" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 lease-expiry-close" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 link-loss-detail" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 liveliness" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 liveliness-get" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 lookup-walk" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 model" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 push" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 query" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 queryable" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 request-put-del" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 scout" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 std" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 threads" = ""
+
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
 "wz-capi-coop:tests::compression:::259c0c9b" = "wz-capi-coop|hook|tests::compression::|"
