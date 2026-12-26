@@ -1600,6 +1600,7 @@
 "off_axis zenoh app-transport" = ""
 "off_axis zenoh atomic-publish" = ""
 "off_axis zenoh declaration-watch" = ""
+"off_axis zenoh govern-multicast" = ""
 "off_axis zenoh internal" = ""
 "off_axis zenoh link-restriction" = ""
 "off_axis zenoh open-policies" = ""

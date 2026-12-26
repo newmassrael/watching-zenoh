@@ -237,7 +237,6 @@ mod tests {
             access_multicast: false,
             driver_roles: Vec::new(),
             schemes: vec!["tcp"],
-            coop_engine: false,
         };
         let refusals: Vec<String> = plan
             .build_refusals(&without)

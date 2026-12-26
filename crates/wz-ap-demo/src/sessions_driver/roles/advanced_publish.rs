@@ -223,7 +223,6 @@ mod tests {
                 .filter(|w| *w != "advanced_publish")
                 .collect(),
             schemes: vec!["tcp"],
-            coop_engine: false,
         };
         let refused: Vec<String> = plan
             .build_refusals(&caps)

@@ -194,9 +194,6 @@ pub(crate) struct BuildCapabilities {
     pub(crate) driver_roles: Vec<&'static str>,
     /// The unicast link schemes compiled in.
     pub(crate) schemes: Vec<&'static str>,
-    /// Whether the sessions run on the zenoh API over the cooperative engine (`--coop-engine`),
-    /// which refuses what it does not carry (see `coop_refusals`).
-    pub(crate) coop_engine: bool,
 }
 
 impl BuildCapabilities {
@@ -208,7 +205,6 @@ impl BuildCapabilities {
             access_multicast: cfg!(feature = "access-acl-multicast"),
             driver_roles: crate::sessions_driver::available_words(),
             schemes: wz::runtime_tokio::compiled_in_link_schemes().to_vec(),
-            coop_engine: false,
         }
     }
 
@@ -218,20 +214,25 @@ impl BuildCapabilities {
     pub(crate) fn of_this_build_on(coop_engine: bool) -> Self {
         #[cfg(feature = "engine-coop")]
         if coop_engine {
-            return Self::of_this_build().on_the_cooperative_engine();
+            return Self::of_this_build()
+                .on_the_cooperative_engine(wz::zenoh_family::zenoh::FEATURES);
         }
         #[cfg(not(feature = "engine-coop"))]
         let _ = coop_engine;
         Self::of_this_build()
     }
 
-    /// The same build on the cooperative engine: the links are the zenoh crate's
-    /// ([`coop_schemes`]).
+    /// The same build on the cooperative engine: the links are the zenoh crate's of `features`
+    /// ([`coop_schemes`]), its groups come with its UDP one, and it places a group on an
+    /// interface and answers Scouts in every build.
     #[cfg(feature = "engine-coop")]
-    fn on_the_cooperative_engine(self) -> Self {
+    fn on_the_cooperative_engine(self, features: &str) -> Self {
+        let schemes = coop_schemes(features);
         BuildCapabilities {
-            schemes: coop_schemes(wz::zenoh_family::zenoh::FEATURES),
-            coop_engine: true,
+            multicast: schemes.contains(&"udp"),
+            iface: true,
+            scouting_responder: true,
+            schemes,
             ..self
         }
     }
@@ -275,24 +276,6 @@ fn coop_schemes(features: &str) -> Vec<&'static str> {
         }
     }
     schemes
-}
-
-/// What `session` asks that the cooperative engine does not carry, by key path. Each is a row
-/// of the sessions table of docs/design/tokio-engine-exit.md, T9, until the engine carries it.
-fn coop_refusals(path: &str, session: &SessionSpec, out: &mut Vec<Refusal>) {
-    const ON_COOP: &str = "on the cooperative engine (--coop-engine)";
-    if session.access.is_some() {
-        out.push(Refusal::new(
-            format!("{path}.access"),
-            format!("holding a multicast group to a policy is not carried {ON_COOP}"),
-        ));
-    }
-    if let SessionLink::Group { .. } = session.link {
-        out.push(Refusal::new(
-            format!("{path}.transport"),
-            format!("a multicast session is not carried {ON_COOP}"),
-        ));
-    }
 }
 
 /// The one argument a document flag takes beside its file: the engine its sessions run on is,
@@ -445,16 +428,14 @@ impl SessionsPlan {
         let mut out = Vec::new();
         for s in &self.sessions {
             let path = format!("sessions[{}]", s.index);
-            if caps.coop_engine {
-                coop_refusals(&path, s, &mut out);
-            } else if s.scouting.is_some() && !caps.scouting_responder {
+            if s.scouting.is_some() && !caps.scouting_responder {
                 out.push(Refusal::new(
                     format!("{path}.scouting.multicast.listen"),
                     "answering Scouts needs the `scouting-responder` build feature (build: \
                      cargo build -p wz-ap-demo --features scouting-responder)",
                 ));
             }
-            if s.access.is_some() && !caps.access_multicast && !caps.coop_engine {
+            if s.access.is_some() && !caps.access_multicast {
                 out.push(Refusal::new(
                     format!("{path}.access"),
                     "holding a multicast group to a policy needs the `access-acl-multicast` \
@@ -478,8 +459,6 @@ impl SessionsPlan {
                 out.push(Refusal::new(format!("{path}.driver[{j}].role"), why));
             }
             match &s.link {
-                // The cooperative engine's refusal of the group stands for both of these.
-                SessionLink::Group { .. } if caps.coop_engine => {}
                 SessionLink::Group { endpoint, .. } => {
                     if !caps.multicast {
                         out.push(Refusal::new(
@@ -1273,7 +1252,6 @@ mod reader_tests {
             access_multicast: true,
             driver_roles: crate::sessions_driver::all_words(),
             schemes: vec!["tcp", "udp", "tls"],
-            coop_engine: false,
         }
     }
 
@@ -1407,62 +1385,49 @@ mod reader_tests {
         assert!(judge_sessions_document("not json5 {", &everything).is_err());
     }
 
-    /// The sessions the tests below run on the cooperative engine: a client that plays a role, a
-    /// listener on port 0 that answers Scouts,
-    /// a listener on a named port, and a group held to a policy.
-    const ON_COOP: &str = r#"{
-        sessions: [
-            { name: "a", mode: "client", transport: "unicast",
-              connect: { endpoints: ["tcp/127.0.0.1:7447"] },
-              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] },
-            { name: "b", mode: "peer", transport: "unicast",
-              listen: { endpoints: ["tcp/127.0.0.1:0"] },
-              scouting: { multicast: { listen: true } } },
-            { name: "c", mode: "peer", transport: "unicast",
-              listen: { endpoints: ["tcp/127.0.0.1:7447"] } },
-            { name: "d", mode: "peer", transport: "multicast",
-              group: { endpoint: "udp/224.0.0.224:7446" },
-              access: { acl_deny: "admin/**" } },
-        ],
-    }"#;
-
-    fn coop_caps() -> BuildCapabilities {
-        BuildCapabilities {
-            coop_engine: true,
-            schemes: vec!["tcp"],
-            ..caps(true, true)
-        }
-    }
-
-    /// On the cooperative engine a document is refused, by key path, for each thing that engine
-    /// does not carry and for nothing else: a group and its policy, each
-    /// once and in the engine's words. Turned red by a refusal missing, one said twice (the tokio
-    /// build's feature sentence beside the engine's), or a carried role, a named port, port 0 or
-    /// answering Scouts refused: the engine lists the port the host chose and answers on the
-    /// group its session names.
+    /// The cooperative engine runs a document's sessions of every kind by its own links: a role, a
+    /// listener on port 0 that answers Scouts, one on a named port, and a group on an interface held
+    /// to a policy, in a build whose tokio run could place no group and answer no Scout; a zenoh
+    /// crate without its UDP link joins no group. Turned red by the tokio run's keys read for the
+    /// other engine, or by a group granted that the crate has no link for.
+    #[cfg(feature = "engine-coop")]
     #[test]
-    fn the_cooperative_engine_refuses_what_it_does_not_carry_by_key_path() {
-        let plan = read_sessions_document(ON_COOP).expect("passes the rules");
-        let got: Vec<String> = plan
-            .build_refusals(&coop_caps())
-            .iter()
-            .map(|r| r.to_string())
-            .collect();
-        let paths: Vec<&str> = got
-            .iter()
-            .map(|r| r.split(':').next().unwrap_or_default())
-            .collect();
+    fn the_cooperative_engine_runs_what_its_links_carry() {
+        let plan = read_sessions_document(
+            r#"{ sessions: [
+                { name: "a", mode: "client", transport: "unicast",
+                  connect: { endpoints: ["tcp/127.0.0.1:7447"] },
+                  driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] },
+                { name: "b", mode: "peer", transport: "unicast",
+                  listen: { endpoints: ["tcp/127.0.0.1:0"] },
+                  scouting: { multicast: { listen: true } } },
+                { name: "c", mode: "peer", transport: "unicast",
+                  listen: { endpoints: ["tcp/127.0.0.1:7447"] } },
+                { name: "d", mode: "peer", transport: "multicast",
+                  group: { endpoint: "udp/224.0.0.224:7446#iface=lo" },
+                  access: { acl_deny: "admin/**" } } ] }"#,
+        )
+        .expect("passes the rules");
+        let of_tokio = || BuildCapabilities {
+            scouting_responder: false,
+            ..caps(false, false)
+        };
+        let paths = |caps: BuildCapabilities| -> Vec<String> {
+            let refused = plan.build_refusals(&caps);
+            refused.into_iter().map(|r| r.path).collect()
+        };
         assert_eq!(
-            paths,
-            vec!["sessions[3].access", "sessions[3].transport",],
-            "{got:#?}"
+            paths(of_tokio()),
+            [
+                "sessions[1].scouting.multicast.listen",
+                "sessions[3].transport",
+                "sessions[3].group.endpoint",
+            ],
+            "CONTROL"
         );
-        assert!(
-            got.iter()
-                .all(|r| r.contains("cooperative engine (--coop-engine)")),
-            "{got:#?}"
-        );
-        assert!(plan.build_refusals(&caps(true, true)).is_empty());
+        let on = |features: &str| paths(of_tokio().on_the_cooperative_engine(features));
+        assert!(on(" zenoh/transport_udp zenoh/engine-coop").is_empty());
+        assert_eq!(on(" zenoh/engine-coop"), ["sessions[3].transport"]);
     }
 
     /// The engine word is the one argument a document flag takes beside its file, in any place,
@@ -1555,6 +1520,11 @@ mod reader_tests {
     #[test]
     fn the_cooperative_schemes_of_this_build_are_its_links() {
         let schemes = coop_schemes(wz::zenoh_family::zenoh::FEATURES);
+        assert_eq!(
+            schemes.contains(&"udp"),
+            cfg!(feature = "transport-multicast"),
+            "{schemes:?}"
+        );
         assert_eq!(
             schemes.contains(&"tls"),
             cfg!(feature = "tls"),

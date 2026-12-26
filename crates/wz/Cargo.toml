@@ -56,6 +56,8 @@ workspace = true
 # Where a feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 zenoh-session-lifecycle = "use: the forward to the zenoh crate's lifecycle queries of a node: a supervisor of a plant closes or resets the sessions a node holds with one peer, by the node's grant."
+zenoh-govern-multicast = "use: the forward to the zenoh crate's policy of its groups: a node holds what crosses its UDP groups to the access rules it states."
+zenoh-transport-udp = "upstream: the forward to zenoh's own feature of its UDP link, refused without it (`io/zenoh-link/src/lib.rs` @ `UDP_LOCATOR_PREFIX => Ok(LinkKind::Udp),`)"
 zenoh-transport-quic-datagram = "upstream: the forward to zenoh's own feature of its link of QUIC datagrams (`io/zenoh-link/src/lib.rs` @ `Cannot use unreliable QUIC without enabling the transport_quic_datagram feature`)"
 
 # How this crate's documentation is built, read by Layer C1bz (`scripts/lib/doc_feature_sets.py`).
@@ -1417,6 +1419,12 @@ zenoh-declaration-watch = ["zenoh?/declaration-watch", "wz-capi-coop?/remote-dec
 # crate of the family by itself, and builds beside a link that proves its peer's key
 # (`zenoh-transport-tls` or `zenoh-transport-quic`).
 zenoh-session-lifecycle = ["zenoh?/session-lifecycle"]
+# The zenoh crate's `govern-multicast` policy, wz's own: the groups its sessions join held to the
+# access rules a document states. It selects no crate of the family by itself.
+zenoh-govern-multicast = ["zenoh?/govern-multicast"]
+# Upstream's `transport_udp` on that crate: its `udp/` links and the groups its sessions join,
+# selected as the two below are.
+zenoh-transport-udp = ["zenoh?/transport_udp"]
 # Upstream's `transport_tls` and `transport_quic` on that crate: its `tls/` and `quic/` links on
 # whichever engine it runs, their material read from the one `transport/link/tls` block. Each
 # selects no crate of the family by itself, so a program's TLS key turns them on beside the
