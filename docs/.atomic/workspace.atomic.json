@@ -14004,6 +14004,41 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7941": {
+      "decision_summary": "Fourteen records state how the pico library's doors answer otherwise than release 0.1.0's: each names the doors, the answer now and the one until now. The changes themselves had landed without one. The owner's word of 2026-12-26, that the public interface already there is always made right, covers them, and none adds a door.",
+      "changes_bullets": [
+        "docs/abi/pending holds one record per matter, each a change of meaning",
+        "no source changes"
+      ],
+      "verification_bullets": [
+        "the answers were read off one run of every door on 0.1.0, main and zenoh-pico: 385 cells differ between the first two, and each is in a record here, in one already filed, or in length-past-any-object",
+        "the abi gate takes the fourteen"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the doors the run does not reach are not compared: condition variables, mutexes, tasks, sleeps, random numbers, and the float and double serializers"
+      ]
+    },
+    "Round 7942": {
+      "decision_summary": "A payload, a slice and a key told a length no object has, one past half the address space, is refused where it is given, and every length up to it is counted whole. Such a length was taken with Z_OK and cut, and the bytes past the caller's were read by whoever read the value.",
+      "changes_bullets": [
+        "a chain and a standing payload share one mark bit, so the count has every bit an object's length needs",
+        "a writer whose pieces would come past the length refuses the piece and keeps what it held",
+        "the canonize and from_substr doors read nothing of a key of such a length"
+      ],
+      "verification_bullets": [
+        "121 named tests of wz-capi-pico in the default form, 125 with object-pool",
+        "clippy: 2 forms (default and that one); forms not run: the others of this crate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

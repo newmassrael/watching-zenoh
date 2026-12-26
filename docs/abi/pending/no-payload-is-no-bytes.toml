@@ -1,9 +1,0 @@
-summary = '''
-A put, a publisher's put, an advanced publisher's put, a reply and an error reply whose payload is NULL or
-holds nothing are sent with a payload of no bytes and answer Z_OK: z_put, z_publisher_put,
-ze_advanced_publisher_put, z_query_reply and z_query_reply_err. Until now they answered _Z_ERR_NULL and sent
-nothing.
-'''
-change = "meaning"
-reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico sends such a message with no bytes, and a payload of no bytes is one a peer can be sent.'''
-approved_by = "the owner, 2026-12-26"
