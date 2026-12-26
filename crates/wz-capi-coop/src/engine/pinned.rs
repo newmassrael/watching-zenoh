@@ -35,21 +35,70 @@ use wz_session_core::query::pinned::PinnedQuery;
 use wz_session_core::session_tables::PinnedFanOut;
 use wz_session_core::session_tables::{PinReach, PinnedSubscribers};
 #[cfg(feature = "liveliness-to-self")]
+use wz_session_core::wire_id::EntityId;
+#[cfg(feature = "liveliness-by-key")]
 use {
     super::registry::TokenAt,
     wz_session_core::link_restriction::{KeyHolders, RowLinks},
-    wz_session_core::wire_id::EntityId,
 };
 
 /// The keys a history owes its subscriber, each once, with the id of the first token on it.
-#[cfg(feature = "liveliness-to-self")]
+#[cfg(feature = "liveliness-by-key")]
 pub(super) type KnownKeys = std::vec::IntoIter<(u64, String)>;
 
-// How a session told of keys (`CoopConfig::liveliness_to_self`) judges a token's news: from the
+/// A token of the session's own a hold declared or retracted, as its own liveliness subscribers are
+/// told it once the hold is let go of (`Session::hand_own_token`).
+#[cfg(feature = "liveliness-to-self")]
+pub(super) struct OwnToken {
+    pub(super) id: u64,
+    /// What holds its key beside it ([`HeldKeys::key_holders`]).
+    #[cfg(feature = "liveliness-by-key")]
+    pub(super) holders: KeyHolders,
+}
+
+/// The session's own token an undeclaration takes out, read under the hold that does, and its key,
+/// for the call that tells it gone past that hold (`Session::undeclare_heard_token`).
+#[cfg(feature = "liveliness-to-self")]
+#[derive(Default)]
+pub(super) struct OwnGone {
+    /// `None` where the hold found no token, or one the router's count tells of.
+    pub(super) token: Option<OwnToken>,
+    pub(super) key:
+        wz_session_core::bounded::PlacedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>,
+}
+
+#[cfg(feature = "liveliness-to-self")]
+impl OwnGone {
+    /// Read the token `row` names, still in `core`'s tables.
+    pub(super) fn read<
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    >(
+        &mut self,
+        core: &EngineState<L, C, Abi>,
+        row: DeclaredRow,
+    ) {
+        let token = row
+            .handle()
+            .and_then(|handle| tables(&core.app).tokens().get(handle));
+        // A key past the buffer's bound is no token's: none is held.
+        if let Some(token) = token.filter(|token| self.key.push_str(token.key().as_str()).is_ok()) {
+            let id = u64::from(token.id());
+            self.token = Some(OwnToken {
+                id,
+                #[cfg(feature = "liveliness-by-key")]
+                holders: core.key_holders(self.key.as_str(), Some(TokenAt::Own(id))),
+            });
+        }
+    }
+}
+
+// How a session told of keys (`LivelinessToSelf::EachKey`) judges a token's news: from the
 // tokens its faces' peers and the session itself hold, under the hold that changed them, and in no
 // other place. zenoh's tables tell its session so (`zenoh/src/net/routing/dispatcher/token.rs` @
 // `hat.remote_tokens_of(ctx.tables, &res)`): a token is told gone once no hat holds one on its key.
-#[cfg(feature = "liveliness-to-self")]
+#[cfg(feature = "liveliness-by-key")]
 pub(super) trait HeldKeys {
     /// What holds the key of `news`, of a token of the face at place `at`, beside that token.
     fn news_holders(&self, news: &TokenNews, at: usize) -> KeyHolders;
@@ -66,7 +115,7 @@ pub(super) trait HeldKeys {
     fn known_keys(&self, id: u64) -> Option<KnownKeys>;
 }
 
-#[cfg(feature = "liveliness-to-self")]
+#[cfg(feature = "liveliness-by-key")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> HeldKeys
     for EngineState<L, C, Abi>
 {
@@ -83,7 +132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::keyexpr_match::keyexpr_intersects(row.key().as_str(), key)
             })
         };
-        if self.engine.config.liveliness_to_self.is_none() || !heard() {
+        if self.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachKey) || !heard() {
             return holders;
         }
         for (at, place) in self.faces.held_places() {
@@ -110,7 +159,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn known_keys(&self, id: u64) -> Option<KnownKeys> {
-        self.engine.config.liveliness_to_self?;
+        if self.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachKey) {
+            return None;
+        }
         let subscribers = tables(&self.app).liveliness_subscribers();
         let (_, row) = subscribers
             .iter()
@@ -154,14 +205,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.let_go_retracted();
                 return;
             };
-            #[cfg(feature = "liveliness-to-self")]
+            #[cfg(feature = "liveliness-by-key")]
             let holders = core.news_holders(&news, at);
-            #[cfg(not(feature = "liveliness-to-self"))]
+            #[cfg(not(feature = "liveliness-by-key"))]
             let _ = at;
             self.hand_peer_token(
                 held,
                 &news,
-                #[cfg(feature = "liveliness-to-self")]
+                #[cfg(feature = "liveliness-by-key")]
                 holders,
                 #[cfg(feature = "advanced")]
                 false,
@@ -187,13 +238,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         held: LiveCore<'_, L, C, Abi>,
         news: &TokenNews,
-        #[cfg(feature = "liveliness-to-self")] holders: KeyHolders,
+        #[cfg(feature = "liveliness-by-key")] holders: KeyHolders,
         #[cfg(feature = "advanced")] missed: bool,
         past_close: bool,
     ) {
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
-        #[cfg(feature = "liveliness-to-self")]
+        #[cfg(feature = "liveliness-by-key")]
         let fan = fan.beside(holders);
         let mut fan = fan;
         #[cfg(feature = "advanced")]
@@ -207,20 +258,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pin_and_call(held, walk, past_close);
     }
 
-    /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each
-    /// of its own liveliness subscribers it reaches, by the walk a peer's token takes
+    /// Hand the session's own `token` on `key`, declared or retracted on this thread as `kind`
+    /// says, to each of its own liveliness subscribers it reaches, by the walk a peer's token takes
     /// ([`Self::hand_peer_token`]), behind no link, so every subscriber's links admit it: zenoh's
     /// session hears its own token back from its tables as it hears a peer's
     /// (`zenoh/src/api/session.rs` @ `zenoh_protocol::network::DeclareBody::DeclareToken(m) => {`),
-    /// where zenoh-pico's tells its own subscribers nothing, so only a session whose ABI tells
-    /// them (`CoopConfig::liveliness_to_self`) tells them. A closed session tells nobody, and a row
-    /// that hears the key alive through one of `holders` is passed over. A session with a router
+    /// in a session whose ABI tells them (`CoopConfig::liveliness_to_self`). A closed session tells
+    /// nobody, and in a session told of keys a row that hears the key alive through another of its
+    /// holders is passed over. A session with a router
     /// counts its own tokens with the router's instead (`Self::counts_own_token`).
     #[cfg(feature = "liveliness-to-self")]
-    pub(super) fn hand_own_token(&self, sample: LivelinessSample<'_>, holders: KeyHolders) {
-        let mut fan = PinnedFanOut::token(sample.keyexpr, false)
-            .own()
-            .beside(holders);
+    pub(super) fn hand_own_token(&self, kind: LivelinessSampleKind, key: &str, token: OwnToken) {
+        let sample = LivelinessSample {
+            kind,
+            keyexpr: key,
+            token_id: token.id,
+        };
+        let mut fan = PinnedFanOut::token(sample.keyexpr, false).own();
+        #[cfg(feature = "liveliness-by-key")]
+        {
+            fan = fan.beside(token.holders);
+        }
         // The hold that declared the token is let go of, so a subscriber declared since found it
         // standing. A retraction is told to every row that stands.
         if let (LivelinessSampleKind::Put, Ok(id)) =
@@ -251,7 +309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn tell_history(
         &self,
         handle: LivelinessSubscriberHandle,
-        #[cfg(feature = "liveliness-to-self")] known: Option<KnownKeys>,
+        #[cfg(feature = "liveliness-by-key")] known: Option<KnownKeys>,
     ) {
         const {
             assert!(
@@ -263,7 +321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let mut history = HistoryWalk::new(handle);
-        #[cfg(feature = "liveliness-to-self")]
+        #[cfg(feature = "liveliness-by-key")]
         {
             history.known = known;
         }
@@ -290,13 +348,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // one as the tokens it found standing were bound.
             let reads = KnownTokens {
                 given: row.id().saturating_sub(1),
+                #[cfg(feature = "liveliness-to-self")]
+                own: core.engine.config.liveliness_to_self.is_some(),
                 ..KnownTokens::of_faces(row.key().as_str(), row.links())
             };
             walk.step(&core.app, &core.faces, reads)
         };
-        #[cfg(not(feature = "liveliness-to-self"))]
+        #[cfg(not(feature = "liveliness-by-key"))]
         let read = step(&mut history.walk);
-        #[cfg(feature = "liveliness-to-self")]
+        #[cfg(feature = "liveliness-by-key")]
         let read = match history.known.as_mut() {
             // A key let go of since it was read was told gone already.
             Some(known) => known
@@ -786,7 +846,7 @@ pub(super) struct HistoryWalk {
     handle: LivelinessSubscriberHandle,
     walk: registry::KnownWalk,
     /// The keys a session told of keys owes its subscriber, those not handed yet.
-    #[cfg(feature = "liveliness-to-self")]
+    #[cfg(feature = "liveliness-by-key")]
     known: Option<KnownKeys>,
 }
 
@@ -797,7 +857,7 @@ impl HistoryWalk {
         Self {
             handle,
             walk: registry::KnownWalk::new(),
-            #[cfg(feature = "liveliness-to-self")]
+            #[cfg(feature = "liveliness-by-key")]
             known: None,
         }
     }

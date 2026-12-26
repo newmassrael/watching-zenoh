@@ -704,8 +704,7 @@ config WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN
 	  if it was declared to: a subscriber or a querier sees no timestamp unless it
 	  asks to, and a publisher refuses a timestamped put unless it was declared to
 	  stamp. Each declaration can still state its own choice either way; this sets
-	  the default for the ones that do not. A publisher given a time supplies its
-	  own node identity, so a caller cannot sign a sample as another node.
+	  the default for the ones that do not.
 	  Upstream: Hands every received sample's timestamp to the subscriber and every
 	  reply's to the querier, and lets any publisher attach the timestamp it is
 	  given.

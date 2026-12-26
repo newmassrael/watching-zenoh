@@ -127,7 +127,7 @@ use wz_runtime_coop::pump_rows::PumpRows;
 use wz_runtime_coop::pump_rows::RowMarks;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::MadeHold;
-use wz_runtime_coop::session_drive::{HeldUnit, InPlace};
+use wz_runtime_coop::session_drive::{InPlace, TakeRest};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::{LinkBody, PlacedBody};
 use wz_runtime_coop::session_runtime::CoopActions;
@@ -2390,21 +2390,45 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// queryable is handed sends what its dispatch owes; one the lent
     /// form does not represent is handed by its owned projection.
     #[cfg(feature = "queryable")]
-    // A part of the one body a Request is handed by (`Self::hand_asked`), so its queryables are
-    // called on one frame of the two; out of line where a Request its reader kept is handed here
-    // too.
+    // A part of the one body a Request is handed by (`Self::hand_asked`); out of line where a
+    // Request its reader kept is handed here too.
     #[cfg_attr(wz_owes_answers, inline(never))]
     #[cfg_attr(not(wz_owes_answers), inline(always))]
-    fn request(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
-        let face = self.records.face;
+    fn request(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
+        if record.asks_by_whole_key() {
+            self.request_in(held, record, None);
+        } else {
+            self.request_composed(held, record);
+        }
+    }
+
+    /// [`Self::request`] of one whose key has to be composed.
+    // Out of line: the buffer the key is composed in lies in this frame, under the queryables of
+    // such a Request alone.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn request_composed(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        self.request_in(held, record, Some(&mut room));
+    }
+
+    /// The one body of [`Self::request`], its key composed in `room` where it has to be.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn request_in(
+        &mut self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+        room: Option<&mut wz_session_core::wireexpr_resolve::KeyexprBuf>,
+    ) {
+        let face = self.records.face;
         let mut hand = held.0.hand();
         let mut arriving = super::queries::Arriving::of(self.engine, &self.records);
-        let mut pinned = hand.pin_request(face, record, &mut room, &mut arriving);
+        let mut pinned = hand.pin_request(face, record, room, &mut arriving);
         match &mut pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-            // call: the frame is lent by the pump the read holds through it, `room` and `pinned`
-            // stay in this frame, untouched, and the face's peer and its buffer are neither
+            // call: the frame is lent by the pump the read holds through it, `pinned` stays in this
+            // frame and `room` in its caller's, untouched, and the face's peer and its buffer are neither
             // written nor let go of while it runs (`queries`).
             Ok(Some(query)) => {
                 let query = unsafe { super::past_the_lock(query, record) };
@@ -2489,7 +2513,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         #[cfg(feature = "threads")]
         self.tells_run(false);
-        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
+        #[cfg(any(feature = "liveliness-get", feature = "liveliness-by-key"))]
         let face = self.records.face;
         match room.lent {
             #[cfg(feature = "liveliness-get")]
@@ -2503,12 +2527,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             } => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
                 // on one key one alone is the first or the last.
-                #[cfg(feature = "liveliness-to-self")]
+                #[cfg(feature = "liveliness-by-key")]
                 let holders = held.0.news_holders(&room.news, face.at());
                 self.engine.hand_peer_token(
                     held,
                     &room.news,
-                    #[cfg(feature = "liveliness-to-self")]
+                    #[cfg(feature = "liveliness-by-key")]
                     holders,
                     #[cfg(feature = "advanced")]
                     missed,
@@ -4102,8 +4126,7 @@ pub(super) struct RowRx<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Ab
 {
     rx: &'r mut LinkRx<L, C, Abi>,
     peer: &'r PeerCommon<LinkWord>,
-    /// The unit the last take left a record in ([`FaceRx::leaves_record`]).
-    left: Option<HeldUnit>,
+    rest: TakeRest,
 }
 
 impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
@@ -4114,7 +4137,7 @@ impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         Self {
             rx,
             peer,
-            left: None,
+            rest: TakeRest::default(),
         }
     }
 }
@@ -4124,18 +4147,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
     for RowRx<'_, L, C, Abi>
 {
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
-        let Self { rx, peer, left } = self;
-        rx.stepped(|pump| pump.take_input_now(peer, now_ms, most, left, sink))
+        let Self { rx, peer, rest } = self;
+        rx.stepped(|pump| pump.take_input_now(peer, now_ms, most, rest, sink))
     }
 
     #[cfg(feature = "queryable")]
     fn leaves_record(&self) -> bool {
-        self.left.is_some()
+        self.rest.unit.is_some()
     }
 
     #[cfg(feature = "queryable")]
     fn end<F: EventSink>(&mut self, _sink: &mut F) {
-        if let Some(unit) = self.left.take() {
+        if let Some(unit) = self.rest.unit.take() {
             // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
             unsafe { LinkRx::link_mut(&mut self.rx.held) }.let_go(unit);
         }
@@ -4149,9 +4172,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
     }
 
     fn holds_input(&self) -> bool {
-        // SAFETY: as `LinkRx::lent`'s.
-        self.left.is_some()
-            || (unsafe { self.rx.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer())
+        self.rest.holds_input(
+            // SAFETY: as `LinkRx::lent`'s.
+            || unsafe { self.rx.link() }.link().holds_input(),
+            || self.rx.waits_for_chain_buffer(),
+        )
     }
 
     fn established(&self) -> bool {
@@ -8744,6 +8769,22 @@ struct LifeLooked {
     /// The life settled with no link (`settled_without_link`).
     #[cfg(feature = "listen")]
     settled: bool,
+}
+
+/// What a look left to carry out once the session's lock is let go of (`Session::look_held`).
+struct Looked {
+    /// What the look at the face's life came to.
+    life: LifeLooked,
+    /// The look's reading of the session's clock, in microseconds.
+    now_us: u64,
+    /// The faces hold tokens a lost link left to retract.
+    #[cfg(feature = "liveliness")]
+    retracts: bool,
+    /// The gets the look ended with a link it lost.
+    gets_ended: Option<EndedGets>,
+    /// The face's link is up, as the engine's router is to hold it.
+    #[cfg(feature = "router")]
+    up: bool,
 }
 
 /// What the session's bookkeeping left to carry out once its lock is let go of
@@ -14546,7 +14587,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// input already taken from its stack or waits for a buffer or for the holder of its place, or it
     /// owes its stack a write. A chain staged in its Router is the pump's due (`Self::walk`). What the
     /// caller holds is asked first, and what the wait's entry names last. Where the read keeps no
-    /// waits, every step is owed.
+    /// waits, every step is owed. A face its session does not read now (`Self::gated`) is owed no step
+    /// for its input, which the step would leave where it is: a read that claimed it for that at
+    /// every pass would hold its slot from the session's own turn, which lets the face go
+    /// (`Self::become_node`).
     #[inline(always)]
     fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> (bool, bool) {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -14563,13 +14607,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let owes = || facts.owes_write();
             #[cfg(not(wz_runtime_link_owes))]
             let owes = || false;
-            due || pass.every
-                || pass.ready.contains(face.words.row)
-                || read.holds_input
-                || read.waits_for_buffer
-                || Self::waits_for_place(read)
-                || owes()
-                || facts.wait().is_none()
+            #[cfg(feature = "router")]
+            let reads = || !face.words.gated.load(Ordering::Acquire);
+            #[cfg(not(feature = "router"))]
+            let reads = || true;
+            let input = || {
+                pass.every
+                    || pass.ready.contains(face.words.row)
+                    || read.holds_input
+                    || read.waits_for_buffer
+                    || Self::waits_for_place(read)
+            };
+            due || (input() && reads()) || owes() || (facts.wait().is_none() && reads())
         };
         (due, owed)
     }
@@ -14614,6 +14663,117 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         #[cfg(any(feature = "listen", feature = "group"))] walk: &mut RowWalk,
     ) -> Result<(), SessionClosed> {
+        let Looked {
+            life:
+                LifeLooked {
+                    ended,
+                    replays,
+                    brought_up,
+                    #[cfg(feature = "group")]
+                    group_up,
+                    #[cfg(feature = "listen")]
+                    settled,
+                },
+            now_us,
+            #[cfg(feature = "liveliness")]
+            retracts,
+            gets_ended,
+            #[cfg(feature = "router")]
+            mut up,
+        } = self.look_held(face, slot)?;
+        // Where nothing is kept of what a face is owed, its list goes before the rest of the look
+        // sends or hands out anything.
+        #[cfg(all(feature = "gossip", wz_told_at_once))]
+        if brought_up {
+            self.carry_lists();
+        }
+        // Before the replay writes the new face its list, which opens it to every send.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if brought_up {
+            self.tell_older_lists(Some(face.at()));
+        }
+        // A Final left in its row goes at the face's look too, so one whose link had no room is
+        // sent again however quiet the faces' input is.
+        #[cfg(wz_owes_answers)]
+        self.send_answers_owed();
+        #[cfg(all(test, feature = "std"))]
+        if brought_up {
+            self.takes.brought_up();
+        }
+        // A lost link's tokens go before anything a link brings after the loss, and with a loss
+        // that ended the session too.
+        #[cfg(feature = "liveliness")]
+        if retracts {
+            self.hand_lost_tokens();
+        }
+        // The gets the look ended, a session it ended included: told by the look that ended them.
+        self.end_gets(gets_ended);
+        // The link the look brought up or lost, told before the face's step hands out anything
+        // it reads after the change, the loss that ended the session's too.
+        self.tell_faces();
+        #[cfg(test)]
+        if !ended && replays {
+            self.takes.replay_holds.fetch_add(1, Ordering::Relaxed);
+        }
+        // Whether the link the look brought up stands past the turn of the replay it owes. The
+        // turn goes through the link's wire, its place taken before the session's lock as every
+        // operation's send takes it, so the look's lock was let go of first. A turn that ended the
+        // link has the life looked at at once. A look that ended the session brought no link up.
+        let stands = if ended || !replays {
+            false
+        } else if self.replay_face(face.at(), now_us) == Some(TurnEnd::EndsLink) {
+            self.arm_life(face, now_us);
+            // The router lets go of a link the replay's turn ended, as of one the look lost.
+            #[cfg(feature = "router")]
+            {
+                up = false;
+            }
+            false
+        } else {
+            brought_up
+        };
+        // The router is handed the link the look brought up, or what the look carried out ended,
+        // with nothing but the read slot held: its hold of the face reads the face through the
+        // face's send place.
+        #[cfg(feature = "router")]
+        self.hold_in_router(face, up, brought_up);
+        #[cfg(feature = "group")]
+        if !ended && face.words.read.marks.kind() == RowKind::Group {
+            self.tell_group(face, slot, group_up);
+        }
+        // What the open waits for (`Self::open_links`): the dial role's link standing past its
+        // replay's first turn, or, where the open listens, its life settled with no link.
+        #[cfg(feature = "listen")]
+        let opened = stands || settled;
+        #[cfg(not(feature = "listen"))]
+        let opened = stands;
+        // The dial role's face, the one whose look the open waits on.
+        // A session that dials nothing had none to wait on, whichever face took its first place.
+        if opened && face.at() == 0 {
+            self.dial_opened.store(true, Ordering::Release);
+        }
+        if ended {
+            return Err(SessionClosed);
+        }
+        self.settle_opening()?;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            walk.looked_us = Some(now_us);
+        }
+        Ok(())
+    }
+
+    /// The part of a look made under the session's lock (`Self::look`): the places it writes under
+    /// taken, what the link brings told to its life, and everything let go of again. What it leaves
+    /// to carry out with nothing held is what it answers; `Err` where the session closed. Out of
+    /// line: its frame, the life's times and the refusals of a dial in it, has returned before the
+    /// turn of the replay runs, the deepest call an open makes.
+    #[inline(never)]
+    fn look_held(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+    ) -> Result<Looked, SessionClosed> {
         #[cfg(feature = "group")]
         let grouped = face.words.read.marks.kind() == RowKind::Group;
         #[cfg(all(test, feature = "group"))]
@@ -14700,18 +14860,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_place_waits)]
             &mut placing,
         );
-        // A call of its own, so its frame is not under the two deepest calls a look makes: the
-        // placing of a link taken off a port (`Self::look_input`, above) and the replay's turn
-        // (`Self::replay_face`, below).
-        let LifeLooked {
-            ended,
-            replays,
-            brought_up,
-            #[cfg(feature = "group")]
-            group_up,
-            #[cfg(feature = "listen")]
-            settled,
-        } = self.look_life(
+        // A call of its own, so its frame is not under the placing of a link taken off a port, the
+        // deepest call of the look under the lock (`Self::look_input`, above).
+        let life = self.look_life(
             face,
             slot,
             core,
@@ -14727,7 +14878,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The lists the new link has the gossip owe are the faces' debts before the look lets go
         // of the session's lock, so no message decided once the link is seen up overtakes one.
         #[cfg(feature = "gossip")]
-        if brought_up {
+        if life.brought_up {
             self.gossip_owes_faces(core);
         }
         // A link the look lost may be the one an older gateway's answer was waited for on.
@@ -14740,9 +14891,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let retracts = core.faces.retracting();
         let gets_ended = self.ended_gets(core);
         #[cfg(feature = "router")]
-        let mut up = Self::link_up(core, face);
+        let up = Self::link_up(core, face);
         #[cfg(feature = "router")]
-        if brought_up || !up {
+        if life.brought_up || !up {
             self.hold_first_south(core, face, up, now_us);
         }
         // Let go of before what the look came to is carried out: a turn of the replay takes the
@@ -14757,86 +14908,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // After the session's lock, as a send lets them go; before the replay, whose turn takes it.
         #[cfg(all(wz_joins_apart, wz_send_lock))]
         drop(parting_send);
-        // Where nothing is kept of what a face is owed, its list goes before the rest of the look
-        // sends or hands out anything.
-        #[cfg(all(feature = "gossip", wz_told_at_once))]
-        if brought_up {
-            self.carry_lists();
-        }
-        // Before the replay writes the new face its list, which opens it to every send.
-        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-        if brought_up {
-            self.tell_older_lists(Some(face.at()));
-        }
-        // A Final left in its row goes at the face's look too, so one whose link had no room is
-        // sent again however quiet the faces' input is.
-        #[cfg(wz_owes_answers)]
-        self.send_answers_owed();
-        #[cfg(all(test, feature = "std"))]
-        if brought_up {
-            self.takes.brought_up();
-        }
-        // A lost link's tokens go before anything a link brings after the loss, and with a loss
-        // that ended the session too.
-        #[cfg(feature = "liveliness")]
-        if retracts {
-            self.hand_lost_tokens();
-        }
-        // The gets the look ended, a session it ended included: told by the look that ended them.
-        self.end_gets(gets_ended);
-        // The link the look brought up or lost, told before the face's step hands out anything
-        // it reads after the change, the loss that ended the session's too.
-        self.tell_faces();
-        #[cfg(test)]
-        if !ended && replays {
-            self.takes.replay_holds.fetch_add(1, Ordering::Relaxed);
-        }
-        // Whether the link the look brought up stands past the turn of the replay it owes. The
-        // turn goes through the link's wire, its place taken before the session's lock as every
-        // operation's send takes it, so the look's lock was let go of first. A turn that ended the
-        // link has the life looked at at once. A look that ended the session brought no link up.
-        let stands = if ended || !replays {
-            false
-        } else if self.replay_face(face.at(), now_us) == Some(TurnEnd::EndsLink) {
-            self.arm_life(face, now_us);
-            // The router lets go of a link the replay's turn ended, as of one the look lost.
+        Ok(Looked {
+            life,
+            now_us,
+            #[cfg(feature = "liveliness")]
+            retracts,
+            gets_ended,
             #[cfg(feature = "router")]
-            {
-                up = false;
-            }
-            false
-        } else {
-            brought_up
-        };
-        // The router is handed the link the look brought up, or what the look carried out ended,
-        // with nothing but the read slot held: its hold of the face reads the face through the
-        // face's send place.
-        #[cfg(feature = "router")]
-        self.hold_in_router(face, up, brought_up);
-        #[cfg(feature = "group")]
-        if grouped && !ended {
-            self.tell_group(face, slot, group_up);
-        }
-        // What the open waits for (`Self::open_links`): the dial role's link standing past its
-        // replay's first turn, or, where the open listens, its life settled with no link.
-        #[cfg(feature = "listen")]
-        let opened = stands || settled;
-        #[cfg(not(feature = "listen"))]
-        let opened = stands;
-        // The dial role's face, the one whose look the open waits on.
-        // A session that dials nothing had none to wait on, whichever face took its first place.
-        if opened && face.at() == 0 {
-            self.dial_opened.store(true, Ordering::Release);
-        }
-        if ended {
-            return Err(SessionClosed);
-        }
-        self.settle_opening()?;
-        #[cfg(any(feature = "listen", feature = "group"))]
-        {
-            walk.looked_us = Some(now_us);
-        }
-        Ok(())
+            up,
+        })
     }
 
     /// The look at `face`'s life itself (`Self::look`), under the session's lock its caller holds
@@ -15592,7 +15672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
-        // walk asks it while its receive holds the unit the record lies in (`RowRx::left`), before
+        // walk asks it while its receive holds the unit the record lies in (`TakeRest::unit`), before
         // the link is told the unit is over, and the row's read slot, held for the walk, keeps the
         // link and its buffer from every other reader and from their end, and the row's room from
         // every other walk.

@@ -567,6 +567,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    // Out of line: the life of the face is made in this frame, not in the walk of the ports, which
+    // listens on them again and refuses them by calls deeper than this one.
+    #[inline(never)]
     fn take_face(&mut self, held: HeldFace, port: usize) -> Result<usize, Untaken> {
         // A port whose entry has no room left is held apart, or under `accept-pending-close` has
         // its link taken and closed unread here, as the session's one budget closes it.

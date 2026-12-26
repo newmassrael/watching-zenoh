@@ -144,6 +144,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+# lane-digest: builds in deploy/host-slot-node deploy/mcu-admin-node deploy/mcu-freertos-demo deploy/mcu-link-noalloc-probe deploy/mcu-multicast-e2e -- an image is the package of its own workspace
+# lane-digest: builds in deploy/mcu-noheap-probe deploy/mcu-qemu-demo deploy/mcu-session-acceptor deploy/zephyr-admin-loopback/rust deploy/zephyr-admin-node/rust -- and these
+# lane-digest: builds in deploy/zephyr-app/rust deploy/zephyr-capi-pico/rust deploy/zephyr-pico-compare/rust deploy/zephyr-tls-loopback/rust -- and these
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # ---------------------------------------------------------------------------

@@ -139,6 +139,7 @@ def part_rows(part: str, names: list[str], examples: bool, weights: dict[str, in
     planned = set(census_shard_plan.plan([(n, "") for n in names], weights, shards, notes)[shard])
     return [n for n in names if n in planned]
 from artifact_root import artifact  # noqa: E402
+# lane-digest: builds in . -- upstream's packages are of a checkout outside the tree, over those of crates/
 
 TAG = ufc.UPSTREAM_VERSION
 REMOTE = "https://github.com/eclipse-zenoh/zenoh"

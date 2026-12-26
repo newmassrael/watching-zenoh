@@ -114,6 +114,9 @@
 #
 # A missing entry is made apart from this shell (`alone`): in a process group that ends with this
 # call, and without the lock of the key.
+#   --at-hand         0 where a gate asked now would wait for no build: this checkout's binary is kept here, or bx,
+#                     asked once, places one it keeps (or there is no store, and this checkout builds). 10 where one has
+#                     to be made, or another call is making it
 #   --product <path>  the action's own run: build here, with no store, and write the binary at
 #                     <path>, whose file name is the package's
 
@@ -122,7 +125,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-    echo "usage: scripts/wz-verify.sh [--kept] [--root <tree>] <gate> [ARGS...] | --entry <file> | --build | --selftest | --product <path>" >&2
+    echo "usage: scripts/wz-verify.sh [--kept] [--root <tree>] <gate> [ARGS...] | --entry <file> | --build | --at-hand | --selftest | --product <path>" >&2
     echo "  a gate is named by the Python module it ports" >&2
     exit 2
 }
@@ -133,7 +136,7 @@ if [[ "$1" == --kept ]]; then
     kept_only=1
     shift
     (($# > 0)) || usage
-    [[ "$1" != --entry && "$1" != --build && "$1" != --selftest && "$1" != --product ]] || usage
+    [[ "$1" != --entry && "$1" != --build && "$1" != --at-hand && "$1" != --selftest && "$1" != --product ]] || usage
 fi
 case "$1" in
     --entry)
@@ -144,6 +147,10 @@ case "$1" in
     --build)
         (($# == 1)) || usage
         mode=build
+        ;;
+    --at-hand)
+        (($# == 1)) || usage
+        mode=at-hand
         ;;
     --selftest)
         (($# == 1)) || usage
@@ -383,12 +390,15 @@ keep_entry() {
 }
 
 # Make <entry> when the store lacks it, or holds there a binary of other sources: one caller of a key makes it (`make_binary`, which leaves
-# what it made at $binary) and the others wait.
+# what it made at $binary) and the others wait, or with <--nonblock> fail at once.
 make_entry() {
     local to="$1" rc=0
     if command -v flock >/dev/null 2>&1; then
         exec 9>"$to.lock"
-        flock 9
+        flock ${2:+"$2"} 9 || {
+            exec 9>&-
+            return 1
+        }
     fi
     # Another caller of the key may have kept it while this one waited.
     if ! of_sources "$to"; then
@@ -429,6 +439,17 @@ alone() {
 laid_binary() {
     of_sources "$tree/products/$package" || return 1
     binary="$tree/products/$package"
+}
+
+# Whether <entry> is kept, or bx has one to place there: neither a build nor another call's is waited for.
+at_hand() {
+    local to="$1" commit
+    touch -c -- "$to"
+    ! of_sources "$to" || return 0
+    [[ "$(tool_build)" == bx ]] || return 1
+    commit="$(commit_of "$from")" || return 1
+    make_binary() { place_by_bx "$commit" --if-kept; }
+    make_entry "$to" --nonblock
 }
 
 # Whether the gate <args> passes as the binary of commit <rev> judges it on this tree. No binary is
@@ -774,6 +795,29 @@ store_selftest() {
     expect "what they refuse is not passed" not passes_as_of HEAD a_gate refuse
     expect "a name of no commit passes nothing" not passes_as_of no-such-commit a_gate pass
 
+    # What a call that waits for no build may count on.
+    rm -f -- "$older" "$fixture/placed"
+    local had="$sources"
+    from="$tree" sources="$head_sources"
+    tool_build() { echo local; }
+    expect "a binary this machine would build is not at hand" not at_hand "$older"
+    expect "and is not built" test ! -e "$fixture/placed"
+    tool_build() { echo bx; }
+    exec 8>"$older.lock"
+    flock 8
+    # Red when the call waits for as long as another one builds.
+    expect "one another call is making is not at hand, and not waited for" not at_hand "$older"
+    exec 8>&-
+    expect "one the site keeps is placed" at_hand "$older"
+    expect "asked of bx only as kept too" grep -q -- ' --if-kept$' "$fixture/placed"
+    rm -f -- "$fixture/placed"
+    expect "and is at hand after that with nothing asked" at_hand "$older"
+    expect "of nobody" test ! -e "$fixture/placed"
+    place_by_bx() { return 1; }
+    rm -f -- "$older"
+    expect "one kept nowhere is not at hand" not at_hand "$older"
+    sources="$had"
+
     # Two writers of one key at once, as on a host with no flock: both are this shell's, so a name
     # made of the process number would be one name. Red when one writes into the other's copy.
     rm -rf -- "$store"
@@ -974,6 +1018,10 @@ place_by_bx() {
 if [[ "$mode" == product ]]; then
     mkdir -p -- "$(dirname -- "$product_out")"
     build_to "$product_out"
+    exit 0
+fi
+if [[ "$mode" == at-hand ]]; then
+    [[ -z "$entry" ]] || at_hand "$entry" || exit 10
     exit 0
 fi
 [[ -z "${BX_ACTION:-}" ]] || WZ_TOOL_BUILD="${WZ_TOOL_BUILD:-none}"
