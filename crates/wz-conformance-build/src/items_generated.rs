@@ -268,7 +268,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_MAX_HISTORY_QUERYABLES",
         0,
     ),
-    ("MAX_PENDING_QUERIES", "WZ_LIMIT_MAX_PENDING_QUERIES", 16),
+    ("MAX_PENDING_QUERIES", "WZ_LIMIT_MAX_PENDING_QUERIES", 24),
     ("LINK_NOTED_REQUESTS", "WZ_LIMIT_LINK_NOTED_REQUESTS", 16),
     ("MAX_DECL_OBSERVERS", "WZ_LIMIT_MAX_DECL_OBSERVERS", 8),
     (
@@ -331,11 +331,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         16,
     ),
     ("CONFIG_TEXT_BYTES", "WZ_LIMIT_CONFIG_TEXT_BYTES", 16384),
-    (
-        "MAX_PENDING_LIVELINESS_GETS",
-        "WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS",
-        8,
-    ),
     (
         "MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS",
@@ -694,6 +689,7 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_PENDING_QUERIES", 16),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
 ];

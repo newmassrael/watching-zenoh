@@ -124,12 +124,14 @@ pub(super) const MAX_HISTORY_QUERYABLES: usize =
 // `zenoh_preset` value: upstream has no such bound.
 pub(super) const MAX_PENDING_QUERIES: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
-    zenoh_most_or(1024, 16),
+    zenoh_most_or(1024, no_os_or(16, 24)),
 );
 // The value a session opens at: `MAX_PENDING_QUERIES` with no zenoh preset, which raises the most
 // a session may state.
-pub(super) const MAX_PENDING_QUERIES_UNRAISED: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"), 16);
+pub(super) const MAX_PENDING_QUERIES_UNRAISED: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
+    no_os_or(16, 24),
+);
 pub(super) const LINK_NOTED_REQUESTS: usize =
     limit(option_env!("WZ_LIMIT_LINK_NOTED_REQUESTS"), 16);
 pub(super) const MAX_DECL_OBSERVERS: usize = limit(option_env!("WZ_LIMIT_MAX_DECL_OBSERVERS"), 8);
@@ -174,8 +176,6 @@ pub(super) const SCOUT_RECORD_BYTES: usize = limit(
 pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
     limit(option_env!("WZ_LIMIT_CONFIG_DOCUMENT_DEPTH"), 16);
 pub(super) const CONFIG_TEXT_BYTES: usize = limit(option_env!("WZ_LIMIT_CONFIG_TEXT_BYTES"), 16384);
-pub(super) const MAX_PENDING_LIVELINESS_GETS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"), 8);
 pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
 #[cfg(feature = "keyexpr-declare-on-interest")]

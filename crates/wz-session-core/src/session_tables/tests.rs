@@ -4742,8 +4742,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
 fn a_full_get_table_refuses_and_hands_the_callback_back() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
-        pending_queries: 0,
-        pending_snapshots: 0,
+        pending_gets: 0,
         ..rows()
     });
     let refused = tables
@@ -6018,8 +6017,7 @@ fn small_rows() -> TableRows {
         queriers: 0,
         matching_listeners: 1,
         key_listeners: 1,
-        pending_queries: 1,
-        pending_snapshots: 0,
+        pending_gets: 1,
         held_replies: 1,
     }
 }
@@ -7090,94 +7088,77 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
     assert_ne!(again.handle, filter.handle);
 }
 
-/// The gets' table holds a row for each query and, where the build asks for liveliness snapshots,
-/// each snapshot pending at once (`PENDING_GET_ROWS`), and no row past them. Turned red by a table
-/// bound to the queries alone, which refuses the snapshots' rows of a build that asks for them.
+/// The gets' table holds the rows its open gives it, and none past the build's bound of them
+/// (`PENDING_GET_ROWS`). Turned red by a table lent the rows it was asked for whatever the build
+/// admits.
 #[test]
 fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
-    #[cfg(feature = "liveliness-get")]
-    assert_eq!(
-        PENDING_GET_ROWS,
-        caps::MAX_PENDING_QUERIES + caps::MAX_PENDING_LIVELINESS_GETS
-    );
-    #[cfg(not(feature = "liveliness-get"))]
-    assert_eq!(PENDING_GET_ROWS, caps::MAX_PENDING_QUERIES);
-    let within = TableRows {
-        pending_queries: caps::MAX_PENDING_QUERIES,
-        pending_snapshots: PENDING_GET_ROWS - caps::MAX_PENDING_QUERIES,
-        ..small_rows()
-    };
-    assert_eq!(within.pending_gets(), PENDING_GET_ROWS);
-    let gets = |rows: &TableRows| {
-        placed::<Calls>(rows, 64)
+    let gets = |pending_gets| {
+        let rows = TableRows {
+            pending_gets,
+            ..small_rows()
+        };
+        placed::<Calls>(&rows, 64)
             .0
             .pending_gets_table()
             .map(|gets| gets.capacity())
     };
-    assert_eq!(gets(&within), Some(PENDING_GET_ROWS));
-    let past = TableRows {
-        pending_snapshots: within.pending_snapshots + 1,
-        ..within
-    };
-    assert_eq!(
-        gets(&past),
-        Some(PENDING_GET_ROWS),
-        "no row past the build's bound"
-    );
+    assert_eq!(gets(1), Some(1));
+    assert_eq!(gets(PENDING_GET_ROWS), Some(PENDING_GET_ROWS));
+    assert_eq!(gets(PENDING_GET_ROWS + 1), Some(PENDING_GET_ROWS));
 }
 
-/// Each kind of get is held to its own bound in the one table of them, whatever room the other
-/// kind leaves: a query past `pending_queries` is refused while the snapshots' rows stand free,
-/// and a snapshot past `pending_snapshots` while the queries' do, each refused before its callback
-/// is taken (`has_room_for_get`), and the row a retired get gives back holds the next of its kind.
-/// The CONTROL is the first of each kind, held. Turned red by a table bound by its rows alone, which
-/// holds a second query in a snapshot's row.
+/// Queries and liveliness snapshots take the rows of one table under one bound: either kind takes all
+/// of it, a get of either past it is refused before its callback is taken (`has_room_for_get`), and
+/// the row a retired get gives back holds the next of the other kind. The CONTROL is the gets under
+/// the bound, held. Turned red by a bound of either kind's own.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
-    let mut tables = of_build::<Calls>();
-    tables.limit_to(&TableRows {
-        pending_queries: 1,
-        pending_snapshots: 1,
-        ..rows()
-    });
-    let any = |tables: &mut Tables, kind, callback| {
-        tables.begin_get(
-            PendingGetAsk {
-                kind,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: u64::MAX,
-                told: DeadlineTold::Reply,
-            },
-            callback,
-        )
-    };
-    let query = any(&mut tables, GetKind::Query, 1).expect("CONTROL: the first query is held");
-    assert!(!tables.has_room_for_get(GetKind::Query));
-    assert!(tables.has_room_for_get(GetKind::Snapshot));
-    let refused = any(&mut tables, GetKind::Query, 2).unwrap_err();
-    assert_eq!(
-        (refused.why, refused.callback),
-        (RegisterError::TableFull, 2)
-    );
-    any(&mut tables, GetKind::Snapshot, 3).expect("CONTROL: the first snapshot is held");
-    assert!(!tables.has_room_for_get(GetKind::Snapshot));
-    let refused = any(&mut tables, GetKind::Snapshot, 4).unwrap_err();
-    assert_eq!(
-        (refused.why, refused.callback),
-        (RegisterError::TableFull, 4)
-    );
-    assert!(tables.cancel_get(query.handle, |_| {}).is_some());
-    assert!(tables.has_room_for_get(GetKind::Query));
-    any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
+fn gets_of_both_kinds_share_one_bound() {
+    use GetKind::{Query, Snapshot};
+    for [first, second, next] in [
+        [Snapshot, Snapshot, Query],
+        [Query, Query, Snapshot],
+        [Query, Snapshot, Snapshot],
+    ] {
+        let mut tables = of_build::<Calls>();
+        tables.limit_to(&TableRows {
+            pending_gets: 2,
+            ..rows()
+        });
+        let any = |tables: &mut Tables, kind, callback| {
+            tables.begin_get(
+                PendingGetAsk {
+                    kind,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
+                callback,
+            )
+        };
+        let held = any(&mut tables, first, 1).expect("CONTROL: the first is held");
+        assert!(tables.has_room_for_get(second));
+        any(&mut tables, second, 2).expect("CONTROL: the second is held");
+        for kind in [Query, Snapshot] {
+            assert!(!tables.has_room_for_get(kind));
+            let refused = any(&mut tables, kind, 3).unwrap_err();
+            assert_eq!(
+                (refused.why, refused.callback),
+                (RegisterError::TableFull, 3)
+            );
+        }
+        assert!(tables.cancel_get(held.handle, |_| {}).is_some());
+        any(&mut tables, next, 4).expect("the row given back holds the next");
+        assert!(!tables.has_room_for_get(first));
+    }
 }
 
 /// The snapshots a table of many gets holds are found by themselves: each by its Interest's id
-/// whatever queries lie around it, the latest first, and as many of each kind are held against its
-/// bound as are not retired yet, whichever of them is. The CONTROL is the queries, which no
-/// Interest's id names. Turned red by a retired snapshot that takes those asked before it along, or
-/// that stays counted.
+/// whatever queries lie around it, the latest first, whichever of them is retired. The CONTROL is the
+/// queries, which no Interest's id names. Turned red by a retired snapshot that takes those asked
+/// before it along, or that is found still.
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn snapshots_are_found_by_themselves_whichever_is_retired() {
@@ -7198,13 +7179,12 @@ fn snapshots_are_found_by_themselves_whichever_is_retired() {
             let id = tables.snapshot_interest(*get).expect("a snapshot's id");
             assert_eq!(tables.snapshot_get(id), Some(*get));
         }
-        assert_eq!(tables.gets_held.snapshots as usize, held.len());
         assert!(tables.cancel_get(held.remove(retired), |_| {}).is_some());
     }
     assert_eq!(found(&tables), []);
     assert_eq!(
-        (tables.gets_held.queries, tables.gets_held.snapshots),
-        (4, 0),
+        tables.pending_gets_table().map(|gets| gets.len()),
+        Some(4),
         "CONTROL: the queries stand"
     );
     let next = begun_get(&mut tables, GetKind::Snapshot, 9).handle;
@@ -16121,12 +16101,7 @@ fn the_tables_rows_are_the_builds_bounds_of_their_kinds() {
             + caps::MAX_HISTORY_QUERYABLES
             + caps::MAX_MATCHING_LISTENERS
     );
-    let snapshots = if cfg!(feature = "liveliness-get") {
-        caps::MAX_PENDING_LIVELINESS_GETS
-    } else {
-        0
-    };
-    assert_eq!(PENDING_GET_ROWS, caps::MAX_PENDING_QUERIES + snapshots);
+    assert_eq!(PENDING_GET_ROWS, caps::MAX_PENDING_QUERIES);
     let queryables = caps::MAX_QUERYABLES + caps::MAX_HISTORY_QUERYABLES;
     assert_eq!(
         PINNED_ROWS,

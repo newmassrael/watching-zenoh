@@ -110,7 +110,7 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
-/// The entity counts (`gets` and `liveliness_gets`) are per session; the rest are for all sessions
+/// The count of `gets` is per session; the rest are for all sessions
 /// together, but for `publishers`, `subscribers`, `queryables`, `liveliness_tokens`,
 /// `liveliness_subscribers`, `queriers`, `keyexprs`, `matching_listeners`, `decl_watches`,
 /// `transport_events_listeners`, `link_events_listeners`, `bytes` and `writers`, which are of no
@@ -181,10 +181,11 @@ pub struct zext_object_pool_counts_t {
     /// `MAX_ENCODING_SCHEMA_BYTES`, from `z_encoding_from_str` or `z_encoding_clone` to its move
     /// into the call it describes or its drop; a declared publisher keeps the one it was given.
     pub encodings: usize,
-    /// Gets each session holds pending, its queriers' among them, at most its
+    /// Gets each session holds pending, its queriers' and its liveliness gets among them, at most its
     /// `MAX_PENDING_QUERIES`. The first count read only when `struct_size` holds it.
     pub gets: usize,
-    /// Liveliness gets each session holds pending, at most its `MAX_PENDING_LIVELINESS_GETS`.
+    /// Accepted with any value and of no effect: a liveliness get is one of [`Self::gets`]. Kept so
+    /// that a program's struct keeps its layout and a program that states it is not refused.
     pub liveliness_gets: usize,
     /// Accepted with any value and of no effect: a matching listener takes no slot of the pools,
     /// its handle being its engine and its row, which its `MAX_MATCHING_LISTENERS` bounds. Kept so
@@ -212,7 +213,7 @@ pub struct zext_object_pool_counts_t {
     /// Cancellation tokens (`z_cancellation_token_new`), for all sessions together, each from its
     /// new to the drop of its last handle and of the last get it was handed to; zero for none. A
     /// program whose `struct_size` ends before it holds one for each get its sessions hold
-    /// pending, `gets` and `liveliness_gets` as they are read.
+    /// pending, `gets` as it is read.
     pub cancellation_tokens: usize,
 }
 
@@ -269,7 +270,6 @@ impl zext_object_pool_counts_t {
             payload_bytes: self.payload_bytes,
             encodings: self.encodings,
             gets: self.gets,
-            liveliness_gets: self.liveliness_gets,
             // At the bound of the session's `MAX_ADVANCED_PUBLISHERS` and
             // `MAX_ADVANCED_SUBSCRIBERS`, which the program states no count of.
             advanced_publishers: 0,
@@ -662,7 +662,6 @@ mod tests {
                 payload_bytes: 13,
                 encodings: 16,
                 gets: 17,
-                liveliness_gets: 18,
                 advanced_publishers: 0,
                 advanced_subscribers: 0,
                 cancellation_tokens: Some(24),

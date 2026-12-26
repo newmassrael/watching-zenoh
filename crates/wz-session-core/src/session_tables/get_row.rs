@@ -174,7 +174,7 @@ pub struct GetRow<Key, Cb, L> {
     #[cfg(feature = "liveliness-get")]
     pub(super) interest: crate::wire_id::InterestId,
     /// The place of the snapshot asked before this one that is not retired yet, past by one; 0 for
-    /// none, and for a query. The tables hold the latest ([`super::GetsHeld`]).
+    /// none, and for a query. The tables hold the latest ([`super::SnapshotsHeld`]).
     #[cfg(feature = "liveliness-get")]
     pub(super) before: u16,
     /// The replies it holds back, a chain of the rows of the tables' hold.

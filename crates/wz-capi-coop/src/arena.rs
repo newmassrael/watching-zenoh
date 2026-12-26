@@ -16,10 +16,9 @@
 //!   the lists of the watchers of what a peer declares, two for each plane that has them
 //!   (`MAX_DECL_OBSERVERS` rows each), one row of their spans;
 //! - the legs of the session's gets, one relation the faces share, a share of it
-//!   (`MAX_PENDING_QUERIES`, and with `liveliness-get` `MAX_PENDING_LIVELINESS_GETS`) for each
-//!   face the session may hold at once, and with `local-queryable` or `liveliness-to-self` with `liveliness-get` one for
-//!   those pending on the session itself, which no face holds, and with
-//!   `query` a row for the end of each get those tables hold, waiting for its delivery;
+//!   (`MAX_PENDING_QUERIES`) for each face the session may hold at once, and with `local-queryable`
+//!   or `liveliness-to-self` with `liveliness-get` one for those pending on the session itself,
+//!   which no face holds, and with `query` a row for the end of each get those tables hold, waiting for its delivery;
 //! - one table of what a face's peer is owed for each face the session may hold at once, taken
 //!   when the face comes and given back when it goes ([`FacePeers`]): the `Final`s owed to its
 //!   queries (`MAX_PENDING_FINALS`, none in a build without `queryable`). Its reply stage is
@@ -275,7 +274,6 @@ laid_limits! {
     max_matching_listeners: Quota,
     max_peer_keyexpr_aliases: Quota,
     max_pending_finals: Quota,
-    max_pending_liveliness_gets: Quota,
     max_pending_queries: Quota,
     max_pending_replies: Quota,
     max_publishers: Quota,
@@ -807,7 +805,6 @@ const fn kind_bound(kind: EntityKind) -> usize {
         EntityKind::LivelinessSubscriber => caps::MAX_LIVELINESS_SUBSCRIPTIONS,
         EntityKind::Querier => caps::MAX_QUERIERS,
         EntityKind::PendingGet => caps::MAX_PENDING_QUERIES,
-        EntityKind::PendingLivelinessGet => caps::MAX_PENDING_LIVELINESS_GETS,
         EntityKind::MatchingListener => caps::MAX_MATCHING_LISTENERS,
         EntityKind::DeclWatch => caps::MAX_DECL_WATCHES,
         EntityKind::TransportEventsListener => caps::MAX_TRANSPORT_EVENTS_LISTENERS,
@@ -828,7 +825,6 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
         EntityKind::Queryable => cfg!(feature = "queryable"),
         EntityKind::Token | EntityKind::LivelinessSubscriber => cfg!(feature = "liveliness"),
         EntityKind::PendingGet => cfg!(feature = "query"),
-        EntityKind::PendingLivelinessGet => cfg!(feature = "liveliness-get"),
         EntityKind::DeclWatch => cfg!(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
@@ -1012,7 +1008,6 @@ const fn kind_limit(kind: EntityKind) -> ArenaLimit {
         EntityKind::LivelinessSubscriber => ArenaLimit::MaxLivelinessSubscriptions,
         EntityKind::Querier => ArenaLimit::MaxQueriers,
         EntityKind::PendingGet => ArenaLimit::MaxPendingQueries,
-        EntityKind::PendingLivelinessGet => ArenaLimit::MaxPendingLivelinessGets,
         EntityKind::MatchingListener => ArenaLimit::MaxMatchingListeners,
         EntityKind::DeclWatch => ArenaLimit::MaxDeclWatches,
         EntityKind::TransportEventsListener => ArenaLimit::MaxTransportEventsListeners,
@@ -1584,7 +1579,6 @@ pub enum ArenaLimit {
     HandedLegBytes,
     MaxDeclObservers,
     MaxPendingQueries,
-    MaxPendingLivelinessGets,
     MaxPendingReplies,
     MaxPendingFinals,
     AdvancedCacheBytes,
@@ -1659,7 +1653,6 @@ limit_names! {
     HandedLegBytes => "HANDED_LEG_BYTES",
     MaxDeclObservers => "MAX_DECL_OBSERVERS",
     MaxPendingQueries => "MAX_PENDING_QUERIES",
-    MaxPendingLivelinessGets => "MAX_PENDING_LIVELINESS_GETS",
     MaxPendingReplies => "MAX_PENDING_REPLIES",
     MaxPendingFinals => "MAX_PENDING_FINALS",
     AdvancedCacheBytes => "ADVANCED_CACHE_BYTES",
@@ -4500,20 +4493,12 @@ impl EntityRows {
             ArenaLimit::MaxMatchingListeners,
             limits.max_matching_listeners(),
         ));
-        // As many as the session's table of pending gets holds rows of each: a get the
-        // ABI holds pending takes one row of it, so no more are pending at once.
+        // As many as the session's table of pending gets holds rows: a get the ABI holds
+        // pending, a query or a liveliness snapshot, takes one row of it.
         let pending_gets = if build_keeps(EntityKind::PendingGet) {
             tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
                 ArenaLimit::MaxPendingQueries,
                 limits.max_pending_queries(),
-            ))
-        } else {
-            0
-        };
-        let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
-            tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-                ArenaLimit::MaxPendingLivelinessGets,
-                limits.max_pending_liveliness_gets(),
             ))
         } else {
             0
@@ -4567,7 +4552,6 @@ impl EntityRows {
                 liveliness_subscribers,
                 queriers,
                 pending_gets,
-                pending_liveliness_gets,
                 matching_listeners,
                 decl_watches,
                 transport_events_listeners,
@@ -4584,7 +4568,7 @@ impl EntityRows {
     /// back: those of the kinds moved onto it, none of the others.
     const fn table_rows(&self, held_replies: usize) -> TableRows {
         // Each get the ABI holds pending, a query's or a liveliness snapshot's, is a row of the
-        // tables' gets, each kind held to its own count there, and the replies the gets hold back
+        // tables' gets, and the replies the gets hold back
         // rows of the tables' held replies.
         TableRows {
             keyexprs: self.keyexprs,
@@ -4597,8 +4581,7 @@ impl EntityRows {
             queriers: self.of_kind(EntityKind::Querier),
             matching_listeners: self.of_kind(EntityKind::MatchingListener),
             key_listeners: self.key_listeners(),
-            pending_queries: self.of_kind(EntityKind::PendingGet),
-            pending_snapshots: self.of_kind(EntityKind::PendingLivelinessGet),
+            pending_gets: self.of_kind(EntityKind::PendingGet),
             held_replies,
         }
     }
@@ -7622,7 +7605,6 @@ mod tests {
             HandedLegBytes,
             MaxDeclObservers,
             MaxPendingQueries,
-            MaxPendingLivelinessGets,
             MaxPendingReplies,
             MaxPendingFinals,
             AdvancedCacheBytes,

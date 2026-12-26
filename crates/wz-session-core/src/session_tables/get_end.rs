@@ -187,7 +187,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend),
             #[cfg(feature = "liveliness-get")]
-            (&mut self.gets_held, handle.place()),
+            (&mut self.snapshots_held, handle.place()),
             |callback| ender.mark(callback, end),
         )?;
         self.close_gap(gap);

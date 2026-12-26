@@ -190,10 +190,13 @@ config WZ_LIMIT_MAX_HISTORY_QUERYABLES
 
 config WZ_LIMIT_MAX_PENDING_QUERIES
 	int "MAX_PENDING_QUERIES"
-	default 16
+	default 16 if WZ_LIMITS_NO_OS
+	default 24
 	help
-	  The queries (gets) a session has waiting for their replies at once.
-	  Issuing one more is refused while the table is full.
+	  The gets a session has waiting for their answers at once, queries and
+	  liveliness gets (snapshots of the tokens alive) alike. Issuing one more of
+	  either is refused while the table is full. A session of the slot node keeps
+	  the two apart, each in a table of this many.
 
 config WZ_LIMIT_LINK_NOTED_REQUESTS
 	int "LINK_NOTED_REQUESTS"
@@ -506,14 +509,6 @@ config WZ_LIMIT_CONFIG_TEXT_BYTES
 	  its old place when it fits there, else after the last value. A value that
 	  finds no room is refused with _Z_ERR_CONFIG_FAILED_INSERT and the config keeps
 	  what it held. At least 1.
-
-config WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS
-	int "MAX_PENDING_LIVELINESS_GETS"
-	default 8
-	help
-	  The liveliness gets (snapshots of the tokens alive) a session has waiting
-	  for their answer at once. A get ends as soon as its answer is complete, so
-	  few are waiting together; one more is refused while the table is full.
 
 config WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS
 	int "MAX_INBOUND_SUB_INTERESTS"

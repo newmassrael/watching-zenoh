@@ -666,8 +666,7 @@ mod tests {
             ("queriers", rows.queriers, zero.queriers),
             ("matching", rows.matching_listeners, zero.matching_listeners),
             ("key listeners", rows.key_listeners, zero.key_listeners),
-            ("queries", rows.pending_queries, zero.pending_queries),
-            ("snapshots", rows.pending_snapshots, zero.pending_snapshots),
+            ("gets", rows.pending_gets, zero.pending_gets),
         ] {
             assert!(
                 counted == held || counted == 0,
