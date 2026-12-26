@@ -20767,6 +20767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             unsafe { taken.held.give_back() };
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
+                core::hint::cold_path();
                 self.let_go_when_joined(joined, |tables| {
                     tables.release_get(taken.handle).map(get_callback::<Abi>)
                 });
@@ -20776,6 +20777,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !taken.more {
                 break;
             }
+            // Most ends are of one get.
+            core::hint::cold_path();
             core = match picked {
                 GetsPicked::Each => self.lock_called(),
                 GetsPicked::Owner(_) | GetsPicked::One(_) | GetsPicked::Claim(_) => {

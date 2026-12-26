@@ -13128,6 +13128,66 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     );
 }
 
+/// The take of a claim of one get reads that get's row by its handle and no other row, so its
+/// cursor ends past every row wherever the get lies, and a second take is none; a claim of more
+/// walks from one of its gets to the next. A get of a claim of one that left before its take, its
+/// slot another get's by then, is taken by none, and the other stands unmarked. Turned red by a
+/// claim of one that names no get (its cursor stops past the row it found), or by a take that
+/// reads the row in the get's place whatever its generation.
+#[test]
+fn a_claim_of_one_get_is_taken_by_its_name() {
+    let mut tables = of_build::<Calls>();
+    let gets: Vec<_> = (0..4)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    let take = |tables: &mut Tables, claim, cursor: &mut usize| {
+        tables
+            .take_get(
+                GetsPicked::Claim(claim),
+                cursor,
+                crate::policy::HeldRepliesAtDeadline::Discard,
+                &mut Ender::default(),
+            )
+            .map(|taken| (taken.handle, taken.end, taken.more))
+    };
+    assert!(tables.time_out_get(gets[2]));
+    let one = tables.take_ended_gets().expect("a get ended");
+    for get in [gets[0], gets[3]] {
+        assert!(tables.time_out_get(get));
+    }
+    let more = tables.take_ended_gets().expect("two gets ended");
+    let mut cursor = 0;
+    assert_eq!(
+        take(&mut tables, one, &mut cursor),
+        Some((gets[2], GetFate::TimedOut, false))
+    );
+    assert_eq!(cursor, usize::MAX);
+    assert_eq!(take(&mut tables, one, &mut cursor), None);
+    let mut cursor = 0;
+    assert_eq!(
+        take(&mut tables, more, &mut cursor),
+        Some((gets[0], GetFate::TimedOut, true))
+    );
+    assert_eq!(cursor, 1, "CONTROL: a claim of more walks on");
+    assert_eq!(
+        take(&mut tables, more, &mut cursor),
+        Some((gets[3], GetFate::TimedOut, false))
+    );
+    assert!(tables.time_out_get(gets[1]));
+    let gone = tables.take_ended_gets().expect("the last get ended");
+    assert!(tables.cancel_get(gets[1], |_| {}).is_some());
+    let after: Vec<_> = (4..8)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert_eq!(take(&mut tables, gone, &mut 0), None);
+    for get in after {
+        assert_eq!(
+            tables.kept_pending_get(get).map(GetRow::fate),
+            Some(GetFate::Standing)
+        );
+    }
+}
+
 /// The gets two holds leave for another thread are taken together by the first that asks, and by it
 /// alone; a hold that took its own ends meanwhile keeps them. The CONTROL is the leave with nothing
 /// ended, which leaves none. Turned red by a leave that drops what an earlier one left, by left
