@@ -522,6 +522,32 @@ when = "The UT undeclares the subscriber; the LT sends a Request on e/f with req
 then = "Before the ResponseFinal of request id 8 the LT reads a Declare of the undeclaration of the id the subscriber was declared under, without an interest id."
 
 [[purpose]]
+id = "TP-INT-6"
+asks = [
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, answers with a Declare for each declaration of the kinds the Interest asks for"] },
+    { of = "B-INT-1", words = ["bit 2 Q (queryables)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a queryable on a/b and a subscriber on a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for queryables alone, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the queryable on a/b and none of a subscriber, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-7"
+asks = [
+    { of = "B-INT-4", words = ["A node aggregates its replies to an Interest whose option A is set"] },
+    { of = "B-INT-1", words = ["bit 7 A (aggregate the replies)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared subscribers on a/b and a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for subscribers, with the option A set and interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of a subscriber, on a/**, then the final declaration."
+
+[[purpose]]
 id = "TP-KE-1"
 asks = [
     { of = "B-KE-3", words = ["A key expression ... it matches", 'a chunk "**" ... none included', "Two key expressions intersect when one key is in both sets"] },
