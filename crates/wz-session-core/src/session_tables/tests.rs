@@ -1895,7 +1895,7 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
 /// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
 /// included, as the match answers for it: a growable backing, which has no bound, pins that row.
 /// Turned red by a match that takes such a key.
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(not(feature = "key-set-closed"), feature = "keyexpr-wildcard-double"))]
 #[test]
 fn a_key_deeper_than_the_bound_pins_no_row() {
     let mut tables = latched_tables();

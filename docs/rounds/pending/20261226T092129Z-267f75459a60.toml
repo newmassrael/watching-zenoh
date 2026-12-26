@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The leg wz-session-core:*:826f33e4 (alloc, codec-request, declare-subscriber, interest-answer) did not compile: ViewedParts::lies_whole and resolve_whole were built for any request codec, and their readers, the lent dispatch of a query and the ask a walk leaves of it, only with request-query and storage-profile. The two, and the test that holds them, now take the readers' gate. Behind the compile error the leg held a second red: a_key_deeper_than_the_bound_pins_no_row declares a subscriber on **, which the leg's build, without keyexpr-wildcard-double, matches with no key, so its growable backing pinned no row and the test read that as a depth refused. The test is asked of a build that reads **.
+'''
+changes = '''
+- crates/wz-session-core/src/wireexpr_resolve.rs: lies_whole, resolve_whole and their test under request-query and storage-profile
+- crates/wz-session-core/src/session_tables/tests.rs: a_key_deeper_than_the_bound_pins_no_row under keyexpr-wildcard-double
+'''
+verification = '''
+- cargo clippy -p wz-session-core in the leg's form, all targets, warnings denied: exit 0
+- cargo clippy -p wz-session-core --features storage-profile, all targets, warnings denied: exit 0
+- cargo test -p wz-session-core in the leg's form, --lib a_key: 73 passed
+- the 14 static gates and land_preflight.py --tip: exit 0
+'''
+carry = '''
+- the whole leg was not run: a third red behind these two is the postsubmit tier's to say
+'''
