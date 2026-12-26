@@ -1917,3 +1917,40 @@ of the links, so its let-go judges every filter.
 A put before the first link finds no word and is answered by the take that refuses it, as a put whose filter let it on was.
 
 The estimate is 15 to 20 lines for a session that declares a publisher before its first link. The step itself is not measured.
+
+## 38. A retraction shuts the filter its declaration opened: DRX-42
+
+A peer's declaration that meets a write filter moves the count the filters' kept answers are read under, and only the filter it
+opened kept an answer under the new count. Every other filter walked the peers' rows again though its answer could not have
+moved. A retraction had every filter walk them. A session with two publishers on two keys, one subscriber of the peer's left
+after the other went, one matching listener (f428329359f, threads, profile build, instructions, measured):
+
+| what judges the filters again after the retraction | instructions |
+|---|---:|
+| `write_verdicts_at` and `write_filter_row_open` | 577 |
+| the relation of two keys, twice | 194 |
+| `RemoteDeclPeer::reaches`, twice | 153 |
+| `any_declares`, twice | 101 |
+| `own_reach` | 57 |
+
+The reference library relates the key that went to each local interest and drops the one target it named by its id. It reads no
+other row.
+
+The peer's row already keeps whether its key met a filter as its declaration read it, under the count of the filters' moves.
+It now keeps which one, where it met one alone, in bits of the same word that were not used. No filter keeps a count or a list
+of rows: the mark comes and goes with the row, so nothing can be added or taken twice.
+
+A filter keeps one of four answers in the byte that held one of three: nothing, shut, open, and open by one declaration. The last
+is what a declaration makes of a filter that stood shut, and a second one makes it open. So:
+
+- a declaration that meets one filter opens it, and every other filter's answer stands under the new count;
+- a retraction whose row names one filter shuts it where that filter is open by one, and has it read again where it is open
+  otherwise; every other filter's answer stands.
+
+Four things have the filters read the rows again, as before: a key that met several filters, a filter declared or undeclared
+since, rows that miss a declaration, and an id declared again on another key. A peer's first answer to an Interest does too,
+because its rows are then read by another rule. A build with a router reads the router's tables for every filter and keeps no
+answer this way.
+
+The estimate for the scene above is 448 instructions less for the two walks and 70 more for the marks. A session with one
+filter loses one walk of about 110. The step itself is not measured.

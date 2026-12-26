@@ -59,6 +59,7 @@
 use core::cell::Cell;
 use core::fmt;
 use core::hint::cold_path;
+use core::num::NonZeroU64;
 // Chosen by what the target has and not by the profile, since the module is built on every core:
 // one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
 // for every core with no 64-bit atomic, and so for that one. Only a word the heap profile keeps
@@ -2867,6 +2868,20 @@ pub struct FilterAnswer {
     pub peers: bool,
 }
 
+/// What a write filter's row keeps of the peers' answer to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeersAnswer {
+    /// Nothing: the peers are asked.
+    Unread,
+    /// No declaration of theirs lets a write through.
+    Shut,
+    /// One does, or several.
+    Open,
+    /// One does and no other: the declaration that opened the filter where it stood shut, which on
+    /// going shuts it again.
+    OpenByOne,
+}
+
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
 pub struct WriteFilterRow<Key: KeyBacking> {
@@ -2920,7 +2935,7 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// What the peers answered, once they were asked, and the count of
     /// [`PeerDeclarations::written`] it was read at. Two cells: a pair of them would pad the answer
     /// to a word, and the row has none to spare.
-    verdict: Cell<Option<bool>>,
+    verdict: Cell<PeersAnswer>,
     verdict_at: Cell<u64>,
     /// The links a write of its entity that states no set of its own is sent on (a publisher's
     /// set, `entity-link-restriction`): every link until its entity's ABI limits it
@@ -3133,11 +3148,52 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
     }
 
-    /// Keep `verdict` as what the peers answer while their tables' count is `written`
+    /// Keep `answer` as what the peers answer while their tables' count is `written`
     /// ([`PeerDeclarations::written`]).
-    fn keep_answer(&self, verdict: bool, written: u64) {
-        self.verdict.set(Some(verdict));
+    fn keep_answer(&self, answer: PeersAnswer, written: u64) {
+        self.verdict.set(answer);
         self.verdict_at.set(written);
+    }
+
+    /// What the row keeps of the peers' answer while their tables' count is `written`.
+    fn kept_answer(&self, written: u64) -> PeersAnswer {
+        if self.verdict_at.get() == written {
+            self.verdict.get()
+        } else {
+            PeersAnswer::Unread
+        }
+    }
+
+    /// A peer's declaration on `key`, which meets the filter's, moves the count of the peers'
+    /// tables to `written`: it closes no filter, and opens the one it is enough for.
+    fn gained(&self, key: &str, written: NonZeroU64) {
+        use PeersAnswer::{Open, OpenByOne, Shut, Unread};
+        let answer = match (self.kept_answer(written.get() - 1), self.opened_by(key)) {
+            (Shut, true) => OpenByOne,
+            (_, true) | (Open | OpenByOne, false) => Open,
+            (Shut | Unread, false) => Unread,
+        };
+        self.keep_answer(answer, written.get());
+    }
+
+    /// A peer's declaration on `key`, which met the filter's, went, which moves the count to
+    /// `written`: it opens no filter, and shuts the one it alone had opened.
+    fn lost(&self, key: &str, written: NonZeroU64) {
+        use PeersAnswer::{Open, OpenByOne, Shut, Unread};
+        let answer = match self.kept_answer(written.get() - 1) {
+            OpenByOne if !self.opened_by(key) => OpenByOne,
+            OpenByOne | Shut => Shut,
+            Open | Unread => Unread,
+        };
+        self.keep_answer(answer, written.get());
+    }
+
+    /// The count moves to `written` by a declaration whose key does not meet the filter's: what the
+    /// row keeps stands.
+    fn stands(&self, written: NonZeroU64) {
+        if self.verdict_at.get() == written.get() - 1 {
+            self.verdict_at.set(written.get());
+        }
     }
 
     /// What it counts.
@@ -6935,7 +6991,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "filter-listeners")]
                     reserved_listeners: Cell::new(0),
                     matching: Cell::new(false),
-                    verdict: Cell::new(None),
+                    verdict: Cell::new(PeersAnswer::Unread),
                     verdict_at: Cell::new(0),
                     links: Cell::new(links),
                     #[cfg(feature = "publish-statements")]
@@ -8078,9 +8134,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         peers: &impl PeerDeclarations,
     ) -> bool {
         let written = peers.written();
-        match row.verdict.get() {
-            Some(verdict) if row.verdict_at.get() == written => verdict,
-            _ => {
+        match row.kept_answer(written) {
+            PeersAnswer::Shut => false,
+            PeersAnswer::Open | PeersAnswer::OpenByOne => true,
+            PeersAnswer::Unread => {
                 let verdict = match node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
                     // A listener on a key holds no write back, so it counts the peers by the
@@ -8088,7 +8145,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
                 };
-                row.keep_answer(verdict, written);
+                let answer = if verdict {
+                    PeersAnswer::Open
+                } else {
+                    PeersAnswer::Shut
+                };
+                row.keep_answer(answer, written);
                 verdict
             }
         }
@@ -9862,50 +9924,114 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .next_from_in(self.write_filters_lend(), cursor)
     }
 
-    /// Whether a peer's declaration of `kind` on `key` meets one of the write filters these tables
-    /// keep: a subscriber a publisher's filter, a queryable a querier's, each by intersection,
+    /// Which of the write filters these tables keep a peer's declaration of `kind` on `key` meets:
+    /// a subscriber a publisher's filter, a queryable a querier's, each by intersection,
     /// which every rule a filter counts the peers' declarations by implies (equality, inclusion).
     /// A declaration that meets none moves no filter's verdict and none of its listeners. A token
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
     ///
     /// A declaration can only open a filter, so one a peer makes now answers each filter it opens
-    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked: `opens` is the count the peers'
-    /// answer is kept under ([`PeerDeclarations::written`]), and `None` keeps none.
+    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked, and leaves every other what it
+    /// kept: `opens` is the count the peers' answer is kept under ([`PeerDeclarations::written`]),
+    /// which the caller moves the count to where a filter is met, and `None` keeps none and tells no
+    /// filter met from another.
     pub fn write_filters_meet(
         &self,
         kind: crate::declare::remote::DeclKind,
         key: &str,
-        opens: Option<core::num::NonZeroU64>,
-    ) -> bool {
-        use crate::declare::remote::DeclKind;
+        opens: Option<NonZeroU64>,
+    ) -> crate::declare::remote::Meeting {
+        use crate::declare::remote::{DeclKind, Meeting};
         let Some(table) = self.write_filters_table() else {
-            return false;
+            return Meeting::NONE;
         };
-        let mut met = false;
+        let mut met = Meeting::NONE;
+        let mut read = 0_usize;
         table.any_in(self.write_filters_lend(), |row| {
             let meets = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
                 | (DeclKind::Queryable, Plane::Queryables { .. }) => row.meets(key),
                 (DeclKind::Token, _) => {
-                    met = true;
+                    met = Meeting::SOME;
                     return true;
                 }
                 _ => false,
             };
-            met |= meets;
             // Every filter is asked where one opened keeps its answer, and the first met ends the
             // walk where none does.
             match opens {
                 Some(at) => {
-                    if meets && row.opened_by(key) {
-                        row.keep_answer(true, at.get());
+                    if meets {
+                        met = if met.met() {
+                            Meeting::SOME
+                        } else {
+                            Meeting::alone(read)
+                        };
+                        row.gained(key, at);
                     }
+                    read = read.saturating_add(1);
                     false
                 }
-                None => meets,
+                None => {
+                    if meets {
+                        met = Meeting::SOME;
+                    }
+                    meets
+                }
             }
         });
+        // The count moves where a filter is met, and only there: the filters the key does not meet are
+        // told apart where it met one alone.
+        if let (Some(at), Some(alone), true) = (opens, met.nth(), read > 1) {
+            self.each_filter_from_first(|nth, row| {
+                if nth != alone {
+                    row.stands(at);
+                }
+            });
+        }
         met
+    }
+
+    /// A peer's declaration on `key` went, whose row keeps the filters it met (`met`), read as these
+    /// filters stand ([`Self::filter_moves`]): a retraction can only shut a filter, so the one it met
+    /// alone is shut where it alone had opened it, and every other keeps its answer, under
+    /// `written`, the count the caller moves to. A key that met several leaves each to ask the peers.
+    pub fn write_filters_lost(
+        &self,
+        key: &str,
+        met: crate::declare::remote::Meeting,
+        written: Option<NonZeroU64>,
+    ) {
+        let (Some(at), Some(alone)) = (written, met.nth()) else {
+            return;
+        };
+        self.each_filter_from_first(|nth, row| {
+            if nth == alone {
+                row.lost(key, at);
+            } else {
+                row.stands(at);
+            }
+        });
+    }
+
+    /// Every write filter asks the peers again: what it kept of their answers was read of rows they no
+    /// longer hold so.
+    pub fn write_filters_unread(&self) {
+        self.each_filter_from_first(|_, row| row.verdict.set(PeersAnswer::Unread));
+    }
+
+    /// `each` of every write filter, with how many stand before it.
+    #[inline(always)]
+    fn each_filter_from_first(&self, mut each: impl FnMut(usize, &WriteFilterRow<P::Key>)) {
+        let Some(table) = self.write_filters_table() else {
+            return;
+        };
+        let mut nth = 0_usize;
+        table.any_in(self.write_filters_lend(), |row| {
+            each(nth, row);
+            nth = nth.saturating_add(1);
+            false
+        });
     }
 
     /// How many times the write filters were declared or undeclared, and a declaration held back for

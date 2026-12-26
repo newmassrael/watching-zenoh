@@ -2797,6 +2797,49 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
     });
 }
 
+/// The first declaration by which a peer answers an Interest has every filter read again, whatever key
+/// it names: one that asked for an aggregated answer, which the peer's wider key opened as a pushed
+/// one, is shut under `equals`. The CONTROL is that filter open before it, and the filter beside it
+/// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
+/// before. Turned red by a peer learnt to answer Interests that leaves the filters the key does not
+/// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
+#[cfg(not(wz_interest_answer))]
+#[test]
+fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
+    each_seed(|seed| {
+        use wz_session_core::policy::AggregateFilterMatch;
+
+        let sim = Sim::new(seed);
+        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
+        let beside = filter_asking(&engine, "demo/agg/b", None);
+        let answered = filter_asking(&engine, "demo/answered", None);
+        let asked = || {
+            router.seen(|s| {
+                s.interest_ids
+                    .iter()
+                    .copied()
+                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+            })
+        };
+        sim.reads_until(&engine, "the router to see the filter's Interest", || {
+            asked().is_some()
+        });
+        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+        sim.reads_until(&engine, "the pushed subscriber to open both", || {
+            !engine.write_filter_active(beside)
+        });
+        assert!(!engine.write_filter_active(aggregated), "CONTROL");
+        let interest = asked().expect("the filter's Interest arrived");
+        router.send(Command::AnswerSubscriber(interest, 8, "demo/answered"));
+        sim.reads_until(&engine, "the answer to open its own filter", || {
+            !engine.write_filter_active(answered)
+        });
+        assert!(engine.write_filter_active(aggregated));
+        assert!(!engine.write_filter_active(beside), "CONTROL");
+    });
+}
+
 /// Each put a write filter holds back is counted, a plain one and one with options alike, and a
 /// put the filter lets through is not. Turned red by a held-back put that is answered without
 /// `Session::count_held_back`, or by a count of a put that is sent.
