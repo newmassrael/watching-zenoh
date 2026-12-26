@@ -1992,7 +1992,7 @@ def selftest_panics() -> None:
             whole = fh.read()
     # Red if a lane's answer is asked for another file than the one written here.
     asked = (pathlib.Path(__file__).parent / "postsubmit_forms.py").read_text(encoding="utf-8")
-    assert f'"target/z8-suite-coop/report/{FAILED_RUNS}"' in asked, FAILED_RUNS
+    assert f'"target/z8-suite/report/{FAILED_RUNS}"' in asked, FAILED_RUNS
     assert whole == f"=== failed run of m::a\n{text}\n=== failed run of m::b\n{other}\n", whole
     assert "  left: 1\n right: 2\n" in printed.getvalue(), printed.getvalue()
 
