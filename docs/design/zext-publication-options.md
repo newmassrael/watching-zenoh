@@ -306,6 +306,9 @@ the session's next time, as `z_timestamp_new` gives it to a program: pico's time
 than any the session gave, with the session's id, from the registered clock where one is registered
 (`clock-source`). A write the session has no time for is refused with that function's code, as
 zenoh-pico's advanced publisher refuses one. A publisher is declared without it, as upstream's is.
+Where the session's `entity-timestamp-opt-in` is `on`, a write whose options state a time is refused a
+publisher that does not have it set (`ZEXT_ERR_UNSUPPORTED`), and nothing is sent; `z_put` on the
+session is not asked.
 The flag is a bit of the publisher's word, and the change withdraws the plain form, so every write
 from then on goes the general way, which is where the time is laid; the times the session gives are
 kept in the value the session's engine holds for the ABI (`crates/wz-capi-pico/src/session_value.rs`),
