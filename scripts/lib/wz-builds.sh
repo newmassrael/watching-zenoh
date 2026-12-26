@@ -26,7 +26,7 @@ wz_build_declared_node() {
 }
 
 # wz_build_hold_a_listener <target dir>: the `hold_a_listener` example of a pico build that listens
-# (`os-host` with `peer`), the node a client-only build and the real zenoh-pico dial (Layer C1co,
+# (`os-host` with `peer`), the node the real zenoh-pico dials (Layer C1co,
 # `crates/wz-integration-tests/tests/it/files/pico_dials_a_wz_listener.rs`). In the multi-threaded
 # arm so its read task accepts. The node is the one its clients dial, so it answers their
 # Interests: a client's publisher sends only once the node has answered its write filter's
@@ -36,7 +36,7 @@ wz_build_declared_node() {
 # it on (`WZ_POLICY_INTEREST_ANSWER`) with the `interest-answer` feature that carries it.
 wz_build_hold_a_listener() {
     (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
-        --features os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,interest-answer \
+        --features os-host,peer,multi-thread,link-udp,link-tcp,queryable,interest-answer \
         --example hold_a_listener --target-dir "$1" --quiet)
 }
 
