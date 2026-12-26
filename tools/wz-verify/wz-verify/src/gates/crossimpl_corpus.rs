@@ -1947,8 +1947,12 @@ mod tests {
         let test = "use super::upper::holds;\n#[test]\n#[ignore = \"links a library\"]\nfn a() { holds(); }\n\n#[test]\nfn b() {}\n";
         let corpus = Corpus::in_memory([
             (LIB_RS, LIB),
-            ("crates/wz-integration-tests/tests/files/upper.rs", holds),
-            ("crates/wz-integration-tests/tests/files/t.rs", test),
+            (
+                "crates/wz-integration-tests/tests/it/main.rs",
+                "mod files;\n",
+            ),
+            ("crates/wz-integration-tests/tests/it/files/upper.rs", holds),
+            ("crates/wz-integration-tests/tests/it/files/t.rs", test),
         ]);
         let files = scan_all(&corpus).unwrap();
         let of = files.iter().find(|f| f.path.ends_with("t.rs")).unwrap();
