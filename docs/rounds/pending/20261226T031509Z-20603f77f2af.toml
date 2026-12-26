@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program's entity is declared by one body of the C door, and a row of either table is written by one body of the session tables. The door read the session and the key, then handed the entity's facts through three more bodies, each of which held a copy of what was asked; it now asks and hands the engine the declaration in one frame, and a composite, which read both before its first part, declares its parts by one body apart. The tables admitted a row in one body and wrote it in another for each table; the slot, the key, its id and its hold are now taken where the row is written, so none of them crosses a call. What a key's text says of itself is read once for the entity's row that keeps it, and not for a write filter's or a refused one. The images grow by this step, which is the fourth of five of the replacement; the fifth is to pay for it.
+'''
+changes = '''
+- door::declare_part declares every composite's part; door::refused_code answers a refusal for both bodies
+- SessionTables::write_row writes an entity's row and a write filter's, KeyFacts read only for a row that keeps them
+- deleted: door::declare_on, door::declare_read, EntityHandle::into_entity, SessionTables::write_listener, SessionTables::put_entity_filter
+- the ODT-4 and ODT-5 rows of the size register, the pending record and section 3 of its design document
+'''
+verification = '''
+- on the merge with main: wz-session-core table tests 312 passed; wz-capi-pico door tests with the switch doors, publisher metadata and token state 63 passed; wz-capi-coop declaration tests 87 passed
+- clippy exit 0: wz-session-core by default and in the aggregation leg, wz-capi-pico's wide host form on the merge; before it wz-capi-pico by default and in its connectivity leg, wz-session-core with no default feature
+- before the merge, against 48bbff801b9: nostd +176, pdef +248, api +632, ship +580, RAM 0; land_preflight --tip: exit 0
+- a subscriber's row is written by 229 instructions where 286 did, counted along the path in the nostd image, not measured by a run
+'''
+carry = '''
+- step 5 of ODT: the engine's bodies between the door and the row as one, which pays the bytes this step left
+- the reading of the declaration cells on the landed change
+'''
