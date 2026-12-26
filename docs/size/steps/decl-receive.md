@@ -1825,6 +1825,28 @@ A test build holds every value told to what its row says, on both paths.
 
 The step itself is not measured.
 
+## 34. A history read by the facts its row keeps: DRX-37
+
+A liveliness subscriber declared with a history is handed the tokens its session knows. The walk that finds them asked each
+token's key against the subscriber's by the two texts alone, and where the two are equal the answer is whether the text is a
+key, so the whole text was scanned again. The subscriber's row was given that answer as it was declared (`KeyFacts`), and a
+sample or a query matched against it already reads it there.
+
+The walk now asks with the row's key and its facts (`EntityKey::asked`), the peers' tokens and the session's own alike. A
+snapshot, whose key no row keeps, asks as before.
+
+| measured before the step (da8726c649a, one liveliness subscriber declared where one token stands, one thread, the default form) | instructions | lines run |
+|---|---:|---:|
+| `KeyFacts::of`, two calls, of which the walk's is one | 260 | 4 |
+| `relate` | 34 | 4 |
+
+The estimate is 150 instructions and the four lines of `relate` where the token is on the subscriber's own key, and nothing
+where no history is asked or the keys differ.
+
+No body is deleted and no memory changes.
+
+The step itself is not measured.
+
 ## 35. The refusals of a declaration behind its body: DRX-38
 
 A declaration that succeeds stepped over the code of every way it may be refused, laid out where each is met: a key too
@@ -1858,3 +1880,4 @@ cost those more than they give here.
 
 The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
 measured.
+||||||| 021aa241ba2

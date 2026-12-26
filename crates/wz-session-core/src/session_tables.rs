@@ -1137,6 +1137,11 @@ impl<Key: KeyBacking> EntityKey<Key> {
         self.key.as_str()
     }
 
+    /// The key to ask of others, with what its row read of it as it was declared.
+    pub fn asked(&self) -> AskedKey<'_> {
+        AskedKey::known(self.key.as_str(), self.facts)
+    }
+
     /// The declaration the key is named by on the wire, if any.
     pub fn prefix(&self) -> Option<KeyexprHandle> {
         self.prefix

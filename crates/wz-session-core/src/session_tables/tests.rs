@@ -3468,6 +3468,24 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
 /// filter's. Turned red by a match that reads another plane's filter, that reads the declaration's
 /// key against no filter's (`SessionTables::write_filters_meet`), or that asks the
 /// filter's own key again.
+/// An entity's row answers whether its key meets another by what was read of the key as the entity was
+/// declared: a key equal to it is met with neither text read again. CONTROL: the same key asked of the
+/// text alone is read. Turned red by a row that asks with its text and not its facts
+/// (`EntityKey::asked`).
+#[test]
+fn a_rows_key_is_asked_with_what_its_declaration_read_of_it() {
+    use crate::keyexpr_match::keys_read;
+    let mut tables = of_build::<Calls>();
+    let of = tables.declare_token("demo/a", KeyForm::default()).unwrap();
+    let key = tables.tokens().get(of.handle).expect("declared").key();
+    let start = keys_read();
+    assert!(key.asked().meets("demo/a"));
+    assert!(!key.asked().meets("demo/b"));
+    assert_eq!(keys_read(), start);
+    assert!(AskedKey::new("demo/a").meets("demo/a"));
+    assert_eq!(keys_read(), start + 1, "CONTROL");
+}
+
 #[test]
 fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;
