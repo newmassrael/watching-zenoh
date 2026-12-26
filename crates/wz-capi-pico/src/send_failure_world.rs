@@ -830,7 +830,7 @@ fn ruled_declaration(linked: Linked, declaration: Declaration, accept: bool) -> 
     if accept || linked != Linked::Lost {
         return Z_OK;
     }
-    match ruled_unsent(declaration, FRESH) {
+    match ruled_unsent(declaration) {
         #[cfg(feature = "liveliness")]
         unsent if declaration == Declaration::LivelinessSubscriberOnDeclared => unsent,
         Z_ERR_TRANSPORT_TX_FAILED => Z_ERR_TRANSPORT_NOT_AVAILABLE,
@@ -842,15 +842,11 @@ fn ruled_declaration(linked: Linked, declaration: Declaration, accept: bool) -> 
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`), where the
 /// declaration sends one; the generic error where that send is a filter's Interest
 /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_Z_ERROR_RETURN(_Z_ERR_GENERIC);`), its key
-/// declared whole before. On the text of the declared [`KEY`] zenoh-pico sends the declaration of
-/// the key again, under the id its peer holds it by
-/// (`vendor/zenoh-pico/src/session/resource.c` @ `declaration of already declared resource`), and
-/// answers that send; wz tells a peer what it was told once, so the key's declaration sends nothing
-/// and answers `Z_OK`, and an entity's first send is its own.
-fn ruled_unsent(declaration: Declaration, key: &str) -> ZResult {
+/// declared whole before. On the text of the declared [`KEY`] the first send is the key's
+/// declaration, told again under the id its peer holds it by
+/// (`vendor/zenoh-pico/src/session/resource.c` @ `declaration of already declared resource`).
+fn ruled_unsent(declaration: Declaration) -> ZResult {
     match declaration {
-        Declaration::Keyexpr if key == KEY => Z_OK,
-        Declaration::Publisher | Declaration::Querier if key == KEY => Z_ERR_GENERIC,
         Declaration::KeyexprAgain => Z_OK,
         Declaration::PublisherOnDeclared | Declaration::QuerierOnDeclared => Z_ERR_GENERIC,
         _ => Z_ERR_TRANSPORT_TX_FAILED,
@@ -1126,7 +1122,7 @@ fn a_declaration_or_undeclaration_whose_link_fails_its_send_answers_the_failed_s
             let [_, undeclared] =
                 declared_on(Linked::FailsAfter(failure), declaration, false, text);
             for (what, code, want) in [
-                ("declared", declared, ruled_unsent(declaration, text)),
+                ("declared", declared, ruled_unsent(declaration)),
                 (
                     "undeclared",
                     undeclared,

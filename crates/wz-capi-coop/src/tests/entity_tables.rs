@@ -1827,49 +1827,65 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
     }
 }
 
-/// A key declared again answers whether its peer may hold it: made, with nothing sent, where the
-/// link took its first declaration, though that link's next write would fail; and refused where the
-/// first was still owed for want of room as the link failed, so no peer was told it. The CONTROL is
-/// the first, whose link's room alone differs between the two. A build that tells each change as it
-/// is made refuses the first for want of room, and the second for the link. Turned red by a key
-/// that stands answered as made whatever its link did (`Replays::declared_again`), or by one
-/// refused with its link sending still.
-#[cfg(wz_owes_answers)]
+/// A client's key declared again as its link's writes fail: refused where the session tells it again
+/// (`redeclared-key-announce`), that send being lost; and where it tells it once, made with nothing
+/// sent if the link took the first declaration, whose peer holds the key, and refused if the first
+/// was still owed for want of room, so no peer does. The CONTROL is the key made and declared again
+/// with a link that takes both. A build that tells each change as it is made refuses the first for
+/// want of room, and the second for the link. Turned red by a declaration told again whose link's
+/// refusal is not its answer (`Replays::announce_again`), or by one of a key no link took answered
+/// as made (`Replays::declared_again`).
 #[test]
-fn a_key_declared_again_is_refused_where_its_first_declaration_never_left() {
+fn a_key_declared_again_answers_whether_its_peer_holds_it() {
     use super::sim::STAND_IN_AT;
+    use wz_session_core::policy::RedeclaredKeyAnnounce;
+    #[cfg(wz_owes_answers)]
+    const ROOMS: &[bool] = &[true, false];
+    #[cfg(not(wz_owes_answers))]
+    const ROOMS: &[bool] = &[true];
     each_seed(|seed| {
-        for room in [true, false] {
-            let sim = Sim::new(seed);
-            let _router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(sim.config().with(|config| CoopConfig {
-                whatami: WhatAmI::Client,
-                ..config
-            }));
-            if !room {
-                sim.withhold_datagram_room(STAND_IN_AT);
+        for announce in [RedeclaredKeyAnnounce::Once, RedeclaredKeyAnnounce::Again] {
+            for &room in ROOMS {
+                let sim = Sim::new(seed);
+                let _router = sim.stand_in(CatchAll::None);
+                let config = sim.config().with(|config| CoopConfig {
+                    whatami: WhatAmI::Client,
+                    ..config
+                });
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_redeclared_key_announce(announce)
+                    .expect("a test build's domain holds every value");
+                let engine = sim.open_under(config, policy);
+                #[cfg(wz_owes_answers)]
+                if !room {
+                    sim.withhold_datagram_room(STAND_IN_AT);
+                }
+                let first = engine.acquire_keyexpr("demo/again");
+                if room {
+                    assert!(
+                        first.is_ok() && engine.acquire_keyexpr("demo/again").is_ok(),
+                        "CONTROL: a link that takes both, {announce:?}"
+                    );
+                }
+                #[cfg(wz_owes_answers)]
+                if !room {
+                    sim.give_datagram_room(STAND_IN_AT);
+                }
+                sim.lose_writes_to(STAND_IN_AT);
+                let used = engine.key_counts().used;
+                let refused = announce == RedeclaredKeyAnnounce::Again || !room;
+                assert_eq!(
+                    engine.acquire_keyexpr("demo/again").err(),
+                    refused.then_some(Refusal::ExceedsCapacity),
+                    "{announce:?}, room {room}: seed {seed:#x}"
+                );
+                assert_eq!(
+                    engine.key_counts().used,
+                    used,
+                    "{announce:?}, room {room}: the key declared again takes no block of its own"
+                );
             }
-            let first = engine.acquire_keyexpr("demo/again");
-            assert!(
-                first.is_ok() || !room,
-                "CONTROL: a link with room takes it: {:?}",
-                first.err()
-            );
-            if !room {
-                sim.give_datagram_room(STAND_IN_AT);
-            }
-            sim.lose_writes_to(STAND_IN_AT);
-            let used = engine.key_counts().used;
-            assert_eq!(
-                engine.acquire_keyexpr("demo/again").err(),
-                (!room).then_some(Refusal::ExceedsCapacity),
-                "room {room}: seed {seed:#x}"
-            );
-            assert_eq!(
-                engine.key_counts().used,
-                used,
-                "room {room}: the key declared again takes no block of its own"
-            );
         }
     });
 }

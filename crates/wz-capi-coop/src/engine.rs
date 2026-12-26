@@ -21390,9 +21390,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The key's declarations the step made or moved to the wire go first, in the order
             // the step made them, then the entity.
             let heard = core.hears_declarations();
-            if let Some(again) = made.again.filter(|_| heard) {
-                core.announce_again(DeclaredRow::of(again), legs);
-            }
+            // The entity's own declaration told again is one of them: a client's link that refuses it
+            // fails the declaration at its key.
+            let again = made.again.filter(|_| heard);
+            let refused_again =
+                again.is_some_and(|again| core.announce_again(DeclaredRow::of(again), true, legs));
+            let key_first = made.made || again.is_some();
             // From here a token of the session's own is news to a subscriber.
             #[cfg(feature = "liveliness-to-self")]
             if interest && core.engine.config.liveliness_to_self.is_some() {
@@ -21427,13 +21430,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let rows = &made.told;
-            let told = rows
-                .iter()
-                .filter(|_| heard)
-                .position(|key| {
-                    key.is_some_and(|key| core.announce(DeclaredRow::of(key), true, legs))
-                })
-                .unwrap_or(rows.len());
+            let told = if refused_again {
+                0
+            } else {
+                rows.iter()
+                    .filter(|_| heard)
+                    .position(|key| {
+                        key.is_some_and(|key| core.announce(DeclaredRow::of(key), true, legs))
+                    })
+                    .unwrap_or(rows.len())
+            };
             // One that hands its history first asks behind it
             // (`Self::liveliness_subscriber_declared`).
             #[cfg(feature = "liveliness")]
@@ -21449,11 +21455,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // The declarations no peer was told are held back first, so the row's going
                     // takes them with nothing to retract; the row goes as an undeclaration's does,
                     // nothing of the entity told, and the program's callback is let go of after
-                    // the lock. Refused at the key where the declaration it refused was made now.
+                    // the lock. Refused at the key where the declaration it refused was made now, or
+                    // told again.
                     let why = Declined::ExceedsCapacity;
                     Some((
                         told,
-                        if told == 0 && made.made {
+                        if told == 0 && key_first {
                             DeclareRefusal::Key(why)
                         } else {
                             DeclareRefusal::Entity(why)
@@ -21526,7 +21533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.counted_locally(row.table) {
                 matched = self.matching_moved(core);
             }
-            Ok((declared, made.made, entity_row(&core.app, row)))
+            Ok((declared, key_first, entity_row(&core.app, row)))
         };
         let declared = if closing {
             None
@@ -21534,7 +21541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.planned_whole(|core, legs| decided_apart(take, core, legs))
         };
         // The row it was made in and its id, and the word the port names it by.
-        let ((entity, made_key, word), refused_at_write) = match declared {
+        let ((entity, key_first, word), refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
             None => return Err(not_taken(Unnamed::Closed)),
@@ -21542,11 +21549,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A client's one link refused it at the plan's write, after the lock: it fails whole, as one
         // refused under the lock does, taken back as an undeclaration, which tells each destination
         // the decision told it, a group among them, its retraction, and lets its callback go. The
-        // key the declaration declared went first, and goes with the row that holds it.
+        // key the declaration declared, or told again, went first, and goes with the row that holds
+        // it where no other does.
         let made = (entity.row, entity.id);
         if refused_at_write {
             self.undeclare_row(made.0);
-            return Err(if made_key {
+            return Err(if key_first {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)
             } else {
                 DeclareRefusal::Entity(Declined::ExceedsCapacity)
@@ -25839,7 +25847,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 match changed.told {
                     ToldChange::Same => {}
                     // Told as a key step tells a declaration again (`Replays::announce_again`).
-                    ToldChange::Again => core.announce_again(declared, legs),
+                    ToldChange::Again => {
+                        core.announce_again(declared, false, legs);
+                    }
                     ToldChange::Withdrawn(facts) => {
                         let gone = retraction_of(declared.table, changed.id, Some(&facts));
                         core.retract(declared, gone, changed.links.into(), legs);
@@ -26485,9 +26495,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 if declared.told {
                     refused_again = core.declared_again(row, legs);
-                    if tables(&core.app).tells_again() {
-                        core.announce_again(row, legs);
-                    }
                 } else if tables_mut(&mut core.app)
                     .tell_held_keyexpr(declared.handle)
                     .is_some()
