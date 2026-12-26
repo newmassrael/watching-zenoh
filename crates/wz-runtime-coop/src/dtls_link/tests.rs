@@ -158,7 +158,7 @@ impl DatagramSocket for Session {
 #[derive(Default)]
 struct Host {
     dialled: RefCell<Vec<String>>,
-    listened: RefCell<Vec<SocketAddr>>,
+    listened: RefCell<Vec<(SocketAddr, String, Option<usize>)>>,
     to_dialler: Wire,
     from_dialler: Wire,
     to_port: Wire,
@@ -198,8 +198,16 @@ impl DtlsOpen for TestOpen {
         })
     }
 
-    fn listen(&self, at: SocketAddr) -> Result<Session, LinkOpenError> {
-        self.0.listened.borrow_mut().push(at);
+    fn listen(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Session, LinkOpenError> {
+        self.0
+            .listened
+            .borrow_mut()
+            .push((at, String::from(endpoint), row));
         Ok(Session {
             local: at,
             inbound: Rc::clone(&self.0.to_port),
@@ -392,9 +400,16 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
         links.lend_ports(ports).is_ok(),
         "the heap has room for the book"
     );
-    let port = links.open_listener(Locator::dtls(AT)).expect("a port");
+    let named = "dtls/192.0.2.1:7447";
+    let port = links
+        .open_listener_for(Locator::dtls(AT), named, Some(3))
+        .expect("a port");
     assert_eq!(port.local(), Locator::dtls(AT));
-    assert_eq!(*open.0.listened.borrow(), [AT]);
+    assert_eq!(
+        *open.0.listened.borrow(),
+        [(AT, String::from(named), Some(3))],
+        "the host finds the port's keys by them"
+    );
     open.0
         .to_port
         .borrow_mut()
@@ -472,6 +487,17 @@ fn a_dtls_port_names_its_sockets_due_time_to_its_owner() {
     assert!(!port.asked_when_ready(), "due now: asked at the next step");
 }
 
+/// A port of the stack beside is asked for by its endpoint's text and row. Turned red by a stack
+/// that drops either.
+#[test]
+fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
+    use crate::session_drive::listen_row_tests::{the_stack_beside_is_handed_the_row, Secure};
+    let stack = IpLinks::<NoDatagram, NoDial>::new(NODE, NoDial)
+        .with_tls(Secure)
+        .placed_in::<Place>();
+    the_stack_beside_is_handed_the_row(&DtlsLinks::new(stack, TestOpen::default()));
+}
+
 /// A host whose dials run over `D` and whose ports over `P`, which opens nothing.
 #[cfg(feature = "fragment-pacing")]
 struct Over<D, P>(core::marker::PhantomData<(D, P)>);
@@ -485,7 +511,12 @@ impl<D: DatagramSocket + 'static, P: DatagramSocket + 'static> DtlsOpen for Over
         Err(LinkOpenError::Unsupported)
     }
 
-    fn listen(&self, _at: SocketAddr) -> Result<P, LinkOpenError> {
+    fn listen(
+        &self,
+        _at: SocketAddr,
+        _endpoint: &str,
+        _row: Option<usize>,
+    ) -> Result<P, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 }

@@ -307,29 +307,28 @@ where
         }
     }
 
-    // The stack beside is handed the text that states its socket's options; a `dtls/` endpoint's keys
-    // are the host's, read where it binds the port.
-    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
+    // The stack beside is handed the text and the row, which state its socket's options and name its
+    // material; a `dtls/` port's keys are found by them too.
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
-        if at.as_dtls().is_some() {
-            return self.open_listener(at);
-        }
-        self.links
-            .open_listener_for(at, endpoint)
-            .map(ListenerBeside::Stack)
-    }
-
-    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_dtls() else {
-            return self.links.open_listener(at).map(ListenerBeside::Stack);
+            return self
+                .links
+                .open_listener_for(at, endpoint, row)
+                .map(ListenerBeside::Stack);
         };
         self.links
-            .port_over(|| self.opener.listen(at.at))
+            .port_over(|| self.opener.listen(at.at, endpoint, row))
             .map(ListenerBeside::Own)
+    }
+
+    // A port no endpoint's text names.
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        self.open_listener_for(at, "", None)
     }
 
     fn open_group(

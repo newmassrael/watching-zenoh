@@ -29,8 +29,13 @@ pub trait DtlsOpen {
     /// keys; [`LinkOpenError::Exhausted`] when the host had no socket or memory.
     fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError>;
 
-    /// Bind the socket of a port at `at`, whose sessions prove the keys of the endpoint listened
-    /// on there. [`LinkOpenError::AddressInUse`] when another socket holds the address;
+    /// Bind the socket of a port at `at`, whose sessions prove the keys of the endpoint the session
+    /// listens on in its row `row`, whose text is `endpoint`. [`LinkOpenError::AddressInUse`] when another socket holds the address;
     /// [`LinkOpenError::Unsupported`] when the endpoint has no keys.
-    fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError>;
+    fn listen(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Self::Port, LinkOpenError>;
 }

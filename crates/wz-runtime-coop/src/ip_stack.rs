@@ -1180,18 +1180,19 @@ where
 
     /// [`Self::open_listener_for`] of a port no endpoint's text names.
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
-        self.open_listener_for(at, "")
+        self.open_listener_for(at, "", None)
     }
 
     /// A `tcp/` listener over the stack's stream dial, a `tls/` one over its secure channel's
     /// (the channel's own listening half, which completes each handshake before the link sees the
-    /// connection), each handed `endpoint` (`StreamDial::listen_for`), or, with `udp-listen`, a
+    /// connection), each handed `endpoint` and `row` (`StreamDial::listen_for`), or, with `udp-listen`, a
     /// `udp/` one over one datagram socket, whose peers are told apart by the address each
     /// datagram came from (`UdpPort`).
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
         let Some(ip) = at.as_ip() else {
             return Err(LinkOpenError::Unsupported);
@@ -1213,10 +1214,10 @@ where
                     .map(LinkPort::Datagram);
             }
             LinkProto::Tcp if D::CARRIED => {
-                PortListener::Tcp(self.dial.listen_for(ip.at, endpoint)?)
+                PortListener::Tcp(self.dial.listen_for(ip.at, endpoint, row)?)
             }
             LinkProto::Tls if L::CARRIED => {
-                PortListener::Tls(self.tls.listen_for(ip.at, endpoint)?)
+                PortListener::Tls(self.tls.listen_for(ip.at, endpoint, row)?)
             }
             _ => return Err(LinkOpenError::Unsupported),
         };
@@ -6324,16 +6325,24 @@ mod tests {
         let links =
             IpLinks::<Datagrams, QueuedStreams>::new(NODE, QueuedStreams).with_tls(QueuedChannels);
         assert!(matches!(
-            links.open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447#so_rcvbuf=1"),
+            links.open_listener_for(
+                Locator::tcp(LISTENING),
+                "tcp/127.0.0.1:7447#so_rcvbuf=1",
+                None
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(matches!(
-            links.open_listener_for(Locator::tls(LISTENING), "tls/127.0.0.1:7447#so_sndbuf=1"),
+            links.open_listener_for(
+                Locator::tls(LISTENING),
+                "tls/127.0.0.1:7447#so_sndbuf=1",
+                None
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(
             links
-                .open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447")
+                .open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447", None)
                 .is_ok(),
             "CONTROL: a port whose endpoint states no buffer"
         );

@@ -179,6 +179,17 @@ impl SessionLinks for NoLinks {
         Err(LinkOpenError::AddressInUse)
     }
 
+    fn open_listener_for(
+        &self,
+        _at: Locator,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        Err(crate::session_drive::listen_row_tests::answer(
+            endpoint, row,
+        ))
+    }
+
     const RESOLVES: bool = true;
 
     fn resolve(

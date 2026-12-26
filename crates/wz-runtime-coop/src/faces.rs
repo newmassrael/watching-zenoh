@@ -4589,7 +4589,7 @@ impl<
         let ports = &mut self.ports;
         #[cfg(any(feature = "quic", feature = "serial"))]
         let waker = self.port_waker.as_ref();
-        self.links.listen_in(at, text, |listener| {
+        self.links.listen_in(at, text, Some(row), |listener| {
             #[cfg(any(feature = "quic", feature = "serial"))]
             if let Some(waker) = waker {
                 listener.wake_on_progress(waker);
@@ -4617,13 +4617,14 @@ impl<
         let ports = &mut self.ports;
         #[cfg(any(feature = "quic", feature = "serial"))]
         let waker = self.port_waker.as_ref();
-        self.links.listen_on_in(at, text, carrier, |listener| {
-            #[cfg(any(feature = "quic", feature = "serial"))]
-            if let Some(waker) = waker {
-                listener.wake_on_progress(waker);
-            }
-            Self::keep_listener(ports, listener, row, endpoint)
-        })?;
+        self.links
+            .listen_on_in(at, text, Some(row), carrier, |listener| {
+                #[cfg(any(feature = "quic", feature = "serial"))]
+                if let Some(waker) = waker {
+                    listener.wake_on_progress(waker);
+                }
+                Self::keep_listener(ports, listener, row, endpoint)
+            })?;
         self.moved();
         Ok(())
     }

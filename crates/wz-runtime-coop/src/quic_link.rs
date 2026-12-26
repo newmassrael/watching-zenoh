@@ -88,8 +88,9 @@ pub trait QuicOpen {
     ) -> Result<Self::Connection, LinkOpenError>;
 
     /// Listen on `at` for connections that carry their frames as `carriage` says, offering its
-    /// protocols, for `endpoint`, the text the session listens on, empty for a port no text names:
-    /// the material the endpoint states of its own is its listener's, and where it places the socket
+    /// protocols, for `endpoint`, the text the session listens on in its row `row`, empty and in
+    /// none for a port no text names: the material the endpoint states of its own is its listener's
+    /// alone, whatever other listener shares its address, and where it places the socket
     /// and marks its packets ([`crate::socket_place`]) the listener does.
     /// [`LinkOpenError::AddressInUse`] when another socket holds the address;
     /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
@@ -98,6 +99,7 @@ pub trait QuicOpen {
         at: SocketAddr,
         carriage: QuicCarriage,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError>;
 
     /// Have each connection [`Self::dial`] makes from now on wake `waker` whenever a call other
@@ -537,20 +539,21 @@ where
     }
 
     // The host's QUIC stack and the stack beside are each handed the text that states their
-    // socket's options and, for a QUIC listener, the material of its own.
+    // socket's options, and the row that names the material of their own.
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_quic() else {
             return self
                 .links
-                .open_listener_for(at, endpoint)
+                .open_listener_for(at, endpoint, row)
                 .map(ListenerBeside::Stack);
         };
         Ok(ListenerBeside::Own(QuicListener {
-            listener: self.opener.listen(at.at, at.carriage, endpoint)?,
+            listener: self.opener.listen(at.at, at.carriage, endpoint, row)?,
             carriage: at.carriage,
             shape: self.shape,
             placing: PhantomData,
@@ -559,7 +562,7 @@ where
 
     // A port no endpoint's text names.
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
-        self.open_listener_for(at, "")
+        self.open_listener_for(at, "", None)
     }
 
     fn open_group(

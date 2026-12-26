@@ -72,9 +72,9 @@ pub trait QuicMaterial {
     /// whose dial is refused.
     fn of_dial(&self, peer: DialPeer<'_>) -> Option<&QuicTls>;
 
-    /// The TLS a listener bound at `at` for `endpoint`, the text it is listened on by, is made
-    /// with, as [`Self::of_dial`] answers a dial's.
-    fn of_listen(&self, at: SocketAddr, endpoint: &str) -> Option<&QuicTls>;
+    /// The TLS the listener of `endpoint`, the text the session listens on in its row `row`, is
+    /// made with, as [`Self::of_dial`] answers a dial's.
+    fn of_listen(&self, endpoint: &str, row: Option<usize>) -> Option<&QuicTls>;
 }
 
 /// One TLS for every link of the stack.
@@ -83,7 +83,7 @@ impl QuicMaterial for QuicTls {
         Some(self)
     }
 
-    fn of_listen(&self, _at: SocketAddr, _endpoint: &str) -> Option<&QuicTls> {
+    fn of_listen(&self, _endpoint: &str, _row: Option<usize>) -> Option<&QuicTls> {
         Some(self)
     }
 }
@@ -152,10 +152,11 @@ impl<U: DatagramSocket + 'static, M: QuicMaterial> QuicOpen for QuicHost<U, M> {
         at: SocketAddr,
         carriage: QuicCarriage,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<QuicListener<U>, LinkOpenError> {
         let tls = self
             .tls
-            .of_listen(at, endpoint)
+            .of_listen(endpoint, row)
             .ok_or(LinkOpenError::Unsupported)?;
         let server = tls.server().ok_or(LinkOpenError::Unsupported)?;
         let config = server_config(server, transport(carriage, endpoint)?, carriage)?;

@@ -2654,8 +2654,9 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
-        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, row, keep))
     }
 
     // The listener is made and kept once the program's own open returned, in a frame of its own: no
@@ -2664,6 +2665,7 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        _row: Option<usize>,
         keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
         crate::stream_link::refuse_stated_options(endpoint)?;
@@ -2938,7 +2940,7 @@ mod tests {
         };
         let _dial = dial(Locator::tcp(v6), &alloc::format!("{written}#tout=5")).expect("a dial");
         let _port = links
-            .open_listener_for(Locator::tcp(v6), written)
+            .open_listener_for(Locator::tcp(v6), written, None)
             .expect("a port");
         let asked = || {
             let opens = script.opens.lock().unwrap();
@@ -2964,7 +2966,7 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
-                links.open_listener_for(Locator::tcp(PEER), &placed),
+                links.open_listener_for(Locator::tcp(PEER), &placed, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }
@@ -2976,7 +2978,7 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
-                links.open_listener_for(Locator::tcp(PEER), sized),
+                links.open_listener_for(Locator::tcp(PEER), sized, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }
@@ -3119,7 +3121,7 @@ mod tests {
         }
 
         fn open_listener(&self, at: Locator) -> Result<AppListener<N, P>, LinkOpenError> {
-            self.open_listener_for(at, &alloc::format!("{at}"))
+            self.open_listener_for(at, &alloc::format!("{at}"), None)
         }
     }
 
@@ -5806,7 +5808,7 @@ mod tests {
             let (script, transport) = transport();
             let links = AppLinks::new(session(&transport, 64)).woken();
             let mut kept = None;
-            let answer = links.listen_in(at, &endpoint, |listener| {
+            let answer = links.listen_in(at, &endpoint, None, |listener| {
                 kept = Some(listener);
                 Ok(())
             });
@@ -5814,13 +5816,13 @@ mod tests {
             assert!(kept.is_some(), "CONTROL: {at}");
             assert!(script.closes.lock().unwrap().is_empty(), "CONTROL: {at}");
 
-            let refused = links.listen_in(at, &endpoint, |_| Err(LinkOpenError::Exhausted));
+            let refused = links.listen_in(at, &endpoint, None, |_| Err(LinkOpenError::Exhausted));
             assert_eq!(refused, Err(LinkOpenError::Exhausted), "{at}");
             assert_eq!(script.closes.lock().unwrap().len(), 1, "{at}");
 
             *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
             let mut asked = false;
-            let refused = links.listen_in(at, &endpoint, |_| {
+            let refused = links.listen_in(at, &endpoint, None, |_| {
                 asked = true;
                 Ok(())
             });

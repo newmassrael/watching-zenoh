@@ -883,11 +883,19 @@ pub trait StreamDial {
     }
 
     /// [`Self::listen`] on `at` for `endpoint`, the text the session listens on: what the stack
-    /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
-    /// applies no option to its socket refuses an endpoint that states one
-    /// ([`refuse_stated_options`]).
+    /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. `row` is the
+    /// endpoint's among those the session listens on, `None` for a port no row of them holds: a
+    /// secure dial finds the endpoint's own material by it, since two ports may be asked for at one
+    /// address, port 0. A listener that applies no option to its socket refuses an endpoint that
+    /// states one ([`refuse_stated_options`]).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
+    fn listen_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        let _ = row;
         refuse_stated_options(endpoint)?;
         self.listen(at)
     }
@@ -6041,7 +6049,7 @@ mod tests {
         ));
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         assert!(matches!(
-            plain.listen_for(to, "tcp/127.0.0.1:7447#so_sndbuf=1"),
+            plain.listen_for(to, "tcp/127.0.0.1:7447#so_sndbuf=1", None),
             Err(LinkOpenError::Unsupported)
         ));
         assert_eq!(plain.0.get(), 0, "nothing dialled");
@@ -6097,7 +6105,7 @@ mod tests {
             ));
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             assert!(matches!(
-                plain.listen_for(to, endpoint),
+                plain.listen_for(to, endpoint, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }

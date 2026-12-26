@@ -398,7 +398,12 @@ impl StreamDial for PosixTcpDial {
         // The port's socket is sized and placed as the endpoint states, and the kernel gives each
         // connection it accepts the listening socket's buffers, its device and its mark.
         #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<PosixTcpListener, LinkOpenError> {
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            _row: Option<usize>,
+        ) -> Result<PosixTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, crate::net::resolve)?;
             PosixTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)

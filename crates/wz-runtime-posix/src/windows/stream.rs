@@ -418,7 +418,12 @@ impl StreamDial for WindowsTcpDial {
         // The port's socket is sized and marked as the endpoint states, and a connection it accepts
         // takes the listening socket's context.
         #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            _row: Option<usize>,
+        ) -> Result<WindowsTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, super::resolve)?;
             WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)

@@ -567,8 +567,13 @@ where
             self.0.listen(at)
         }
 
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
-            self.0.listen_for(at, endpoint)
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            self.0.listen_for(at, endpoint, row)
         }
     }
 }
@@ -597,8 +602,9 @@ wz_runtime_coop::with_heap_link_seams! {
             &self,
             at: SocketAddr,
             endpoint: &str,
+            row: Option<usize>,
         ) -> Result<CountedTlsListener<D::Listener, A>, LinkOpenError> {
-            self.0.listen_counted_for(at, endpoint)
+            self.0.listen_counted_for(at, endpoint, row)
         }
     }
 }

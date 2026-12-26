@@ -551,7 +551,7 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         Some(LinkOpenError::Unsupported)
     );
     let listened = host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
+        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384", None)
         .expect("a sized port through the dial");
     assert_ne!(listened.local().port(), 0);
     #[cfg(unix)]
@@ -561,7 +561,7 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), receive);
     }
     assert!(host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
+        .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1", None)
         .is_err());
 }
 
@@ -624,7 +624,7 @@ fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
         assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), receive);
     }
     let listened = layered
-        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
+        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768", None)
         .expect("a port of the endpoint over the layer");
     assert_ne!(listened.local().port(), 0);
     #[cfg(unix)]
@@ -649,7 +649,11 @@ fn a_dial_and_a_port_are_placed_as_the_endpoint_states() {
     use wz_host_test_support::socket_place::{of, Place};
 
     let port = host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:0;dscp=0x28")
+        .listen_for(
+            at(0),
+            "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:0;dscp=0x28",
+            None,
+        )
         .expect("a placed port");
     let to = port.local();
     let placed = |device: &str, class, local: SocketAddr| {
