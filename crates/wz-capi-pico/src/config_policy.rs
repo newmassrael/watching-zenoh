@@ -108,6 +108,7 @@ use crate::config::ConfigState;
 use crate::config_members::{DocumentKeys, KnownRoom, ReadsRows, RowsForm};
 #[cfg(feature = "config-policy")]
 use crate::ffi::guarded;
+#[cfg(any(test, feature = "config-policy", feature = "key-wire-forms"))]
 use crate::result::ZResult;
 #[cfg(feature = "config-document")]
 use crate::result::Z_EINVAL;
