@@ -5588,6 +5588,12 @@
 "wz-capi-pico:config_policy::tests:::f5c1be69" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::f5c1be69 config-document" = ""
 
+# The tables a document states or not, told by its sets of links.
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228" = "wz-capi-pico|hook|config_policy::tests::a_document_holds_tables_only_where_it_states_one|"
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228 config-document" = ""
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228 config-policy" = ""
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228 entity-link-table" = ""
+
 # The process's runtime document with the three machines that read its limits: a document
 # that lowers each limit, and each machine refusing the one past what it was lent.
 "wz-capi-pico:config_policy::tests::a_runtime_document:ada0dc00" = "wz-capi-pico|hook|config_policy::tests::a_runtime_document|"
