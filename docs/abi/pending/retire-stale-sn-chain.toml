@@ -1,0 +1,13 @@
+summary = '''
+The session policy `stale-sn-chain` is retired, and its values `end` and `keep` with it: a frame or a
+fragment whose sequence number is behind its channel's last is dropped alone, and the message being
+rejoined on the channel is handed on once its remaining fragments come. It was lost where a program
+stated nothing. A program that states the policy by name, through zext_config_set_policy or in a config
+document, is answered as for any policy the library does not know, Z_ERR_CONFIG_INVALID_VALUE,
+whichever value it states, and the config is left as it was. Its name is never given to another policy.
+'''
+change = "meaning"
+reason = '''
+the owner ruled that a defect of zenoh-pico is not to be followed (2026-12-24) and that an interface that stands moves to the right structure without a question of its own (2026-12-26). The one value left, zenoh's, chooses nothing: a doubled fragment took with it a message whose every fragment came.
+'''
+approved_by = "the owner, 2026-12-26"
