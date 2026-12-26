@@ -38,7 +38,8 @@ use crate::world::{Node, World};
 const VERSION: u8 = 0x09;
 /// The node's zid, as its INIT writes it.
 pub(crate) const ZID: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
-/// The lease the node states, past every wait of a test that says nothing more.
+/// The lease the node states. It answers each KEEP_ALIVE of the client's with one, so a wait that
+/// never ends is told by what it waited for and not by a link its lease ended.
 const LEASE_MS: u64 = 60_000;
 
 /// zenoh's network message ids, the low five bits of a header.
@@ -143,6 +144,8 @@ pub(crate) struct PlayedNode {
     client: usize,
     /// The client's link, once it dialled.
     link: Cell<Option<zext_link_t>>,
+    /// Whether the node went away.
+    left: Cell<bool>,
     /// How many batches of the client's the node read.
     read: Cell<usize>,
     /// The sequence number of the node's next frame.
@@ -176,6 +179,7 @@ impl PlayedNode {
             client: streams.next_session(),
             streams,
             link: Cell::new(None),
+            left: Cell::new(false),
             read: Cell::new(0),
             sn: Cell::new(0),
             next_id: Cell::new(1),
@@ -306,10 +310,14 @@ impl PlayedNode {
         self.streams
             .answer_dials(self.client, Streams::LOCATOR, Answers::Refused);
         self.streams.end_bare(self.link.get().expect("a link"));
+        self.left.set(true);
     }
 
-    /// Read what the client sent since the last time, and answer it.
+    /// Read what the client sent since the last time, and answer it, unless the node left.
     fn play(&self) {
+        if self.left.get() {
+            return;
+        }
         let mut sent = Vec::new();
         for (link, what) in self.streams.handed() {
             let Handed::Bytes(bytes) = what else { continue };
@@ -341,7 +349,10 @@ impl PlayedNode {
                 put_zint(&mut ack, self.sn.get());
                 self.send(&ack);
             }
-            MID_KEEP_ALIVE => read.extensions(header),
+            MID_KEEP_ALIVE => {
+                read.extensions(header);
+                self.send(&[MID_KEEP_ALIVE]);
+            }
             MID_FRAME => {
                 read.zint();
                 read.extensions(header);
