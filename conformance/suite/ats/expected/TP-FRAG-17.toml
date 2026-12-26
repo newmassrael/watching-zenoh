@@ -16,7 +16,7 @@ zenoh drops the Frame whose sequence number it had and leaves the message it is 
 zenoh-pico drops the message under way with it. wz's library for its API does as zenoh does.
 '''
 sources = [
-    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", sn, &mut guard)? {`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", frame.sn, &mut guard)? {`',
     '`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_INFO("Reliable message dropped because it is out of order");`',
 ]
 

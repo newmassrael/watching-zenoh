@@ -35,7 +35,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
 
     use super::client_config;
     use super::sim::{SimUdpSocket, SESSION_HOST, STAND_IN_AT};
-    use crate::arena::{AllocatorMemory, SessionArena};
+    use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
 
     let config = client_config().with(|config| CoopConfig {
         max_faces: 0,
@@ -46,8 +46,8 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         .expect("lays an arena out");
     each_seed(|seed| {
         let _sim = Sim::new(seed);
-        let session =
-            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+        let session = SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory))
+            .expect("the host has the memory");
         // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
         let tables = plan
             .transport()

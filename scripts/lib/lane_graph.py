@@ -44,7 +44,7 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
     closure(ws, keys) -> set[key]                  RFC 0001 4.3: normal and build transitive,
                                                    the roots' own dev edges one step
     reverse_closure(ws, keys) -> set[key]          RFC 0001 5.3: the packages a change reaches
-    owners(spaces, path) -> [(ws_root, key)]       the local packages a tracked path belongs to
+    owners_in(spaces)(path) -> [(ws_root, key)]    the local packages a tracked path belongs to
     inputs(tree, ws, keys) -> (paths, gitlinks, lock_entries)
                                                    what the closure of `keys` reads: every tracked
                                                    file of its local packages, the submodule pins
@@ -117,7 +117,7 @@ import posixpath
 import re
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -834,6 +834,19 @@ class Dep(NamedTuple):
 class FeatureModel(NamedTuple):
     features: dict[str, tuple[str, ...]]
     deps: tuple[Dep, ...]
+    #: Of `deps` by name: all, the optional ones, the optional ones that are a feature of their own name, and those
+    #: every build takes. Said with the model, since a build's feature sets ask them at each package it comes back to.
+    names: frozenset[str]
+    optional: frozenset[str]
+    implicit: frozenset[str]
+    always: frozenset[str]
+
+
+def _model_of(features: dict[str, tuple[str, ...]], deps: tuple[Dep, ...]) -> FeatureModel:
+    optional = frozenset(d.name for d in deps if d.optional)
+    explicit = {item[4:] for items in features.values() for item in items if item.startswith("dep:")}
+    return FeatureModel(features, deps, frozenset(d.name for d in deps), optional, optional - explicit,
+                        frozenset(d.name for d in deps if not d.optional))
 
 
 _DEP_TABLES = (("normal", "dependencies"), ("dev", "dev-dependencies"), ("dev", "dev_dependencies"),
@@ -911,7 +924,7 @@ def _read_feature_model(text: str, workspace_text: str) -> FeatureModel | None:
                     return None
                 deps.append(Dep(name, package, kind, _flag(own.get("optional"), False), default,
                                 _strings(own.get("features", [])), target))
-        return FeatureModel(features, tuple(deps))
+        return _model_of(features, tuple(deps))
     except TomlError:
         return None
 
@@ -942,17 +955,14 @@ def merge_asks(a: Ask, b: Ask) -> Ask:
 def _enabled(m: FeatureModel, asked: set[str], default: bool, every: bool) -> dict[str, set[str]] | None:
     """{dependency name: the features asked of it} of every dependency a package's features turn
     on, the optional ones among them; None where a feature is not one this reader finds."""
-    names = {d.name for d in m.deps}
-    optional = {d.name for d in m.deps if d.optional}
-    explicit = {item[4:] for items in m.features.values() for item in items if item.startswith("dep:")}
-    implicit = optional - explicit
-    out: dict[str, set[str]] = {d.name: set() for d in m.deps if not d.optional}
+    names, implicit = m.names, m.implicit
+    out: dict[str, set[str]] = {name: set() for name in m.always}
     stack = list(asked)
     if default and "default" in m.features:
         stack.append("default")
     if every:
         stack.extend(m.features)
-        stack.extend(f"dep:{d}" for d in optional)
+        stack.extend(f"dep:{d}" for d in m.optional)
     seen: set[str] = set()
     weak: list[tuple[str, str]] = []
     while stack:
@@ -2603,23 +2613,28 @@ def reads_alike(old, new, path: str, viewed: bool) -> bool:
     return was.free == now.free if viewed else (was.free is None) == (now.free is None)
 
 
-def owners(spaces: dict[str, Workspace], path: str) -> list[tuple[str, str]]:
-    """The local packages a tracked path belongs to: the deepest package directory holding it, in
-    every workspace that has that package; a path in a submodule belongs to the packages there."""
-    out: list[tuple[str, str]] = []
+def owners_in(spaces: dict[str, Workspace]) -> Callable[[str], list[tuple[str, str]]]:
+    """What gives the local packages a tracked path belongs to: the deepest package directory holding
+    it, in every workspace that has that package; a path in a submodule belongs to the packages there.
+    The directories are listed once, for as many paths as are asked."""
+    homes: list[dict[str, list[tuple[str, str]]]] = []
     for root, ws in spaces.items():
-        best: list[tuple[int, str]] = []
+        held: dict[str, list[tuple[str, str]]] = {}
         for k, p in ws.packages.items():
-            for d in p.dirs:
-                if _under(path, d):
-                    best.append((len(d), k))
-            for g in p.gitlinks:
-                if _under(path, g):
-                    best.append((len(g), k))
-        if best:
-            depth = max(b[0] for b in best)
-            out.extend((root, k) for n, k in best if n == depth)
-    return sorted(set(out))
+            for d in {*p.dirs, *p.gitlinks}:
+                held.setdefault(d, []).append((root, k))
+        homes.append(held)
+
+    def owners(path: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for held in homes:
+            at = path
+            while at and at not in held:
+                at = at.rpartition("/")[0]
+            out += held.get(at, ())
+        return sorted(out)
+
+    return owners
 
 
 def resolve(spaces: dict[str, Workspace], spec: str) -> list[tuple[str, str]]:
@@ -2800,7 +2815,10 @@ def selftest() -> int:
     expect("the submodule pin is an input", links == {"vendor/sub": "1" * 40}, links)
     # Red if the lock is hashed whole instead of projected onto the closure.
     expect("the lock is projected onto the closure", any(e.startswith("regdep 1.0.0") for e in lock) and not any(e.startswith("other ") for e in lock), lock)
-    expect("a path belongs to its package in each workspace", owners(spaces, "crates/core/src/lib.rs") == [("crates", ws.find("core")[0]), ("tool", spaces["tool"].find("core")[0])], owners(spaces, "crates/core/src/lib.rs"))
+    owners = owners_in(spaces)
+    expect("a path belongs to its package in each workspace", owners("crates/core/src/lib.rs") == [("crates", ws.find("core")[0]), ("tool", spaces["tool"].find("core")[0])], owners("crates/core/src/lib.rs"))
+    # Red if a directory whose name only begins as a package's does is taken for it.
+    expect("a path beside a package's directory is not the package's", owners("crates/core-more/src/lib.rs") == owners("crates/none.rs"), owners("crates/core-more/src/lib.rs"))
     expect("a package spec resolves where it is a member", resolve(spaces, "core") == [("crates", ws.find("core")[0])], resolve(spaces, "core"))
     expect("<ws>:* is every member", sorted(ws.packages[k].name for _, k in resolve(spaces, "crates:*")) == ["app", "core", "leaf", "support"])
     expect("no fixture workspace is broken", broken(tree) == {}, broken(tree))

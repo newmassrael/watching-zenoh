@@ -16,7 +16,7 @@
 //! data ([`EntityFacts`]), every such kind declared by one body ([`declare_by`]) from its facts.
 
 use core::ffi::c_void;
-
+use core::hint::cold_path;
 use core::ptr::NonNull;
 
 use wz_capi_port::{EntityRow, LetGo};
@@ -401,6 +401,7 @@ unsafe fn declare_with(
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
     if (row.needs_block && out.is_null()) || (row.takes_closure && callback.is_null()) {
+        cold_path();
         // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
         // block every closure shares.
         unsafe { crate::abi::closure_drop(callback.cast()) };
@@ -434,6 +435,7 @@ unsafe fn declare_with(
                 declare_entity(facts, moves, zs, keyexpr, callback, options, out, stated)
             };
             if let Err(code) = declared {
+                cold_path();
                 return code;
             }
         }
@@ -516,6 +518,7 @@ unsafe fn declare_entity(
     let (handle, key, links, node) = match prologue() {
         Ok(found) => found,
         Err(code) => {
+            cold_path();
             // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
             // block every closure shares.
             unsafe { crate::abi::closure_drop(callback.cast()) };
@@ -586,6 +589,7 @@ unsafe fn declare_entity(
                         filter.reserve_listeners(engine, stated.publisher.matching_listeners)
                     })
             {
+                cold_path();
                 filter.retract(engine);
                 return Err(code);
             }
@@ -632,6 +636,7 @@ fn declare_by(
     needs_link: bool,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
     let Some(retracts) = facts.retraction.names_key(role) else {
+        cold_path();
         return Err(Z_ERR_GENERIC);
     };
     let stated = KeyStated {
@@ -644,9 +649,13 @@ fn declare_by(
         needs_link,
         owner,
     };
-    engine
-        .declare_row(keyexpr, stated, links, ask)
-        .map_err(|refused| refused_code(refused, facts, existing, engine))
+    match engine.declare_row(keyexpr, stated, links, ask) {
+        Ok(declared) => Ok(declared),
+        Err(refused) => {
+            cold_path();
+            Err(refused_code(refused, facts, existing, engine))
+        }
+    }
 }
 
 /// The code a declaration of `facts`' kind the engine refused is answered with
