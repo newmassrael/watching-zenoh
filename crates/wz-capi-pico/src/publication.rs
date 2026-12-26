@@ -1103,7 +1103,7 @@ impl WriteStatements {
                 // SAFETY: the caller's: a moved payload.
                 unsafe { crate::bytes::take_moved_bytes(members.attachment) }
                     .map(|attachment| self.attachment = attachment)
-                    .map_err(|no_room| no_room.code())
+                    .map_err(crate::bytes::no_room_code)
             };
             // Read whatever the rest of the struct states, as a report read is one the door writes
             // on every path.

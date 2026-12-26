@@ -980,7 +980,7 @@ def cmd_selftest() -> int:
     expect("the committed rules: the peer's own Request read is decode",
            on_peer.stage("wz_session_core::network_message::read_request"), "decode")
     expect("the committed rules: the block a reply's payload is copied into is the peer's trigger",
-           on_peer.stage("<wz_capi_pico::bytes::Block>::with_room"), "trigger")
+           on_peer.stage("<wz_capi_port::payload::Block<wz_capi_pico::bytes::Pools>>::with_room"), "trigger")
     expect("the committed rules: a reply's parts handed to the link are the peer's send",
            on_peer.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>::dispatch_reply_parts"),
            "send")
