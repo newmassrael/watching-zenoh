@@ -66,7 +66,7 @@ pub(in crate::engine) fn put_passes_by<L, C, Abi>(
 ) -> bool
 where
     L: CoopLinks + 'static,
-    C: ClockSource + 'static,
+    C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
     core.faces

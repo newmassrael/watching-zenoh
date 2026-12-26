@@ -5762,7 +5762,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
     ),
     all(wz_owes_answers, wz_send_legs, wz_send_lock),
-    all(not(wz_told_at_once), test)
+    all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
 pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
@@ -5841,7 +5841,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
         all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
     ),
     all(wz_owes_answers, wz_send_legs, wz_send_lock),
-    all(not(wz_told_at_once), test)
+    all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectRow<L, C, Abi>
     for DirectFace<L, C, Abi>

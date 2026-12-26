@@ -24,7 +24,9 @@
 
 use super::*;
 use core::fmt::Display;
-use wz_router_core::gateway_handover::{Asked, Handover};
+use wz_router_core::gateway_handover::Asked;
+#[cfg(feature = "router")]
+use wz_router_core::gateway_handover::Handover;
 use wz_router_core::gossip::rows::{
     FaceSeen, GossipCounts, GossipTable, OwedRoom as _, OwingTable,
 };
@@ -337,6 +339,7 @@ impl SessionGossip {
     }
 
     /// The faces to be asked, once each was told it ([`Self::ask_gateway`]).
+    #[cfg(not(wz_told_at_once))]
     pub(super) fn asking_faces(&self) -> impl Iterator<Item = FaceId> + '_ {
         self.table.table().asking_faces()
     }
@@ -364,6 +367,7 @@ impl SessionGossip {
     }
 
     /// Where the face `face` stands in a handing over to a new gateway (`GossipTable::handover`).
+    #[cfg(feature = "router")]
     pub(super) fn handover(&self, face: FaceId) -> Handover {
         self.table.table().handover(face)
     }
@@ -797,7 +801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
             }
             for place in core.faces.faces() {
-                if !place.replay.finished() || place.replay.owes_end() {
+                if !place.replay.finished() {
                     continue;
                 }
                 if let Some(wire) = FaceRec::up_wire(place) {
