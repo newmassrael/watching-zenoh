@@ -1296,7 +1296,8 @@ impl<'a> KeyValues<'a> {
         self.iter().count()
     }
 
-    /// Whether the key holds no value.
+    /// Whether the key holds no value: what a client build asks of its dials.
+    #[cfg(any(test, not(feature = "peer")))]
     pub(crate) fn is_empty(self) -> bool {
         self.first().is_none()
     }

@@ -75,7 +75,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   no crate's tests waiting on the host outside the
   one guard in more places than main's do (1n), nothing the tree owes that main's does not, by its name
   (1o; `scripts/lib/held_counts.py`, where a gate states no number, a new one is a row with
-  its reason and a count is made anew for the files that moved alone), and the SSOT (2)
+  its reason and a count is made anew for the files that moved alone), the SSOT (2), and what the landing
+  changes compiled (1p, below)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
@@ -83,6 +84,14 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   **slow checks belong in hosted CI**, even when they only parse source files.
   One push spent over 16 minutes in static checks; the previous full hook took
   about 90 minutes. Historical warm timings are not a current runtime budget.
+
+  **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
+  the library that ships, where what it is built by moved, and the packages that
+  changed, each `cargo check` in its default form, in the fleet
+  (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
+  and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
+  left and says for how many seconds. A build that fails returns the item. No
+  test, lint or other form is asked before a landing.
 
   **The forms a landing reaches compile after it** (owner, 2026-12-25; from
   2026-12-19 the hook compiled the first 30 before it, gate 1l).
@@ -114,8 +123,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
   reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
-  whether the C interface compiles with every feature a host holds at once, and what a landing put
-  together of files its item and main never had in one tree (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
+  whether the C interface compiles with every feature a host holds at once, and again what stands
+  red of its builds. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of

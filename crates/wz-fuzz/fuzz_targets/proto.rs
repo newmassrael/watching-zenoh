@@ -3,8 +3,9 @@
 
 //! The doors that read a `.proto` schema a person supplies:
 //! `wz_dissect_proto_messages`, `_describe`, `_encode`,
-//! `wz_dissect_declarations_from_proto` and `_many`, all five over the same
-//! files.
+//! `wz_dissect_declarations_from_proto` and `_many`, and the doors that build a
+//! message in steps, `wz_dissect_proto_schema_open`, `_plan_make` and
+//! `_plan_write`, all over the same files.
 //!
 //! Input: the root file's index (one byte; one past the last file is asked
 //! too), then texts each to a NUL: the root message, the values (JSON), the
@@ -57,6 +58,58 @@ fuzz_target!(|data: &[u8]| {
     string_door("proto_encode", |o| unsafe {
         wz_dissect_proto_encode(root, f, count, root_file, vals, o)
     });
+    // The same message in steps, two runs of the input lent to it: with a schema or a
+    // plan there is no refusal, and what is planned is what is written.
+    let lent = [
+        WzDissectBytes {
+            bytes: data.as_ptr(),
+            len: data.len(),
+        },
+        WzDissectBytes {
+            bytes: core::ptr::null(),
+            len: 0,
+        },
+    ];
+    let mut schema = core::ptr::null_mut();
+    let mut refusal = core::ptr::null_mut();
+    // SAFETY: as for the calls above, and the out pointers are locals.
+    let rc =
+        unsafe { wz_dissect_proto_schema_open(f, count, root_file, &mut schema, &mut refusal) };
+    assert_eq!(rc == WZ_DISSECT_OK, schema.is_null() != refusal.is_null());
+    // SAFETY: a refusal is this library's string; null is a no-op.
+    unsafe { wz_dissect_string_free(refusal) };
+    for lent_count in [0, 1, 2] {
+        if schema.is_null() {
+            break;
+        }
+        let mut plan = core::ptr::null_mut();
+        let mut refusal = core::ptr::null_mut();
+        let (mut length, mut needed) = (0, 0);
+        // SAFETY: `schema` is open and `lent` outlives the plan, which is written
+        // into a buffer of its length and closed here.
+        unsafe {
+            let rc = wz_dissect_proto_plan_make(
+                schema,
+                root,
+                vals,
+                lent.as_ptr(),
+                lent_count,
+                &mut plan,
+                &mut length,
+                &mut refusal,
+            );
+            assert_eq!(rc == WZ_DISSECT_OK, plan.is_null() != refusal.is_null());
+            if !plan.is_null() {
+                let mut out = vec![0; length];
+                let rc = wz_dissect_proto_plan_write(plan, out.as_mut_ptr(), length, &mut needed);
+                assert_eq!((rc, needed), (WZ_DISSECT_OK, length));
+            }
+            wz_dissect_proto_plan_close(plan);
+            wz_dissect_string_free(refusal);
+        }
+    }
+    // SAFETY: the plans made from it are closed, and it is not used again.
+    unsafe { wz_dissect_proto_schema_close(schema) };
     string_door("declarations_from_proto", |o| unsafe {
         wz_dissect_declarations_from_proto(key, root, f, count, root_file, o)
     });

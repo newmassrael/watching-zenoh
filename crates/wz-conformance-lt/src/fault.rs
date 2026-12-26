@@ -161,6 +161,9 @@ pub enum Unsent {
     AfterFailure,
     /// The link refused the write.
     Refused(WriteRefused),
+    /// The link is a multicast group's, whose reading is not held: the host drops a datagram it has
+    /// no room for, and nobody who sent it waits.
+    GroupHeld,
 }
 
 /// How a connection ended.
@@ -265,6 +268,7 @@ impl fmt::Display for Unsent {
             Unsent::AfterClose => f.write_str("a send after the implementation ended the link"),
             Unsent::AfterFailure => f.write_str("a send on a link that failed"),
             Unsent::Refused(refused) => refused.fmt(f),
+            Unsent::GroupHeld => f.write_str("a hold of the reading of a multicast group"),
         }
     }
 }
