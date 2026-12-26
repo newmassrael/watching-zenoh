@@ -5904,6 +5904,92 @@
         "the images of api and ship of the two steps, which their register rows take with the next step",
         "the reading of the library's written and relocated data on the landed change"
       ]
+    },
+    "Round 8062": {
+      "decision_summary": "A test of the session engine compiles under clippy in the builds that have one way for a session to answer itself",
+      "changes_bullets": [
+        "The test of a session that holds no token looped over a literal of the ways a session answers itself, which has one element in a build without the answer by key, and clippy refuses a loop over one element. The ways are a named slice now, and nothing is allowed over."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings with every target of the engine, in a build with one way (liveliness-to-self) and in one with both (liveliness-by-key): green.",
+        "The changed test passes in the build with both ways (one ran, one passed).",
+        "The red itself was not reproduced by hand: that it is over is for the after-landing judgement of the form to say.",
+        "Eighteen static gates and the landing preflight pass on the tip. No library code is changed, so no image was measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8063": {
+      "decision_summary": "Four gates and two lanes stayed red after their landings with no owner. Each of the causes repaired here is one text that a later commit left behind: a test's expectation in a build without a feature, a module's doc over another module, a crate's path in a comment below it, a constant named after its crate was deleted, and a citation upstream spells otherwise.",
+      "changes_bullets": [
+        "A peer of a build that answers no Interest is expected to hand on no client's put, and the policy case stands only where the build has the policy",
+        "The group's asking tests carry their own doc again; the namespace module below the cooperative engine's tests keeps the one in its file",
+        "The session core's prose names the storage's replica exchange without a path of the storage crate",
+        "The Frame check of zenoh's receive is cited by the needle the pinned file holds",
+        "A size note no longer names a constant that went with its deleted crate"
+      ],
+      "verification_bullets": [
+        "The router leg of wz-capi-c without default features, red on main before the change, passes its 7 tests; clippy of that form passes",
+        "The static gates, the four gates of wz-verify allowed to a lane, the selftest of capability_cost_gate and the landing preflight pass",
+        "The gates the repairs answer (doc_merge, layer_direction, prose_named_identifier, the citation leg of Z) were read from their source and not run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "completeness_gate stays red until a hosted run of Z and one of C1cc pass whole: their layers have no test record yet"
+      ]
+    },
+    "Round 8064": {
+      "decision_summary": "A configuration's document that names no key dictionary is kept past the configuration's own values, in the place the pool gave the configuration, and the next configuration of that place that is handed the same text states it again after one comparison, with nothing read. The one word the process adds says which place holds one. A place whose values reach the document, or a document longer than its room, keeps none, and the text is then read as before. The record beside the text is written and read back by the one body the dictionary's place uses.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/kept_text.rs: new, the one writer and reader of a kept text and its record",
+        "crates/wz-session-core/src/shared_key_ids/block.rs: the dictionary's block keeps its text through that body; its own list beside the text and the reading of it are gone",
+        "crates/wz-capi-pico/src/config.rs, process_pool.rs: a configuration's place keeps the document past its values, and the word that names the place is taken out before values reach it and when the pools are given up",
+        "crates/wz-capi-pico/src/config_policy.rs, config_policy/kept.rs: a document the place holds is stated again without its second reading",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step OD-21 and its register row; the measured sizes of OD-22"
+      ],
+      "verification_bullets": [
+        "wz-session-core with every feature: the tests of the kept text and the key dictionary, 81 passed, 0 failed",
+        "wz-capi-pico with the profile features: the tests of the plain and kept documents, the configuration's policies and the key ids, 99 passed, 0 failed",
+        "wz-capi-pico with the key-wire forms: the tests of the plain documents, 5 passed, 0 failed",
+        "clippy of wz-capi-pico in both of those forms, warnings denied: passes",
+        "the static gates and the landing preflight: pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image sizes and clippy of wz-session-core were not read when this was handed over; the sizes are filed in the step's row by the next step",
+        "a build that takes a document holds 8 bytes more of static memory, the word that names the place",
+        "the lines and instructions of a second session's prepare are not measured yet; the estimate is 2,070 instructions of the plain form",
+        "the first session's reading of its document is as it was: a later step's"
+      ]
+    },
+    "Round 8065": {
+      "decision_summary": "- crates/wz-session-core/src/session_tables.rs, own_key.rs: the refusals of a declaration say they are cold where they are branched to, a refusal of the tables is written as a match (`or_refuse!`), and a closed key gate is asked out of line (`admit_closed`)\n- crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/replay.rs, crates/wz-capi-pico/src/door.rs, session.rs: the same of the engine's refusals, of a face that went, of a link with no room and of the door's own\n- docs/size/steps/decl-receive.md, deploy/size-steps: section 35 and the row of DRX-38",
+      "changes_bullets": [
+        "The ways a declaration is refused lie behind the body that makes one. A declaration that succeeds stepped over the code of each refusal where it is met, and a cache line that holds some of both is brought in whole for the part that runs. Each such branch now says it is cold where it is taken, so the compiler lays it past the end of the same body: no body is made for it and nothing is handed across a call. The key gate is asked first whether it is closed, which an open one answers alike for every kind of entity. The branches some other kind of declaration runs are left as they lie, as saying them cold would cost those more than it gives here."
+      ],
+      "verification_bullets": [
+        "On c83f3f55f15, the step's own commit: cargo test -p wz-capi-coop --lib of the tests of the area, the default form 255 ran, all features 1160 ran and 12 ignored, the one-thread form 386 ran, the form that sends in the call 312 ran, with the value locks off 251 ran, none failed; cargo test -p wz-capi-pico --lib door, exit 0",
+        "The same commit: the tables of wz-session-core with all features, 1307 ran, 1 failed (a_declaration_answers_what_its_rows_are_told_as), which main failed too and DRX-36 repairs; its tx-lend-only form did not compile, three unused imports main had then",
+        "On 73447d82546, the step with DRX-36 and DRX-37 merged: the tables of wz-session-core with all features, 1310 ran, none failed, and in the tx-lend-only form, 1268 ran, none failed; the five coop forms again, none failed; clippy --all-targets with warnings denied, exit 0, of wz-capi-coop in the default form, the one-thread form and with all features, and of wz-session-core with all features",
+        "On 7617128cc9d, which merges main again with a conflict in one document alone: the static gates and the landing preflight, exit 0",
+        "Not run: the tests again on 7617128cc9d; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One liveliness subscriber declared on a session with one peer that holds a token (default features): with one thread 706 to 693 lines and 9,435 to 9,405 instructions, with threads 761 to 747 lines and 10,172 to 10,062 instructions, both read on the step's own commit",
+        "23.8 more lines of branches that some other declaration runs are left where they lie",
+        "The four images of this step are not sized. Sizes of the steps before it that their own rounds left open: DRX-33 +48 nostd, +176 pdef, +176 api, +208 ship; DRX-34 +144, -16, -32, +220; DRX-35 -16 nostd, -64 pdef, -64 api; no RAM in any of them"
+      ]
     }
   },
   "inventory_entries": {

@@ -1846,3 +1846,37 @@ where no history is asked or the keys differ.
 No body is deleted and no memory changes.
 
 The step itself is not measured.
+
+## 35. The refusals of a declaration behind its body: DRX-38
+
+A declaration that succeeds stepped over the code of every way it may be refused, laid out where each is met: a key too
+long, a full table, an id that is spent, a link set the session does not honour, a session that closed, a link that refused
+the message. A line that holds some of both is brought in whole for the part that runs.
+
+| body, one subscriber declared (da8726c649a, two sessions, one thread, the full feature set) | bytes of refusals in the lines that run | lines |
+|---|---:|---:|
+| `declare` | 222 | 3.5 |
+| `write_row` | 191 | 3.0 |
+| the door's own body | 186 | 2.9 |
+| `decided_apart` | 194 | 3.0 |
+| `declare_keyexpr_on` | 268 | 4.2 |
+| `declare_row` | 239 | 3.7 |
+| together | 1,300 | 20.3 |
+
+The bytes are measured; which branch they are of is read from the source. A line that holds nothing that runs costs nothing
+and is not counted.
+
+Each such branch now says it is cold where it is taken (`core::hint::cold_path`), so the compiler lays it past the end of the
+same body. No body is made for it and nothing is handed across a call. A closure handed to `map_err` says nothing of the branch
+of the body it is handed to, so a refusal of the tables is written as a match (`or_refuse!`). The telling of the rows
+(`tell_made`) and the end of an operation say the same of a face that went, a link with no room and a face left owing.
+
+The closed key gate is the one case that is not a refusal. Each declaration read which kind of entity it makes before it asked
+the gate, which an open gate answers alike for every kind. It now asks first whether the gate is closed, and the rest is
+`admit_closed`, out of line.
+
+Left as they lie are the branches some other kind of entity or some other declaration runs, 23.8 lines: said cold, they would
+cost those more than they give here.
+
+The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
+measured.
