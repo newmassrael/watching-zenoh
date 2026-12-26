@@ -1580,7 +1580,7 @@ pub(crate) fn names_no_link(cfg: &ConfigState, open: &OpenConfig<'_>) -> bool {
         let _ = cfg;
         false
     };
-    open.dials == 0 && open.listen.is_none() && !rows
+    open.dials() == 0 && open.listen.is_none() && !rows
 }
 
 /// What [`read_open`] reads off a config: what `z_open` acts on once nothing in the config is
@@ -2176,9 +2176,9 @@ pub(crate) struct OpenConfig<'cfg> {
     /// Every connect locator the config states, in the order pico's open reads them, the last
     /// inserted first ([`crate::config::KeyValues`]); none for a config that states none.
     pub(crate) connect: crate::config::KeyValues<'cfg>,
-    /// How many `connect` holds. A client build, whose session is of one kind however many it
-    /// dials, holds one for any.
-    pub(crate) dials: usize,
+    /// How many `connect` holds ([`Self::dials`]).
+    #[cfg(feature = "peer")]
+    dials: usize,
     pub(crate) listen: Option<&'cfg str>,
     /// The link of the listen locator, a list's first, where it is a `udp/` one or a group's
     /// ([`listened_link`]); `None` in a client build, which refuses one.
@@ -2208,6 +2208,16 @@ pub(crate) struct OpenConfig<'cfg> {
 }
 
 impl OpenConfig<'_> {
+    /// How many connect locators the config states. A client build, whose session is of one kind
+    /// however many it dials, answers one for any, and asks where the answer is read.
+    pub(crate) fn dials(&self) -> usize {
+        #[cfg(feature = "peer")]
+        let dials = self.dials;
+        #[cfg(not(feature = "peer"))]
+        let dials = usize::from(!self.connect.is_empty());
+        dials
+    }
+
     /// Whether the open joins the group its listen locator names ([`joins`]); a client build joins
     /// none, whatever the locator it refuses says.
     fn joins_group(&self) -> bool {
@@ -2643,7 +2653,7 @@ fn judged_endpoints(
         cold_path();
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
-    if open.listen.is_some() && !listening && open.dials == 0 {
+    if open.listen.is_some() && !listening && open.dials() == 0 {
         cold_path();
         return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
     }
@@ -2719,11 +2729,8 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
     };
     Ok(OpenConfig {
         connect,
-        dials: if cfg!(feature = "peer") {
-            connect.count()
-        } else {
-            usize::from(!connect.is_empty())
-        },
+        #[cfg(feature = "peer")]
+        dials: connect.count(),
         listen,
         link,
         #[cfg(not(feature = "listen-set"))]
@@ -6816,7 +6823,7 @@ fn seeming_kind(cfg: &ConfigState, open: &OpenConfig<'_>, policy: &SessionPolicy
     let dials = if joined || !cfg!(feature = "peer") {
         0
     } else {
-        open.dials
+        open.dials()
     };
     region_kind(
         joined,
