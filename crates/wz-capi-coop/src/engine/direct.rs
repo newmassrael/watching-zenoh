@@ -1511,6 +1511,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// End a take of units whose step is made under the session's lock and goes on under it. The
+    /// step's end lets go of that hold without telling, so where the take's declarations moved
+    /// what the filters are judged by, or left a listener owed, the hold is let go of here, its
+    /// listeners told (`Self::let_go`), and taken again; any other take keeps it, no longer one of
+    /// a run of declarations.
+    #[cfg(wz_one_lock)]
+    fn tell_moved(&mut self) {
+        let Some(held) = self.held.as_ref() else {
+            return;
+        };
+        if !held.0.verdicts_stand() || held.0.matching.owed() {
+            self.let_go();
+            self.take_again();
+        } else {
+            self.tells_run(false);
+        }
+    }
+
     /// Whether this is a link's sink whose step is made under the session's lock, which holds it
     /// again after each record and event (`Self::take_again`): nothing of a link's walk asks for
     /// the lock where it reaches what the lock keeps, as a group's does (`EventSink::hold`).
@@ -2990,12 +3008,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !begun {
                 #[cfg(not(wz_one_lock))]
                 self.let_go();
-                // What the step does under the hold from here is no run of declarations, and the
-                // step's end lets go of it without telling (`Self::take_held`).
                 #[cfg(wz_one_lock)]
-                if self.held.is_some() {
-                    self.tells_run(false);
-                }
+                self.tell_moved();
             }
         }
         #[cfg(not(feature = "threads"))]
