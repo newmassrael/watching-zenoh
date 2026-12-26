@@ -244,7 +244,7 @@ fn certify(
 
 /// The zid the key of the certificate `end` names: the hash of its subject public key info
 /// ([`zid_from_spki_der`]); `None` when it does not parse as a certificate.
-pub(crate) fn zid_of(end: &CertificateDer<'_>) -> Option<Zid> {
+pub fn zid_of(end: &CertificateDer<'_>) -> Option<Zid> {
     let parsed = ParsedCertificate::try_from(end).ok()?;
     Some(zid_from_spki_der(parsed.subject_public_key_info().as_ref()))
 }

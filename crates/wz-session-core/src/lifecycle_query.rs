@@ -453,6 +453,20 @@ where
     /// query with what the node holds for the peer, the capability query with the
     /// verb list, or nothing.
     pub fn answer(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) -> Answered {
+        let (answered, reply) = self.judge(query);
+        // A reply the stage refused still happened as an order or a read: the verdict is
+        // what the node did, and the host's reply-stage counters say the rest. A verb list
+        // that was not staged told nobody anything.
+        match reply.map(|reply| reply.send(out)) {
+            Some(Err(_)) if answered == Answered::Verbs => Answered::Unserved,
+            _ => answered,
+        }
+    }
+
+    /// Judge one query and do what it asks, its reply left for the caller to send: for a host
+    /// that shares these queries between threads behind a lock, which must not be held as a
+    /// reply is handed out, since a reply to the host's own query runs the program's callback.
+    pub fn judge(&self, query: &QueryRef<'_>) -> (Answered, Option<LifecycleReply>) {
         let key = query.keyexpr;
 
         let verbs_key = self.verbs_key();
@@ -460,8 +474,11 @@ where
             let mut body: FixedText<64> = FixedText::new();
             write_verbs_json(&mut body, O::BOUND);
             return match body.finish() {
-                Ok(text) if reply_json(out, &verbs_key, text).is_ok() => Answered::Verbs,
-                _ => Answered::Unserved,
+                Ok(text) => {
+                    let reply = LifecycleReply::json(&verbs_key, String::from(text));
+                    (Answered::Verbs, Some(reply))
+                }
+                Err(_) => (Answered::Unserved, None),
             };
         }
 
@@ -469,14 +486,14 @@ where
         // one peer. A pattern is never a target (module docs), the generation
         // included.
         let Some(parsed) = LifecycleKey::parse(key) else {
-            return Answered::Unserved;
+            return (Answered::Unserved, None);
         };
         if parsed.node_zid != self.zid_hex
             || parsed.whatami != self.whatami
             || parsed.peer_zid.contains(['*', '$'])
             || parsed.argument.is_some_and(|a| a.contains(['*', '$']))
         {
-            return Answered::Unserved;
+            return (Answered::Unserved, None);
         }
         let command = match parsed.verb {
             CLOSE_VERB => Command::Close {
@@ -498,10 +515,10 @@ where
                 // The grammar admits no argument of an open but `passive`.
                 mode: match OpenMode::of_argument(parsed.argument) {
                     Some(mode) => mode,
-                    None => return Answered::Unserved,
+                    None => return (Answered::Unserved, None),
                 },
             },
-            _ => return Answered::Unserved,
+            _ => return (Answered::Unserved, None),
         };
         // The body is a list for a status, so it has no bound a fixed buffer could be
         // sized to: a string, which this profile has.
@@ -537,8 +554,10 @@ where
                     refused.words()
                 );
                 refused.write_json(&mut body);
-                let _ = reply_json(out, key, &body);
-                return Answered::Sealed(refused);
+                return (
+                    Answered::Sealed(refused),
+                    Some(LifecycleReply::json(key, body)),
+                );
             }
             BoundClaim::Refused(refused, reply_to) => {
                 crate::diag_warn!(
@@ -546,47 +565,76 @@ where
                     refused.words()
                 );
                 refused.write_json(&mut body);
-                self.reply_sealed(out, key, &body, &reply_to);
-                return Answered::Sealed(refused);
+                return (
+                    Answered::Sealed(refused),
+                    self.sealed_reply(key, &body, &reply_to),
+                );
             }
         };
-        // A reply the stage refused still happened as an order or a read: the verdict is
-        // what the node did, and the host's reply-stage counters say the rest.
-        match reply_to {
-            Some(to) => self.reply_sealed(out, key, &body, &to),
-            None => {
-                let _ = reply_json(out, key, &body);
-            }
-        }
-        match verdict {
+        let reply = match reply_to {
+            Some(to) => self.sealed_reply(key, &body, &to),
+            None => Some(LifecycleReply::json(key, body)),
+        };
+        let answered = match verdict {
             Verdict::Open(verdict) => Answered::Open(verdict),
             Verdict::Close(verdict) => Answered::Close(verdict),
             Verdict::Reset(verdict) => Answered::Reset(verdict),
             Verdict::Status(verdict) => Answered::Status(verdict),
             Verdict::Configure(verdict) => Answered::Configure(verdict),
-        }
+        };
+        (answered, reply)
     }
 
-    /// Stage `body`, the reply to the sealed request `to`, sealed with the key of this node's zid
+    /// `body`, the reply to the sealed request `to`, sealed with the key of this node's zid
     /// (decision D21). A reply that cannot be sealed is not sent: a plain one would carry what only
     /// a sealed one may, and the commander takes no other.
-    fn reply_sealed(&self, out: &mut dyn ReplyOut, key: &str, body: &str, to: &ReplyTo) {
-        let Some(host) = self.seal.as_deref() else {
-            return;
-        };
+    fn sealed_reply(&self, key: &str, body: &str, to: &ReplyTo) -> Option<LifecycleReply> {
+        let host = self.seal.as_deref()?;
         let mut sealed = alloc::vec![0u8; body.len().saturating_add(REPLY_OVERHEAD)];
         let Some(len) = host.seal_reply(to, body.as_bytes(), &mut sealed) else {
             crate::diag_warn!(
                 "lifecycle query on {key}: the reply could not be sealed, none is sent"
             );
-            return;
+            return None;
         };
-        let _ = out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
-            key,
-            sealed.get(..len).unwrap_or_default(),
-            crate::sample::EncodingHint::APPLICATION_CBOR.packed_id,
+        sealed.truncate(len);
+        Some(LifecycleReply {
+            key: String::from(key),
+            body: sealed,
+            packed_encoding: crate::sample::EncodingHint::APPLICATION_CBOR.packed_id,
+        })
+    }
+}
+
+/// The reply to one judged query ([`LifecycleQueries::judge`]), which its host sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LifecycleReply {
+    key: String,
+    body: Vec<u8>,
+    /// The PACKED id (`id << 1`) of the body's encoding: its low bit says a schema string
+    /// follows, so the bare id of `application/json` (5) would announce a schema that is not
+    /// there and the querier would read the reply as malformed and close the session.
+    packed_encoding: u32,
+}
+
+impl LifecycleReply {
+    /// The document `body` under `key`.
+    fn json(key: &str, body: String) -> Self {
+        Self {
+            key: String::from(key),
+            body: body.into_bytes(),
+            packed_encoding: crate::sample::EncodingHint::APPLICATION_JSON.packed_id,
+        }
+    }
+
+    /// Send it through `out`, the responder of the query it answers.
+    pub fn send(&self, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
+        out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
+            &self.key,
+            &self.body,
+            self.packed_encoding,
             None,
-        ));
+        ))
     }
 }
 
@@ -674,19 +722,6 @@ where
             .collect();
         read(&reports);
     }
-}
-
-/// Stage one JSON reply under `key`.
-fn reply_json(out: &mut dyn ReplyOut, key: &str, body: &str) -> Result<(), ReplyError> {
-    // The PACKED id (`id << 1`): its low bit says a schema string follows, so the
-    // bare id of `application/json` (5) would announce a schema that is not there
-    // and the querier would read the reply as malformed and close the session.
-    out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
-        key,
-        body.as_bytes(),
-        crate::sample::EncodingHint::APPLICATION_JSON.packed_id,
-        None,
-    ))
 }
 
 /// One session a host holds, as the close query reads it. Implemented for the
@@ -1096,6 +1131,51 @@ mod tests {
         }
         assert_eq!(node.policy.asked.get(), 0);
         assert!(!node.directory.0.borrow()[0].ordered.get());
+    }
+
+    /// A judged query is done with before its reply is sent: the close is ordered, and the reply
+    /// says so under the asked key when its host sends it. A query the node does not serve leaves
+    /// no reply, and a verb list no stage took told nobody the verbs.
+    #[test]
+    fn a_judged_query_leaves_its_reply_to_its_host() {
+        let node = node(true, vec![fake(PEER_A)]);
+        let key = alloc::format!("@/{ME}/peer/session/close/{PEER_A}");
+        let (answered, reply) = node.judge(&proven(&query(&key), Some(COMMANDER)));
+        assert_eq!(
+            answered,
+            Answered::Close(CloseVerdict::Closing { links: 1 })
+        );
+        assert!(node.directory.0.borrow()[0].ordered.get());
+        let mut out = Recorder::default();
+        reply.expect("a reply").send(&mut out).expect("it is taken");
+        assert_eq!(
+            out.replies,
+            [(
+                key,
+                String::from("{\"verdict\":\"closing\",\"links\":1}"),
+                10
+            )]
+        );
+
+        let (answered, reply) = node.judge(&query("demo/anything"));
+        assert_eq!((answered, reply), (Answered::Unserved, None));
+
+        struct Full;
+        impl ReplyOut for Full {
+            fn send(&mut self, _parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+                Err(ReplyError::StagingFull)
+            }
+            fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+                Err(ReplyError::StagingFull)
+            }
+            fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+            fn clear_responder(&mut self) {}
+            fn responder(&self) -> Option<(&[u8], u32)> {
+                None
+            }
+        }
+        let verbs = alloc::format!("@/{ME}/peer/session/verbs");
+        assert_eq!(node.answer(&query(&verbs), &mut Full), Answered::Unserved);
     }
 
     /// The capability query names the verbs the node has bound, to a literal key and

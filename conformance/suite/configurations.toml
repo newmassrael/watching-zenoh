@@ -9,7 +9,8 @@
 #
 # `lower` lists the lower tester's components: `role` is the zenoh role it takes (client, peer,
 # router), `link` stream, datagram or multicast, and `end` whether it dials the implementation
-# (`dials`), is dialled by it (`accepts`), or shares a group with it (`group`). A test case whose
+# (`dials`), is dialled by it (`accepts`, or `accepts-narrow` for a link that little of what the
+# lower tester does not read fills), or shares a group with it (`group`). A test case whose
 # steps over several of them follow each other holds their links in one test component. `iut` is
 # the mode the implementation opens its session in. `selection` is what the PICS must answer for
 # the configuration to be realisable at all.
@@ -23,6 +24,13 @@ summary = "The implementation dials one lower tester component that accepts, on 
 iut = "client"
 selection = "T-UNICAST and T-INITIATOR and T-STREAM-LINK"
 lower = [{ name = "lt", role = "router", link = "stream", end = "accepts" }]
+
+[[configuration]]
+id = "CF-UC-IUT-DIALS-NARROW"
+summary = "The implementation dials one lower tester component that accepts, on a stream link that little of what it does not read fills."
+iut = "client"
+selection = "T-UNICAST and T-INITIATOR and T-STREAM-LINK"
+lower = [{ name = "lt", role = "router", link = "stream", end = "accepts-narrow" }]
 
 [[configuration]]
 id = "CF-UC-LT-DIALS"

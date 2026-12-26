@@ -26,6 +26,7 @@
 //! session tells it no more, the node's entities are hosted, and then the face is settled.
 
 use super::*;
+use crate::gateway_handover::Handover;
 use crate::router_inbound::RouterInbound as _;
 use wz_session_core::wire_id::{ExprId, RequestId};
 
@@ -57,12 +58,9 @@ pub struct HeldByPeer {
     pub unnamed: Vec<ExprId>,
     /// Whether it was told the end of the node's initial declarations, or is owed none.
     pub ended: bool,
-    /// Whether it is a gateway that was told nothing yet, as the older ones have not handled the
-    /// list that names it ([`FaceRouter::wait_for_gateways`]).
-    pub waits: bool,
-    /// The id of the interest that asked it last whether it had handled its list, 0 for none: the
-    /// router gives it to none of its own.
-    pub question: u64,
+    /// Where it stood in a handing over to a new gateway. The router gives the id of the question it
+    /// was asked to none of its own, and goes on from there ([`FaceRouter::ask_gateways`]).
+    pub handover: Handover,
 }
 
 impl HeldByPeer {
@@ -107,7 +105,7 @@ pub(super) enum Coming {
     /// Its link came up: its peer is told what the node holds and the end of it.
     New,
     /// Its link was up before the router was made ([`FaceRouter::take_over`]).
-    TakenOver,
+    TakenOver(Handover),
 }
 
 /// `message`, the withdrawal of an entity, as the withdrawal of `id` in its place. `None` for a
@@ -132,9 +130,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// of the node by its session, so it is told nothing of the end of the node's initial
     /// declarations, which is left to [`Self::settle`]. What its peer declared is handed over after
     /// it ([`adopt`](crate::router_inbound::RouterInbound::adopt)). Called before the router hosts
-    /// anything of the node.
-    pub fn take_over(&self, id: FaceId, face: &F) {
-        self.enrol(id, face, Coming::TakenOver);
+    /// anything of the node. `handover` is what it stood at ([`HeldByPeer::handover`]).
+    pub fn take_over(&self, id: FaceId, face: &F, handover: Handover) {
+        self.enrol(id, face, Coming::TakenOver(handover));
     }
 
     /// Go on, on the face `id` taken over, from `held`, what its peer holds of the node: called
@@ -142,7 +140,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// Sends nothing.
     pub fn go_on_from(&self, id: FaceId, held: &HeldByPeer) {
         let asked = held.asked.iter().copied().max().unwrap_or(0);
-        let asked = asked.max(held.question);
+        let asked = asked.max(held.handover.question());
         self.interest_ids
             .fetch_max(asked, std::sync::atomic::Ordering::Relaxed);
         self.on_tables_mut().take_told(id, held);

@@ -10,9 +10,11 @@ zenoh-c = "pass"
 wz-zenoh-c = "pass"
 
 [faults]
+CrossesClose = "pass"
 EndsUnsaid = "pass"
 KeepsSession = "fail"
 LeavesLink = "fail"
+SpeaksClosed = "fail"
 GivesNoSample = "inconc"
 MakesNoEntity = "inconc"
 LosesObservations = "inconc"

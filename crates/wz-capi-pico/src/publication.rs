@@ -3645,13 +3645,11 @@ mod tests {
             core::ptr::without_provenance_mut::<core::ffi::c_void>(0xAA);
         let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
         // SAFETY: a live encoding block and a NUL-terminated text.
-        let made =
-            unsafe { crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+        let made = unsafe {
+            crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain;s".as_ptr())
+        };
         assert_eq!(made, Z_OK);
-        assert!(
-            !encoding.handle.is_null(),
-            "CONTROL: the encoding holds a value"
-        );
+        assert!(!crate::encoding::spent(&encoding), "CONTROL: it holds one");
         // SAFETY: a zeroed options value the default writes over.
         let mut options: crate::pubsub::z_publisher_options_t = unsafe { core::mem::zeroed() };
         // SAFETY: a live options value.
@@ -3676,7 +3674,10 @@ mod tests {
             )
         };
         assert_eq!(code, Z_EINVAL, "the statement's refusal, not the session's");
-        assert!(encoding.handle.is_null(), "the moved encoding was taken");
+        assert!(
+            crate::encoding::spent(&encoding),
+            "the moved encoding was taken"
+        );
         assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
     }
 

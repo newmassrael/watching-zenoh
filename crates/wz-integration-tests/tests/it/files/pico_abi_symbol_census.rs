@@ -41,17 +41,18 @@
 //! finding: the north star is a composable superset, and the unstable-API and
 //! wz-only transport families live there.
 //!
-//! wz's own doors (`zext_*`) are a second question with its own reference: the
-//! library's default build is zenoh-pico's combination, with every capability
-//! zenoh-pico has not left off, so the doors it exports are held to the ones
-//! its headers declare to a program of that build
-//! (`the_default_library_exports_no_door_its_headers_leave_out`).
+//! The whole surface of the library's default build is a second question with
+//! its own reference: that build is zenoh-pico's combination, with every
+//! capability zenoh-pico has not left off, so every name it exports is held to
+//! the ones its headers declare to a program of that build, and the reverse
+//! (`the_default_library_exports_no_door_undeclared_and_lacks_none`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use wz_integration_tests::common::{
-    wz_capi_pico_cdylib_of, zenoh_pico_shared_library, PicoLibraryForm,
+    wz_capi_pico_cdylib_of, zenoh_pico_default_library_dir, zenoh_pico_shared_library,
+    PicoLibraryForm,
 };
 
 /// `SHT_DYNSYM`.
@@ -522,14 +523,19 @@ const DOORS_OF_CAPABILITIES_LEFT_OFF: [&str; 3] = [
     "zext_session_step",
 ];
 
-/// The `zext_*` functions the headers declare to a program of the library's
-/// default build, inline helpers among them.
+/// What the surface of the Rust runtime a cdylib carries adds to its exports: a name of the
+/// toolchain's, which no header of a C library declares.
+const OF_THE_RUST_RUNTIME: &str = "rust_eh_personality";
+
+/// The names a library exports for the headers of its default build: the functions they declare
+/// and do not define, and the variables.
 ///
 /// Read from the ABI baseline of the arm that names no capability, which
 /// `scripts/lib/capi_abi_baseline_gate.py` holds to the headers under that arm's
-/// `config.h`: a row of its `functions` is `"<name>": "<signature>"`, one a
-/// line. The file is the one of the host's architecture, both Linux.
-fn doors_the_default_headers_declare() -> BTreeSet<String> {
+/// `config.h`: a row is `"<name>": "<signature>"`, one a line, and a function each
+/// program compiles its own copy of is held with the word `static`. The file is the one of
+/// the host's architecture, both Linux.
+fn declared_by_the_default_headers() -> BTreeSet<String> {
     let path = if cfg!(target_arch = "aarch64") {
         wz_codegen_build::data("docs/abi/capi-pico/zenoh-pico--aarch64-linux-gnu.json")
     } else {
@@ -537,35 +543,40 @@ fn doors_the_default_headers_declare() -> BTreeSet<String> {
     };
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let mut lines = text.lines();
+    let table = |kind: &str| -> Vec<(String, String)> {
+        let head = format!(" \"{kind}\": {{");
+        let mut lines = text.lines();
+        assert!(
+            lines.any(|line| line.trim_end_matches("},") == head),
+            "{}: no `{kind}` table, so the declared set would read short",
+            path.display()
+        );
+        lines
+            .take_while(|line| line.starts_with("  \""))
+            .map(|line| {
+                line.strip_prefix("  \"")
+                    .and_then(|row| row.split_once("\": \""))
+                    .map(|(name, fact)| (name.to_owned(), fact.to_owned()))
+                    .unwrap_or_else(|| panic!("{}: not a row of `{kind}`: {line}", path.display()))
+            })
+            .collect()
+    };
+    let functions = table("functions");
     assert!(
-        lines.any(|line| line == " \"functions\": {"),
-        "{}: no `functions` table, so the declared set would read empty",
-        path.display()
+        functions.len() > 500,
+        "{}: {} function(s) — too few to be the surface of zenoh-pico's combination, and a \
+         short read would call a declared name undeclared",
+        path.display(),
+        functions.len()
     );
-    let mut doors = BTreeSet::new();
-    let mut rows = 0usize;
-    for line in lines {
-        if line.starts_with(" }") {
-            break;
-        }
-        let name = line
-            .strip_prefix("  \"")
-            .and_then(|row| row.split_once("\": \""))
-            .map(|(name, _)| name)
-            .unwrap_or_else(|| panic!("{}: not a row of `functions`: {line}", path.display()));
-        rows += 1;
-        if name.starts_with("zext_") {
-            doors.insert(name.to_owned());
+    let mut names = BTreeSet::new();
+    for (name, fact) in functions {
+        if !fact.starts_with("static ") {
+            names.insert(name);
         }
     }
-    assert!(
-        rows > 500,
-        "{}: {rows} function(s) — too few to be the surface of zenoh-pico's \
-         combination, and a short read would call a declared door undeclared",
-        path.display()
-    );
-    doors
+    names.extend(table("variables").into_iter().map(|(name, _)| name));
+    names
 }
 
 /// The declared set's own control.
@@ -580,7 +591,7 @@ fn doors_the_default_headers_declare() -> BTreeSet<String> {
 #[test]
 #[ignore = "the control of a gate on wz's default-form cdylib; run with it by run-ci Layer E"]
 fn the_default_headers_declare_the_always_exported_door_and_none_left_off() {
-    let declared = doors_the_default_headers_declare();
+    let declared = declared_by_the_default_headers();
     assert!(
         declared.contains(ALWAYS_EXPORTED_DOOR),
         "the baseline of the default arm does not declare `{ALWAYS_EXPORTED_DOOR}`, \
@@ -595,42 +606,60 @@ fn the_default_headers_declare_the_always_exported_door_and_none_left_off() {
     }
 }
 
-/// THE EXTENSION GATE: a library built with its default features exports no
-/// `zext_*` door its headers leave out.
+/// THE SURFACE OF THE DEFAULT BUILD: the library exports the names its headers declare and no
+/// other, functions and variables alike.
 ///
-/// The default build is zenoh-pico's own combination: every capability
-/// zenoh-pico has not is off in it (`scripts/lib/wz_config.py`,
-/// `default_build_findings`), and the headers declare a door of such a
-/// capability only to a program whose `config.h` states it on. A door compiled
-/// in though its capability is off — a `#[no_mangle]` left outside its `cfg`,
-/// a feature another one turns on unasked — is a symbol the default library
-/// exports with no declaration, and it is what this finds. The comparison is
-/// one way: an inline helper is declared and is no symbol.
+/// A name declared and not exported is a program that does not link. A name exported and not
+/// declared is a door compiled in though its capability is off (a `#[no_mangle]` left outside
+/// its `cfg`, a feature another one turns on unasked), which no program is told of. The default
+/// build is zenoh-pico's own combination: every capability zenoh-pico has not is off in it
+/// (`scripts/lib/wz_config.py`, `default_build_findings`), and the headers declare a door of such
+/// a capability only to a program whose `config.h` states it on.
 ///
-/// The library read is the default form, whatever form the lane states for its
-/// other legs: the claim is about the build that names no feature.
-// wz-proves: none -- wz's own doors against wz's own headers, no foreign implementation
+/// zenoh-pico's own headers and library disagree in places, and wz's headers are zenoh-pico's.
+/// Those places are read, not listed: a name zenoh-pico's own library of the same headers (the
+/// build with no switch passed) lacks too, or exports undeclared too, is upstream's. A door of
+/// wz's (`zext_*`) is never excused as one upstream lacks.
+///
+/// The library read is the default form, whatever form the lane states for its other legs: the
+/// claim is about the build that names no feature.
+// wz-proves: api-compat-pico wz->pico partial
 #[test]
-#[ignore = "reads wz's default-form libwz_capi_pico.so; run by run-ci Layer Epico"]
-fn the_default_library_exports_no_door_its_headers_leave_out() {
-    let declared = doors_the_default_headers_declare();
-    let exported: BTreeSet<String> =
-        defined_dynamic_symbols(&wz_capi_pico_cdylib_of(PicoLibraryForm::Default))
+#[ignore = "reads wz's default-form libwz_capi_pico.so and pico's; run by run-ci Layer Epico"]
+fn the_default_library_exports_no_door_undeclared_and_lacks_none() {
+    let exports = |path: &Path| -> BTreeSet<String> {
+        defined_dynamic_symbols(path)
             .into_iter()
-            .filter(|name| name.starts_with("zext_"))
-            .collect();
+            .filter(|name| !name.starts_with('_') && name != OF_THE_RUST_RUNTIME)
+            .collect()
+    };
+    let declared = declared_by_the_default_headers();
+    let wz = exports(&wz_capi_pico_cdylib_of(PicoLibraryForm::Default));
+    let pico = exports(&zenoh_pico_default_library_dir().join("libzenohpico.so"));
+    for (whose, exported) in [("wz's", &wz), ("zenoh-pico's", &pico)] {
+        assert!(
+            exported.len() > 500 && exported.contains("z_open"),
+            "CONTROL: {whose} default library reads as {} unreserved export(s)",
+            exported.len()
+        );
+    }
+    let missing: Vec<&str> = declared
+        .difference(&wz)
+        .filter(|name| pico.contains(*name) || name.starts_with("zext_"))
+        .map(String::as_str)
+        .collect();
+    let undeclared: Vec<&str> = wz
+        .difference(&declared)
+        .filter(|name| !pico.contains(*name))
+        .map(String::as_str)
+        .collect();
     assert!(
-        exported.contains(ALWAYS_EXPORTED_DOOR),
-        "CONTROL: the default library does not export `{ALWAYS_EXPORTED_DOOR}`, which \
-         every build exports — the read found {} `zext_*` symbol(s), and an empty \
-         read would pass the gate",
-        exported.len()
-    );
-    let undeclared: Vec<&str> = exported.difference(&declared).map(String::as_str).collect();
-    assert!(
-        undeclared.is_empty(),
-        "the default library exports {} `zext_*` door(s) its headers declare to no \
-         program of that build, each a door of a capability the build leaves off:\n{}",
+        missing.is_empty() && undeclared.is_empty(),
+        "the default library does not export {} name(s) its headers declare, each a program \
+         that does not link:\n{}\nand exports {} its headers declare to no program of that \
+         build:\n{}",
+        missing.len(),
+        missing.join("\n"),
         undeclared.len(),
         undeclared.join("\n")
     );

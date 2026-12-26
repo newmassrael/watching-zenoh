@@ -863,6 +863,12 @@ impl TimeBaseWatch {
         }
     }
 
+    /// The hold of the time base this watch keeps: what another watch of the same time base is made
+    /// of ([`Self::new`]).
+    pub fn hold(&self) -> &TimeBaseHold {
+        &self.hold
+    }
+
     /// Wake `waker` at each word begun from now on, in place of the waker this was given before,
     /// which no thread holds or wakes a clone of once this returns.
     pub fn watch(self: Pin<&Self>, waker: Waker) {

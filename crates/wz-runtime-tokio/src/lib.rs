@@ -668,28 +668,12 @@ pub use wz_session_core::query_sink;
 #[cfg(feature = "session-close-ingress")]
 pub use wz_session_core::lifecycle_query;
 
-// The grants a node's declaration states, read when the node starts: the heap profile's policy
-// of the lifecycle verbs, from the same rows the fixed profile compiles (decision D16).
+// The grants a node's declaration states, the verifier of the sealed commands it is sent and the
+// seed of its reset table: the plan crate's, at the paths they always had here.
 #[cfg(feature = "session-close-ingress")]
-pub mod node_declaration;
-
-// The verifier of the sealed lifecycle commands a node is sent (decision D17): its zid, ES256 by
-// `ring` and the echo of this start, for every commander its declaration grants a verb to.
-#[cfg(feature = "session-close-ingress")]
-pub mod lifecycle_seal;
-
-/// The seed of a lifecycle node's table of reset generations
-/// ([`lifecycle_query::LifecycleQueries::new`]), drawn from OS-backed entropy: sixteen bytes from
-/// `getrandom`, the source this runtime draws its handshake nonces and signing keys from, so a
-/// peer cannot choose zids that crowd one chain of that table. A sandbox without entropy sees
-/// the typed error rather than a fixed seed.
-#[cfg(feature = "session-close-ingress")]
-pub fn lifecycle_reset_seed_from_os_entropy() -> Result<lifecycle_query::MapSeed, getrandom::Error>
-{
-    let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes)?;
-    Ok(lifecycle_query::MapSeed::new(bytes))
-}
+pub use wz_open_plan::{
+    lifecycle_seal, lifecycle_seal::lifecycle_reset_seed_from_os_entropy, node_declaration,
+};
 
 /// R311gb-3c — reply-delivery seam (`ReplyKind`, the `ReplyRef` record,
 /// the `ReplySink` DIP trait and the `alloc` `BoxedReplySink`
@@ -1608,20 +1592,6 @@ pub mod scouting_autoconnect;
 #[cfg(feature = "routing-gossip")]
 pub mod gossip_plane;
 
-// R2570 — the MULTI-PEER arm of static mode: a static deploy brought up as a
-// whole peer face set rather than as one session. pico dispatches a static
-// deploy on the node's mode and gives a PEER every configured locator (the
-// `_z_add_peers` tail of `_z_open_locators_peer`); wz's entire `scouting-static`
-// runtime surface was the single-session opener, which is pico's CLIENT arm, so
-// a peer-mode deploy naming three locators held one and dropped two.
-//
-// Gated on `scouting-static` (it reads the deploy) AND `routing-peer` (it feeds
-// the mesh face loop, which IS wz's multi-peer transport) — the same pairing
-// `scouting_autoconnect` carries, for the same reason: a build with the first
-// and not the second could resolve a deploy and would have nowhere to hold it.
-#[cfg(all(feature = "scouting-static", feature = "routing-peer"))]
-pub mod scouting_static;
-
 // Round C — multicast transport drive loop (the AP host loop that drives
 // the `wz-session-core` `MulticastDispatcher` over a UDP-multicast link:
 // periodic JOIN beacon, RX classify -> dispatch, lease sweep). Gated on
@@ -2146,14 +2116,6 @@ pub mod unixpipe_pipeline;
 #[cfg(feature = "transport-link-quic")]
 pub mod quic_config;
 
-// What a node that forwards a message holds while it routes it: the chunks of its
-// shared-memory slices. The relay is the router core's, held under this engine's locks as the
-// router's engine (`router_forward::router_engine`), so it is built with that router; the
-// buffers, the reader and the auth segment it is built on are `wz_shm_host`'s, the one
-// shared-memory system of the process both engines use.
-#[cfg(all(feature = "transport-shm", feature = "routing-router-hat"))]
-pub mod shm_relay;
-
 // The session's use of the shared-memory handoff of a link, over this engine's runtime.
 #[cfg(all(test, unix, feature = "session-extshm"))]
 mod shm_link_handoff_tests;
@@ -2333,34 +2295,6 @@ pub mod advanced_subscriber;
 #[cfg(feature = "ext-pubsub-group-membership")]
 pub mod group;
 
-// Round 311vm — the storage-replication DRIVER, digest publisher half
-// (§5.11 storage, replication 6/N): the tokio binding that periodically
-// publishes this storage's replication
-// `wz_storage::storage_replication::Digest` on
-// `@-digest/<zid>/<config-fp>` so peer replicas can detect divergence. It
-// shares the live `storage_service::StorageService` state (the digest
-// reflects the actual stored data), and the spawned publish loop is
-// RAII-bound (dropping the `storage_replication_service::DigestPublisher`
-// aborts it). Gated on `storage-replication` (implies storage-backend).
-#[cfg(feature = "storage-replication")]
-pub mod storage_replication_service;
-
-// Round 311 A8c-2a — the storage-aligner DRIVER, ANSWER half (§5.11 storage,
-// aligner): the tokio binding that declares a `session::Queryable`
-// on this replica's aligner keyexpr (`@zid/<zid>/<config-fp>/aligner`) and
-// answers a peer's
-// `wz_storage::storage_aligner::AlignmentQuery` with
-// the entries it needs to converge. The decode / answer / emit core delegates
-// to the no_std kernel
-// (`wz_storage::storage_state::StorageState::answer_alignment_query`);
-// this module reads the query attachment, locks the shared
-// `storage_service::StorageService` state, and emits each response on the
-// reply seam. The queryable is RAII-bound (dropping the
-// `storage_aligner_service::AlignerService` undeclares it). Gated on
-// `storage-aligner` (implies storage-replication).
-#[cfg(feature = "storage-aligner")]
-pub mod storage_aligner_service;
-
 /// R311y277 — re-export the storage VOLUME registry types (the
 /// [`storage_volume::Volume`] trait + the in-memory [`storage_volume::MemoryVolume`])
 /// so a consumer hosting a [`storage_manager_service::RuntimeStorageManager`] can
@@ -2393,7 +2327,7 @@ pub mod storage_manager_service;
 // `storage_service::StorageService` state and calls the kernel
 // `wz_storage::storage_state::StorageState::collect_garbage`
 // with a wall-clock cutoff. Caller-driven + RAII-bound (dropping the collector
-// aborts the loop), mirroring `storage_replication_service::DigestPublisher`.
+// aborts the loop).
 // Gated on `storage-mgr-garbage-collection` (which pulls the kernel sweep +
 // `storage-backend` for the shared state).
 #[cfg(feature = "storage-mgr-garbage-collection")]
