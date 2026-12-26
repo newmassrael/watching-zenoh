@@ -102,7 +102,7 @@ Line by line, what each side does and which of it the other lacks:
 | `message.c`:132-151: the id held to 16 bits, the suffix aliased | `out/wz-codecs/wireexpr.rs` @ `pub fn read_into(`: the arm chosen by the mapping bit, set where the view holds another, then the id and the suffix | a second match to reach the arm, and the arm installed where the key's mapping is not the default's (Local) |
 | `ext.c`:226-238 and 130-142: a unit entry made, the header, the body by its encoding, the callback, the entry cleared, Z tested | `chain.rs` @ `pub fn walk_chain_with<`: the scan and its admission looked up; an entry: mark, read, `failed`, carrier, `admit`, the body step, `show_entry`, `failed`, count, `advance`, `ended`, `counted`, `after` | everything but the read, the count's loop and the Z test (section 3.1) |
 | `network.c`:306-335: one `switch` on the full id: the QoS stored; the responder's zid and eid read into the message | `chain.rs` @ `fn admit_judged(`, then `pub fn judge_entry_body<`; later `reply.rs` @ `pub fn decode_responder_ext_body(` | the identity ranked among the known ones; the responder's body read once to judge it and again to use it |
-| `network.c`:344-352: the body's header, one `switch` | the body's byte peeked, the arm installed unless held, `ReplyView::read_into_with` | the peek, then the header read again by the body; the refusal of a Reply's own chain asked of the view (`response_read.rs` @ `fn reply_refusal(`) |
+| `network.c`:344-352: the body's header, one `switch` | the body's byte peeked, the arm installed unless held, `ReplyView::read_into_with` | the peek, then the header read again by the body |
 | `message.c`:535-548: the consolidation, `if Z`, the put's header, one call | `out/wz-codecs/reply.rs` @ `pub fn read_into_with<H: ReplyHook`: the same, by a peek and an arm | the peek, as above; the Put is the default's arm and none is installed |
 | `message.c`:337-357 and `codec.c`:264-274: three flag tests, the payload's length, its slice counted into the batch | `out/wz-codecs/msg_put.rs` @ `pub fn read_into_with<H: MsgPutHook`: the same tests, then two slots and one note for a chain that is absent, the length held to 32 bits, the slice bounded | the shared-memory gate asked of the notes three times (the length, the slice count, the arm of `extensions_has_0x12`) where the message has no chain; two slots made and moved |
 
@@ -168,7 +168,7 @@ Each entry's turn runs these steps, as `query-decode.md` section 3 reads them:
 
 The judgment holds nothing that is not static in the DLL. The rules a session judges by are
 `ChainRules::PICO` there (`ext_admit.rs` @ `pub const PICO: Self`). The build turns off
-`ext-body-rules`, and a single `reply-ext-chain` value is a constant. Every fact the walk looks
+`ext-body-rules`. Every fact the walk looks
 up at run time (the site's known identities, their slots, their body codecs, the mandatory bit)
 is a fact of the document, known when the read is generated.
 
@@ -232,7 +232,7 @@ body = the MID's arm, read where msg.body stands
     the target's range (`codec-parity.md` SR16) and the refusal of a second entry of an identity
     the document refuses twice (a bit a known identity, in a register).
   - What a session decides at run time is judged once, after the read, over the fields, by one
-    function. Those are C33's rules where `ext-body-rules` is on, and `reply-ext-chain`.
+    function. Those are C33's rules where `ext-body-rules` is on.
   - Decode holds no per-entry hook.
 - **A ZInt of one byte in one test**, before the loop, in the one out-of-line read. This is the shape
   and not a repair: wz's builds do not set `FOR_SIZE`, so the short path (`forge-runtime/src/codec.rs`
