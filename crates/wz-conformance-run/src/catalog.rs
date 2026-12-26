@@ -15,7 +15,7 @@ use wz_conformance_suite::ats::{
     case_name, case_needs, executions, guard_duration, AtsFile, CaseNeeds, Execution,
 };
 use wz_conformance_suite::names::module_parameter;
-use wz_conformance_suite::structure::{End, LowerComponent, Structure};
+use wz_conformance_suite::structure::{End, FailSays, LowerComponent, Structure};
 use wz_conformance_suite::{resolve, AnswerKind, PicsAnswer, PicsProforma, Suite};
 
 /// An implementation's answers to the PICS proforma, by item.
@@ -42,6 +42,8 @@ pub struct CaseEntry {
     pub needs: Vec<String>,
     /// Whether the PICS selects it.
     pub selected: Selected,
+    /// What the verdict `fail` of it says of the implementation, by which a report counts it.
+    pub fail_says: FailSays,
 }
 
 /// One test link of a test case.
@@ -323,6 +325,7 @@ impl Catalog {
                 } else {
                     Selected::No(unmet)
                 },
+                fail_says: execution.purpose.fail_says(&self.suite),
             },
             parameters,
         })
@@ -554,6 +557,7 @@ pub(crate) mod tests {
             (IUT_LOCATORS, "tcp/127.0.0.1:7448"),
             (GROUP_LOCATOR, "udp/224.0.0.224:7446#iface=lo"),
             (GROUP_INTERFACE, "127.0.0.1"),
+            ("X-TIMER-TOLERANCE-MS", "100"),
         ])
     }
 
@@ -601,6 +605,11 @@ pub(crate) mod tests {
                 _ => &[],
             };
             assert_eq!(unmet, expected, "{case:?}");
+            let fail_says = match case.id.as_str() {
+                "TP-KA-1" | "TP-INT-7" => FailSays::RecommendationNotFollowed,
+                _ => FailSays::RequirementBroken,
+            };
+            assert_eq!(case.fail_says, fail_says, "{}", case.id);
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
             let links: Vec<LinkEntry> = links
@@ -616,7 +625,11 @@ pub(crate) mod tests {
                 End::Dials => &[IUT_LOCATORS],
                 End::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
             };
-            assert_eq!(case.needs, placing);
+            // The cases that judge when something comes.
+            let is_timed = ["TP-KA-1", "TP-LEASE-1"].contains(&case.id.as_str());
+            let timed = is_timed.then_some("X-TIMER-TOLERANCE-MS");
+            let needs: Vec<&str> = placing.iter().copied().chain(timed).collect();
+            assert_eq!(case.needs, needs);
         }
     }
 

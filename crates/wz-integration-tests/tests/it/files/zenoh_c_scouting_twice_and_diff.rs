@@ -47,7 +47,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -535,23 +535,30 @@ impl Program {
         }
     }
 
-    /// What `look` finds in the lines the program said so far, once it finds it.
+    /// What `look` finds of the program's doing, once it finds it: a program that ended without it
+    /// fails the wait by name.
     #[track_caller]
-    fn until_said<T>(&self, what: &str, look: impl Fn(&[String]) -> Option<T>) -> T {
+    fn until_done<T>(&self, what: &str, mut look: impl FnMut() -> Option<T>) -> T {
         let awaited = Awaited {
             what,
             said: &self.said,
         };
         until(&awaited, || {
-            // Read before the lines, so the last line of a program that ended is looked at.
+            // Read before the look, so the last thing a program that ended did is looked at.
             let ended = self.reader.is_finished();
-            let found = look(&self.said.lock().unwrap());
+            let found = look();
             assert!(
                 found.is_some() || !ended,
                 "the program ended before {awaited}"
             );
             found
         })
+    }
+
+    /// What `look` finds in the lines the program said so far, once it finds it.
+    #[track_caller]
+    fn until_said<T>(&self, what: &str, look: impl Fn(&[String]) -> Option<T>) -> T {
+        self.until_done(what, || look(&self.said.lock().unwrap()))
     }
 
     fn end(mut self) {
@@ -1092,6 +1099,82 @@ impl Shape {
     }
 }
 
+/// The one node of [`Shape::PeerBoundLate`], and what `ask_at` reads before its bind and after.
+fn asked_around_its_bind(
+    built: &Built,
+    spec: &Spec<'_>,
+    ask_at: impl Fn(&str) -> Vec<String>,
+) -> (Vec<Node>, Vec<String>) {
+    let port = a_free_port();
+    let taken = TcpListener::bind(("127.0.0.1", port)).expect("the port is free to take");
+    let listen = loopback_endpoints(&[port]);
+    let node = Node::opened_with(
+        built,
+        spec,
+        &[
+            ("LISTEN_ENDPOINTS", listen.as_str()),
+            ("LISTEN_TIMEOUT", "-1"),
+            ("LISTEN_EXIT", "false"),
+        ],
+    );
+    node.said("refused", 1);
+    let mut found = ask_at("before the bind: ");
+    drop(taken);
+    node.said("listening", 1);
+    // The listener is named some time after it listens: the first asker waits for that, and the
+    // second is asked once it was.
+    ask_at("after the bind: ");
+    found.extend(ask_at("after the bind: "));
+    (vec![node], found)
+}
+
+/// The one node of [`Shape::PeerWalkingItsConnects`], made by `spec` of the port of its silent
+/// endpoint, and what `ask_at` reads during its walk and after.
+///
+/// The endpoint is a socket that accepts the peer's connection and holds it silent until the peer
+/// was asked, then hangs up, so the peer's one attempt is under way from the accept until then.
+fn asked_around_its_walk<'a>(
+    built: &Built,
+    spec: impl FnOnce(u16) -> Spec<'a>,
+    ask_at: impl Fn(&str) -> Vec<String>,
+) -> (Vec<Node>, Vec<String>) {
+    let silent = TcpListener::bind(("127.0.0.1", 0)).expect("a port for the silent endpoint");
+    let silent_port = silent.local_addr().expect("its address").port();
+    let node = Node::start_with(
+        built,
+        &spec(silent_port),
+        &[("CONNECT_TIMEOUT", "0"), ("OPEN_TIMEOUT", "86400000")],
+    );
+    let held = node
+        .0
+        .until_done("the peer's dial of the silent endpoint", || {
+            dialled(&silent)
+        });
+    let mut found = ask_at("during the walk: ");
+    drop(held);
+    node.open();
+    found.extend(ask_at("after the walk: "));
+    (vec![node], found)
+}
+
+/// The dial that has reached `listener`, or none yet.
+fn dialled(listener: &TcpListener) -> Option<TcpStream> {
+    listener
+        .set_nonblocking(true)
+        .expect("a listener that is asked");
+    let (link, _) = listener.accept().ok()?;
+    Some(link)
+}
+
+/// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
+/// red, as a run that says it waits and never ends, by a wait for the dial alone.
+#[test]
+#[should_panic(expected = "the program ended before its dial")]
+fn a_program_that_ends_before_it_dials_ends_the_wait_for_its_dial() {
+    let nobody_dials = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
+    Program::start(&mut Command::new("false")).until_done("its dial", || dialled(&nobody_dials));
+}
+
 /// Start a node of `shape` built as `built`, ask its group, and return what the real library's
 /// `z_scout` reads off it, which is to come to `want`.
 fn hellos_of(
@@ -1155,52 +1238,9 @@ fn hellos_of(
             let node = Node::opened_with(built, &spec("peer", listen, 0), &env);
             (vec![node], ask(want))
         }
-        Shape::PeerBoundLate => {
-            let port = a_free_port();
-            let taken = TcpListener::bind(("127.0.0.1", port)).expect("the port is free to take");
-            let listen = loopback_endpoints(&[port]);
-            let node = Node::opened_with(
-                built,
-                &spec("peer", 0, 0),
-                &[
-                    ("LISTEN_ENDPOINTS", listen.as_str()),
-                    ("LISTEN_TIMEOUT", "-1"),
-                    ("LISTEN_EXIT", "false"),
-                ],
-            );
-            node.said("refused", 1);
-            let mut found = ask_at("before the bind: ");
-            drop(taken);
-            node.said("listening", 1);
-            // The listener is named some time after it listens: the first asker waits for that, and
-            // the second is asked once it was.
-            ask_at("after the bind: ");
-            found.extend(ask_at("after the bind: "));
-            (vec![node], found)
-        }
+        Shape::PeerBoundLate => asked_around_its_bind(built, &spec("peer", 0, 0), ask_at),
         Shape::PeerWalkingItsConnects => {
-            // The endpoint is a socket that accepts the peer's connection and holds it silent until
-            // the peer was asked, then hangs up, so the peer's one attempt is under way from the
-            // accept until then.
-            let silent =
-                TcpListener::bind(("127.0.0.1", 0)).expect("a port for the silent endpoint");
-            silent
-                .set_nonblocking(true)
-                .expect("a non-blocking silent endpoint");
-            let silent_port = silent.local_addr().expect("its address").port();
-            let node = Node::start_with(
-                built,
-                &spec("peer", a_free_port(), silent_port),
-                &[("CONNECT_TIMEOUT", "0"), ("OPEN_TIMEOUT", "86400000")],
-            );
-            let held = until("the peer's dial of the silent endpoint", || {
-                silent.accept().ok()
-            });
-            let mut found = ask_at("during the walk: ");
-            drop(held);
-            node.open();
-            found.extend(ask_at("after the walk: "));
-            (vec![node], found)
+            asked_around_its_walk(built, |silent| spec("peer", a_free_port(), silent), ask_at)
         }
         Shape::ClientConnectedWithAListener | Shape::ClientConnectedWithNone => {
             // The peer the client connects to is the real library's, so the only thing that

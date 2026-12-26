@@ -11,3 +11,4 @@ deletes = [
     "the null written before every encoding made of a text",
     "the first reading of the handle in split_of",
 ]
+measured = ["nostd=+96", "pdef=+96", "api=+96", "ship=+172"]

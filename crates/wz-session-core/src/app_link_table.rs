@@ -62,6 +62,7 @@ use core::task::Waker;
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
+use crate::bounded::PlacedText;
 
 mod rows;
 use crate::duty_outbox::DutyOutbox;
@@ -369,51 +370,6 @@ impl<'a> QueuedDatagram<'a> {
     }
 }
 
-/// The tasks one link found waiting and has not had woken yet. A link's opener, reader and writer
-/// are held in place; a fourth, which only a host that leaves its effects undone while the same
-/// link is waited on again can leave, is kept on the heap.
-/// A locator of at most [`SOURCE_MAX`] bytes, held in place.
-struct Locator {
-    bytes: [u8; SOURCE_MAX],
-    len: u8,
-}
-
-// A locator's length is held in a byte.
-const _: () = assert!(SOURCE_MAX <= u8::MAX as usize);
-
-impl Locator {
-    const EMPTY: Self = Self {
-        bytes: [0; SOURCE_MAX],
-        len: 0,
-    };
-
-    /// Hold `locator`, which the caller found within [`SOURCE_MAX`] bytes: one past them is cut
-    /// to the last whole character within them.
-    fn set(&mut self, locator: &str) {
-        let mut len = locator.len().min(SOURCE_MAX);
-        while !locator.is_char_boundary(len) {
-            len = len.saturating_sub(1);
-        }
-        if let (Some(into), Some(from)) = (self.bytes.get_mut(..len), locator.as_bytes().get(..len))
-        {
-            into.copy_from_slice(from);
-        }
-        self.len = u8::try_from(len).unwrap_or(0);
-    }
-
-    fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    fn as_str(&self) -> &str {
-        // What `set` held is a whole `str`'s bytes, cut on a character's boundary.
-        self.bytes
-            .get(..usize::from(self.len))
-            .and_then(|held| core::str::from_utf8(held).ok())
-            .unwrap_or_default()
-    }
-}
-
 /// Whether a side that comes wakes its waiter at once, by the waker its slot keeps and goes on
 /// keeping for the link's next wait: a build of one thread. A program's own thread may hand the
 /// transport bytes there while a call of the library stands on another, and a waker let go of is a
@@ -470,7 +426,9 @@ impl Woken {
     }
 }
 
-/// The wakers a link's row owes its host ([`Due::Wake`]).
+/// The wakers a link's row owes its host ([`Due::Wake`]): its opener's, reader's and writer's in
+/// place, and on the heap a fourth, which only a host that leaves its effects undone while the same
+/// link is waited on again can leave.
 #[derive(Debug, Default)]
 struct Wakes {
     held: [Option<Waker>; 3],
@@ -1128,7 +1086,7 @@ struct Link {
     /// The order the link was accepted in, which a listener hands its links out by.
     accepted_order: u64,
     /// The locator the program named for the remote end of an accepted link, in the link's row.
-    remote: Locator,
+    remote: PlacedText<SOURCE_MAX>,
     /// Whether the program named `remote`: the link was accepted.
     remote_named: bool,
     reader: Option<Waker>,
@@ -1226,7 +1184,7 @@ impl Link {
                 queued: 0,
                 accepted_by: 0,
                 accepted_order: 0,
-                remote: Locator::EMPTY,
+                remote: PlacedText::new(),
                 remote_named: false,
                 reader: None,
                 writer: None,
@@ -1779,6 +1737,75 @@ pub trait LinkQueueMemory: Sync {
     unsafe fn release(&self, base: NonNull<u8>, bytes: usize);
 }
 
+/// A [`LinkQueueMemory`] of any type, as a value: the memory's place, which its lender keeps for
+/// good, and the one function that gives a block of it or takes one back. What a
+/// `&'static dyn LinkQueueMemory` is, but for the table of the type's calls, which a library loaded
+/// at any address holds for the loader to write.
+#[derive(Clone, Copy)]
+pub struct AnyQueueMemory {
+    /// The memory ([`Self::of`]).
+    at: NonNull<()>,
+    /// [`Self::turn`] of the memory's type.
+    turn: QueueTurn,
+}
+
+/// [`AnyQueueMemory::turn`]: the memory, a block that goes back to it or none, and the bytes.
+type QueueTurn = unsafe fn(NonNull<()>, Option<NonNull<u8>>, usize) -> Option<NonNull<u8>>;
+
+// SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
+// address of a function.
+unsafe impl Send for AnyQueueMemory {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for AnyQueueMemory {}
+
+impl AnyQueueMemory {
+    /// `memory`, of a type its reader does not name.
+    pub const fn of<M: LinkQueueMemory>(memory: &'static M) -> Self {
+        Self {
+            at: NonNull::from_ref(memory).cast(),
+            turn: Self::turn::<M>,
+        }
+    }
+
+    /// A block of `bytes` of the memory at `at`, or `back` given back to it.
+    ///
+    /// # Safety
+    /// `at` is an `M` that is never moved nor dropped, and a `back` keeps the contract of
+    /// [`LinkQueueMemory::release`].
+    unsafe fn turn<M: LinkQueueMemory>(
+        at: NonNull<()>,
+        back: Option<NonNull<u8>>,
+        bytes: usize,
+    ) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        let memory = unsafe { at.cast::<M>().as_ref() };
+        match back {
+            None => memory.reserve(bytes),
+            Some(base) => {
+                // SAFETY: the caller's.
+                unsafe { memory.release(base, bytes) };
+                None
+            }
+        }
+    }
+
+    /// See [`LinkQueueMemory::reserve`].
+    pub fn reserve(self, bytes: usize) -> Option<NonNull<u8>> {
+        // SAFETY: `turn` is that of the type of the memory `at` refers to for good (`Self::of`),
+        // and nothing is given back.
+        unsafe { (self.turn)(self.at, None, bytes) }
+    }
+
+    /// See [`LinkQueueMemory::release`].
+    ///
+    /// # Safety
+    /// As that call's.
+    pub unsafe fn release(self, base: NonNull<u8>, bytes: usize) {
+        // SAFETY: as `Self::reserve`, and the block's contract is the caller's.
+        let _ = unsafe { (self.turn)(self.at, Some(base), bytes) };
+    }
+}
+
 /// Where the queues lie of the links past the first of a table whose queues are apart from its
 /// rows ([`LentQueues::parted`]).
 #[derive(Clone, Copy)]
@@ -1786,7 +1813,7 @@ pub enum FurtherQueues {
     /// One after another from here, in the storage the session lends.
     Here(NonNull<u8>),
     /// Each a block of this memory, which its link takes with its row.
-    Taken(&'static dyn LinkQueueMemory),
+    Taken(AnyQueueMemory),
 }
 
 /// The rows a session lends its links, as [`LentQueues`] is laid out for.
@@ -1995,7 +2022,7 @@ impl TestSpan {
         rows: usize,
         bare: usize,
         queue: Quota,
-        memory: Option<&'static dyn LinkQueueMemory>,
+        memory: Option<AnyQueueMemory>,
     ) -> (Self, LentQueues) {
         let links = QueueRows::of(rows, bare, queue);
         let align = crate::bounded::ARENA_ALIGN;
@@ -2696,7 +2723,9 @@ impl HeldTable<'_> {
         // A count of the links ever accepted, which no table lives long enough to wrap.
         self.serial = self.serial.wrapping_add(1);
         let (stream, mut dues) = self.link_owed(handle).ok_or(InboundRefusal::NoSuchLink)?;
-        stream.remote.set(remote);
+        // A new row's link names none, and a longer one was refused above.
+        let named = stream.remote.push_str(remote).is_ok();
+        debug_assert!(named, "a locator past the row's room");
         stream.remote_named = true;
         stream.accepted_by = listener;
         stream.accepted_order = order;
@@ -6303,7 +6332,8 @@ mod tests {
     fn each_link_past_the_first_takes_a_block_of_the_queues_memory_and_gives_it_back() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_parted(3, 1, queue, Some(&MEMORY));
+        let (_storage, queues) =
+            TestSpan::lend_parted(3, 1, queue, Some(AnyQueueMemory::of(&MEMORY)));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -6348,7 +6378,8 @@ mod tests {
     fn a_link_its_memory_has_no_block_for_is_refused_with_nothing_taken() {
         static MEMORY: Blocks = Blocks::new(true);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_parted(2, 1, queue, Some(&MEMORY));
+        let (_storage, queues) =
+            TestSpan::lend_parted(2, 1, queue, Some(AnyQueueMemory::of(&MEMORY)));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -6380,7 +6411,8 @@ mod tests {
     fn a_table_that_goes_gives_back_the_blocks_its_links_hold() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_parted(2, 0, queue, Some(&MEMORY));
+        let (_storage, queues) =
+            TestSpan::lend_parted(2, 0, queue, Some(AnyQueueMemory::of(&MEMORY)));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -6473,19 +6505,31 @@ mod tests {
     }
 
     /// A locator the program names for an accepted link is held in the link's row whole, up to
-    /// [`SOURCE_MAX`] bytes; one past them is cut on the last character that fits, never inside
-    /// one. Turned red by a locator held a byte short of its bound, or cut inside a character.
+    /// [`SOURCE_MAX`] bytes, and goes with the link: the next one the row holds names its own.
+    /// Turned red by a row whose room is a byte short of the bound, or by a row taken again with the
+    /// name of its last link still in it.
     #[test]
     fn a_remote_locator_is_held_in_place_up_to_its_bound() {
-        let mut held = Locator::EMPTY;
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
+        let _ = table.opened(listener, ProgramOpen::Up);
         let whole = "l".repeat(SOURCE_MAX);
-        held.set(&whole);
-        assert_eq!(held.as_str(), whole);
-        let wide = "\u{20ac}".repeat(SOURCE_MAX);
-        held.set(&wide);
-        assert_eq!(held.as_str(), "\u{20ac}".repeat(SOURCE_MAX / 3));
-        held.clear();
-        assert_eq!(held.as_str(), "");
+        let (first, _) = table.accepted(listener, &whole).unwrap();
+        assert_eq!(table.remote(first), Some(whole.as_str()));
+        let row = table.link(first).map(core::ptr::from_ref);
+        let _ = table.next_accepted(listener, None, taken_link);
+        let effects = table.event(first, ProgramEvent::Closed).unwrap();
+        perform(&mut table, effects);
+        let effects = table.release(first);
+        perform(&mut table, effects);
+        let (second, _) = table.accepted(listener, "tcp/198.51.100.9:2").unwrap();
+        assert_eq!(
+            table.link(second).map(core::ptr::from_ref),
+            row,
+            "CONTROL: the row is taken again"
+        );
+        assert_eq!(table.remote(second), Some("tcp/198.51.100.9:2"));
     }
 
     /// A table rests only once its session has taken every link its listener accepted and read

@@ -748,6 +748,7 @@ fn keep(orphan: Orphan) {
     if kept.reactor.is_none() {
         kept.reactor = Some(hold_reactor());
     }
+    wake_reactor();
 }
 
 /// Let go of every kept provider no receiver needs any more. Run when a buffer of this process is
@@ -763,17 +764,19 @@ pub(crate) fn sweep_orphans() {
     static SWEEP: Mutex<()> = Mutex::new(());
     let released = {
         let _sweep = SWEEP.lock();
-        // A provider that drops reclaims its slots, which takes the storage's locks, so the
-        // finished ones are taken out under the list's lock and dropped after it.
-        let finished: Vec<Orphan> = {
-            let mut kept = orphans().lock();
-            let (finished, live) = std::mem::take(&mut kept.orphans)
-                .into_iter()
-                .partition(Orphan::is_finished);
-            kept.orphans = live;
-            finished
-        };
-        drop(finished);
+        // A provider that drops reclaims its slots, which takes the storage's locks, so each
+        // finished one is taken out under the list's lock and dropped after it: one at a time,
+        // which takes no memory for a list of them.
+        loop {
+            let finished = {
+                let mut kept = orphans().lock();
+                let at = kept.orphans.iter().position(Orphan::is_finished);
+                at.map(|at| kept.orphans.swap_remove(at))
+            };
+            if finished.is_none() {
+                break;
+            }
+        }
         let mut kept = orphans().lock();
         KEPT.store(kept.orphans.len(), Ordering::Release);
         if kept.orphans.is_empty() {
@@ -809,17 +812,27 @@ pub(crate) fn hold_reactor() -> ReactorHold {
     REACTOR.hold()
 }
 
-/// A thread that runs `tick` every [`REACTOR_INTERVAL`] while something holds it, ended and joined
-/// when the last hold goes. Upstream's reactor is a task of its runtime, which returns once its
-/// static is dropped at the process's exit
+/// Tell the reactor there is something its clock lets go of: a provider kept, or the first chunk
+/// of a band sent and not yet acknowledged. It takes the reactor's own lock alone, which the
+/// reactor holds in no tick.
+pub(crate) fn wake_reactor() {
+    REACTOR.wake();
+}
+
+/// A thread that runs `tick` every [`REACTOR_INTERVAL`] from a wake until a tick answers that
+/// nothing is left for it, sleeps with no clock until the next wake, and is ended and joined when
+/// the last hold goes. The clock is what a holder in another process needs: it lowers a count in
+/// shared memory and wakes nobody here. Upstream's reactor is a task of its runtime, which returns
+/// once its static is dropped at the process's exit
 /// (`io/zenoh-transport/src/unicast/establishment/ext/shm/handoff.rs` @
 /// `static mut GLOBAL_HANDOFF_REACTOR: HandoffReactor = HandoffReactor::new();`); a thread of
 /// this one left running when its sessions have closed is one a C program's leak check counts.
 pub(crate) struct Reactor {
-    tick: fn(),
+    /// One pass, which answers whether anything is left for the next.
+    tick: fn() -> bool,
     state: Mutex<ReactorState>,
-    /// Told when the thread is to end, which ends its wait for the next tick.
-    ended: Condvar,
+    /// Told when the thread is to end or has something to tick for, which ends its wait.
+    told: Condvar,
 }
 
 struct ReactorState {
@@ -828,6 +841,8 @@ struct ReactorState {
     /// Counts the threads told to end. A thread ticks only while this is the value it was started
     /// with, so one told to end never ticks beside the one a later hold starts.
     generation: u64,
+    /// Whether a tick is due an interval from now.
+    due: bool,
 }
 
 std::thread_local! {
@@ -844,15 +859,16 @@ pub(crate) struct ReactorHold {
 }
 
 impl Reactor {
-    const fn new(tick: fn()) -> Self {
+    const fn new(tick: fn() -> bool) -> Self {
         Self {
             tick,
             state: Mutex::new(ReactorState {
                 holds: 0,
                 thread: None,
                 generation: 0,
+                due: false,
             }),
-            ended: Condvar::new(),
+            told: Condvar::new(),
         }
     }
 
@@ -873,18 +889,35 @@ impl Reactor {
 
     fn run(&self, generation: u64) {
         ON_REACTOR.with(|on| on.set(core::ptr::from_ref(self)));
+        // The thread's own word, so one told to end beside its tick marks nothing due for the
+        // thread a later hold starts.
+        let mut left = false;
         loop {
-            let state = self.state.lock();
-            let (state, _) = self
-                .ended
+            let mut state = self.state.lock();
+            while state.generation == generation && !state.due && !left {
+                state = self.told.wait(state);
+            }
+            let (mut state, _) = self
+                .told
                 .wait_timeout_while(state, REACTOR_INTERVAL, |state| {
                     state.generation == generation
                 });
             if state.generation != generation {
                 return;
             }
+            // Before the tick: a wake that comes beside it is for what the tick may have passed.
+            state.due = false;
             drop(state);
-            (self.tick)();
+            left = (self.tick)();
+        }
+    }
+
+    /// Have the thread tick an interval from now, if no tick is due already.
+    fn wake(&self) {
+        let mut state = self.state.lock();
+        if !state.due {
+            state.due = true;
+            self.told.notify_all();
         }
     }
 
@@ -898,6 +931,7 @@ impl Reactor {
                 return;
             }
             state.generation = state.generation.wrapping_add(1);
+            state.due = false;
             state.thread.take()
         };
         let Some(thread) = ended else {
@@ -908,7 +942,7 @@ impl Reactor {
         if ON_REACTOR.with(Cell::get) == core::ptr::from_ref(self) {
             return;
         }
-        self.ended.notify_all();
+        self.told.notify_all();
         // A thread that panicked has said so on stderr; its end is all that is waited for.
         let _ = thread.join();
     }
@@ -928,11 +962,14 @@ impl Drop for ReactorHold {
 
 /// One pass of the reactor: the kept providers, and with the handshake the poll of the handoff
 /// counters, which lets a sender release a chunk its receiver has acknowledged. The thread calls
-/// this every [`REACTOR_INTERVAL`]; a test calls it to make a window pass.
-pub(crate) fn reactor_tick() {
+/// this every [`REACTOR_INTERVAL`] while it answers that something is left; a test calls it to
+/// make a window pass.
+pub(crate) fn reactor_tick() -> bool {
     sweep_orphans();
+    let kept = orphans_held() > 0;
     #[cfg(feature = "session-extshm")]
-    crate::shm_auth_segment::poll_tx_handoffs();
+    let kept = crate::shm_auth_segment::poll_tx_handoffs() || kept;
+    kept
 }
 
 /// A copy of `bytes` in a buffer of `provider`, as the transport's and not the application's: a
@@ -1452,8 +1489,9 @@ mod reactor_searches {
     #[test]
     fn the_reactor_runs_while_held_and_ends_with_its_last_hold() {
         static TICKS: AtomicUsize = AtomicUsize::new(0);
-        fn tick() {
+        fn tick() -> bool {
             TICKS.fetch_add(1, Ordering::SeqCst);
+            true
         }
         static REACTOR: Reactor = Reactor::new(tick);
 
@@ -1463,6 +1501,7 @@ mod reactor_searches {
             let first = REACTOR.hold();
             let second = REACTOR.hold();
             assert!(REACTOR.running());
+            REACTOR.wake();
             sleep_ms(INTERVAL_MS + 1);
             assert_eq!(TICKS.load(Ordering::SeqCst), 1, "one interval, one tick");
             drop(first);
@@ -1484,10 +1523,46 @@ mod reactor_searches {
 
             let again = REACTOR.hold();
             assert!(REACTOR.running(), "a later hold starts it again");
+            REACTOR.wake();
             sleep_ms(INTERVAL_MS + 1);
             assert_eq!(TICKS.load(Ordering::SeqCst), 2);
             drop(again);
             assert!(!REACTOR.running());
+        });
+    }
+
+    /// A thread with nothing to tick for sleeps, however long it is held; a wake has it tick an
+    /// interval later, once more for each tick that answers something is left, and then it sleeps
+    /// again. Turned red by a thread that ticks on its clock alone, or one that stops with
+    /// something left.
+    #[test]
+    fn a_reactor_ticks_from_a_wake_until_nothing_is_left() {
+        static TICKS: AtomicUsize = AtomicUsize::new(0);
+        static LEFT: AtomicUsize = AtomicUsize::new(0);
+        fn tick() -> bool {
+            TICKS.fetch_add(1, Ordering::SeqCst);
+            let left = LEFT.load(Ordering::SeqCst).saturating_sub(1);
+            LEFT.store(left, Ordering::SeqCst);
+            left > 0
+        }
+        static REACTOR: Reactor = Reactor::new(tick);
+
+        model::check(|| {
+            TICKS.store(0, Ordering::SeqCst);
+            let hold = REACTOR.hold();
+            sleep_ms(3 * INTERVAL_MS);
+            assert_eq!(TICKS.load(Ordering::SeqCst), 0, "held, with nothing to do");
+            LEFT.store(2, Ordering::SeqCst);
+            REACTOR.wake();
+            sleep_ms(INTERVAL_MS + 1);
+            assert_eq!(TICKS.load(Ordering::SeqCst), 1);
+            sleep_ms(3 * INTERVAL_MS);
+            assert_eq!(TICKS.load(Ordering::SeqCst), 2, "the second left nothing");
+            LEFT.store(1, Ordering::SeqCst);
+            REACTOR.wake();
+            sleep_ms(3 * INTERVAL_MS);
+            assert_eq!(TICKS.load(Ordering::SeqCst), 3);
+            drop(hold);
         });
     }
 
@@ -1498,11 +1573,12 @@ mod reactor_searches {
     #[test]
     fn a_release_as_a_tick_falls_due_leaves_no_tick_after_it() {
         static TICKS: AtomicUsize = AtomicUsize::new(0);
-        fn tick() {
+        fn tick() -> bool {
             // Where the holder may run between the thread's reading that it is not ended and what
             // its tick does.
             model::switch_point();
             TICKS.fetch_add(1, Ordering::SeqCst);
+            true
         }
         static REACTOR: Reactor = Reactor::new(tick);
 
@@ -1511,6 +1587,7 @@ mod reactor_searches {
         model::check(move || {
             TICKS.store(0, Ordering::SeqCst);
             let hold = REACTOR.hold();
+            REACTOR.wake();
             sleep_ms(INTERVAL_MS);
             drop(hold);
             let at_release = TICKS.load(Ordering::SeqCst);
@@ -1532,12 +1609,13 @@ mod reactor_searches {
     fn a_tick_that_lets_go_of_the_last_hold_ends_its_own_thread() {
         static HELD: Mutex<Option<ReactorHold>> = Mutex::new(None);
         static LET_GO: AtomicUsize = AtomicUsize::new(0);
-        fn tick() {
+        fn tick() -> bool {
             let hold = HELD.lock().take();
             if let Some(hold) = hold {
                 drop(hold);
                 LET_GO.fetch_add(1, Ordering::SeqCst);
             }
+            false
         }
         static REACTOR: Reactor = Reactor::new(tick);
 
@@ -1545,6 +1623,7 @@ mod reactor_searches {
             LET_GO.store(0, Ordering::SeqCst);
             let hold = REACTOR.hold();
             *HELD.lock() = Some(hold);
+            REACTOR.wake();
             sleep_ms(INTERVAL_MS + 1);
             assert_eq!(
                 LET_GO.load(Ordering::SeqCst),
@@ -1560,7 +1639,9 @@ mod reactor_searches {
     /// counts on, or that keeps the reactor's lock while it waits.
     #[test]
     fn a_hold_taken_as_the_last_one_goes_has_a_thread() {
-        fn tick() {}
+        fn tick() -> bool {
+            false
+        }
         static REACTOR: Reactor = Reactor::new(tick);
 
         model::check(|| {

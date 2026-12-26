@@ -182,12 +182,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let callback = match Self::retire_entry(
+        let (removed, gap) = Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend),
+            #[cfg(feature = "liveliness-get")]
+            (&mut self.gets_held, handle.place()),
             |callback| ender.mark(callback, end),
-        )? {
+        )?;
+        self.close_gap(gap);
+        let callback = match removed {
             Removal::Taken(GetRow { callback, .. }) => Some(callback),
             Removal::AfterCalls => None,
         };

@@ -19,7 +19,7 @@
 //!
 //! Deliberate differences:
 //!
-//! 1. The default table and the three committed tables the selftest reads come from the corpus
+//! 1. The default table and the two committed tables the selftest reads come from the corpus
 //!    (README, case 12); Python reads the working tree. A table named by `--weights` is read from
 //!    the filesystem, as Python reads it.
 //! 2. A weight is digits ASCII `0` to `9`; Python's `str.isdigit` also takes other scripts'
@@ -43,7 +43,6 @@ use super::no_heap_ratchet_gate::{os_error, path_str};
 pub const READS: Reads = Reads {
     graph: false,
     paths: &[
-        "scripts/lib/c1bnl_leg_weights.tsv",
         "scripts/lib/c1cn_census_weights.tsv",
         "scripts/lib/c1cs_case_weights.tsv",
     ],
@@ -58,7 +57,6 @@ pub const READS: Reads = Reads {
 const WEIGHTS: &str = "scripts/lib/c1cn_census_weights.tsv";
 /// A weights file named on the command line, read from the disk.
 const WEIGHTS_GIVEN: &str = "the weights file --weights names";
-const LEG_WEIGHTS: &str = "scripts/lib/c1bnl_leg_weights.tsv";
 const CASE_WEIGHTS: &str = "scripts/lib/c1cs_case_weights.tsv";
 
 const CLI: Cli = Cli::new(&[
@@ -557,7 +555,7 @@ fn unit_assertions() -> Result<(), String> {
 fn selftest(cx: &Context) -> Report {
     let committed_tables = || -> Result<(), String> {
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
-        for rel in [WEIGHTS, LEG_WEIGHTS, CASE_WEIGHTS] {
+        for rel in [WEIGHTS, CASE_WEIGHTS] {
             read_weights(&committed(cx, corpus, rel)?)?;
         }
         Ok(())
