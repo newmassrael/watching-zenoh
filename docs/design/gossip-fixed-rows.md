@@ -235,29 +235,54 @@ Where the table differs from the graph on purpose:
   takes them in the order of its hash map, and writes a node's links in that order, the table
   in the order of its rows.
 
-### 4.8 A new gateway is told what the peer declares after the older ones know of it
+### 4.8 A region is handed over to a new gateway by its answer, and what comes twice is known
 
 What crosses into a region of peers reaches a peer by one of the gateways it is linked to, and each
 gateway works out which by the links it knows of the peer. An older gateway that has not read the
-list naming a newer one reads itself the peer's only gateway, so once the newer one holds the
-peer's declarations both carry one message. No message orders two links; a link orders its own.
+list naming a newer one reads itself the peer's only gateway, and one that has read it leaves the
+peer to the newer one where that is the greater. No message orders two links; a link orders its own.
+So told in one order a message in the gap comes by both, and told in the other it comes by neither.
+Once and none lost is at least one copy sent and a receiver that knows the second.
 
-So the peer asks each older gateway, behind the list that names the new link, for the tokens alive on
-a key no node declares one on, and the Final that ends the answer says the list was handled. The new
-link's declarations wait for each older gateway's Final, or for the gateway to go, and at most a
-second (`wz_router_core::handled_lists`). Reading is never held, so no two nodes wait for each other.
-In a session the face's row carries the numbers and its replay waits (`Replay::wait_for_gateways`);
-in a node the router holds the declarations back
-(`router_forward/behind_gateways.rs`), and goes on waiting where the session it was made of
-waited. A gateway that is a peer's first, a second link to one gateway and a link to a peer wait
-for nothing. A peer that runs the link-state extension declares along a tree and is left as it was.
+**At least one copy** (`wz_router_core::gateway_handover`). The peer declares to the new gateway at
+once, and behind the declarations asks it for the tokens alive on a key no node declares one on. The
+Final that ends the answer says it holds them. Until then the lists the older gateways are told leave
+the peer's links out, so they go on carrying; only then are they told of the new link. No time bounds
+this: a gateway that never answers costs nothing. What the peer itself puts is not sent to the new
+gateway before the older ones were told, so it goes north once. In a session the face's rows hold
+where each gateway stands (`engine/gossip/gateways.rs` of `wz-capi-coop`); in a node the router's
+faces do (`router_forward/handing_over.rs`), and go on where the session it was made of stood.
+
+**A receiver that knows the second** (`wz_router_core::heard_again`). A peer linked to a gateway and
+to another node keeps the names of the last 256 publications it heard, each with the link it came by
+first: its key, whether it is a Put, and its timestamp or its source with its payload. A name that
+comes again by another link is dropped; by the same link it is the publisher's to send twice, and is
+handed on. A name the ring let go of is heard twice, never lost.
+
+What is promised of a peer of a region with gateways, and what is not:
+
+- A publication that carries a timestamp or a source is heard once, and none is lost, while a gateway
+  comes or goes.
+- One that carries neither may be heard twice while its receiver is linked to fewer of the region's
+  gateways than its sender is known to be. Nothing on the wire says that two copies are one: a router
+  stamps the copy it carries and the direct one stays bare. Upstream hands both on too. A publisher
+  that stamps, or states its source, is heard once
+  (`a_put_of_a_neighbour_is_known_by_what_it_says_of_itself`).
+- In the gap a put that every link is to take or none goes to both gateways, and so does a get in a
+  build that writes it under the session's lock: it may be asked twice, and its replies are joined as
+  those of two queryables are.
+- A router further north that has not read the new gateway's declarations when the older one goes
+  sends it nothing yet; that is the convergence of the north, and the peer cannot see it.
+
+A gateway that is a peer's first, a second link to one gateway and a link to a peer are handed
+nothing over. A peer that runs the link-state extension declares along a tree and is left as it was.
 
 Its proofs are `tests::router_role::two_gateways` of `wz-capi-coop`, which has the network hold what
-the older gateway is to read.
+each gateway is to read, and the unit tests of the two modules.
 
 ## 5. Sizing
 
-Estimates from the row shapes, about 17 KiB a session that gossips. The landing of steps 3 and
+Estimates from the row shapes, about 25 KiB a session that gossips. The landing of steps 3 and
 4 replaces them with what the open reserves for gossip, read off the session's plan.
 
 - A node row: about 56 bytes and 72 a locator row. At 16 nodes beside the session's own and 4
@@ -266,10 +291,11 @@ Estimates from the row shapes, about 17 KiB a session that gossips. The landing 
   16 numbers a face, about 1.7 KiB.
 - The owed span: a list of every node with its locators, twice: about 9.7 KiB at the same
   values.
+- The ring of the publications heard (4.8): 256 cells of 32 bytes, 8 KiB, at any size of the rest.
 
 The reservation is made only by a session that gossips (a peer or a router of a build with
-`gossip`, whose document does not turn it off). The plan names it in three rows, `gossip nodes`,
-`gossip faces` and `gossip owed`; where the tables take their memory on use they are counted
+`gossip`, whose document does not turn it off). The plan names it in four rows, `gossip nodes`,
+`gossip faces`, `gossip heard` and `gossip owed`; where the tables take their memory on use they are counted
 and taken as the open fills them. A build whose regions are laid out when it is compiled (the
 pico preset's) reserves the rows in each region whose shape may gossip (`PlanShape::gossiping`),
 and such a region admits a session that does not gossip as well; a region without them refuses

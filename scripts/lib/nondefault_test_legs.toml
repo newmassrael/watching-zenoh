@@ -492,18 +492,6 @@
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 queryable" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 session-step" = ""
 
-# The keep-alives beside the read on the cooperative engine: a callback that blocks past the lease
-# leaves the peers hearing the session, and the control whose keep-alives are the read's falls
-# silent. The two sessions meet in the simulated world, whose time the lease is counted in.
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03" = "wz-capi-c|hook|session::coop_engine::tests::blocked_callback::|"
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 -default" = ""
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 app-transport" = ""
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 config-drive" = ""
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 os-host" = ""
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 peer" = ""
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 session-step" = ""
-"wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 time-base" = ""
-
 # A link that joins a transport is told to the link listener alone, put as it joins and
 # deleted as it goes, and the transport listener is told the one transport.
 "wz-capi-c:session::coop_engine::tests::connectivity::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event:2cc573e3" = "wz-capi-c|hook|session::coop_engine::tests::connectivity::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event|"
@@ -2519,6 +2507,12 @@
 "wz-capi-coop:tests::filter_scope:::da050f60 queryable" = ""
 "wz-capi-coop:tests::filter_scope:::da050f60 shared-key-ids" = ""
 
+# A group's fragments paced as a link's are (`tests::fragment_pacing::on_the_wire::a_paced_group`):
+# no leg that carries the pacing holds a group.
+"wz-capi-coop:tests::fragment_pacing:::6fe0e714" = "wz-capi-coop|hook|tests::fragment_pacing::|"
+"wz-capi-coop:tests::fragment_pacing:::6fe0e714 fragment-pacing" = ""
+"wz-capi-coop:tests::fragment_pacing:::6fe0e714 group" = ""
+
 # A close begun with nothing closed refuses new gets and lets the standing one end
 # (`session-state`).
 "wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc" = "wz-capi-coop|hook|tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end|"
@@ -3131,11 +3125,14 @@
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
-# a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
-# its read refuses the turn.
+# a turn with no read sends each silent tick's KeepAlive, a callback that blocks past the lease
+# leaves them going, and a session that leaves them to its read refuses the turn; and the thread
+# that makes the turns keeps the time a program supplies (`time-base`), searched (`model`).
 "wz-capi-coop:tests::lease_turn:::9baef017" = "wz-capi-coop|hook|tests::lease_turn::|"
 "wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
+"wz-capi-coop:tests::lease_turn:::9baef017 model" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
+"wz-capi-coop:tests::lease_turn:::9baef017 time-base" = ""
 
 # The NICs a link said, read back by where its row names them (`link-accessors`): the simulated
 # world's redialled link (`tests::link_accessors::`) and two ends over loopback
@@ -3660,7 +3657,8 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
 # A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
-# alone, in the form whose threads own faces and in `link-tasks` alone, whose do not.
+# alone, in the form whose threads own faces and in `link-tasks` alone, whose do not; the second
+# searches (`model`) the task's turns on the time a program supplies (`time-base`) too.
 "wz-capi-coop:tests::path_lease:::269711be" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::269711be link-tasks" = ""
 "wz-capi-coop:tests::path_lease:::269711be listen" = ""
@@ -3669,6 +3667,8 @@
 "wz-capi-coop:tests::path_lease:::269711be wz-session-core/limits-zenoh" = ""
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
+"wz-capi-coop:tests::path_lease:::714e0762 model" = ""
+"wz-capi-coop:tests::path_lease:::714e0762 time-base" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
@@ -4755,6 +4755,7 @@
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
+"wz-capi-pico:*:24b1f6a5 local-queryable" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-beside-unicast" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-loopback" = ""

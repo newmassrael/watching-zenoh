@@ -1299,18 +1299,16 @@ mod declare_row_tests {
     fn moved_encoding() -> crate::encoding::z_owned_encoding_t {
         let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
         // SAFETY: a live encoding block and a NUL-terminated text.
-        let rc =
-            unsafe { crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+        let rc = unsafe {
+            crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain;s".as_ptr())
+        };
         assert_eq!(rc, Z_OK);
-        assert!(
-            !encoding.handle.is_null(),
-            "CONTROL: the encoding holds a value"
-        );
+        assert!(!crate::encoding::spent(&encoding), "CONTROL: it holds one");
         encoding
     }
 
     /// Turned red by a publisher kind that reads the session before it takes the options' encoding:
-    /// the encoding's handle stays; or by a body that does not null the block first.
+    /// the encoding's schema stays; or by a body that does not null the block first.
     #[test]
     fn a_refused_publisher_takes_its_moved_encoding_and_leaves_its_block_null() {
         let mut encoding = moved_encoding();
@@ -1328,12 +1326,15 @@ mod declare_row_tests {
             z_declare_publisher(core::ptr::null(), &mut out, core::ptr::null(), &options)
         };
         assert_eq!(rc, Z_ERR_NULL, "no session");
-        assert!(encoding.handle.is_null(), "the moved encoding was taken");
+        assert!(
+            crate::encoding::spent(&encoding),
+            "the moved encoding was taken"
+        );
         assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
     }
 
     /// Turned red by a querier kind that reads the session before it takes the options' encoding:
-    /// the encoding's handle stays.
+    /// the encoding's schema stays.
     #[test]
     fn a_refused_querier_takes_its_moved_encoding_and_leaves_its_block_null() {
         let mut encoding = moved_encoding();
@@ -1351,7 +1352,10 @@ mod declare_row_tests {
             z_declare_querier(core::ptr::null(), &mut out, core::ptr::null(), &mut options)
         };
         assert_eq!(rc, Z_ERR_NULL, "no session");
-        assert!(encoding.handle.is_null(), "the moved encoding was taken");
+        assert!(
+            crate::encoding::spent(&encoding),
+            "the moved encoding was taken"
+        );
         assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
     }
 
@@ -1376,7 +1380,10 @@ mod declare_row_tests {
             )
         };
         assert_eq!(rc, Z_ERR_NULL);
-        assert!(encoding.handle.is_null(), "the publisher's was taken");
+        assert!(
+            crate::encoding::spent(&encoding),
+            "the publisher's was taken"
+        );
 
         let mut encoding = moved_encoding();
         // SAFETY: a zeroed options value the default writes over.
@@ -1394,6 +1401,6 @@ mod declare_row_tests {
             )
         };
         assert_eq!(rc, Z_ERR_NULL);
-        assert!(encoding.handle.is_null(), "the querier's was taken");
+        assert!(crate::encoding::spent(&encoding), "the querier's was taken");
     }
 }
