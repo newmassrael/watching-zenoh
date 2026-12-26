@@ -139,6 +139,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 
+/// How many Interests the read passed and how many it handed (`DirectSink::passes_interests`), of
+/// one that came to a link that answers none: a build that counts its records hands each.
+#[cfg(wz_initial_final)]
+pub(crate) const PASSED_AND_HANDED: (usize, usize) = if cfg!(feature = "transport-stats") {
+    (0, 1)
+} else {
+    (1, 0)
+};
+
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
@@ -630,20 +639,26 @@ enum Command {
         &'static str,
         &'static str,
     ),
-    /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space and the
-    /// rest `.2`, which no declaration precedes: an id of the key ids both ends share. Sent only
-    /// by the shared key ids' tests (`tests::shared_key_ids`), and compiled where they are.
+    /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space, declared
+    /// before it or one of the key ids both ends share, and the rest `.2` where one follows. Sent
+    /// by the shared key ids' tests (`tests::shared_key_ids`) and by the direct receive's, and
+    /// compiled where they are.
     #[cfg(all(
         feature = "queryable",
-        feature = "shared-key-ids",
-        feature = "listen",
-        feature = "query",
-        feature = "threads"
+        any(
+            feature = "push",
+            all(
+                feature = "shared-key-ids",
+                feature = "listen",
+                feature = "query",
+                feature = "threads"
+            )
+        )
     ))]
     QueryById(
         wz_session_core::wire_id::RequestId,
         wz_session_core::wire_id::ExprId,
-        &'static str,
+        Option<&'static str>,
     ),
     /// Ask a query of request id `.0` naming id `.1` in the RECEIVER's space, as a peer does for a
     /// key the session under test declared to it. Sent only by the tests of a session that becomes a
@@ -2703,13 +2718,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "queryable",
-                feature = "shared-key-ids",
-                feature = "listen",
-                feature = "query",
-                feature = "threads"
+                any(
+                    feature = "push",
+                    all(
+                        feature = "shared-key-ids",
+                        feature = "listen",
+                        feature = "query",
+                        feature = "threads"
+                    )
+                )
             ))]
             Command::QueryById(rid, id, rest) => {
-                let _ = self.actions.send_request_query(rid, id, Some(rest));
+                let _ = self.actions.send_request_query(rid, id, rest);
             }
             #[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
             Command::QueryReceiverAlias(rid, id) => {
@@ -5176,9 +5196,10 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
 /// A listener declared on a filter that matches already is told so as it is declared, with
 /// nothing else happening after it, as zenoh-pico calls a callback added to a filter whose state
 /// matches (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`): no
-/// filter's status changes at that declaration, so the verdict it is owed is its row's alone. The
-/// CONTROL is the first listener, told once as the filter opened. Turned red by a declaration that
-/// hands out only what a change of a filter's status left owed.
+/// filter's status changes at that declaration, so the verdict it is owed is its row's alone, and the
+/// declaration makes the call before it returns. The CONTROL is the first listener, told once as the
+/// filter opened. Turned red by a declaration that hands out only what a change of a filter's status
+/// left owed, or that leaves the call to a read.
 #[test]
 fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
     let router = Router::start(CatchAll::None);
@@ -5213,10 +5234,11 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
     engine
         .declare_filter_matching_listener(filter, sink)
         .expect("the filter is declared");
-    until(&engine, "the second listener to be told it matches", || {
-        !second.lock().unwrap().is_empty()
-    });
-    assert_eq!(*second.lock().unwrap(), [true], "told once that it matches");
+    assert_eq!(
+        *second.lock().unwrap(),
+        [true],
+        "told once that it matches, by the declaration itself"
+    );
     assert_eq!(
         *first.lock().unwrap(),
         [true],
@@ -5270,6 +5292,24 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
     until(&engine, "the listener to be told", || {
         !seen.lock().unwrap().is_empty()
     });
+    // One declared where the filter matches already is called by its declaration, as free.
+    let first = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let first = first.clone();
+        let session = EngineHold::downgrade(&engine);
+        wz_capi_port::MatchingSink::shared(move |matching| {
+            if let Some(engine) = session.upgrade() {
+                first
+                    .lock()
+                    .unwrap()
+                    .push((matching, engine.session_is_free()));
+            }
+        })
+    };
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    assert_eq!(*first.lock().unwrap(), [(true, true)]);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "one call: {seen:?}");
     let (matching, free) = seen[0];

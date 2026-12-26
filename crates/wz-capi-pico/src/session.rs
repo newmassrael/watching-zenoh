@@ -6577,10 +6577,14 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // a peer's new link for its liveliness subscribers, and a close that tells the
             // peers of its links nothing.
             wire_dialect: PICO_WIRE_DIALECT,
-            // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
-            // Interest and reads no token of its own
-            // (`vendor/zenoh-pico/src/net/liveliness.c` @
-            // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
+            // The header states what a liveliness subscriber and a get are told of a key, whichever
+            // session holds the token on it, so the session's own count beside its peers', each token
+            // told. zenoh-pico's session tells and asks its peers alone (the cells
+            // `z_liveliness_declare_subscriber 0 scene-own-token` and
+            // `z_liveliness_get 0 scene-own-token`).
+            #[cfg(feature = "liveliness")]
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachToken),
+            #[cfg(not(feature = "liveliness"))]
             liveliness_to_self: None,
             // zenoh-pico bounds no interest of the session's beside its own get's timeout.
             interest_timeout: None,

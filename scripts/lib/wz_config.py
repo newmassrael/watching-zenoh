@@ -447,13 +447,31 @@ def _decl_kept(text: str) -> bytes:
     return pickle.dumps(read_decl_toml(text), pickle.HIGHEST_PROTOCOL)
 
 
+#: The declarations this process found nothing wrong with, by their text: the ABIs whose lib.rs each was held to
+#: (`rider_findings`, the one rule that reads beside the declaration), and what those held.
+_JUDGED: collections.OrderedDict[str, tuple[list[str], dict[str, str]]] = collections.OrderedDict()
+JUDGED_KEPT = 4
+
+
 def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
     """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
-    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
-    data = pickle.loads(_decl_kept(path.read_text(encoding="utf-8")))
+    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set. A declaration that passed is
+    judged again only once its text or what it was held to is another."""
+    text = path.read_text(encoding="utf-8")
+    data = pickle.loads(_decl_kept(text))
     if validate is None:
         validate = not os.environ.get(UNJUDGED_ENV)
-    return decl_of(data) if validate else decl_shape(data)
+    if not validate:
+        return decl_shape(data)
+    held = _JUDGED.get(text)
+    if held is None or abi_lib_sources(held[0]) != held[1]:
+        decl = decl_of(data)
+        abis = sorted({abi for cap in data["capability"] if "rides_on_any" in cap for abi in cap["abis"]})
+        _JUDGED[text] = (abis, abi_lib_sources(abis))
+        if len(_JUDGED) > JUDGED_KEPT:
+            _JUDGED.popitem(last=False)
+        return decl
+    return decl_shape(data)
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
@@ -10083,6 +10101,11 @@ def tool_table_text(text: str, name: str) -> str | None:
     return None
 
 
+def tool_table_part(name: str) -> str:
+    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
+    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
+
+
 def tool_entry(text: str, name: str) -> dict | None:
     """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
     the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
@@ -10114,7 +10137,7 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
+    entry = tool_entry(decl_toml.read_part(BX_TOML, tool_table_part(tool)), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
@@ -16194,6 +16217,33 @@ Close early.
                {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
            and any("never one it brings" in f for f in rider_findings(
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
+    # Red when a declaration that passed is taken at its old verdict though it, or the source it was held to, is
+    # another; or when one that did not change is judged at each load.
+    judged_anew: list[int] = []
+    judge_of, pico_manifest = validate_decl, MANIFESTS["pico"]
+    with tempfile.TemporaryDirectory(prefix="wz-config-judged-") as tmp:
+        crate, there = pathlib.Path(tmp) / "crate", pathlib.Path(tmp) / "wz-config.toml"
+        (crate / "src").mkdir(parents=True)
+
+        def load_of(text: str, lib: str) -> str:
+            there.write_text(text, encoding="utf-8")
+            (crate / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+            try:
+                return "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
+            except DeclarationRefused:
+                return "refused"
+
+        try:
+            MANIFESTS["pico"] = crate / "Cargo.toml"
+            globals()["validate_decl"] = lambda *args: judged_anew.append(1) or judge_of(*args)
+            loads = [(load_of(text, lib), len(judged_anew)) for text, lib in (
+                (riding, gated), (riding, gated), (riding, "mod m;\n"), (riding, "mod m;\n"), (riding, gated),
+                (riding.replace('rides_on_any = ["a"]', 'rides_on_any = ["z"]'), gated))]
+        finally:
+            MANIFESTS["pico"] = pico_manifest
+            globals()["validate_decl"] = judge_of
+    expect("a declaration that passed is judged again once it or the source it was held to is another, and no sooner",
+           loads == [("b", 1), ("b", 1), ("refused", 2), ("refused", 3), ("b", 3), ("refused", 4)])
     riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:
@@ -16505,6 +16555,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a tool of the form of platform tables is the Linux platform's, read as the shorthand's",
            tool_entry(tabled, "kconfiglib") == entry and tool_entry(tabled, "cmake") is None
            and bx_tools(read_decl_toml(tool_table_text(tabled, "zig") or "")) == {"zig": {"path": "z"}})
+    # Red where a run that reads one tool's table sees another table than the whole file's reader does, or is asked
+    # again for a change to a table beside it.
+    expect("the part of bx.toml that is a tool's table reads as the table in the whole file, in either form",
+           all(tool_table_text(decl_toml.part_of_text(text, tool_table_part(name)), name) == tool_table_text(text, name)
+               for text in (fleet, tabled, *([] if bx_text is None else [bx_text]))
+               for name in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL, "zig", "cmake")))
+    expect("and is the same text where another table changed",
+           decl_toml.part_of_text(tabled.replace('path = "z"', 'path = "y"'), tool_table_part("kconfiglib"))
+           == decl_toml.part_of_text(tabled, tool_table_part("kconfiglib")) != "")
     expect("the tool tables of a read bx.toml are the shorthand's top level or the Linux platform's",
            bx_tools({"tools": {"a": {}}}) == {"a": {}}
            and bx_tools({"platform": {"linux": {"tools": {"b": {}}}, "windows": {"tools": {"c": {}}}}}) == {"b": {}}

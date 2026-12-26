@@ -22,9 +22,11 @@ use crate::{At, Cancel, Clock, ComponentEnd, Outcome, Over, Pics, PicsAnswer, Re
 use super::*;
 
 mod member;
+mod pair;
 mod router;
 
 use member::Member;
+use pair::Pair;
 use router::Router;
 
 /// The faults, by name: a test case's file of `conformance/suite/ats/expected` names those the case
@@ -88,6 +90,10 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
+    /// It drops what it had of a message with a Frame or a Fragment of a number it had.
+    DropsUnderWay,
+    /// It takes no Request that leaves its target unsaid.
+    DropsUntargeted,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
@@ -96,6 +102,8 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends the session over a Request of a target it does not know.
+    EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
     EndsOverUnread,
     /// It ends a Request twice.
@@ -133,8 +141,12 @@ faults! {
     JoinsPriorities,
     /// It keeps a link with Frames of its own, and sends no KeepAlive.
     KeepsByFrames,
+    /// It keeps a key expression its peer undeclared, and takes none under its id.
+    KeepsExpression,
     /// It sends a KeepAlive before its Join.
     KeepsFirst,
+    /// It begins a session with the Fragments the one before it left.
+    KeepsFragments,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
     /// It takes a Close of the link alone for none.
@@ -251,6 +263,8 @@ faults! {
     SharesNumbers,
     /// It holds all that its peer sends for one priority.
     SharesPriorities,
+    /// It has one set of channels for all its sessions.
+    SharesSessions,
     /// It dials and says nothing.
     Silent,
     /// It sends a message after its Close.
@@ -263,6 +277,8 @@ faults! {
     StampsOnlyPuts,
     /// It stamps with a time of its own what its user gave one.
     StampsOwnTime,
+    /// Its InitAck states 64 bits for each resolution an InitSyn leaves unsaid.
+    StatesMostUnsized,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -277,6 +293,8 @@ faults! {
     StatesPriorities,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Request of any target.
+    TakesAnyTarget,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
     /// It takes an Interest of mode current alone, or of mode future alone, for none.
@@ -365,8 +383,8 @@ struct Implementation {
     patched: bool,
     /// Whether both sides of the session offered channels of priorities.
     of_priorities: bool,
-    /// The key expression its peer declared, after its id.
-    declared: Option<(u8, String)>,
+    /// The key expressions its peer declared, each after its id.
+    declared: Vec<(u8, String)>,
     /// The key expressions it declared, each after its id.
     named: Vec<(u8, String)>,
     /// The id of the Request of each query it indicated, after the handle of the query.
@@ -825,6 +843,13 @@ impl Implementation {
         }
     }
 
+    /// The key expression its peer declared under `id`.
+    fn declared_under(&self, id: u8) -> Option<&str> {
+        let mut declared = self.declared.iter();
+        let held = declared.find(|(of, _)| *of == id);
+        held.map(|(_, key)| key.as_str())
+    }
+
     /// Indicates the sample of the Push `message` to each subscriber whose key expression matches.
     fn takes_push(&mut self, message: &[u8], now: Instant) {
         const NAMED: u8 = 0x20;
@@ -834,12 +859,14 @@ impl Implementation {
         assert_eq!(body[0], PUT);
         let (length, payload) = Self::payload_of(message);
         let key = std::str::from_utf8(key).unwrap();
-        let before = match (&self.declared, message[1]) {
-            (_, 0) => String::new(),
-            (Some((id, before)), scope) if *id == scope => before.clone(),
-            _ => return,
+        let before = match message[1] {
+            0 => "",
+            scope => match self.declared_under(scope) {
+                Some(before) => before,
+                None => return,
+            },
         };
-        let key = &(before + key);
+        let key = &(before.to_string() + key);
         let payload = match self.fault {
             Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
@@ -1398,7 +1425,11 @@ impl Implementation {
 
     /// Takes a message of the establishment its peer began, or of the session after it.
     fn accepts(&mut self, message: &[u8], now: Instant) {
-        const INIT_SYN: u8 = 0xc1;
+        const INIT_SYN: u8 = 0x01;
+        const SIZED: u8 = 0x40;
+        const EXTENDED: u8 = 0x80;
+        // What an Init states that leaves S clear.
+        const DEFAULTS: [u8; 3] = [0x0a, 0xff, 0xff];
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
         const INTEREST: u8 = 0x19;
@@ -1407,8 +1438,8 @@ impl Implementation {
             _ => &[7; COOKIE],
         };
         match message[0] {
-            INIT_SYN if self.fault == Fault::Silent => {}
-            INIT_SYN => {
+            of if of & !(EXTENDED | SIZED) == INIT_SYN && self.fault == Fault::Silent => {}
+            of if of & !(EXTENDED | SIZED) == INIT_SYN => {
                 let (version, of) = (message[1], message[2]);
                 if version != 9 && self.fault != Fault::TakesOtherVersion {
                     return self.puts(now, &[0x23, 0x02]);
@@ -1420,14 +1451,20 @@ impl Implementation {
                     0b11 => return,
                     other => panic!("{other} is no client's role"),
                 }
-                let (sizes, extensions) = message[11..].split_at(SIZES.len());
-                assert_eq!(sizes[1..], SIZES[1..], "the batch size of the PICS");
-                assert_eq!(extensions, [0x27, 1], "the patch 1");
+                let unsaid = message[0] & SIZED == 0;
+                let (sizes, extensions) = match &message[11..] {
+                    extensions if unsaid => (&DEFAULTS[..], extensions),
+                    rest => rest.split_at(SIZES.len()),
+                };
+                let of_pics = unsaid || sizes[1..] == SIZES[1..];
+                assert!(of_pics, "the batch size of the PICS");
+                assert!(matches!(extensions, [] | [0x27, 1]), "no patch or 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
                 let least = |of: u8| (sizes[0] & of).min(SIZES[0] & of);
                 let stated = match self.fault {
                     Fault::StatesOwnIds => SIZES[0] & 0x0c | least(0x03),
                     Fault::StatesOwnSizes => SIZES[0],
+                    Fault::StatesMostUnsized if unsaid => 0x0f,
                     _ => least(0x0c) | least(0x03),
                 };
                 let sizes = [stated, sizes[1], sizes[2]];
@@ -1470,6 +1507,7 @@ impl Implementation {
             Fault::DropsExtended => return,
             _ => {}
         }
+        let target = target_of(message);
         let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
@@ -1478,11 +1516,23 @@ impl Implementation {
             (key, &rest[length..])
         };
         match message[0] & 0x1f {
-            DECLARE if message[1] & 0x1f == 0 && self.fault != Fault::LosesDeclared => {
-                self.declared = Some((message[2], key(3).0));
-            }
-            DECLARE => {}
+            DECLARE if self.fault == Fault::LosesDeclared => {}
+            DECLARE => match message[1] & 0x1f {
+                0 if self.declared_under(message[2]).is_none() => {
+                    self.declared.push((message[2], key(3).0));
+                }
+                1 if self.fault != Fault::KeepsExpression => {
+                    self.declared.retain(|(id, _)| *id != message[2]);
+                }
+                _ => {}
+            },
             REQUEST if self.fault == Fault::GivesNothing => {}
+            REQUEST if self.fault == Fault::DropsUntargeted && target.is_none() => {}
+            REQUEST if self.fault != Fault::TakesAnyTarget && target.is_some_and(|of| of > 2) => {
+                if self.fault == Fault::EndsOverTarget {
+                    self.ends_link(now);
+                }
+            }
             REQUEST => {
                 let Some(key) = self.key_of_request(message) else {
                     return self.ends_request(now, message[1]);
@@ -1574,6 +1624,7 @@ impl Implementation {
         const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
             _ if self.closed => return,
+            CLOSE if message[0] & EXTENDED != 0 && self.fault == Fault::DropsExtended => return,
             CLOSE if self.handle > 0 => {
                 const SESSION: u8 = 0x20;
                 if message[0] & SESSION == 0 && self.fault == Fault::KeepsLinkAlone {
@@ -1632,6 +1683,9 @@ impl Implementation {
                 let last = std::mem::replace(&mut self.taken[channel][priority], number);
                 if !self.comes_after(number, last) {
                     self.taken[channel][priority] = last;
+                    if self.fault == Fault::DropsUnderWay {
+                        self.fragments[channel][priority].clear();
+                    }
                 } else if of == FRAGMENT {
                     let follows = number == (last + 1) & self.largest;
                     self.takes_fragment(header, carried, (channel, priority), follows, now);
@@ -1763,6 +1817,22 @@ impl Plain<'_> {
     }
 }
 
+/// The target a Request says, when `message` is one and has no extension before that of the target.
+fn target_of(message: &[u8]) -> Option<u8> {
+    const REQUEST: u8 = 0x1c;
+    const EXTENDED: u8 = 0x80;
+    const TARGET: u8 = 0x34;
+    if message[0] & (EXTENDED | 0x1f) != EXTENDED | REQUEST {
+        return None;
+    }
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let extensions = &message[of.past_key(of.past_number())..];
+    (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
+}
+
 /// The network message `message` with no extension on it or on what it holds, as what reads one here
 /// takes it. A message that nothing here reads with an extension is given back as it is.
 fn without_extensions(message: &[u8]) -> Vec<u8> {
@@ -1855,8 +1925,8 @@ impl SystemAdapter for Implementation {
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
-            if *at <= now && *port == "ac" {
-                let ended = (control::control("ac".to_string()).link_closed)(Closed::Eof);
+            if *at <= now && port.starts_with("ac") {
+                let ended = (control::control(port.to_string()).link_closed)(Closed::Eof);
                 due.push((port.to_string(), Crossing::Value(ended)));
             } else if *at <= now {
                 let type_name = if *port == "ut" {
@@ -1921,7 +1991,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         peer_takes: 0,
         patched: false,
         of_priorities: false,
-        declared: None,
+        declared: Vec::new(),
         queries: Vec::new(),
         gets: Vec::new(),
         taken: [[0; PRIORITIES]; 2],
@@ -1933,6 +2003,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
         "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
+        "CF-UC-TWO-DIAL" => Box::new(Pair::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
@@ -2078,13 +2149,17 @@ fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
 
 #[test]
 fn a_link_has_the_control_port_of_its_component() {
-    let control = |id: &str| {
+    let controls = |id: &str| -> Vec<Option<String>> {
         let case = executable(&prepared(id)).unwrap();
-        let control = case.links[0].control.as_ref();
-        control.map(|control| control.port.clone())
+        let controls = case.links.iter().map(|link| link.control.as_ref());
+        controls
+            .map(|control| control.map(|control| control.port.clone()))
+            .collect()
     };
-    assert_eq!(control("TP-BATCH-1").as_deref(), Some("ac"));
-    assert_eq!(control("TP-SN-1"), None);
+    assert_eq!(controls("TP-BATCH-1"), [Some("ac".to_string())]);
+    assert_eq!(controls("TP-SN-1"), [None]);
+    // Of two links, the one it is named after.
+    assert_eq!(controls("TP-FRAG-15"), [Some("ac_lt1".to_string()), None]);
 }
 
 #[test]

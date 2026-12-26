@@ -259,13 +259,18 @@ pub(crate) struct PublisherStated {
 
 impl PublisherStated {
     /// Every node, no room and no listener.
-    pub(crate) const NONE: Self = Self {
-        node: DoorNode::NONE,
-        #[cfg(feature = "publisher-metadata")]
-        metadata: crate::publisher_record::MetadataRoom::NONE,
-        #[cfg(feature = "publisher-metadata")]
-        matching_listeners: 0,
-    };
+    pub(crate) const NONE: Self = Self::of(DoorNode::NONE);
+
+    /// `node` alone, no room and no listener.
+    pub(crate) const fn of(node: DoorNode) -> Self {
+        Self {
+            node,
+            #[cfg(feature = "publisher-metadata")]
+            metadata: crate::publisher_record::MetadataRoom::NONE,
+            #[cfg(feature = "publisher-metadata")]
+            matching_listeners: 0,
+        }
+    }
 }
 
 /// One door that declares an entity: its row of the one body [`declare`].
@@ -866,10 +871,7 @@ mod tests {
         /// `declare_stated` of the written row for `node`, into a fresh block of four words.
         fn stating(node: DoorNode) -> (ZResult, [usize; 4]) {
             let mut out = [0xAAusize; 4];
-            let publisher = PublisherStated {
-                node,
-                ..PublisherStated::NONE
-            };
+            let publisher = PublisherStated::of(node);
             // SAFETY: a live block of this frame; the kind reads no pointer but `out`.
             let rc = unsafe {
                 declare_stated(

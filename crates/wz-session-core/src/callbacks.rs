@@ -9,7 +9,7 @@
 
 use crate::decl_watch::DeclWatchEvent;
 use crate::declare::liveliness_sample::LivelinessSample;
-use crate::query_sink::{QueryRef, QueryRow};
+use crate::query_sink::{QueryRow, ShownQuery};
 use crate::reply_sink::ReplyRef;
 use crate::sink::SampleRef;
 use crate::wire_id::EntityId;
@@ -80,12 +80,12 @@ pub trait QueryableCallback: Send + Sync {
     /// `queryable`, the id the session declared the queryable under, which its replies name as
     /// upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
     /// `query.eid = eid;`).
-    fn ask(&self, query: &QueryRef<'_>, row: QueryRow, queryable: EntityId);
+    fn ask(&self, query: &impl ShownQuery, row: QueryRow, queryable: EntityId);
 }
 
 // The queryable callback of a set whose build answers no query: no row holds one, so none is made.
 impl QueryableCallback for core::convert::Infallible {
-    fn ask(&self, _query: &QueryRef<'_>, _row: QueryRow, _queryable: EntityId) {
+    fn ask(&self, _query: &impl ShownQuery, _row: QueryRow, _queryable: EntityId) {
         match *self {}
     }
 }

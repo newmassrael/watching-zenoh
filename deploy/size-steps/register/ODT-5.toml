@@ -1,11 +1,24 @@
-title = "the engine's layers between the door and the row as one body"
+title = "every bound of the two tables judged by one reading, its rows counted out of the body that writes one"
 design = "docs/size/steps/one-declaration-take.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "declare-engine-1226"
+change = "Ic1f07f797fe63806402f37493d0fd3dfdc15d7ac"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-declaration-1225"
-# Step 5 of 5 of the replacement ODT: it pays what ODT-4 left.
+# Step 5 of 6 of the replacement ODT, read at 7466e601036 over e23edda3b1f, static RAM 0 in each. With
+# ODT-4 the first two images are repaid, -128 and -8, and the last two owe 296 and 408, which ODT-6 is
+# to pay. The engine's decision and the tables' declaration as one frame was built and taken back: what
+# the decision captured was laid out in memory for it, 189 bytes more in the host image's declaration
+# and 118 more in the body that read it.
 estimate = [-700, 0]
-deletes = ["engine::decided_apart", "engine::planned_whole"]
+measured = ["nostd=-304", "pdef=-256", "api=-336", "ship=-172"]
+deletes = [
+    "SessionTables::entity_room",
+    "SessionTables::subscriber_kind_room",
+    "SessionTables::queryables_room",
+    "session_tables::quota_room",
+]
+adds = ["SessionTables::room", "SessionTables::crowded_room", "SessionTables::entity_bound", "RowWrite::leave"]
 after = ["ODT-4"]
