@@ -1258,69 +1258,12 @@ const _: () = assert!(
 );
 
 /// The handle at `val`, while its place still holds it: a copy of the owned session kept past
-/// `z_session_drop`, while the place stands, finds it vacant. The first to ask of a prepared
-/// session has its tables made ([`held_prepared`]).
+/// `z_session_drop`, while the place stands, finds it vacant.
 ///
 /// # Safety
 /// `val` is the `_val` of an owned session [`z_open`] made, whose memory still stands.
 unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
-    let held = SessionPlace::held(val as *const SessionPlace);
-    #[cfg(feature = "open-declared")]
-    if held.is_none() {
-        return held_prepared(val as *mut SessionPlace);
-    }
-    held
-}
-
-/// Keeps the makers of prepared sessions' tables out of one another ([`held_prepared`]). One lock
-/// of the process and not a word of each session's: a session's tables are made once in its life.
-/// Only a build more than one thread enters has it: on a chip this lock keeps the interrupts out,
-/// and the making of every table is long for that.
-#[cfg(all(feature = "open-declared", feature = "multi-thread"))]
-static TABLES_MADE: wz_platform::sync::Lock<()> = wz_platform::sync::Lock::new(());
-
-/// The handle of a prepared session, its tables made by the first door that comes to it, its start
-/// among them, and by one door where two come at once; `None` for a place that holds none. Out of
-/// line, so a door that finds the place holding its handle pays the read of its word alone.
-///
-/// # Safety
-/// As [`held_at`]'s, for the place at `_val`.
-#[cfg(feature = "open-declared")]
-#[cold]
-#[inline(never)]
-unsafe fn held_prepared<'a>(place: *mut SessionPlace) -> Option<&'a PicoSessionHandle> {
-    let make_once = || {
-        if SessionPlace::prepared(place) {
-            make_tables(place);
-        }
-    };
-    // A vacant place asks no lock; a prepared one is read again under it, as another door may have
-    // made the tables meanwhile.
-    #[cfg(feature = "multi-thread")]
-    if SessionPlace::prepared(place) {
-        TABLES_MADE.with(|()| make_once());
-    }
-    #[cfg(not(feature = "multi-thread"))]
-    make_once();
-    SessionPlace::held(place)
-}
-
-/// Make every table of the session prepared at `place` and have the place hold its handle: the one
-/// body that makes them, whether the open, the start or another door comes first. Nothing here
-/// refuses, takes memory or calls the program. Never inlined, for the stack: its frame has returned
-/// before any link is opened.
-///
-/// # Safety
-/// `place` is the place an open made a handle in ([`place_in`]), prepared; no other thread is in
-/// this call for it or lets it go meanwhile.
-#[cfg(feature = "open-declared")]
-#[inline(never)]
-unsafe fn make_tables(place: *mut SessionPlace) {
-    SessionPlace::hold(place, |handle| {
-        // SAFETY: the open parked the session behind this holder, which nothing used since: every
-        // other way to it asks the place, which holds nothing until this returns.
-        unsafe { Engine::build_parked(engine_held(handle)) }
-    });
+    SessionPlace::held(val as *const SessionPlace)
 }
 
 /// Let go of the handle at `val`, which closes its session. The place is vacant to every reader
@@ -7505,17 +7448,10 @@ unsafe fn assemble_read(
         });
     }
     let own = prepared.own();
-    // No session of a build without `open-declared` waits for its start, so its tables are made
-    // here, by the rows its open laid out: parked, those rows would be read again by a body that no
-    // longer knows them.
-    #[cfg(not(feature = "open-declared"))]
-    let engine = prepared.build().engine;
-    // SAFETY: the holder goes into the handle, which nothing reads through before the session's
-    // tables are made: its place holds nothing until then (`make_tables`), and is let go of by
-    // `release_handle` alone, which has them made first.
-    #[cfg(feature = "open-declared")]
-    let engine = unsafe { prepared.park() };
-    let drive = wz_capi_coop::Session::into_drive(engine);
+    // The tables are made here for a session that waits for its start too: made at the first door
+    // that came to one, every door of every session would ask whether they are, a program's step of
+    // it among them, on each turn.
+    let drive = wz_capi_coop::Session::into_drive(prepared.build().engine);
     // The handle is made where it lies, in the place of it the session's memory holds: never a
     // value in this frame.
     // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
@@ -7605,12 +7541,6 @@ unsafe fn steps_past_place(
     opening: &Opening,
     before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<(), OpenShort> {
-    // The session's tables, which a session left prepared has made by the first door that comes to
-    // it: its start, or a declaration below.
-    #[cfg(feature = "open-declared")]
-    if !opening.starts_later() {
-        make_tables((*zs)._val as *mut SessionPlace);
-    }
     // What `before` declares goes into the session before any link of it is opened, so each
     // link's first replay carries it.
     if let Some(hooks) = before.as_mut() {

@@ -1,4 +1,4 @@
-title = "a session's tables are made by its start, or by the first door that comes to it before"
+title = "a session's tables are made in one call, apart from what may refuse its open"
 design = "docs/size/steps/tables-at-open.md"
 section = "6.15"
 status = "branch"
@@ -7,15 +7,15 @@ change = "Idd5675c9a815d8a20753ade7c6ef17c7d582f74b"
 families = ["open-close"]
 cases = ["*"]
 owner = "alloc-open-1223"
-# Step 2 of 3 of the open's second half moved to the start: work is moved, not taken away, so the
-# prepare falls and the sum of the prepare, the start and the links must not rise. Its images against
-# the main it stood on: nostd +592 (text 480, rodata 112), pdef +224, api +64, ship +168, RAM 0 in all
-# four. The growth is the build that reads a parked session's rows again: `build_over` 277 and
-# `PRESET_REGIONS` 112 of nostd are the plan the compiler no longer knew there, `make_tables` 95. A
-# build without `open-declared`, which has no start to wait for, builds in the prepare's own frame
-# again and pays none of it. Instructions are filed here when they are read.
-# Stays until a declaration of an open's array is judged and written and told by the build (step B2 of
-# the declarations): an open handed such an array makes the tables inside its prepare, by the ordinary
-# door. That branch goes in the commit that brings the step.
+# Step 2 of 3 of the open's second half. Its first form made the tables at the first door that came to
+# the session. Against the main it stood on that form was nostd +592 (text 480, rodata 112), pdef
+# +224, api +64, ship +168, RAM 0 in all four; read in instructions, prepare +86, start +9, links
+# +97, a query +16, and an open 4,096 bytes less of memory. No table's making moved to the start, as
+# the measured open declares before it, and every door of every session, a program's step among them,
+# asked whether the tables were made. That form is gone: every open makes its tables where it prepared
+# them, and no door asks. Images and instructions of what is left are filed here when they are read.
+# `Prepared::park` and `Session::build_parked` have no caller in an ABI until the open declares its
+# array into a session it prepared (step B2 of the declarations), and go with that step if it does not
+# come.
 deletes = ["Session::hold_key_set", "CoopDrive::hold_links_to_first_step", "CoopDrive::hold_links_to_start", "CoopDrive::driven_by_program", "PicoSessionExt::faces", "PicoSessionExt::close_listeners"]
 after = ["ALLOC-two-steps"]
