@@ -2755,7 +2755,14 @@ impl PlaceState {
     ) -> bool {
         use crate::frame_encode::write_stop_fragment;
 
-        let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
+        // Bytes for a head: the stop carries none of the message.
+        let span = crate::frame_encode::FragmentSpan {
+            sn: stop.sn,
+            start: 0,
+            end: 0,
+            more: true,
+            first: false,
+        };
         if self.claim_fragment(io, stop.lane, &span, RoomAsk::Asked) != Reserved::Claimed {
             let _ = io.lend.unlent(io.wire);
             return false;
@@ -3911,8 +3918,6 @@ mod tests {
     ))]
     #[test]
     fn a_chain_cut_behind_a_kept_fragment_owes_its_stop_fragment() {
-        use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
-
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let socket = Socket::with_room(0);
         let credited = TxQueueConf {
@@ -3928,18 +3933,7 @@ mod tests {
         assert!(place.holds(), "the first fragment is kept");
         socket.room.set(8);
         assert!(!place.offer_held(&socket));
-        let mut stop = Vec::new();
-        crate::tx_buf::over_vec(&mut stop, |out| {
-            write_fragment(
-                out,
-                &FragmentSpan::stop(crate::sn::from_wire(1)),
-                FragmentBody::Bytes(&[]),
-                true,
-                None,
-            )
-            .map(drop)
-        })
-        .expect("the stop fragment encodes");
+        let stop = crate::frame_encode::build_fragment_drop_wire(1, true, None);
         let seen = socket.seen();
         assert_eq!(seen.len(), 2);
         assert_eq!(
@@ -3960,8 +3954,6 @@ mod tests {
     #[cfg(all(feature = "transport-fragmentation", feature = "tx-fragment-credit"))]
     #[test]
     fn a_chain_cut_without_fragment_credit_still_ends_with_its_stop_fragment() {
-        use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
-
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let socket = Socket::with_room(64);
         let uncredited = TxQueueConf {
@@ -3985,18 +3977,7 @@ mod tests {
             Ok(PushOutcome::ChainExpired),
             "a blocking message's chain cut once some of it left is its expiry"
         );
-        let mut stop = Vec::new();
-        crate::tx_buf::over_vec(&mut stop, |out| {
-            write_fragment(
-                out,
-                &FragmentSpan::stop(crate::sn::from_wire(1)),
-                FragmentBody::Bytes(&[]),
-                true,
-                None,
-            )
-            .map(drop)
-        })
-        .expect("the stop fragment encodes");
+        let stop = crate::frame_encode::build_fragment_drop_wire(1, true, None);
         let seen = socket.seen();
         assert_eq!(seen.len(), 2, "the first fragment, then the stop");
         assert_eq!(
@@ -4437,8 +4418,6 @@ mod tests {
     ))]
     #[test]
     fn a_kept_chain_whose_sender_spent_its_wait_is_cut_at_its_expiry() {
-        use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
-
         let conf = waits(0);
         let socket = Socket::with_room(64);
         let mut place = place(24, false);
@@ -4454,18 +4433,7 @@ mod tests {
             ),
             Ok(PushOutcome::ChainExpired)
         );
-        let mut stop = Vec::new();
-        crate::tx_buf::over_vec(&mut stop, |out| {
-            write_fragment(
-                out,
-                &FragmentSpan::stop(crate::sn::from_wire(1)),
-                FragmentBody::Bytes(&[]),
-                true,
-                None,
-            )
-            .map(drop)
-        })
-        .expect("the stop fragment encodes");
+        let stop = crate::frame_encode::build_fragment_drop_wire(1, true, None);
         let seen = socket.seen();
         assert_eq!(seen.len(), 2, "the first fragment, then the stop");
         assert_eq!(seen[1], stop, "the stop at the cut fragment's number");

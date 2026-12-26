@@ -989,9 +989,7 @@ pub struct FragmentPlan {
 }
 
 /// One fragment of a [`FragmentPlan`]: its SN, the byte range of the message it
-/// carries, whether more follow, and whether it opens the chain. `drop_marker`
-/// is set only on the payload-less stop fragment that announces an abandoned
-/// chain ([`FragmentSpan::stop`]), which no plan yields.
+/// carries, whether more follow, and whether it opens the chain.
 #[cfg(feature = "transport-fragmentation")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FragmentSpan {
@@ -1005,25 +1003,10 @@ pub struct FragmentSpan {
     pub more: bool,
     /// It opens the chain (the `0x2 First` marker).
     pub first: bool,
-    /// It is the stop fragment (the `0x3 Drop` marker).
-    pub drop_marker: bool,
 }
 
 #[cfg(feature = "transport-fragmentation")]
 impl FragmentSpan {
-    /// The stop fragment at `sn`: no payload, M set, the `0x3 Drop` marker
-    /// (the shape `build_fragment_drop_wire` writes).
-    pub fn stop(sn: crate::sn::Sn) -> Self {
-        Self {
-            sn,
-            start: 0,
-            end: 0,
-            more: true,
-            first: false,
-            drop_marker: true,
-        }
-    }
-
     /// The most bytes this fragment can take on the wire: the conservative
     /// header budget, the two one-byte markers, a possible `ext_qos`, and the
     /// chunk. What a slot is asked for before the fragment is written into it.
@@ -1157,7 +1140,6 @@ impl FragmentPlan {
             end,
             more,
             first: self.off == 0,
-            drop_marker: false,
         };
         self.off = end;
         // The SN advances past EVERY emitted fragment, the last one included,
@@ -1219,7 +1201,7 @@ pub fn write_fragment(
         reliable,
         span.more,
         span.first,
-        span.drop_marker,
+        false,
         ext_qos,
     );
     let reached = match body {
@@ -1262,9 +1244,8 @@ pub fn write_fragment(
     Ok(reached)
 }
 
-/// Lay the stop fragment at `sn` ([`FragmentSpan::stop`]) out next in `out`: its head alone, as it
-/// carries none of the message, so the bytes [`write_fragment`] writes for that span without
-/// the message's writer.
+/// Lay the stop fragment at `sn` out next in `out`: a head alone, M set and the `0x3 Drop` marker,
+/// as it carries none of the message (the bytes [`build_fragment_drop_wire`] composes).
 #[cfg(feature = "transport-fragmentation")]
 pub fn write_stop_fragment(
     out: &mut Layout<'_>,
@@ -1272,14 +1253,13 @@ pub fn write_stop_fragment(
     reliable: bool,
     ext_qos: Option<Priority>,
 ) {
-    let span = FragmentSpan::stop(sn);
     write_fragment_head(
         out,
-        crate::sn::to_wire(span.sn),
+        crate::sn::to_wire(sn),
         reliable,
-        span.more,
-        span.first,
-        span.drop_marker,
+        true,
+        false,
+        true,
         ext_qos,
     );
 }
@@ -2294,11 +2274,11 @@ mod fragment_tests {
         }
     }
 
-    /// The stop fragment's writer writes the bytes the fragment writer writes for the stop span,
-    /// on both channels, with and without `ext_qos`, at numbers that take one VLE byte and more.
-    /// Turned red by a stop fragment whose head differs from its span's in any marker or flag.
+    /// The stop fragment's writer writes the bytes the heap composes for one, on both channels,
+    /// with and without `ext_qos`, at numbers that take one VLE byte and more. Turned red by a
+    /// stop fragment whose head differs from the composed one's in any marker or flag.
     #[test]
-    fn the_stop_fragment_is_the_fragment_of_the_stop_span() {
+    fn a_stop_laid_out_is_the_stop_the_heap_composes() {
         for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
             for reliable in [false, true] {
                 for ext_qos in [None, Some(Priority::InteractiveHigh)] {
@@ -2308,18 +2288,7 @@ mod fragment_tests {
                         Ok(())
                     })
                     .expect("a stop fragment encodes");
-                    let mut want = Vec::new();
-                    crate::tx_buf::over_vec(&mut want, |out| {
-                        write_fragment(
-                            out,
-                            &FragmentSpan::stop(sn),
-                            FragmentBody::Bytes(&[]),
-                            reliable,
-                            ext_qos,
-                        )
-                        .map(drop)
-                    })
-                    .expect("the stop span encodes");
+                    let want = build_fragment_drop_wire(crate::sn::to_wire(sn), reliable, ext_qos);
                     assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
                 }
             }
@@ -3027,17 +2996,6 @@ mod qos_wire_tests {
                     lent.push(storage[..len].to_vec());
                 }
                 assert_eq!(lent, heap, "body of {len} bytes, ext_qos {ext_qos:?}");
-                let mut storage = [0u8; 64];
-                let stop = FragmentSpan::stop(3);
-                let len = over_slice(&mut storage, |out| {
-                    write_fragment(out, &stop, FragmentBody::Encoded(encode), true, ext_qos)
-                        .map(drop)
-                })
-                .expect("the stop fragment fits");
-                assert_eq!(
-                    &storage[..len],
-                    build_fragment_drop_wire(3, true, ext_qos).as_slice()
-                );
             }
         }
     }
