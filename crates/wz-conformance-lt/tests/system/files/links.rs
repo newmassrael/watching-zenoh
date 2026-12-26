@@ -14,11 +14,12 @@ use std::time::Duration;
 
 use sce_rust_runtime::json::Value;
 use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
+use socket2::SockRef;
 use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::fault::{Fault, HostError, Opening, Unmade, Unsent};
 use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
-use wz_conformance_lt::stream_link::{Heard, LinkEvent};
+use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent};
 use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
@@ -200,6 +201,86 @@ fn a_held_link_fills_and_is_heard_whole_once_its_hold_ends() {
     }
 }
 
+fn is_end(heard: Heard) -> bool {
+    match heard {
+        Heard::Link(arrival) => matches!(arrival.event, LinkEvent::Closed { .. }),
+        _ => false,
+    }
+}
+
+/// A tap that keeps the ends of links it is told, or refuses each.
+#[derive(Default)]
+struct Ends {
+    kept: Mutex<Vec<(String, Closed)>>,
+    refuses: bool,
+}
+
+impl Tap for Ends {
+    fn octets(
+        &self,
+        _link: &TappedLink,
+        _direction: Direction,
+        _at: Duration,
+        _octets: &[u8],
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn ended(&self, link: &TappedLink, _at: Duration, how: Closed) -> io::Result<()> {
+        if self.refuses {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "full"));
+        }
+        let mut kept = self.kept.lock().expect("a tap that did not panic");
+        kept.push((link.port.clone(), how));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_tap_is_told_how_the_implementation_ended_its_link() {
+    for how in [Closed::Eof, Closed::Reset] {
+        let ends = Arc::new(Ends::default());
+        let tap = Arc::clone(&ends) as Arc<dyn Tap>;
+        let (_link, heard, peer) = linked(tap, &Cancel::default());
+        if how == Closed::Reset {
+            let reset = SockRef::from(&peer).set_linger(Some(Duration::ZERO));
+            reset.expect("a peer that resets");
+        }
+        drop(peer);
+        until("the end of the link", || heard.try_iter().any(is_end));
+        let kept = ends.kept.lock().expect("a tap that did not panic");
+        assert_eq!(*kept, [("link".to_string(), how)]);
+    }
+}
+
+/// The drop of the link waits for its reader, which then has told all it tells.
+#[test]
+fn a_tap_is_told_of_no_end_the_lower_tester_made() {
+    for cancels in [true, false] {
+        let ends = Arc::new(Ends::default());
+        let cancel = Cancel::default();
+        let (link, _heard, _peer) = linked(Arc::clone(&ends) as Arc<dyn Tap>, &cancel);
+        if cancels {
+            cancel.cancel();
+        }
+        drop(link);
+        let kept = ends.kept.lock().expect("a tap that did not panic");
+        assert_eq!(*kept, [], "by a cancel: {cancels}");
+    }
+}
+
+#[test]
+fn a_tap_that_refuses_an_end_is_heard() {
+    let ends = Ends {
+        refuses: true,
+        ..Ends::default()
+    };
+    let (_link, heard, peer) = linked(Arc::new(ends), &Cancel::default());
+    drop(peer);
+    let said = until("the refusal", || heard.try_recv().ok());
+    assert_eq!(said, Heard::Untapped(KEY, full()));
+}
+
 /// Each of the two ends a hold with a reader inside it, whose link is then gone.
 #[test]
 fn a_held_link_ends_by_a_cancel_and_by_its_drop() {
@@ -211,11 +292,7 @@ fn a_held_link_ends_by_a_cancel_and_by_its_drop() {
         peer.write_all(&batch(&[1])).expect("a batch");
         if cancels {
             cancel.cancel();
-            let closed = |heard: Heard| match heard {
-                Heard::Link(arrival) => matches!(arrival.event, LinkEvent::Closed { .. }),
-                _ => false,
-            };
-            until("the end of the link", || heard.try_iter().any(closed));
+            until("the end of the link", || heard.try_iter().any(is_end));
         }
         let going = thread::spawn(move || drop(link));
         until("the end of the reader", || going.is_finished());

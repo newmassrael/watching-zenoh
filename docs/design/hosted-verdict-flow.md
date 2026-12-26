@@ -567,7 +567,7 @@ is the plan (its outputs) or an artifact a job reads:
 | every planned one | every job | (the plan) | `jobs`, `reuse`, `matrices` | implicit `success()`: a plan red skipped all | runs when the plan job did not pass |
 | ci.yml | cross-mcu | interop | the zenohd oracle artifact (Layer Qa) | `!cancelled()` | the same, by the guard |
 | ci.yml | zephyr-admin | interop | the zenohd oracle artifact (Layer Qza) | `!cancelled()` | the same, by the guard |
-| nightly.yml | nondefault-census-join | nondefault | every census shard's units | `always()` | the same, and the guard |
+| nightly.yml | nondefault-census-join | nondefault, nondefault-legs | every census shard's units, and the names each leg listed | `always()` | the same, and the guard |
 | nightly.yml | reduced-docs-settle | reduced-docs | every shard's findings | `always()` | the same, and the guard |
 | platform.yml | pico-size-recorded | pico-size-libraries | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
 | platform.yml | pico-size-join | pico-size-libraries, pico-size-recorded | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |

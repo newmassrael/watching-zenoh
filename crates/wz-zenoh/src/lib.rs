@@ -715,6 +715,16 @@ pub mod declaration_watch {
     };
 }
 
+/// # The lifecycle queries of a session's node
+///
+/// Who may ask a node to close or reset the sessions it has with a peer, and to say what it holds
+/// with one ([`Session::host_session_lifecycle`](crate::Session::host_session_lifecycle)). wz's own,
+/// not upstream's: a program that names it is not portable to zenoh.
+#[cfg(feature = "session-lifecycle")]
+pub mod session_lifecycle {
+    pub use crate::api::session_lifecycle::{HostedLifecycle, LifecyclePolicy};
+}
+
 /// # Publish/subscribe primitives
 ///
 /// The builders of a publication and of a publisher, the publisher and the subscriber.

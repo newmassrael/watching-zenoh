@@ -246,6 +246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it takes a share of, as a peer's descriptor is handed; a buffer that gives no view is
     /// handed its bytes.
     #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
     pub(in crate::engine) fn publish_to_subscribers(
         &self,
         keyexpr: &str,
@@ -256,6 +257,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
         }
+        self.hand_to_subscribers(keyexpr, payload, opts, shm)
+    }
+
+    /// [`Self::publish_to_subscribers`] once the session and the put's destination admit them.
+    // Out of line: the record is in no frame of the put while its links send, which is the put's
+    // deepest reach of the stack.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(never)]
+    fn hand_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        opts: &PublishOptions,
+        shm: super::InShm<'_>,
+    ) -> Result<usize, FanoutError> {
         let Some(held) = self.live() else {
             return Ok(0);
         };

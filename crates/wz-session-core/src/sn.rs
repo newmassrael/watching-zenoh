@@ -363,6 +363,11 @@ pub const GROUP_SN_CONDUITS: usize = if cfg!(feature = "transport-qos") {
     1
 };
 
+/// How many channels a peer numbers its frames and fragments on: each reliability of each conduit
+/// ([`GROUP_SN_CONDUITS`]). Each carries the fragments of one message at a time, so a peer has at
+/// most this many messages under way at once.
+pub const PEER_CHANNELS: usize = 2 * GROUP_SN_CONDUITS;
+
 /// The next numbers a send place numbers its frames from (`crate::send_place::SendPlace`): the ring
 /// its sender stated last, and for each conduit the place sends on (`T`, a row a conduit) the
 /// counts of its two channels, best effort and reliable, each read as its position on the ring.
@@ -461,6 +466,17 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         for row in self.counts.as_mut() {
             *row = [sn; 2];
         }
+    }
+
+    /// The bit of `(priority, reliable)`'s channel in a set of a place's channels: one of two for
+    /// a place that sends on one conduit, and two a conduit, at most eight, for one that sends on
+    /// each.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    #[inline(always)]
+    pub fn channel(&self, priority: crate::qos::Priority, reliable: bool) -> u16 {
+        let row = Self::row(self.counts.as_ref().len(), priority);
+        1u16.wrapping_shl(u32::from(reliable))
+            .wrapping_shl(u32::try_from(row).unwrap_or(0).wrapping_mul(2))
     }
 
     /// The ring the counts are read on: the one its sender stated last.

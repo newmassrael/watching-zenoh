@@ -671,7 +671,10 @@ untracked note.
   pin moves one SCE landing at a time (SCE ADR 0078 section 4):
   `python3 scripts/lib/sce_autoroll.py plan --sce <SCE clone at origin/main>`
   names the next landing, the branch, the regeneration commands and the
-  checks, and changes nothing.
+  checks, and changes nothing. Whether the candidate may move is read by
+  `python3 scripts/lib/pin_door.py`: `made --out FILE` in a clean checkout of
+  it, then `judge --made FILE`, with `--pairs` where it builds other code
+  than its base. It exits 0 (it may), 1 (this blocks it) or 2 (unknown).
 - **Zenoh (Rust) core crates** (`zenoh`, `zenoh-protocol`, `zenoh-codec`,
   `zenoh-buffers`, `zenoh-keyexpr`, `zenoh-config`, `zenoh-link-*`) at the
   pinned version, `UPSTREAM_VERSION` in `scripts/lib/upstream_feature_census.py`.

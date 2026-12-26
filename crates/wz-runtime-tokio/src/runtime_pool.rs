@@ -96,13 +96,11 @@
 //! That is not hypothetical; it is what R2366 did to
 //! `WriterHandle`, whose drop detached and
 //! waited on sender liveness. So the obligation is explicit here: **a task named
-//! onto a subsystem must be ended by something its owner controls.** Derived
-//! over the 25 named spawns, all 25 now are — eight by an abort-on-drop owner
-//! (`AbortOnDrop` and the per-type `Drop`s modelled on it), two by treating a
-//! closed stop-channel as an RAII shutdown (the multicast pumps), one by the
-//! seal a dropped `WriterHandle` now
-//! raises, two self-terminating and bounded, and twelve in binaries the process
-//! exit ends.
+//! onto a subsystem must be ended by something its owner controls.** Each named
+//! spawn is: by an abort-on-drop owner (`AbortOnDrop` and the per-type `Drop`s
+//! modelled on it), by treating a closed stop-channel as an RAII shutdown (the
+//! multicast pumps), by the seal a dropped `WriterHandle` raises, by itself and
+//! bounded, or, in a binary, by the process exit.
 //!
 //! ## Why two seams keep an ambient escape
 //!
@@ -110,7 +108,7 @@
 //! under observation therefore has to share a runtime with whoever advances
 //! that clock, or the two are reading different clocks and the observer sees
 //! real seconds where it expected virtual instants. Those two seams —
-//! `WriterHandle::spawn_on` and `DigestPublisher::spawn_on` — take a
+//! `WriterHandle::spawn_on` and `SnapshotService::spawn_on` — take a
 //! `tokio::runtime::Handle` for that reason, with the subsystem-naming `spawn`
 //! delegating to them. It is a public general form rather than a test hook: a
 //! host driving wz from its own reactor needs it for the same reason.

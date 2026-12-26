@@ -468,6 +468,12 @@ pub(super) struct CoopSession {
     /// The runtime admin space the document enables (`adminspace/enabled`), declared once the
     /// session stands ([`CoopSession::host_admin_space`]); `None` where it does not.
     admin_space: Option<wz_capi_coop::admin_space::AdminSpace>,
+    /// The role the node opened as, which its lifecycle queries' keys name.
+    #[cfg(feature = "session-lifecycle")]
+    whatami: wz_session_core::WhatAmI,
+    /// Whether the node hosts its lifecycle queries ([`CoopSession::host_session_lifecycle`]).
+    #[cfg(feature = "session-lifecycle")]
+    hosts_lifecycle: std::sync::atomic::AtomicBool,
     /// The row of each entity the session declared, by the id the API names it by: the engine
     /// names an entity by its row and the wire by its id ([`SessionApi::entity_id_of`]), and an
     /// undeclaration is handed the id.
@@ -748,6 +754,10 @@ impl CoopSession {
                 policy,
                 publication_qos: session.publication_qos,
                 admin_space,
+                #[cfg(feature = "session-lifecycle")]
+                whatami,
+                #[cfg(feature = "session-lifecycle")]
+                hosts_lifecycle: std::sync::atomic::AtomicBool::new(false),
                 rows: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 shm_promotion: session.shm_promotion,
@@ -891,6 +901,78 @@ impl CoopSession {
         if let Err(refused) = declared {
             tracing::error!("Unable to serve the admin space: {refused}");
         }
+    }
+
+    /// Host the lifecycle queries of the node under `policy`, a queryable on each of their key
+    /// expressions as the node's own, which its close ends. A node whose policy holds no key of its
+    /// zid hosts them and refuses every sealed command, saying why.
+    #[cfg(feature = "session-lifecycle")]
+    pub(super) fn host_session_lifecycle(
+        &self,
+        policy: crate::api::session_lifecycle::LifecyclePolicy,
+    ) -> ZResult<crate::api::session_lifecycle::HostedLifecycle> {
+        use std::sync::atomic::Ordering;
+
+        use wz_capi_coop::lifecycle::{SessionLifecycle, COMPLETE};
+        use wz_capi_port::{ListenerAsk, QueryRow, QueryableSink};
+        use wz_open_plan::lifecycle_seal::{
+            lifecycle_reset_seed_from_os_entropy, lifecycle_seal_from_os_entropy,
+            LifecycleSealError,
+        };
+        use wz_session_core::query_sink::QueryRef;
+
+        // Read before the node is marked, so a refused host leaves it free to be asked again.
+        let seed = lifecycle_reset_seed_from_os_entropy()
+            .map_err(|error| zerror!("no entropy for the table of the resets taken: {error}"))?;
+        let zid = wz_session_core::zid_hex::zid_to_zenoh_hex(&self.drive.zid());
+        let seal = match policy.node_key {
+            None => Err(String::from("the node was given no key of its zid")),
+            Some(key) => match lifecycle_seal_from_os_entropy(&zid, &policy.grants, key) {
+                Ok(seal) => Ok(seal),
+                Err(error @ LifecycleSealError::Entropy(_)) => {
+                    return Err(zerror!("{error}").into());
+                }
+                Err(error) => Err(error.to_string()),
+            },
+        };
+        if self.hosts_lifecycle.swap(true, Ordering::Relaxed) {
+            return Err(zerror!("the node hosts its lifecycle queries already").into());
+        }
+        let queries =
+            SessionLifecycle::new(self.drive.engine_hold(), self.whatami, policy.grants, seed);
+        let (queries, unsealed) = match seal {
+            Ok(seal) => (queries.with_seal(seal), None),
+            Err(why) => (queries, Some(why)),
+        };
+        let key_exprs = queries.patterns();
+        let queries = std::sync::Arc::new(queries);
+        for key in &key_exprs {
+            let queries = std::sync::Arc::clone(&queries);
+            let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _| {
+                if let Some(answered) = queries.answer(query, row) {
+                    tracing::debug!("lifecycle query {}: {answered:?}", query.keyexpr);
+                }
+            });
+            SessionApi::declare_entity_on_wire(
+                self.drive.engine_ref(),
+                key,
+                port_glue::wire_key_of(0, None),
+                None,
+                ListenerAsk::queryable(
+                    port_glue::engine_locality(Locality::Any),
+                    COMPLETE,
+                    false,
+                    sink,
+                ),
+            )
+            .map_err(|refused| {
+                zerror!("the lifecycle queries on {key} are not hosted: {refused}")
+            })?;
+        }
+        Ok(crate::api::session_lifecycle::HostedLifecycle {
+            key_exprs,
+            unsealed,
+        })
     }
 
     /// The quality of service `qos/publication` sets for a publication on `key_expr`, from the
@@ -1858,6 +1940,13 @@ mod tests {
         feature = "time-base"
     ))]
     mod routers;
+    #[cfg(all(
+        feature = "session-lifecycle",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod session_lifecycle;
     #[cfg(all(
         feature = "shared-memory",
         feature = "app-transport",
