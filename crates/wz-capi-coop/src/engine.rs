@@ -10184,6 +10184,19 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
         && !transport_under(state)
 }
 
+/// [`refuses_unlinked`] of a session no link of which came up since its open, read as a hold lets
+/// go: no peer has said anything its write filters could judge a write by. A face that stands and a
+/// group that is up each came up once, so a port that listens is the one transport it may hold.
+#[inline(always)]
+fn unspoken_yet<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    !state.engine.link_came_up
+        && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+        && state.engine.policy.send_without_link().refuses_unlinked()
+        && !state.engine.transport.holds_transport(0)
+}
+
 /// Whether a link of the session `state` is the take of came up, the session holds no transport now
 /// and it refuses a write for want of one ([`refuses_unlinked`]).
 #[inline(always)]
@@ -13676,7 +13689,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // on is left as it was last written: no plan is made before a filter stands, and each part
         // of it only grows.
         let keeps_none = tables.keeps_no_write_filter();
-        if keeps_none && published.verdicts.names_none() {
+        // Nor has one before any link of its came up, while no entity of its own stands that a filter
+        // or a listener could count: a filter with no word holds nothing back and is wanted by none
+        // here (`Session::holds_back_in`, `Session::way_of`), which is what its word would say.
+        if (keeps_none || (unspoken_yet(self) && tables.subscribers().is_empty()))
+            && published.verdicts.names_none()
+        {
             return;
         }
         // A prepared put stands on what a plan and a verdict do, and on its row's way and node,
@@ -13724,6 +13742,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let unlinked = refuses_unlinked(self);
         let stands = unlinked && self.engine.link_came_up;
         let unspoken = unlinked && !self.engine.link_came_up;
+        #[cfg(all(test, feature = "std"))]
+        assert_eq!(
+            unspoken,
+            unspoken_yet(self),
+            "a face that stands or a group that is up came up once"
+        );
         let judged = judged && !unspoken;
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
