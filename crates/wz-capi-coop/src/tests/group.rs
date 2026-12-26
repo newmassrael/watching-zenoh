@@ -4328,8 +4328,8 @@ mod asked {
     /// them asking before any was answered, are each answered by every other member once, whichever
     /// order they are stepped in: a member hears the answers to the others' gets as it hears its
     /// own, and takes none of them for its own. Turned red by a group's Requests carrying the ids
-    /// a link's do (`group::GroupIds`), which every session draws alike: the answers to another's
-    /// get then reach the first one that asked and spend the Finals it is owed.
+    /// a link's do (`wz_session_core::wire_id::RequestNames`), which every session draws alike: the
+    /// answers to another's get then reach the first one that asked and spend the Finals it is owed.
     #[test]
     fn the_gets_members_of_a_group_ask_at_once_are_each_answered_their_own_answers() {
         for order in [
