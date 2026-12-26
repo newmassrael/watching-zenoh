@@ -12281,6 +12281,27 @@
         "a put whose link waits for room in place, as in the pico C library's form, answers its wait spent when the stream ends inside that wait, an error but not the link lost",
         "the race of zenoh-pico itself was read in its code and not reproduced, so its answers beside a half-cleared transport have no row in the differential cells"
       ]
+    },
+    "Round 7859": {
+      "decision_summary": "The door tells the object writes of each script from its content: gate scopes parsed every script of the tree for every submission, and was the longest gate of most of them.",
+      "changes_bullets": [
+        "scripts/lib/git_tree.py: what the scope rule finds in a script is kept by its path, its text, this file and the interpreter, in one record a machine holds for the trees judged side by side; a script that moved is read, and a module that does not parse is kept by nothing",
+        "scripts/lib/git_tree.py: the docstrings and the guards of a module are looked for only where a word of it asks for them",
+        "the cases of the scope rule hold that a script is told by its path and its text together, that a refusal is said each time, that a record that does not read is written over, and that a record does not grow with every tree"
+      ],
+      "verification_bullets": [
+        "the old and the new reading find the same 57 writes in the 508 scripts of the tree, and the rule the same findings",
+        "processor seconds of the rule over the tree on one machine: 19.3 before, 15.5 where nothing is kept, 0.04 where every script is",
+        "git_tree.py --selftest passes with 76 cases, and ten static gates pass",
+        "land_preflight.py --tip ends 0 with nothing left unjudged"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the selftest of pico_windows_package.py is the next long arm of the door: it reads 33 s of the tree whenever one of its wide globs moves",
+        "read the seconds of gate scopes in the submissions after this one against the 22.7 s median before it"
+      ]
     }
   },
   "inventory_entries": {
