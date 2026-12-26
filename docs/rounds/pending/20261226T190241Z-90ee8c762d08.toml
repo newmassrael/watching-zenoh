@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three reds of one night, read to their names. Layer A4 refused ten tests as wz against wz tests that claim another implementation's proof: nine of them grade the conformance suite's upper testers, programs built above zenoh-pico's library, zenoh's crate and zenoh-c's, and say what they grade, and the corpus reader knew no such road; the tenth runs wz's library against the test's own socket and claimed zenoh-pico's proof. Layer A3 found scouting-static complete with no test naming what it gates: the tokio tests that named it went with that engine's, and the module's own fifteen never spelled its name. The mutation scope of the sequence module missed thirteen changes where its row holds six.
+'''
+changes = '''
+- The corpus reader takes the suite's register of upper testers as a road to upstream, of a class no proof kind accepts
+- The test of a close beside an open session claims no proof of zenoh-pico's
+- The tests of scout_static name the module their feature gates
+- The sequence module's tests ask a row a priority, a channel's bit, a gap of one number, a best effort gap after a reliable frame, and what a build reacts to
+- PlaceSn::channel compiles in a test build of any form, so the default form's mutation run can judge it; no product build moves
+'''
+verification = '''
+- wz-session-core's sn tests pass in the default form (40) and, with the scout_static ones, under scouting-static and transport-qos (59)
+- Nine changes of the sequence module made by hand, one build each, turn at least one of its tests red, and the clean tree is green
+- wz-verify's crossimpl_corpus tests pass (8, and 1 that asks for the repository's own claims is not run)
+- clippy with warnings denied is clean on wz-session-core in both forms and on wz-verify, all targets
+- The size verdict was not read: the change is tests and one test-build gate, so no product image moves
+- Layers A3, A4 and Cmut were not run: their verdict is the lanes' own
+'''
+carry = '''
+- The thirteen missed changes were not read from the run's log, which was not at hand: the tests answer the changes a reading found, and the scope's next night says whether its row holds
+- The two threads' test of one channel runs under the feature `model` alone, which the mutation lane does not turn on
+'''
