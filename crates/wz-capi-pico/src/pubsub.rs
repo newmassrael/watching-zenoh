@@ -820,7 +820,7 @@ impl SampleParts {
             &source,
         ];
         let mut starts = [core::ptr::null::<u8>(); 6];
-        let block = Block::laid(&lent, &mut starts, into).ok_or(NoRoom)?;
+        let block = crate::bytes::lay_parts(&lent, &mut starts, into).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at, source_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()

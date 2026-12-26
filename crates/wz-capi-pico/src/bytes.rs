@@ -124,6 +124,18 @@ impl Place<Pools> for LayIn<'_> {
     }
 }
 
+/// The parts of a value kept past its callback, laid in one block ([`Block::laid`]).
+// Out of line where a reply may be lent walked, which only a cache of the session's own lends:
+// a kept sample, a kept query and such a reply lay their parts through this one body.
+#[cfg_attr(feature = "advanced", inline(never))]
+pub(crate) fn lay_parts(
+    parts: &[&ByteBuf],
+    starts: &mut [*const u8],
+    into: LayIn<'_>,
+) -> Option<Block> {
+    Block::laid(parts, starts, into)
+}
+
 // --- payloads -------------------------------------------------------------
 
 /// `value` in a box of its own, or [`NoRoom`] with `value` let go of when the heap refuses the

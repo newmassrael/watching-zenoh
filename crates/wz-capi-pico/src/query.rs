@@ -570,7 +570,7 @@ impl QueryMarshal {
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
-            crate::bytes::Block::laid(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
+            crate::bytes::lay_parts(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
         Ok(EscapedParts { block, starts })
     }
 

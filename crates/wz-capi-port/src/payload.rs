@@ -233,9 +233,9 @@ impl<M: PayloadMemory> Block<M> {
     /// there is none. `None` when there is no room for all of them: no free block of the arena, or
     /// a slot too short, which the claim records and keeps; never a block of the arena in a slot's
     /// place.
-    // Out of line where a reply may be lent walked, which only a cache of the session's own lends:
-    // a kept sample, a kept query and such a reply lay their parts through this one body.
-    #[inline(never)]
+    // Whether one body lays for every caller is the ABI's to say, by the kinds of value its build
+    // keeps: it calls this from a body of its own.
+    #[inline(always)]
     pub fn laid(
         parts: &[&ByteBuf<M>],
         starts: &mut [*const u8],
