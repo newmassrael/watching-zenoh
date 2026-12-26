@@ -11645,6 +11645,30 @@
         "the frame sizes, the two stack peaks and the four images of this step, read after the landing and written in the register",
         "the bytes the replacement OC owes, paid back by its end; the first candidate is one call site of write_face in write_lane"
       ]
+    },
+    "Round 7829": {
+      "decision_summary": "An item whose generated code nobody has made is no longer waited for by the call that submits it. The making runs in a process of the item's own, which has bx derive the commit on main as the landing queue's integrator does and submits the item once that took it.",
+      "changes_bullets": [
+        "scripts/lib/land_making.py makes what the landing derives of a commit, keeps its state by commit, and submits the item on success",
+        "scripts/lib/apart.py holds the start of a program that outlives its caller, which queue_forms.py and land_making.py share",
+        "land_preflight.py asks bx's preview of the landing in place of a run of its own, and the worktree it kept for that run is gone",
+        "land_preflight.py --tip begins the making for the lane, and --check --making leaves it to scripts/land.sh with exit 3",
+        "scripts/land.sh waits for a making for 30 seconds, then ends with LAND_MAKING=<commit>; --wait <commit> and --status read it",
+        "a program its caller gave up on before it was loaded is ended, so what was called not started does not go on"
+      ],
+      "verification_bullets": [
+        "the selftests of land_making.py, land_preflight.py and queue_forms.py pass; scripts/land.sh runs in the second against a stand-in for bx",
+        "the arms hold that an item is submitted once, that a refused or unanswered preview submits nothing and says why, and that a wait goes on to the item",
+        "land_preflight.py --tip refuses nothing on the merge with main",
+        "bx's own preview was not run by these checks; the first landing that moves a generator's input runs it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the seconds of a submission that moves a generator's input, before and after, are to be read from the landings' records",
+        "an item stacked on one ahead that changes the same inputs is derived again by the integrator in its turn"
+      ]
     }
   },
   "inventory_entries": {
