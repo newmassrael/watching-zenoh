@@ -9422,6 +9422,15 @@
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 session-unicast" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 storage-profile" = ""
 
+# The ids a link's peer was told, where the session keeps the table and a link may be under
+# `on-use` (`keyexpr-declare-on-use`): a row for each in the link itself, so none takes memory.
+"wz-session-core:declared_keyexprs:::8dc2b187" = "wz-session-core|hook|declared_keyexprs::|"
+"wz-session-core:declared_keyexprs:::8dc2b187 declare-keyexpr" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 declare-undeclare" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 keyexpr-declare-on-use" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 session-keeps-keyexprs" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 session-unicast" = ""
+
 # The key expressions a session declared, kept on the session for every link
 # (`session-keeps-keyexprs`, a selector the C library's cooperative engine names): a link of such
 # a build has no room for a table and records nothing it is told, where the default build's link
@@ -9432,15 +9441,6 @@
 "wz-session-core:declared_keyexprs:::9e6965aa declare-undeclare" = ""
 "wz-session-core:declared_keyexprs:::9e6965aa session-keeps-keyexprs" = ""
 "wz-session-core:declared_keyexprs:::9e6965aa session-unicast" = ""
-
-# The ids a link's peer was told, where the session keeps the table and a link may be under
-# `on-use` (`keyexpr-declare-on-use`): a row for each in the link itself, so none takes memory.
-"wz-session-core:declared_keyexprs:::deab63d0" = "wz-session-core|hook|declared_keyexprs::|"
-"wz-session-core:declared_keyexprs:::deab63d0 declare-keyexpr" = ""
-"wz-session-core:declared_keyexprs:::deab63d0 declare-undeclare" = ""
-"wz-session-core:declared_keyexprs:::deab63d0 keyexpr-declare-on-use" = ""
-"wz-session-core:declared_keyexprs:::deab63d0 session-keeps-keyexprs" = ""
-"wz-session-core:declared_keyexprs:::deab63d0 session-unicast" = ""
 
 # A lane of copied samples keeps the link's peer of each (`delivery_lane::copied::`).
 "wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
@@ -10488,14 +10488,14 @@
 
 # A link under `on-use` with no row left to note a declaration it told, in the build whose session
 # keeps the table (`session-keeps-keyexprs`).
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole|"
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee codec-frame" = ""
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee declare-keyexpr" = ""
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee declare-undeclare" = ""
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee keyexpr-declare-on-use" = ""
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee session-keeps-keyexprs" = ""
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee session-unicast" = ""
-"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:0d6910ee storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole|"
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 keyexpr-declare-on-use" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-keeps-keyexprs" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 storage-profile" = ""
 
 # What a retraction names on a link under `on-use` (`keyexpr-declare-on-use`), in the heap
 # session's build with every declaration kind, where the link holds the key expressions it
