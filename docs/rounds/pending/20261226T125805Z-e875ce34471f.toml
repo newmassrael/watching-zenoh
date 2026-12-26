@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The get's message and the hold of its own queryables' leg have names of their own, so the coop engine compiles again in the form of one thread with local-queryable.
+
+dfba2d4eb468 bound the get's message as own in a body that already held own, the hold of the leg its own queryables owe. Only the forms that bind the message in that body and compile local-queryable met the clash, so the default form stayed green. No code of any form changes but the name.
+'''
+changes = '''
+- The message a get hands its links is named message in the get's body, apart from own, the hold of its own queryables' leg.
+'''
+verification = '''
+- wz-capi-coop, leg 8dc7a778's form, tests::local_query:: 24 passed, 0 failed.
+- wz-capi-coop, default form, clippy --all-targets with -D warnings: green.
+- The same form failed to compile before it, with five errors in the get's body.
+'''
+carry = '''
+- None.
+'''
