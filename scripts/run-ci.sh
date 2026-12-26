@@ -4862,6 +4862,9 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # What a landing puts together for the first time (scripts/lib/land_compiles.py): which one build of a merged tree is
+    # asked for, and how the queue's set is started, over a fixture repository; nothing is compiled.
+    _runci_leg land_compiles.selftest -- python3 scripts/lib/land_compiles.py --selftest
     # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
     # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
     # fixture repository with a fleet that stands in for the machines.
@@ -23472,10 +23475,11 @@ PY
     # The pico C ABI's default build on the cooperative engine joins the group a connect locator
     # names as its one transport, as pico's client does: a client that connects to a group beside a
     # peer that listens on it, and two clients that both connect to it, exchange puts through the
-    # exported symbols. Serial, for the group space.
+    # exported symbols, and the addresses a member's link gives open its group again. Serial, for
+    # the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
-        cargo test -p wz-capi-pico --features connect-joins-group,config-policy "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connect-joins-group,config-policy,connectivity "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }
