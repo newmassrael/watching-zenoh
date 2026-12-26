@@ -668,6 +668,26 @@ About 350 of the 3,512 of the chain of a declaration are to leave the deepest ca
 moves **M** (dadea128d06 on d2e6a29321c): each of the four is built `wz_told_at_once`, which keeps no
 debts, so the walk is in the C library's form alone. The peaks are not measured.
 
+### 8.10 ZL: a link's place still at zero is not zeroed
+
+A session's block comes zero from the system, and the first link made in a row found its room in it
+zeroed again, twice over: the kernel's room whole before the parameters were laid, and then each field
+of the kernel that starts at zero. In the second session's first link, single-threaded, 26 lines of
+the C library's fill lie there, 10 of them of memory nothing else in the phase touches **M**
+(`a1ee7790487`, stated profile).
+
+| what | how |
+|---|---|
+| a row's first kernel | made in the zero it lies in: a kernel's token ids start at 1 and only grow, so a counter at 0 says no kernel was made there (`SessionCore::kept_params_place`) |
+| a row's later kernels | the room is zeroed as before, once |
+| the fields that start at zero | left as they lie (`left_empty`), so `init_core` holds no store for them; a type may be left so only where it says that zero bytes are its empty value (`ZeroEmpty`) |
+| a build with its assertions | looks that a room said to be new is zero |
+| an accepted link's name | the one placed text of the crate, whose empty value writes its length alone |
+| deleted | `Locator` of the accepted links' table |
+
+Sizes against its base: nostd -16, pdef -16, api -16, ship -32, RAM +0. 13 lines of data **E**; the
+lines are not counted yet.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);
