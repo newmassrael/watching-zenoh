@@ -5425,6 +5425,11 @@
 "wz-capi-pico:config::tests:::40fdf50b config-document" = ""
 "wz-capi-pico:config::tests:::40fdf50b config-limits" = ""
 
+# The tables doors of their own write in a config (`config_beside`), whose one test asks any of the
+# three features that have one.
+"wz-capi-pico:config_beside::tests:::643275c1" = "wz-capi-pico|hook|config_beside::tests::|"
+"wz-capi-pico:config_beside::tests:::643275c1 key-wire-forms" = ""
+
 # The table a session runs of its config's `zext/e2e` (`config-e2e`), with the supervisor of the
 # streams its catalog supervises (`e2e-supervision`): `config_e2e::tests::`.
 "wz-capi-pico:config_e2e::tests:::2fa46d4d" = "wz-capi-pico|hook|config_e2e::tests::|"

@@ -11032,6 +11032,44 @@
       "carry_forward_bullets": [
         "the seconds of a refused submission are to be read from the submissions after this lands: the one that showed the fault knew its conflict at 15 s and answered at 223 s"
       ]
+    },
+    "Round 7799": {
+      "decision_summary": "Three more steps of the open of a session, each a body the open walked for what a config does not state. A program's transport judges a locator by the one reading of an endpoint, where it had lists of its own. An open whose config names no persistence is answered at once, and a build that reads no such key holds no reader of one. The key ids, link statements and groups a config states lie in one value, so a config that states none of the three asks once.",
+      "changes_bullets": [
+        "Deleted: app_transport's refused_open with its two lists, and the call of kind_for_locator",
+        "Deleted: the calls of hex_bytes and pico_uuid_wire apart, and open_flag and open_timeout in a build that reads no such key",
+        "Deleted: the write, the copy and the drop of three tables in a config that states none of them",
+        "One answer differs: over a program's transport an endpoint tcp/?x, which names no address, is refused as tcp/ is; it was passed over"
+      ],
+      "verification_bullets": [
+        "158, 83, 99 and 1 tests of the changed parts pass; clippy of two forms, fourteen static gates and four of wz-verify return 0",
+        "The preflight of the tip returns 0 over main 088943544b5"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four images are being measured; the register rows of OC-3b, OC-5b and OC-6 hold estimates until then",
+        "The instructions of a second session's prepare are estimated at 490 fewer, and are read with the next count of the open cells",
+        "open/prepare of a second session still loses to zenoh-pico; the layout of its budget over every owner is owed"
+      ]
+    },
+    "Round 7800": {
+      "decision_summary": "The gate that holds the ABI filing's declared inputs to what a filing reads ran that reading with the machine's own python, which finds the pinned Kconfig interpreter through bx.toml, and outside an action, where every tool reads the table of its memory budget. A filing does neither, so on a machine of the build fleet the gate named two files no filing opens as missing from the declaration. It now reads the filing as bx runs it: with the interpreter the filing's script uses, and under the action's name. Where that interpreter is absent the gate fails and names it.",
+      "changes_bullets": [
+        "scripts/lib/capi_abi_baseline_gate.py: the filing is audited with the interpreter of the pinned kconfiglib and as the action abi-file",
+        "scripts/lib/changed_gate_selftests.py: an audit takes the interpreter and the environment the arm is started with"
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate.py --check on a build machine: PASS, 42 baselines, 0 deferred; --selftest of both modules: rc 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
