@@ -9,7 +9,9 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Read on the shared library at 567ddbfba4d: ReadySet 72, TLS Transport 40, the TLS identity 32,
 # DrawsEntropy 32, PaceClock 32, the executor's table of no cell 24 B: 232 in all.
-estimate = [0, 128]
+# The images were read with RL-8d2's step in the same head: -230, +42, -118 and -32 B of the two. This
+# row is that less RL-8d2's own.
+measured = ["nostd=-170", "pdef=+86", "api=-74", "ship=-20"]
 deletes = [
     "the &dyn ReadySet and its box",
     "the &mut dyn DrawsEntropy, EntropyCount and BareHandle",
