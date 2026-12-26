@@ -14276,6 +14276,47 @@
       "carry_forward_bullets": [
         "A publication with neither a time nor a source is heard twice while its hearer is linked to fewer of the region's gateways than its sender, as upstream's is."
       ]
+    },
+    "Round 7954": {
+      "decision_summary": "A get whose request no link took answers the failed send whatever queryables its own session has, and asks none of them.\n\nA session whose local-queryable policy is on asks its own queryables once its links were asked. It asked them whether or not a link had taken the request, and each one asked counted as a leg issued, so the count hid the refusal: the get answered Z_OK, and the program read its own answer as the whole of the network's. zenoh-pico's get delivers to its own session only when the send succeeded, and answers the send's error with the query unregistered otherwise.\n\nThe leg to the session's own queryables is now owed only while the get stands. In the hold that settles a get no link took, that leg goes back with the links', so the get ends refused there, its callback told so and dropped before the call returns, and the row of the Final its own queryables would have owed is free for the next get.\n\nA get that one of two links took is as before: it stands, and the session's own are asked. A get for the session alone sends nothing and is not touched.",
+      "changes_bullets": [
+        "wz-capi-coop: Session::issue_order gives the leg of the session's own queryables back in the last settling round where no link took the get, and enters that round for a get refused under the take",
+        "tests: a_get_no_link_took_is_refused_and_asks_no_queryable_of_the_session, a_get_one_of_two_links_took_asks_the_sessions_own_queryables (wz-capi-coop), a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session (wz-capi-pico)",
+        "the simulated world loses the writes of a datagram socket as it loses a datagram end's (Sim::lose_writes_to), so a second face can lose its writer",
+        "the test leg wz-capi-pico:*:24b1f6a5 is built with local-queryable too, so a listed leg runs the wz-capi-pico test"
+      ],
+      "verification_bullets": [
+        "red on a1071b41b6f (the tests alone): wz-capi-pico send_failure_world:: 10 passed, 1 failed (each of its five failures answered (0,1,1), not (-100,0,1)); wz-capi-coop 8 passed, 2 failed (Ok(2) where Err(Unavailable) is due). The two-link test failed there by the simulated world, not by the engine: it holds the case the fix must leave alone",
+        "on 25df5622146, wz-capi-coop tests::local_query:: with listen and local-queryable: 23 passed",
+        "on 6a8b87d56dc, the same tests in the one-thread form of the leg 8dc7a778: 24 passed; not run again after the two-link test came to count by atomics",
+        "on 25df5622146, wz-capi-pico in the form of the leg 24b1f6a5, with its filters send_failure_world, locality, query, get, querier, entity_settings and config_policy: 129 passed",
+        "clippy with all targets, exit 0 each, on 25df5622146: wz-capi-coop and wz-capi-pico in their default form, wz-capi-coop with every feature, and the router_role form 240be29a; on 6a8b87d56dc: wz-capi-pico in the form of Layer C1bf's host",
+        "sizes against fb28b0110a: nostd, api and pdef +0 flash and +0 RAM",
+        "18 static and ported gates: exit 0; the door's preflight onto main 9f2a0c69adc: exit 0",
+        "not run: whole suites; anything on Windows; the size of the shipped library"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7955": {
+      "decision_summary": "Since the tokio engine left the zenoh package, its default names the cooperative engine, whose host form states single-context: each runtime's cells are reached by one context at a time, under the session's lock. The gate of the crate layers reads that as a choice a library makes for its program, and refuses it for zenoh and for zenoh-ext. Neither can leave the choice to its program. Upstream's program opens a session with zenoh's defaults, and an engine without the feature would take a critical section that program does not link; upstream's zenoh-ext turns zenoh's defaults on by its own default, so a program that names zenoh with none of them counts on that. Both are held as findings of debt D1, which four rows held already.",
+      "changes_bullets": [
+        "deploy/crate_layers.toml: two accepted rows, zenoh -> default and zenoh-ext -> default, each with why the choice stands there and what repays it.",
+        "docs/design/crate-layers-and-hooks.md: D1 counts six findings, names who turns the feature on, and names the cells the repayment makes generic."
+      ],
+      "verification_bullets": [
+        "On the commit of the first row alone the gate of the crate layers, run by the coordinating session, took zenoh's row and named zenoh-ext as its one finding left, with 32 accepted and none stale. The second row holds that finding; the gate was not run on the tip that has both. The door's --tip on that tip: rc 0. Upstream's default was read in its manifest at the pinned version. No code changed; nothing was built and no test was run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt D1: the section the runtime's cells are guarded by becomes a type each runtime is made with, named by its owner, through the tasks' cells, the timers, the held gates and the links, and single-context is removed; the six rows of D1 go with it. It is taken up once the tokio engine is gone."
+      ]
     }
   },
   "inventory_entries": {
