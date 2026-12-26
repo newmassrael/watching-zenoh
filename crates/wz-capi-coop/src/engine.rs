@@ -7794,7 +7794,8 @@ const fn stop_ends(run: usize, stopped: usize) -> bool {
 #[cfg(feature = "queryable")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryShareRefused {
-    /// Past the rows the session's open kept for the caches, the most a share may be.
+    /// Past the rows the session's open kept for the caches, the most a share may be, or any share
+    /// where it kept none.
     PastKept {
         /// The rows the open kept.
         reserved: usize,

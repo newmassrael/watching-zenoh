@@ -1024,7 +1024,15 @@ fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {
             engine.history_queryables().map(|state| state.declared),
             Some(kept)
         );
-        assert_eq!(engine.share_history_queryables(0), Ok(()));
+        let none = match kept {
+            0 => Err(crate::HistoryShareRefused::PastKept { reserved: 0 }),
+            _ => Ok(()),
+        };
+        assert_eq!(
+            engine.share_history_queryables(0),
+            none,
+            "no share is stated where no row is kept"
+        );
         assert_eq!(
             engine.history_queryables().map(|state| state.share),
             Some(0)

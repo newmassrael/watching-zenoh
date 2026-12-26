@@ -6495,12 +6495,16 @@ fn history_caches_take_the_rows_kept_for_them_and_then_a_common_one() {
 }
 
 /// With no rows kept a cache's queryable is counted as an application's: the bound
-/// `MAX_QUERYABLES` holds both, as it did before rows could be kept. Turned red by a cache
-/// refused for want of a kept row.
+/// `MAX_QUERYABLES` holds both, and there is no share to state, not even of none. Turned red by a
+/// cache refused for want of a kept row, or by a share taken where no row is kept.
 #[test]
 fn with_no_rows_kept_a_cache_takes_a_common_row() {
     let mut tables = held_tables(&small_rows());
     assert_eq!(tables.history_queryables().reserved, 0);
+    assert_eq!(
+        [0, 1].map(|share| tables.share_history_queryables(share)),
+        [Err(ShareRefused { reserved: 0 }); 2]
+    );
     declare_queryable_as(&mut tables, "h/c", true, 1).expect("the common row");
     assert_eq!(
         declare_queryable_as(&mut tables, "h/app", false, 2),
