@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A configuration composed its layers of policy again at every open, though each of its doors had judged and could have written them. It now holds the composed policies: a statement is written at its place as it is made, bits say which layer made it, and the open reads the snapshot where it lies. A statement the build refuses is refused by the door that is handed it and is never held, so an open refuses none; the open's own answer for one goes. The first step of an open reads the configuration and only then calls the assembly of the session, so the frames of the two no longer lie one on the other.
+'''
+changes = '''
+- crates/wz-session-core/src/stated_policies.rs: StatedPolicies, a snapshot and the places the document and the doors stated
+- crates/wz-session-core/src/policy_document.rs, policy_binding.rs, profile_table.rs, limit_binding.rs: Profile::each_over makes each profile's snapshot a constant; the composition at an open is gone
+- crates/wz-capi-pico/src/config_policy.rs, scout.rs, include: the doors write the snapshot; an open is lent it
+- crates/wz-capi-pico/src/session.rs: place_in reads the configuration and hands it to assemble_read
+- docs/size/steps/reloc-free.md, docs/zenoh-logic-as-sce-kinds, deploy/size-steps, deploy/test-sets/removed.toml: the steps OD-5 and OD-6, the images they grow, and twelve tests of the composition gone
+'''
+verification = '''
+- wz-session-core with every feature, the policy, profile and limit tests: 257 passed
+- wz-capi-pico in a form that carries the document door, the config, document, limits, scout, key id and session tests: 357 passed
+- a door's statement no longer over the document's, a document let go kept, a policy the document states twice taken: one test of the core fails for each
+- clippy of wz-session-core, default and with every feature, and of wz-capi-pico in its default form, in that form and with several threads and no document, all targets, warnings denied: passes
+- the static gates and the landing preflight: pass
+- one thread, against the tree the branch began at: a prepare is 607 instructions fewer in the plain cell and 1,746 under a profile, the open's deepest stack 3,904 to 3,176 B
+- the four judged images grow by 240 to 356 bytes, no memory
+'''
+carry = '''
+- the open's deepest stack is still 336 B over the reference's; its frame is the assembly's
+- the growth of the images is not repaid
+- the reader of a document still keeps a frame of about 2,200 B for its rows
+'''
