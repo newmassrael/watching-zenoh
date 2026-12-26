@@ -1101,6 +1101,7 @@ impl ChainSlots {
 
     /// Let the chains take at most `shared` slots past what the table keeps for each of them; every
     /// slot of the table until this is said.
+    #[cfg(feature = "peer-row-pools")]
     pub(crate) fn share(self, shared: usize) {
         self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
     }
