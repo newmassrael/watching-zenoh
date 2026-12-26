@@ -81,7 +81,8 @@ extern "C" {
  * it, either count left 0 takes the bound for the two, and a count left 0
  * whose limit holds no bound is refused. The other counts are as stated, 0
  * being none, so a program that reserves its own pools states the configs it
- * opens from and the bytes of the payload arena its payloads take. A count of an object the build has none of is not read.
+ * opens from and the bytes of the payload arena its payloads take. A count of
+ * an object the build has none of is not read.
  *
  * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
  * tokens (z_cancellation_token_new) lie in a pool of their own,
