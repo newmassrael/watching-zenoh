@@ -5423,7 +5423,8 @@ mod tests {
             stack.drained();
             sent += stack.receive(&wire[sent..]);
             sent += stack.receive(&wire[sent..]);
-            while let Some(unit) = link.pump().next_unit() {
+            let mut next = link.pump().next_unit();
+            while let Some(unit) = next {
                 // SAFETY: the link stands, and the unit is over below.
                 let batch = unsafe { unit.bytes() };
                 assert_eq!(batch, batch_of(read), "batch {read}");
@@ -5431,9 +5432,7 @@ mod tests {
                     copied += 1;
                 }
                 read += 1;
-                if !link.pump().unit_over(unit, AfterUnit::ReadOn) {
-                    break;
-                }
+                next = link.pump().unit_after(unit);
             }
         }
         assert_eq!(sent, wire.len());

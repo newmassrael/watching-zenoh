@@ -543,6 +543,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-round-prose"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "wz-corpus",
+]
+
+[[package]]
 name = "wz-verify"
 version = "0.1.0"
 dependencies = [
@@ -556,6 +564,7 @@ dependencies = [
  "wz-corpus",
  "wz-home-path",
  "wz-plan",
+ "wz-round-prose",
 ]
 
 [[package]]

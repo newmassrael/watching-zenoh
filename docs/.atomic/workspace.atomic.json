@@ -11093,6 +11093,129 @@
         "only the default form is asked, so a crate that fails in another form alone is still the forms' to find",
         "only the repository's own workspace is asked for"
       ]
+    },
+    "Round 7802": {
+      "decision_summary": "TP-FRAG-6 passed zenoh once, which skips a sequence number after each fragmented message. A library picks its initial number at random. Where it begins at 124 to 127, the first message passes the largest number of 8 bits, and the case ended there, before a second message could show the number skipped. It now ends only once a whole message has followed another as well.",
+      "changes_bullets": [
+        "TP-FRAG-6: it counts the messages it read whole, and passes after the second at the earliest.",
+        "The made implementation takes the initial number a test gives it, and confirms requests past the twenty-third.",
+        "a_skipped_number_is_found_wherever_the_numbers_begin: seven initial numbers, with the fault and without it.",
+        "The record of wz's zenoh-c library is of the case as it is now."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on zenoh, zenoh-c and wz's library of each: 1 passed.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The live run on zenoh-pico and wz's library of it was not made: the reference form of that library did not compile on main then. The record of zenoh-pico from before replays to a pass."
+      ]
+    },
+    "Round 7803": {
+      "decision_summary": "Three tests meet the program's calls with the read that drops a lost link, the peer having closed the session. zenoh-pico's read task clears the transport under a lock its sends do not take, so an undeclaration there writes on a transport half freed (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);`). wz does not have that race: the look that loses a link drops its parts under the session's lock and inside the link's send place, and an undeclaration and a put on a key wait for the session's lock, a publisher's put sent from what its last put left for the place. The call and the read are threads of the model checker's run in the simulated world: the link's stream lets the call go from inside its drop and gives way to it there, so the gap is opened in every schedule searched, with no sleep and no repeat, and in none does the call return before the drop has ended. A put its publisher's filter holds back takes neither lock and does return inside the drop.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: new, an undeclaration, a put and a publisher's put beside the read that drops a lost link",
+        "crates/wz-capi-coop/src/tests/sim.rs: a test may run beside the drop of the session's stream",
+        "scripts/lib/nondefault_test_legs.toml: a leg of these tests in the pico C library's form with the model checker",
+        "no line of the engine changes"
+      ],
+      "verification_bullets": [
+        "the three tests pass in the pico C library's form, in the default form and in the form of one lock",
+        "a mutant that lets go of the send place before it drops the link turns the publisher's put red in the pico form, returned inside the drop in 215 of the 241 schedules it began there; the other two tests stay green, as the session's lock still holds them",
+        "no mutant that drops the link without the session's lock was run",
+        "clippy with all targets of wz-capi-coop in the pico form and the default form with the model checker, and in the default form, no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a publisher's blocking put that waited for the drop answers sent where the build sends it from what its last put left, though it left on no link and the session refuses such a write (send-without-link = refuse); a put decided after the loss is refused. The test holds the wait alone and not that answer",
+        "the race of zenoh-pico itself was read in its code and not reproduced"
+      ]
+    },
+    "Round 7804": {
+      "decision_summary": "Give the prose of a round a binary of its own, and build the gates' binary for the wait on it",
+      "changes_bullets": [
+        "the three rules a filing asks of a round's prose are the crate wz-round-prose, over the corpus reader and nothing of the other gates; the gates of the tree grade by its functions",
+        "scripts/wz-verify.sh keys, makes and keeps that binary apart, and answers the three questions with it",
+        "the action wz-round-prose has no other gate among its inputs, and the filing takes its product and not the gates' binary",
+        "the report of a gate and the text helpers moved to wz-corpus, which both binaries stand on",
+        "the release profile builds the crates of tools/wz-verify at a low level with no link-time pass, and what they stand on at a high one; the profile the holds run in keeps its level"
+      ],
+      "verification_bullets": [
+        "tests by name: wz-verify 853 passed and 10 ignored, wz-round-prose 3 passed",
+        "clippy of wz-verify, wz-round-prose and wz-corpus with all targets and warnings denied: clean",
+        "one build of the gates' binary for a test, with the crates below it not cached: 578 s of CPU before and 255 s after; fact_owner_gate --check takes 27 s of CPU before and 32 s after, one run each"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "over the 190 filings of one day the gates' binary had 39 keys, and the three rules with their reader 13 at most; the count after this lands is to be read from the record",
+        "the submission and the integrator's hook still wait for the gates' binary where its key is new"
+      ]
+    },
+    "Round 7805": {
+      "decision_summary": "Since a take ends at the record it leaves, a link was told of each unit's end by a call that asked all a\nbuffer has to be asked, and between two units of one place it read the front twice: once to pass the first\nover, once to hand the next. A session that reads on is now handed the unit behind the one it passes. A\nplace a batch ends is let go of in line, and unit_over is left for a buffer, a unit kept and a walk that ended.",
+      "changes_bullets": [
+        "session_drive.rs: SessionDatagramLink::unit_after hands the next unit; AfterUnit::ReadOn is gone",
+        "stream_link.rs: a place that holds more stays the link's and its front is read once; one its batch ends is let go of without unit_over",
+        "stream_link.rs: the asks of a held place in keep_pool, read_out_turn and next_unit go, as a place is held with a unit alone",
+        "one-read.md 6.1, the register row one-read-5d with what it cost, and the row one-read-5d2"
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop --all-features, the modules of the links and the pump: 271 pass",
+        "wz-mcu-session-acceptor accept: 2 pass",
+        "wz-capi-coop --all-features direct_receive, app_step, face_routers, queryable, listen, group and the modules beside them: 1000 pass, 1 fail",
+        "wz-capi-coop direct_receive, one face with concurrent reads: 43 pass, 2 fail",
+        "Both failing tests fail on main since abcd721a547 and pass on its parent: a_look_with_no_replay_turn_due_holds_no_send_place_for_one, a_clients_bookkeeping_is_its_reads_own_entry_with_no_look",
+        "clippy -D warnings, rc 0: wz-runtime-coop and wz-capi-coop, default, all features and one printed form each",
+        "Image nostd -32 bytes, RAM 0; pdef, api and ship not read when this was written",
+        "Not measured: instructions and L1 misses of a message"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "5e of one-read: a step a mark called for asks nothing of links_tell and ReadyRows",
+        "5f of one-read: a step with nothing to do reads one line of the session",
+        "the images' bytes of 5d (nostd 192, pdef 304, api 304, ship 288) and 5a (pdef 96, api 144), paid at the sum of 5e and 5f"
+      ]
+    },
+    "Round 7806": {
+      "decision_summary": "The two sets that judge main's feature forms and its test legs after a landing ask bx for the band \"after\" instead of the lowest one. In that band a run goes before one that names no band on a quarter of each machine's memory, and in the lowest band past it, so a landing still waits for no machine a turn holds. Before the move, read at 2026-12-26 09:25: of the units that hold an answer the oldest was answered 12.2 hours ago for the forms and 10.1 for the legs, 450 and 196 units owe one, and the turns that had ended took 33 to 121 minutes for the forms and 27 to 102 for the legs, each ended by the next landing before it had answered all it asked. The same two are read again half a day later. The other sets keep the lowest band, so that the effect can be told apart.",
+      "changes_bullets": [
+        "bx.toml: checks.postsubmit-forms and checks.postsubmit-legs ask for the band after"
+      ],
+      "verification_bullets": [
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "the values before the move are of bx's account of the after-landing sets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the two values read again half a day after the landing; the other sets' band after that"
+      ]
+    },
+    "Round 7807": {
+      "decision_summary": "What stands of main after its landings, printed by one command, now has a line of the builds made after a landing of what it put together: how many turns of the last day asked how many builds, how many answers were red, and how long after the landing they came. The owner turned these builds on under a bound of 30 core-minutes a day, and bx keeps no processor time of a turn yet, so the line is red past a number of builds that stays under the bound where each costs what the dearest measured one did. bx keeps the turns of its last landings alone, and where those are fewer hours than a day the line says so.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: lately, printed by --show; COMPILES_MOST"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: 257 cases",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the core-minutes themselves are said once bx's account holds a turn's processor time"
+      ]
     }
   },
   "inventory_entries": {

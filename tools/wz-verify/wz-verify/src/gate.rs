@@ -19,13 +19,15 @@ use wz_corpus::trace::{LOCATION, STDIN};
 #[cfg(test)]
 use wz_corpus::ObjectId;
 use wz_corpus::{Corpus, Error, Read, SourceFile, Tracer};
+use wz_round_prose::Of;
 
 use crate::counts::{OfFiles, Parts};
 #[cfg(test)]
 use crate::kept::{hold_unless_kept, HOLDS};
 use crate::text::fnmatch;
 
-pub use wz_corpus::argparse::{Arg, Cli, Exit};
+pub use wz_corpus::argparse::{Arg, Cli};
+pub use wz_corpus::Report;
 
 /// Every workflow whose steps wire a lane, the push gate first: `runci_plan.HOSTED_WORKFLOWS` of
 /// the scripts, read by every gate that reads a lane's hosted job.
@@ -258,16 +260,6 @@ pub trait Gate: Sync {
     }
 }
 
-impl From<Exit> for Report {
-    fn from(exit: Exit) -> Report {
-        Report {
-            stdout: exit.stdout,
-            stderr: exit.stderr,
-            code: exit.code,
-        }
-    }
-}
-
 /// What a change moves: the paths whose content is that of none of its parents.
 #[derive(Debug, Default)]
 pub struct Moved {
@@ -340,38 +332,6 @@ pub const NO_BASE: &str = "one tree has no base to compare a count with: a landi
 impl Tally {
     pub fn total(&self) -> usize {
         self.held.values().sum()
-    }
-}
-
-/// What a gate prints, and its exit code.
-#[derive(Debug, Default)]
-pub struct Report {
-    pub stdout: String,
-    pub stderr: String,
-    /// The exit code, as the script's `sys.exit` gives it: 0 passes, 1 fails, 2 is a usage
-    /// error, and a gate may give others.
-    pub code: u8,
-}
-
-impl Report {
-    pub fn out(&mut self, line: impl AsRef<str>) {
-        self.stdout.push_str(line.as_ref());
-        self.stdout.push('\n');
-    }
-
-    pub fn err(&mut self, line: impl AsRef<str>) {
-        self.stderr.push_str(line.as_ref());
-        self.stderr.push('\n');
-    }
-
-    /// A gate that could not judge: `message` on stderr, exit 1.
-    pub fn refused(message: impl AsRef<str>) -> Report {
-        let mut report = Report {
-            code: 1,
-            ..Report::default()
-        };
-        report.err(message);
-        report
     }
 }
 
@@ -586,6 +546,15 @@ impl Context {
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// What `question`, one of `wz-round-prose`, answers of this tree.
+    pub fn asked<T>(&self, question: impl FnOnce(&Of) -> T) -> T {
+        question(&Of {
+            root: &self.root,
+            tracer: &self.tracer,
+            corpus: &|| self.corpus(),
+        })
     }
 }
 
