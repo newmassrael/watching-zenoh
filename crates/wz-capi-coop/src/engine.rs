@@ -252,7 +252,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::sn::sn_resolution_admitted;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::step_lend::LendCell;
-use wz_session_core::timestamp_visibility::exposed_by;
+use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::unicast_rx::{ChosenStage, RouterLend};
 use wz_session_core::wire_id::{EntityId, ExprId};
@@ -9547,7 +9547,7 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         let shown = self.shown.exposes();
         #[cfg(not(feature = "advanced"))]
         let shown = self.shown;
-        shown || !wz_session_core::timestamp_visibility::HIDES
+        shown || !HIDES
     }
 
     /// Hand `sample` to the callback: the one place a sample is handed to a subscriber's
@@ -22029,7 +22029,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // it states none, applied to the get's callback, after its replies are
                 // consolidated; a snapshot's tokens are shown as they came.
                 let expose = match query {
-                    Some(query) if wz_session_core::timestamp_visibility::HIDES => {
+                    Some(query) if HIDES => {
                         query.expose_timestamp.resolve(&core.engine.policy)
                     }
                     _ => true,
@@ -24735,6 +24735,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn counts_querier_matches_by_inclusion(&self) -> bool {
         self.live()
             .is_some_and(|core| core.0.engine.policy.querier_matching_includes())
+    }
+
+    /// The answer to a write of a publisher that states a time of its own, where the publisher was
+    /// not declared to stamp: refused while the session's `entity-timestamp-opt-in` is on, as the
+    /// policy says. `unasked` says whether the write is such a one, and is asked only in a build
+    /// whose domain holds that value ([`HIDES`]); any other build refuses none and reads nothing.
+    /// A closed session answers here that it refuses none: its writes are refused as a closed
+    /// session's are.
+    // Inline whatever its size, so that a build that refuses none keeps nothing of the call.
+    #[inline(always)]
+    pub fn admit_stamped_put(
+        &self,
+        unasked: impl FnOnce() -> bool,
+    ) -> Result<(), wz_capi_port::StatementNotHonoured> {
+        if HIDES
+            && unasked()
+            && self
+                .live()
+                .is_some_and(|core| !exposed_by(&core.0.engine.policy))
+        {
+            return Err(wz_capi_port::StatementNotHonoured::StampedPut);
+        }
+        Ok(())
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].
