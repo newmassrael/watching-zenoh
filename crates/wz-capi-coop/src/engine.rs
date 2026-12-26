@@ -9509,7 +9509,7 @@ type LinkTx<'a, C, D> = direct::FaceTx<'a, C, D>;
 /// The link of a face of a session over `L`, for an engine of callbacks `Abi`, as a read of the
 /// session reaches it: a view of the face's row, which lies apart from the session's state where
 /// the read steps the one link itself (`direct`). Every send of the session on a face lends the
-/// link's session through it (`send_on`).
+/// link's session through it ([`with_link`]).
 type FaceLink<'w, C, L, Abi> = direct::DirectWire<'w, L, C, Abi>;
 
 /// What the session's record of a face keeps of the link placed in the face's row
@@ -9524,7 +9524,7 @@ type FacePlaced<C, L, Abi> = direct::DirectPlaced<L, C, Abi>;
 /// of them while it holds the session. A debug build fails on it; a release build owes the send's
 /// debt, as any other form does. The take that decides a publish holds no face's
 /// place, so a publish's leg or an operation that waits for the lock may hold the one it tries: it
-/// reads a held place as a link not lent ([`send_through`]). A question that take asks of the
+/// reads a held place as a link not lent ([`with_link`]). A question that take asks of the
 /// faces' links is no send and may find one held as well (`ask_through`).
 #[inline(always)]
 fn found_held<U>(lent: &Lend<U>) {
@@ -9539,42 +9539,6 @@ fn found_held<U>(lent: &Lend<U>) {
         SendHere::any(),
         "a send on a face's link is made without the session's send lock"
     );
-}
-
-/// Send `send` over the link `wire` views: the link's session is lent to it by a try of the place
-/// that holds the link, under the session's lock with the caller
-/// ([`LendsSession::try_session`]). `send` reads the session's state it was made under, its
-/// tables among them, on the calling thread the lend runs it on. `Some` with whether the link
-/// took it; `None` while the link holds no session. A step of the link that answers yes or no (a
-/// batch's, or how the link names a key) is lent through it too.
-#[inline(always)]
-fn send_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    wire: &impl LendsSession<Session = LinkSession<C, D>>,
-    send: &dyn SendTo<C, D>,
-) -> Option<bool> {
-    let lent = lend_on(wire, send);
-    found_held(&lent);
-    lent_took(lent)
-}
-
-/// Whether the link a try lent took the send; `None` where the try lent no link.
-#[inline(always)]
-fn lent_took(lent: Lend<bool>) -> Option<bool> {
-    match lent {
-        Lend::Lent(took) => Some(took),
-        Lend::Held | Lend::Empty => None,
-    }
-}
-
-/// The lend of the session of the link `wire` holds to `send`, by a try that waits for nothing
-/// ([`LendsSession::try_session`]): what `send_on` and `ask_through` read their answer from.
-// Out of line and over `dyn`: one body lends a link for every send of the session.
-#[inline(never)]
-fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    wire: &impl LendsSession<Session = LinkSession<C, D>>,
-    send: &dyn SendTo<C, D>,
-) -> Lend<bool> {
-    wire.try_session(|session| send.send_to(&session.actions))
 }
 
 /// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
@@ -9956,25 +9920,48 @@ fn names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     own
 }
 
-/// Send `send` to the peer of the face whose record holds `wire`: through the held face's wire
+/// Hand `send` the link of the face whose record holds `wire`: through the held face's wire
 /// in `tx` where `wire` lies in the face whose place the caller holds, taken before the
-/// session's lock (`Session::live_on_link`), and by a try of the face's place otherwise
-/// ([`send_on`]). Whether the link took it; `None` while the face's place holds no wire, or is
+/// session's lock (`Session::live_on_link`), and otherwise by a try of the place that holds the
+/// link, under the session's lock with the caller ([`LendsSession::try_session`]). `send` reads the
+/// session's state it was made under, its tables among them, on the calling thread the lend runs
+/// it on. What it answered; `None`, with `send` not run, while the face's place holds no wire, or is
 /// not lent. The send through the held place neither waits nor is owed. Under the take that
 /// decides a publish, which holds no face's place (`FaceTx::deciding`), another holder may have
 /// the place tried: the take may not wait for it under the session's lock, so the link is not
 /// lent, and the caller answers for a face it could not reach.
+#[inline(always)]
+fn with_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks, U>(
+    wire: &direct::DirectWire<'_, L, C, Abi>,
+    tx: LinkTxOf<'_, C, L>,
+    send: impl FnOnce(&LinkActions<C, SinkOf<L>>) -> U,
+) -> Option<U> {
+    if let Some(held) = tx.held_wire(wire) {
+        return held.map(|held| send(&held.actions));
+    }
+    let lent = wire.try_session(|session| send(&session.actions));
+    #[cfg(wz_face_places)]
+    let another_may_hold = tx.holds_no_place();
+    #[cfg(not(wz_face_places))]
+    let another_may_hold = false;
+    if !another_may_hold {
+        found_held(&lent);
+    }
+    match lent {
+        Lend::Lent(answer) => Some(answer),
+        Lend::Held | Lend::Empty => None,
+    }
+}
+
+/// [`with_link`] of a send handed by its table: whether the link took it.
+// Its lend made once for every such send.
+#[inline(never)]
 fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
     send: &dyn SendTo<C, SinkOf<L>>,
 ) -> Option<bool> {
-    match tx.held_wire(wire) {
-        Some(held) => held.map(|held| send.send_to(&held.actions)),
-        #[cfg(wz_face_places)]
-        None if tx.holds_no_place() => lent_took(lend_on(wire, send)),
-        None => send_on(wire, send),
-    }
+    with_link(wire, tx, |actions| send.send_to(actions))
 }
 
 /// Whether the link of `actions` has room for a change of the declarations, waited for within a
@@ -10003,7 +9990,7 @@ fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C
 /// the faces' places: the take that decides a publish (`Session::put_on_faces`) asks every
 /// face's link how it names the put's key while a leg of another put may hold that face's place,
 /// sending on it. Through the held face's wire in `tx` where the caller holds that face's place,
-/// else by a try of the place (`lend_on`). `None` while the face's place holds no wire or
+/// else by a try of the place. `None` while the face's place holds no wire or
 /// another holds it: the question goes unanswered, and nothing may be decided on it.
 #[cfg(all(
     feature = "push",
@@ -10016,7 +10003,7 @@ fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 ) -> Option<bool> {
     match tx.held_wire(wire) {
         Some(held) => held.map(|held| ask.send_to(&held.actions)),
-        None => match lend_on(wire, ask) {
+        None => match wire.try_session(|session| ask.send_to(&session.actions)) {
             Lend::Lent(answer) => Some(answer),
             Lend::Held | Lend::Empty => None,
         },
