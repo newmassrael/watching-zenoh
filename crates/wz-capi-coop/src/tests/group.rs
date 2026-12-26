@@ -6523,8 +6523,9 @@ mod cut {
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
     /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
-    /// no marker. The number of the fragment that did not leave is taken and leaves on nothing, since
-    /// a member may read no marker and finds the cut by it. Every JOIN the
+    /// no marker. The marker leaves out the number of the fragment that did not leave, since a member
+    /// may read no marker and finds the cut by it; with no marker the next frame carries it. Every
+    /// JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
     #[test]
@@ -6613,9 +6614,9 @@ mod cut {
             let of_chain = numbers.by_ref().nth(fragments.len().saturating_sub(1));
             assert_eq!(
                 numbers.next(),
-                of_chain.map(|last| last + 2),
-                "the frame after the cut chain leaves the fragment that did not its number: \
-                 {fragments:?}"
+                of_chain.map(|last| last + 1),
+                "the frame after the cut chain carries the number of the fragment that did not \
+                 leave: {fragments:?}"
             );
             &fragments[..]
         };
