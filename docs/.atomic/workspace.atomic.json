@@ -5015,6 +5015,75 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8021": {
+      "decision_summary": "A link's read keeps a declared id's name in a build of no key plans",
+      "changes_bullets": [
+        "A declared id's row is read off the peer's table, plan or no plan",
+        "An id is learned by its list, or else as the one its peer declared",
+        "A leg builds the runs with a list of ids and no plans of keys",
+        "A leg builds the tests of the kept names, which none did"
+      ],
+      "verification_bullets": [
+        "The 24 run tests pass with a list alone, with plans and threaded",
+        "The 5 tests of the kept names pass in their new leg's form",
+        "Read through its plan again, a declared key turns two tests red",
+        "Kept by a list alone, a declared id turns those and one more red",
+        "Clippy passes in four forms of the two crates, before main came in"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images were not measured; they are read after the landing",
+        "The library with a read team learns names by another body, as before"
+      ]
+    },
+    "Round 8022": {
+      "decision_summary": "The lane of the non-default test legs was judged after a landing a leg at a time: 1,225 units, of which 383 share a package and a set of tokens with another leg, so one build was made up to eight times. A unit is now the legs of one build, those of one package and one set of tokens, the environment words among them: 990 units. It is named by the first of its legs, by the rule a leg was named by, so a leg that shares its build with none keeps its name. The key of a unit reads the rows of all its legs, in both planners. The number of units a day turn takes is set by arithmetic to the largest whose day costs no more than the 3,520 core-minutes a day of legs was planned at, 59 for 60; for the same minutes the oldest answer is then 14 hours old where it was 17.",
+      "changes_bullets": [
+        "scripts/lib/row_table.py: names_by_part and legs_by_part, the legs of each part of a lane parted by its table.",
+        "scripts/lib/nondefault_legs.py: parts lists one part a build, and a run of one part runs that build's legs.",
+        "scripts/lib/lane_digest.py, tools/wz-verify/wz-plan (row_table.rs, digest.rs): a part's key holds the rows of each of its legs.",
+        "scripts/lib/postsubmit_forms.py: a unit is reached by any of its legs; AHEAD is 59.",
+        "scripts/lib/verdict_ledger.py: a receipt of a part is each of its legs'; a failed one of several legs judges none of them.",
+        "docs/design/test-fixtures.md, lane_units.toml, runci_plan.py, run-ci.sh, nondefault-tests-gate.sh: the words for a part."
+      ],
+      "verification_bullets": [
+        "Selftests, exit 0: row_table.py (109 cases), nondefault_legs.py, lane_digest.py (662), postsubmit_forms.py (327), verdict_ledger.py, runci_plan.py (130). New cases: a part holds the legs of one build and of no other, a change of any leg of a build moves that build's key alone, a leg that is not the first of its build brings its unit, a failed receipt of several legs judges none of them.",
+        "cargo test -p wz-plan leg (tools/wz-verify): 9 passed, 0 failed. Clippy of wz-plan, all targets, warnings denied: exit 0. Both on the commit before main was merged; the merge changes no file of that crate.",
+        "On the merged tip the fourteen static gates, the four gates of tools/wz-verify a lane runs and the landing preflight's --tip: exit 0.",
+        "Not run: a turn of the set in the queue, and the cost of one. A unit's 99 seconds of a core is six measured legs scaled by the weight tables, not a measured turn."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8023": {
+      "decision_summary": "A change of the declarations told to a peer is sent by one body. Between the walk that reads the tables and the session's send of its kind it passed through four: one laid out what is said and three cells for its answers, one chose the link, one lent the link's session to a send behind a table of functions, and one read what is said again, asked for room and read the answers. The one body asks for room as its caller says, makes the message and answers with one word: taken, refused, no room, told nothing, or to go apart. The choice of the link runs it in place. A session that tells each change as it is made calls the same body. A gossip list, a question to the gateway and a keep-alive are no changes, and each calls its own send of the session.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs, replay/at_once.rs: `send_change` sends every change; `Reach::send` chooses the link and runs it",
+        "crates/wz-session-control: the message module and its `ControlMsg` deleted",
+        "Deleted with them: `OwedSend`, `Said`, `Told`, `Beside`, `lend_on`, `send_on`, `lent_took`, `tell_face_by`",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 32 and the row of DRX-35; docs: the row of the deleted module dropped from the list of kinds"
+      ],
+      "verification_bullets": [
+        "On 0c6a343d996: the named tests of the area, cargo test -p wz-capi-coop --lib, all features, 1150 ran, none failed; the default form, 253 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 309 ran, none failed; the one-thread form, 384 ran, none failed; with WZ_COOP_VALUE_LOCKS=off, 249 ran, none failed",
+        "On 0c6a343d996: the tests of what a face is owed, cargo test -p wz-session-control --lib owed, 11 ran, none failed",
+        "On 0c6a343d996: clippy --all-targets with warnings denied, exit 0: wz-capi-coop in its default form, the one-link form and the one-thread form; wz-session-control in its default form",
+        "On 021aa241ba2, which adds the name of one type to 0c6a343d996 and drops two rows of docs: clippy of wz-capi-coop with all features, exit 0; the static gates and the landing preflight, exit 0",
+        "Not run: the tests again on 021aa241ba2; its image size; the instructions and the cache misses of the step; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the step are not measured; the six lines and sixty instructions section 32 names are an estimate",
+        "The four images of this step were still being sized when this was written; the numbers go into the next round of this lane. The images compile the changed send, so they may move"
+      ]
     }
   },
   "inventory_entries": {
