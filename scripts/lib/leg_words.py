@@ -28,6 +28,10 @@ BEGAN, PASSED, FAILED, DECLINED, SKIPPED = LEG_WORDS = ("began", "passed", "fail
 LEG_SAID = re.compile(rf"runci legs ({'|'.join(LEG_WORDS)}): (\S+) (\S+)\s*$")
 #: What a ledger at a width says over what a leg wrote, which it shows once the legs before it have ended.
 LEG_WROTE = re.compile(r"  (\S+) leg (\S+) wrote:$")
+#: What the run of one build of a table of legs says of where its features stand (`nondefault_legs.py`): the digits its rows are
+#: found by, and the table. The unit is named by a digest, and who reads that it is red has no other way from the name to them.
+ROWS_SAID = "nondefault-legs: its features are the rows {} of {}"
+_ROWS = re.compile(re.escape(ROWS_SAID).replace(r"\{\}", r"(\S+)") + "$")
 _LEGS_COUNTED = re.compile(re.escape(LEGS_CLOSED) + r": (\S+) (\d+)\s*$")
 
 
@@ -100,6 +104,8 @@ class RedReader:
     def __init__(self, lane: str) -> None:
         self.lane = lane
         self.reason = ""
+        #: Where the features of the build that was run stand (`ROWS_SAID`), as few words after "red"; "" where nothing said it.
+        self.rows = ""
         self._leg = re.compile(rf"^  {re.escape(lane)} FAIL: leg (\S+) (.*)$")
         self._over = re.compile(rf"\] ERROR Layer {re.escape(lane)} (FAIL|returned|misused)")
         self._clear()
@@ -115,6 +121,9 @@ class RedReader:
 
     def feed(self, line: str) -> None:
         line = _COLOUR.sub("", line).rstrip()
+        if (rows := _ROWS.match(line)) is not None:
+            self.rows = f", rows {rows.group(1)} of {rows.group(2)}"
+            return
         if self.reason or not line.strip():
             return
         leg = self._leg.match(line)
@@ -169,10 +178,10 @@ class RedReader:
             return False
         return _TEST_FAILED.search(self._marked) is not None and (bool(self._test) or _PANIC.search(line) is not None)
 
-    def said(self) -> str:
-        """The reason in one line, "" where the run printed none."""
+    def said(self, most: int = REASON_MOST) -> str:
+        """The reason in one line of at most `most` characters, "" where the run printed none."""
         why = self.reason or self._marked or self._last
-        return why if len(why) <= REASON_MOST else why[:REASON_MOST - 6] + " [...]"
+        return why if len(why) <= most else why[:most - 6] + " [...]"
 
 
 _OF_LEG = re.compile(r"^leg ([a-z0-9][a-z0-9._-]*):? (.*)$")

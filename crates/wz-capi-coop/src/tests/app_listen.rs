@@ -168,7 +168,7 @@ mod lent_rows {
             policy,
             OpenKeyIds::none(),
             OpenStorage {
-                memory,
+                memory: crate::arena::AnyMemory::of(memory),
                 plan: PlanFrom::config(),
             },
         )
@@ -366,7 +366,7 @@ mod lent_rows {
                 policy,
                 OpenKeyIds::none(),
                 OpenStorage {
-                    memory,
+                    memory: crate::arena::AnyMemory::of(memory),
                     plan: PlanFrom::config(),
                 },
             )
@@ -1174,7 +1174,7 @@ mod under_way {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -2417,7 +2417,7 @@ mod under_way {
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         config

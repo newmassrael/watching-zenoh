@@ -1835,7 +1835,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 heard_before(
                     app,
                     faces,
-                    registry::KnownTokens::of_faces(row.key().as_str(), row.links()),
+                    registry::KnownTokens::of_faces(row.key().asked(), row.links()),
                 ),
             );
         }
@@ -2222,7 +2222,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let woken = role.owed.woken.load(Ordering::Acquire);
         let ticks = now_us >= *tick_us;
         if ticks {
-            *tick_us = wz_session_core::dues::next_due(*tick_us, now_us, role.period_us);
+            let next = wz_session_core::dues::next_due(*tick_us, now_us, role.period_us);
+            // Trees due before the next period ends are computed when they are due, and those due
+            // now by the tick this one carries out.
+            let trees = role.router.trees_due_us().filter(|&due| due > now_us);
+            *tick_us = trees.map_or(next, |due| next.min(due));
         }
         RouterTurn {
             woken,
@@ -2255,7 +2259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             role.loop_wake.take(Duration::ZERO);
         }
         if turn.ticks {
-            RouterInbound::tick(&*role.router);
+            role.router.tick_due();
         }
         if woken || turn.ticks {
             RouterInbound::woken(&*role.router);
