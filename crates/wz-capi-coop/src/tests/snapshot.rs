@@ -402,12 +402,14 @@ fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
 #[cfg(feature = "liveliness-to-self")]
 #[test]
 fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
+    /// Each way the build has for a session to answer itself.
+    const WAYS: &[crate::LivelinessToSelf] = &[
+        crate::LivelinessToSelf::EachToken,
+        #[cfg(feature = "liveliness-by-key")]
+        crate::LivelinessToSelf::EachKey,
+    ];
     each_seed(|seed| {
-        for to_self in [
-            crate::LivelinessToSelf::EachToken,
-            #[cfg(feature = "liveliness-by-key")]
-            crate::LivelinessToSelf::EachKey,
-        ] {
+        for &to_self in WAYS {
             let sim = Sim::new(seed);
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {

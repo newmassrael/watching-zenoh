@@ -18571,6 +18571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         core.assert_goings_handed();
         if !self.owes_no_face(core) {
+            cold_path();
             // The operation takes back a declaration a link refused, so what it left owed is not
             // written, and the reader writes what is left after a refused retraction.
             if !refused {

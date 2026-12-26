@@ -10,6 +10,7 @@ owner = "one-owner"
 # 1,250 instructions and 72 lines of LL of a first session's prepare under a profile, and about 500
 # instructions of a second's, estimated.
 estimate = [-900, 0]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 deletes = [
   "KeyIds::keeping, of_document, place_in, stated and dictionary_at",
   "Making::keep_document, text_is_list and written, and live::taken_alone",
