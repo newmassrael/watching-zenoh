@@ -115,6 +115,9 @@ mod models {
 
     use super::streams::{Answers, Handed, Streams};
 
+    #[cfg(all(feature = "config-limits", feature = "reader-never-waits"))]
+    mod overlapping_sends;
+    #[cfg(feature = "config-limits")]
     mod shared_session;
 
     /// The search every scenario here runs under: every schedule that switches away from a thread

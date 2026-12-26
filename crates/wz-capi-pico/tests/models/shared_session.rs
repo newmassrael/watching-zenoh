@@ -70,7 +70,7 @@ unsafe impl Sync for Shared {}
 ///
 /// # Safety
 /// `payload` is null or a loaned payload.
-unsafe fn bytes_of(payload: *const z_loaned_bytes_t) -> Vec<u8> {
+pub(super) unsafe fn bytes_of(payload: *const z_loaned_bytes_t) -> Vec<u8> {
     // SAFETY: the caller's; the slice is made and let go of here.
     unsafe {
         let mut slice: z_owned_slice_t = std::mem::zeroed();
