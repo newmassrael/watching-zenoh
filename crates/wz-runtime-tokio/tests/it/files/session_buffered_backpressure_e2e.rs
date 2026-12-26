@@ -99,7 +99,10 @@ fn burst_of_frames() -> Vec<Vec<u8>> {
 /// await, so the same drain yields, the reader runs, and delivery continues.
 /// The two implementations are separated by the runtime's own scheduling
 /// guarantee instead of by who happens to win.
-#[tokio::test]
+///
+/// Virtual time (`start_paused`): the drive ends after `BURST` passes of its loop, and a
+/// keepalive that came due while the machine was slow would take one of them.
+#[tokio::test(start_paused = true)]
 async fn the_drive_loop_waits_for_a_lagging_buffered_consumer() {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions: Arc<SessionLinkActions> =
@@ -134,16 +137,13 @@ async fn the_drive_loop_waits_for_a_lagging_buffered_consumer() {
     // two implementations disagree about. Releasing the reader there cannot
     // deadlock — that drain is exactly the one the reader is about to unblock.
     let drains = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let drains_seen = drains.clone();
+    let filled = Arc::new(tokio::sync::Notify::new());
+    let filled_seen = filled.clone();
     let reader = tokio::spawn(async move {
         // Bounded: a loop that never reaches the full-buffer drain must fail the
         // assertion below rather than hang the suite.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while drains_seen.load(std::sync::atomic::Ordering::SeqCst) <= CAPACITY {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(5), filled_seen.notified()).await;
         let mut got: Vec<Vec<u8>> = Vec::new();
         while got.len() < BURST {
             // Every `recv` is BOUNDED: the sender lives as long as the
@@ -188,7 +188,9 @@ async fn the_drive_loop_waits_for_a_lagging_buffered_consumer() {
             // the full-buffer drain makes its choice.
             after_dispatch: move || {
                 let session = session_drain.clone();
-                drains.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if drains.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == CAPACITY {
+                    filled.notify_one();
+                }
                 async move { session.drain_buffered().await }
             },
         },
@@ -331,8 +333,10 @@ async fn a_parked_drain_does_not_starve_this_sessions_keepalive() {
 /// back until the queue must be full. `CAPACITY` samples fill it; the sample
 /// after that can only arrive if the loop WAITED for room. The hold-back is a
 /// sleep rather than a drain-entry count because this host has no stage to
-/// count in — which is the whole point of the test.
-#[tokio::test]
+/// count in — which is the whole point of the test. The clock is paused, so the
+/// sleep ends only once nothing else can run: when the loop is parked on the
+/// full queue, however slow the machine is.
+#[tokio::test(start_paused = true)]
 async fn a_host_that_wires_no_stage_still_delivers_under_backpressure() {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
     let actions: Arc<SessionLinkActions> =

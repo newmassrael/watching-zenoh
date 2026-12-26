@@ -6,7 +6,7 @@
 # `"<name> <token>" = ""` for each token of its feature list, so two changes that each add a token
 # to one leg meet in no line. Its feature list is its tokens in the order of their rows.
 #
-# `name` is the key `c1bnl_leg_weights.tsv` weighs the leg by: `<package>:<filter or *>:<word>`,
+# `name` is the key the leg's time is recorded by (deploy/test-sets/times): `<package>:<filter or *>:<word>`,
 # unique in the table. A leg keeps its name when its rows change. The legs that moved here kept the
 # key the gate derived for them, whose word is the CRC of the feature field they had.
 #
@@ -1740,6 +1740,20 @@
 "wz-capi-coop:tests:::3190dcc0 query" = ""
 "wz-capi-coop:tests:::3190dcc0 queryable" = ""
 "wz-capi-coop:tests:::3190dcc0 udp-listen" = ""
+
+# The engine's suite where one thread steps the dial role's one link, whose sends wait for its room,
+# beside a reader that waits for none (`reader-never-waits`): the one form that holds an answer and
+# has a link tell a spent wait as a refusal, and where a change waits for its link's room in its own
+# send (`at_once::send`) and a replay's turn with no room waits and keeps the link where a change of
+# the reader's own ends it (`at_once::resynced`).
+"wz-capi-coop:tests:::44e96b1d" = "wz-capi-coop|hook|tests::|"
+"wz-capi-coop:tests:::44e96b1d -default" = ""
+"wz-capi-coop:tests:::44e96b1d c-library-form" = ""
+"wz-capi-coop:tests:::44e96b1d connectivity" = ""
+"wz-capi-coop:tests:::44e96b1d push" = ""
+"wz-capi-coop:tests:::44e96b1d queryable" = ""
+"wz-capi-coop:tests:::44e96b1d reader-never-waits" = ""
+"wz-capi-coop:tests:::44e96b1d std" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
@@ -3837,6 +3851,17 @@
 "wz-capi-coop:tests::push_runs:::b063026c std" = ""
 "wz-capi-coop:tests::push_runs:::b063026c threads" = ""
 
+# A build of one thread given a list of key ids at the open (`shared-key-ids`) and no plans of declared
+# keys: an id its peer declared is kept by a link's read all the same.
+"wz-capi-coop:tests::push_runs:::eefce769" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::eefce769 -default" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 listen" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 push" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 push-runs" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 shared-key-ids" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 std" = ""
+
 # A build of one thread given the plans of declared keys (`rx-key-plans`) and a list of key ids at the
 # open (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
 "wz-capi-coop:tests::push_runs:::f13f8ccf" = "wz-capi-coop|hook|tests::push_runs::|"
@@ -4421,19 +4446,6 @@
 "wz-capi-coop:tests::told_at_once:::34d2097d queryable" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d std" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d threads" = ""
-
-# What a session that keeps nothing of what its peers were told tells them where the reader waits
-# for no room (`reader-never-waits`), on the dial role's one link: a change waits for its link's
-# room in its own send (`at_once::send`), and a replay's turn with no room waits and keeps the
-# link where a change of the reader's own ends it (`at_once::resynced`).
-"wz-capi-coop:tests::told_at_once:::44e96b1d" = "wz-capi-coop|hook|tests::told_at_once::|"
-"wz-capi-coop:tests::told_at_once:::44e96b1d -default" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d c-library-form" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d connectivity" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d push" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d queryable" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d reader-never-waits" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d std" = ""
 
 # The told-at-once suite on the one link of one thread, whose sends end in their call.
 "wz-capi-coop:tests::told_at_once:::688f24e7" = "wz-capi-coop|hook|tests::told_at_once::|"
@@ -7202,14 +7214,14 @@
 "wz-capi-port:declare_request::tests:::b328d40d" = "wz-capi-port|hook|declare_request::tests::|"
 "wz-capi-port:declare_request::tests:::b328d40d liveliness" = ""
 
-# A group's profile and the port two groups share, in a build of one group dialect (no
+# A group's profile, in a build of one group dialect (no
 # `group-dialects`), which tells a group as zenoh-pico's default does.
 "wz-capi-port:group::tests:::8c0048c7" = "wz-capi-port|hook|group::tests::|"
 "wz-capi-port:group::tests:::8c0048c7 -default" = ""
 "wz-capi-port:group::tests:::8c0048c7 std" = ""
 
-# How an Interest names its key on a link of each key-wire form, the rule both engines take
-# from the port (`interest_on_link`): its unit tests compile only with `key-wire-forms`.
+# How a key is named on a link of each key-wire form, the rule the engine takes from the port
+# (`names_on_link`): its unit test compiles only with `key-wire-forms`.
 "wz-capi-port:link_form_tests:::643275c1" = "wz-capi-port|hook|link_form_tests::|"
 "wz-capi-port:link_form_tests:::643275c1 key-wire-forms" = ""
 
@@ -10021,6 +10033,14 @@
 "wz-session-core:pubsub::in_place:::794a5576 rx-lent-only" = ""
 "wz-session-core:pubsub::in_place:::794a5576 rx-push" = ""
 "wz-session-core:pubsub::in_place:::794a5576 rx-response" = ""
+
+# The names a link's read keeps of the ids of a list (`shared-key-ids`, `static-key-ids`) and of those
+# its peer declared, each kept as a place, with the row it reached and none of its text.
+"wz-session-core:pubsub::placed_names:::f0d4e116" = "wz-session-core|hook|pubsub::placed_names::|"
+"wz-session-core:pubsub::placed_names:::f0d4e116 pubsub-put" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 shared-key-ids" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 static-key-ids" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 storage-profile" = ""
 
 # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
 # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in

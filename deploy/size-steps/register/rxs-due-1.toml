@@ -1,0 +1,11 @@
+title = "a link's due read with the judging of a due that came out of line"
+design = "docs/size/steps/receive-hand.md"
+section = "9"
+status = "not-started"
+families = ["read-turn", "lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# TransportTimers::read_due and check_link_deadlines. 17 lines read for the first time, 11 if what ran lay together.
+# Estimated, not measured. A get with threads (counts-mt get/op): 0, whose table holds no read_due. Two sessions' links
+# opened at once, one thread: 5 lines read for the first time, about 120 bytes.
+deletes = ["the judging of a due inside TransportTimers::read_due"]

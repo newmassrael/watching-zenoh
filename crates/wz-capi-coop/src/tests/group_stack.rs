@@ -429,7 +429,7 @@ impl Turns {
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config

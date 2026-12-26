@@ -65,7 +65,7 @@ use wz_session_core::pubsub::{KeyLists, PlacedNames as KeptNames};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
-#[cfg(wz_names_kept)]
+#[cfg(wz_pushes_apart)]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::wireexpr_resolve::ViewedParts;
 
@@ -514,9 +514,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// Keep that `id` names `key`, which the row of `call` alone hears, reached in the hold `live` when the
-    /// rows had moved `reached_at` times: `names` are those reached when they had `names_at`, and are
-    /// forgotten where they moved since.
+    /// Keep that the id of `parts` names `key`, which the row of `call` alone hears, reached in the hold
+    /// `live` when the rows had moved `reached_at` times: `names` are those reached when they had
+    /// `names_at`, and are forgotten where they moved since.
     // Out of line: a key its peer spells out passes none of it.
     #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
     #[inline(never)]
@@ -524,7 +524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         live: &LiveCore<'_, L, C, Abi>,
         (names, names_at): (&mut KeptNames, &mut usize),
-        (id, key): (ExprId, &str),
+        (parts, key): (&ViewedParts<'_>, &str),
         call: &SubscriberCall<Abi>,
         reached_at: usize,
     ) {
@@ -532,6 +532,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             names.forget();
             *names_at = reached_at;
         }
+        let id = (parts.id, parts.senders);
         names.keep(key_lists(&live.0.key_ids), id, key, || {
             let mut next = 0;
             loop {
@@ -668,15 +669,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let rows = tables_mut(&mut held.0.app);
                 let whole = rows.pin(PinReach::Fan(&mut fan), &mut calls, |row| row.begin());
                 let reached_at = rows.key_gate_open().then(|| self.rows_moves());
-                // An id of a list is learned here, in the hold that found its row: one its peer declared
-                // has its plan, and its row was found by that (`Self::name_repeat`).
+                // An id is learned here, in the hold that found its row: one of a list, and one its peer
+                // declared where no plan found the row (`Self::name_repeat`).
                 #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
                 if parts.suffix.is_none() {
                     if let (true, true, Some(at), Some(call)) =
                         (runs, whole, reached_at, calls.only())
                     {
                         let kept = (&mut repeats.names, &mut repeats.reached_at);
-                        self.learn_name(&held, kept, (parts.id, sample.keyexpr), call, at);
+                        self.learn_name(&held, kept, (parts, sample.keyexpr), call, at);
                     }
                 }
                 (whole, reached_at)

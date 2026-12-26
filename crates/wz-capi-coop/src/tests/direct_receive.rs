@@ -2172,7 +2172,7 @@ fn a_keep_alive_runs_no_bookkeeping() {
 
 /// A keep-alive the program asks for leaves on the session's link at once, with no tick of its
 /// lease passed and no read, and a closed session refuses it. Turned red by a write of the control
-/// plane's keep-alive (`ControlMsg::KeepAlive`) that sends nothing, or one a closed session takes.
+/// plane's keep-alive (`OwnMsg::KEEP_ALIVE`) that sends nothing, or one a closed session takes.
 #[test]
 fn a_keep_alive_asked_for_leaves_on_the_link_at_once() {
     each_seed(|seed| {

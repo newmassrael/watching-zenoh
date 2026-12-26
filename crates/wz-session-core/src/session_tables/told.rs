@@ -39,6 +39,7 @@ use crate::caps;
 use crate::declare_form::DeclaredKind;
 use crate::get_legs::{clear_bit, first_bit_from, owed_bit, set_bit};
 use crate::locality::Locality;
+use crate::named_key::KeyShape;
 #[cfg(any(
     feature = "declare-subscriber",
     feature = "declare-queryable",
@@ -55,7 +56,7 @@ use crate::slot_map::{Entry, Handle, RawHandle};
 
 use super::{
     DeclaredRow, DeclaredTable, FilterInterest, Plane, Presence, RowCallbacks, SessionTables,
-    Subscriber, SubscriberRow, WireForm, WriteFilters, FILTER_ROWS, SUBSCRIBER_ROWS,
+    Subscriber, WireForm, WriteFilters, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
 /// The faces a row's peers hold it on: a bit for each place of the engine's face table, `WORDS`
@@ -377,8 +378,12 @@ enum Left {
 #[derive(Debug)]
 pub struct MadeRows<const ROWS: usize> {
     rows: [Option<Owed>; ROWS],
-    /// The declaration the operation fails whole where a link refuses it.
-    pub whole: Option<DeclaredRow>,
+    /// The change whose refusal by a link is the operation's answer: the declaration it fails whole,
+    /// or the retraction of the row it undeclares.
+    pub whole: Option<Owed>,
+    /// What the rows it declares are told as, where its declaration answered it, while they stand:
+    /// a row it says nothing of is read ([`SessionTables::owed_as`]).
+    pub says: Option<MadeSays>,
 }
 
 impl<const ROWS: usize> MadeRows<ROWS> {
@@ -386,7 +391,18 @@ impl<const ROWS: usize> MadeRows<ROWS> {
     pub const NONE: Self = Self {
         rows: [None; ROWS],
         whole: None,
+        says: None,
     };
+
+    /// What `owed` says and on which links, `key` the key of the operation's declaration: `None`
+    /// for a retraction, and for a declaration it holds nothing of ([`MadeSays::said`]).
+    #[inline(always)]
+    pub fn said<'t, X: OwedAs<'t>>(&self, owed: Owed, key: &'t str) -> Option<(ToldOn, X)> {
+        match owed {
+            Owed::Declared(row) => self.says.as_ref()?.said(row, key),
+            Owed::Retraction(_) => None,
+        }
+    }
 
     /// Whether it holds no row.
     pub fn is_empty(&self) -> bool {
@@ -407,9 +423,140 @@ impl<const ROWS: usize> MadeRows<ROWS> {
         true
     }
 
-    /// Let go of the rows, each told or marked owed: what fails whole stays.
+    /// Let go of the rows, each told or marked owed: the one whose refusal is the answer stays.
     pub fn take_rows(&mut self) {
         self.rows = [None; ROWS];
+    }
+}
+
+/// What the rows one declaration made or found are told as ([`super::own_key::Made::says`]), kept
+/// apart from the tables: what their one reader ([`SessionTables::declared_as`]) says of them told as
+/// they are made ([`Telling::AsMade`]) and the links it says it on ([`SessionTables::told_on`]), for as
+/// long as they stand, so whoever tells them looks for no row again. It holds no text: the key it
+/// speaks of is the declaration's own, which its caller hands ([`Self::said`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MadeSays {
+    /// The links each of its rows is told on.
+    links: RowLinks,
+    key: Option<KeySays>,
+    entity: Option<EntitySays>,
+}
+
+/// The key expression declaration a declaration made or found told, as [`MadeSays`] speaks of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeySays {
+    row: super::KeyexprHandle,
+    id: ExprId,
+    /// How many bytes of the declaration's key it covers.
+    covers: usize,
+    #[cfg(feature = "shared-key-ids")]
+    in_dictionary: bool,
+}
+
+/// The entity a declaration made, as [`MadeSays`] speaks of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct EntitySays {
+    pub(super) row: DeclaredRow,
+    pub(super) id: EntityId,
+    /// How its announcement names its key.
+    pub(super) named: KeyShape,
+    /// The facts of its row it is told with.
+    pub(super) facts: ToldFacts,
+}
+
+/// What an entity's announcement says of it beside its key, read off its ask before its row takes
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ToldFacts {
+    pub(super) origin: Locality,
+    pub(super) complete: bool,
+    pub(super) history: bool,
+}
+
+impl MadeSays {
+    /// What a declaration told on `links` says: nothing of any row yet.
+    pub(super) fn on(links: RowLinks) -> Self {
+        Self {
+            links,
+            key: None,
+            entity: None,
+        }
+    }
+
+    /// What the key expression `declared`, `covers` bytes long, says told on `links`, the links it
+    /// was declared on: of a declaration the peers are told.
+    pub fn of_keyexpr(declared: &super::KeyexprDeclared, covers: usize, links: RowLinks) -> Self {
+        let mut says = Self::on(links);
+        says.tells_key(declared, covers);
+        says
+    }
+
+    /// `declared`, which covers the first `covers` bytes of the declaration's key, is told.
+    pub(super) fn tells_key(&mut self, declared: &super::KeyexprDeclared, covers: usize) {
+        self.key = Some(KeySays {
+            row: declared.handle,
+            id: declared.id,
+            covers,
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary: declared.in_dictionary,
+        });
+    }
+
+    /// `entity` is told.
+    pub(super) fn tells_entity(&mut self, entity: EntitySays) {
+        self.entity = Some(entity);
+    }
+
+    /// What the declaration `row` names says and on which links, in the caller's form of it, `key`
+    /// the key its declaration was made on; `None` for a row this says nothing of, which its reader
+    /// reads ([`SessionTables::declared_as`]).
+    #[inline(always)]
+    pub fn said<'t, X: OwedAs<'t>>(&self, row: DeclaredRow, key: &'t str) -> Option<(ToldOn, X)> {
+        if let Some(entity) = self.entity.as_ref().filter(|entity| entity.row == row) {
+            return Some((self.links.into(), entity.said(key)?));
+        }
+        let own = self.key.as_ref()?;
+        if row.table != DeclaredTable::Keyexprs || row.row != own.row.to_bits() {
+            return None;
+        }
+        let on = ToldOn::from(self.links);
+        #[cfg(feature = "shared-key-ids")]
+        let on = on.of_dictionary(own.in_dictionary);
+        Some((on, X::keyexpr(own.id, key.get(..own.covers)?)))
+    }
+}
+
+impl EntitySays {
+    /// What it tells a face, its key being `key`: as [`SessionTables::entity_as`] says a row's.
+    #[inline(always)]
+    fn said<'t, X: OwedAs<'t>>(&self, key: &'t str) -> Option<X> {
+        let named = self.named.name(key)?;
+        if self.row.table == DeclaredTable::LivelinessSubscribers {
+            let wire = named.wire();
+            let form = WireForm {
+                mapping: wire.id(),
+                suffix: wire.suffix().unwrap_or_default(),
+            };
+            return Some(X::ask(self.id, key, form, self.facts.history));
+        }
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ))]
+        return Some(X::entity(
+            declared_kind(self.row.table)?,
+            self.id,
+            Some(named),
+            self.facts.complete,
+            self.facts.origin,
+        ));
+        #[cfg(not(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )))]
+        None
     }
 }
 
@@ -1403,6 +1550,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_some_and(|told| told.has(at))
     }
 
+    /// Whether `face`, the face at `at`, has not taken `owed` yet: a declaration it is told and was
+    /// not told, or the retraction of a row that went, which it was told.
+    pub fn untaken(&self, at: usize, face: ToldFace, owed: Owed) -> bool {
+        match owed {
+            Owed::Declared(row) => self.tells(row, face) && !self.is_told(row, at),
+            Owed::Retraction(row) => self.owed_retraction(row).is_some() && self.is_told(row, at),
+        }
+    }
+
     /// The faces the row `row` names is told to.
     pub fn told_to(&self, row: DeclaredRow) -> FacesOf<F> {
         told_slot(row)
@@ -1791,7 +1947,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     return;
                 };
                 let kind = found.callback().kind();
-                if told_entity(kind, found.stated.origin.get(), untold_entity(found)) {
+                if told_entity(kind, found.stated.origin.get(), found.stated.is_untold()) {
                     *said = self.entity_as(DeclaredTable::of_listener(kind), found, telling);
                 }
             }
@@ -1844,7 +2000,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let row = super::SubscriberHandle::from_bits(handle.to_bits())
                     .and_then(|row| self.subscriber(row))?;
                 let kind = row.callback().kind();
-                if told_entity(kind, row.stated.origin.get(), untold_entity(row)) {
+                if told_entity(kind, row.stated.origin.get(), row.stated.is_untold()) {
                     return None;
                 }
                 let table = DeclaredTable::of_listener(kind);
@@ -2302,17 +2458,6 @@ fn declared_kind(table: DeclaredTable) -> Option<DeclaredKind> {
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_locality_allows_remote(allowed_origin)) {`).
 pub(super) fn told_entity(kind: ListenerKind, origin: Locality, untold: bool) -> bool {
     !matches!(kind, ListenerKind::Matching) && !untold && origin.allows_remote()
-}
-
-/// Whether the entity `row` is told as an aggregate's row and not as itself.
-pub(super) fn untold_entity<Key, Cb>(row: &SubscriberRow<Key, Cb>) -> bool {
-    #[cfg(feature = "declaration-aggregation")]
-    return row.untold();
-    #[cfg(not(feature = "declaration-aggregation"))]
-    {
-        let _ = row;
-        false
-    }
 }
 
 #[cfg(all(test, feature = "told-rows"))]

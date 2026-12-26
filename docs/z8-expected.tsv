@@ -31,7 +31,7 @@ open_time	empty	0	yes	its 6 tests are ignored upstream, so the file builds and r
 qos	pass	2	yes	all of it
 qos_overwrite	pass	10	yes	all of it
 queryable	pass	3	yes	all of it
-regions	fail	125	yes	125 of 126: test_regions_scenario7_order2_pubsub, where at least one of the nine peers hears one sample twice; the peers start before the two routers of each peer region; owed
+regions	pass	126	yes	all of it; test_regions_scenario5_order2_getque, test_regions_scenario5_order2_queque, test_regions_scenario5_order3_pubsub and test_regions_scenario5_order3_putsub count a fourth registration where the links of one region come up more than 100 ms apart, the delay upstream too computes its trees after
 routing	pass	8	yes	all of it; 2 tests are ignored upstream
 scouting	pass	3	yes	all of it
 session	pass	9	yes	all of it
