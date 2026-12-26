@@ -17,7 +17,7 @@ use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
 use wz_session_core::session_zid::SessionZid;
 
 use super::get::settle;
-use super::sim::{each_seed, Sim};
+use super::sim::{each_seed, SetClock, Sim};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, CoopLinks, Session};
 use wz_runtime_coop::ClockSource;
@@ -361,18 +361,61 @@ fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
-        let takes = || engine.takes.core.load(Ordering::SeqCst);
-        let before = takes();
-        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
-        let held = takes() - before;
-        assert_eq!(issued, Ok(1), "one leg: the link's peer");
-        assert_eq!(
-            held, 1,
-            "one hold for the leg, the walk's end and the asker's own leg"
-        );
-        sim.reads_until(&engine, "CONTROL: the snapshot to end", || {
-            leg.lock().unwrap().ended
-        });
+        holds_once(&sim, &engine, 1);
+    });
+}
+
+/// A snapshot of a session that answers itself and holds no token of its own takes no hold more
+/// than one of a session that does not, and is counted as answered by the session all the same.
+/// The CONTROL is the same session once it holds a token, whose snapshot is handed it in holds of
+/// their own. Turned red by a leg owed on the session whether or not it holds a token
+/// (`Session::issue_get`).
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
+    each_seed(|seed| {
+        for to_self in [
+            crate::LivelinessToSelf::EachToken,
+            #[cfg(feature = "liveliness-by-key")]
+            crate::LivelinessToSelf::EachKey,
+        ] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                liveliness_to_self: Some(to_self),
+                ..config
+            }));
+            holds_once(&sim, &engine, 2);
+            let _token = engine
+                .declare_entity_on_wire(
+                    "demo/snap/own",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| declared.id)
+                .expect("the engine has liveliness");
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            assert_eq!(issued, Ok(2), "CONTROL: the peer and the session itself");
+            assert_eq!(keys(&leg), ["demo/snap/own"], "CONTROL: handed its own");
+        }
+    });
+}
+
+/// Ask a snapshot of `engine`, whose one link is up, and read it issued to `issued` answerers in
+/// one hold of the session, then ended.
+fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, answerers: usize) {
+    let takes = || engine.takes.core.load(Ordering::SeqCst);
+    let before = takes();
+    let (issued, leg) = ask(engine, "demo/snap/**", 0, None);
+    let held = takes() - before;
+    assert_eq!(issued, Ok(answerers), "the link's peer and the session");
+    assert_eq!(
+        held, 1,
+        "one hold for the leg, the walk's end and the asker's own leg"
+    );
+    sim.reads_until(engine, "CONTROL: the snapshot to end", || {
+        leg.lock().unwrap().ended
     });
 }
 

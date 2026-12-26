@@ -37,6 +37,7 @@
 //! and the entities whose fold removes the item (`--fold <entity>` is red while one is left).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::shapes::{Shape, Shapes};
@@ -820,7 +821,7 @@ fn layer_members(corpus: &Corpus, name: &str) -> BTreeSet<String> {
 /// graph of all of them, and each file their module trees reach outside a test build with what
 /// it holds.
 pub struct Crates<'c> {
-    pub graph: TypeGraph,
+    pub graph: Arc<TypeGraph>,
     pub files: Vec<FileRead<'c>>,
     /// The committed outputs of SCE's generator (`out/`) no module tree reaches: a crate
     /// `include!`s them. Each is generated; its crate is its directory under `out/` and its module
@@ -854,7 +855,7 @@ impl<'c> Crates<'c> {
             .filter_map(|path| path.split('/').nth(1).map(str::to_string))
             .filter(|dir| !tests.contains(dir))
             .collect();
-        let graph = TypeGraph::read(corpus, &dirs)?;
+        let graph = corpus.type_graph(&dirs)?;
         let mut files = Vec::new();
         for (path, (krate, module)) in graph.files() {
             let Some(file) = corpus.file(path) else {

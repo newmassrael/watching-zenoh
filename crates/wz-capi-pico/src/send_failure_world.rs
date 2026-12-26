@@ -63,6 +63,21 @@ const FAILURES: [Failure; 5] = [
     Failure::ToldClosed,
 ];
 
+impl World {
+    /// The program's stack fails the next send of `node`'s, or its stream before it, as `failure`
+    /// says.
+    fn fail_next_write(&self, node: &Node, failure: Failure) {
+        let (answer, taken) = match failure {
+            Failure::ToldClosed => return self.fault(node, Fault::Closed),
+            Failure::TookMore => (ZEXT_LINK_OK, Taken::MoreThanGiven),
+            Failure::Closed => (ZEXT_LINK_CLOSED, Taken::All),
+            Failure::Failed => (ZEXT_LINK_FAILED, Taken::All),
+            Failure::Unnamed => (UNNAMED, Taken::All),
+        };
+        self.answer_next_send(node, answer, taken);
+    }
+}
+
 /// A send's answer that no `ZEXT_LINK_*` constant names.
 const UNNAMED: zext_link_result_t = 9;
 
@@ -301,15 +316,8 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
             assert_eq!(zp_batch_start(zs), Z_OK);
             assert_eq!(put(zs), Z_OK, "a put the open window holds");
         }
-        match failure {
-            None => {}
-            Some(Failure::ToldClosed) => world.fault(&client, Fault::Closed),
-            Some(Failure::TookMore) => {
-                world.answer_next_send(&client, ZEXT_LINK_OK, Taken::MoreThanGiven);
-            }
-            Some(Failure::Closed) => world.answer_next_send(&client, ZEXT_LINK_CLOSED, Taken::All),
-            Some(Failure::Failed) => world.answer_next_send(&client, ZEXT_LINK_FAILED, Taken::All),
-            Some(Failure::Unnamed) => world.answer_next_send(&client, UNNAMED, Taken::All),
+        if let Some(failure) = failure {
+            world.fail_next_write(&client, failure);
         }
         let code = make(write, zs, &writers, &dropped);
         if write == Write::BatchFlush {
@@ -359,6 +367,116 @@ fn a_write_whose_link_fails_its_send_answers_the_failed_send() {
         "{} of {} writes did not answer the failed send ({Z_ERR_TRANSPORT_TX_FAILED}):\n{}",
         differ.len(),
         FAILURES.len() * WRITES.len(),
+        differ.join("\n")
+    );
+}
+
+/// Counts each query a queryable of the client's own is asked, in the count `context` names.
+#[cfg(all(
+    feature = "local-queryable",
+    feature = "queryable",
+    feature = "config-policy"
+))]
+unsafe extern "C" fn count_query(
+    _query: *const crate::query::z_loaned_query_t,
+    context: *mut c_void,
+) {
+    (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
+}
+
+/// What a get answers on a client that has a queryable of its own on the key, under
+/// `local-queryable = on`, whose link fails the get's send as `failure` says or takes it
+/// (`None`); how often that queryable was asked, and how often the get's closure was dropped, both
+/// as the call returned.
+#[cfg(all(
+    feature = "local-queryable",
+    feature = "queryable",
+    feature = "config-policy"
+))]
+fn asked_beside_its_own(failure: Option<Failure>) -> (ZResult, usize, usize) {
+    use crate::query::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+        z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+    };
+    let world = World::new();
+    let (asked, dropped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go of before the world ends, and `asked` and `dropped`
+    // outlive both sessions.
+    unsafe {
+        let listening = world.listening();
+        world.configure_next_open(|config| {
+            let told = crate::config_policy::zext_config_set_policy(
+                config,
+                c"local-queryable".as_ptr(),
+                c"on".as_ptr(),
+            );
+            assert_eq!(told, Z_OK, "a build with local-queryable admits it on");
+        });
+        let client = world.dialling();
+        let zs = z_session_loan(client.place());
+        let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&asked).cast_mut().cast();
+        assert_eq!(
+            z_closure_query(&mut closure, Some(count_query), None, context),
+            Z_OK
+        );
+        let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_queryable(
+                zs,
+                &mut queryable,
+                &key(),
+                z_closure_query_move(&mut closure),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let writers = Writers::declare(zs, Write::Get);
+        world.turns_to_rest();
+        if let Some(failure) = failure {
+            world.fail_next_write(&client, failure);
+        }
+        let code = make(Write::Get, zs, &writers, &dropped);
+        let told = (
+            code,
+            asked.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst),
+        );
+        writers.let_go();
+        z_queryable_drop(z_queryable_move(&mut queryable));
+        world.end([client, listening]);
+        told
+    }
+}
+
+/// A get whose link fails its send, by every answer of the program's stack the table holds, answers
+/// the failed send on a client that has a queryable of its own on the key too, and does not ask it,
+/// its closure dropped once in the call, as zenoh-pico asks the session's own only once its send
+/// succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && allow_local) {`). The CONTROL is the get its link takes, `Z_OK`, which
+/// asks that queryable. Turned red by a get that asks the session's own whatever its send came to
+/// (`Session::issue_order`), whose answer hides the failed send.
+#[cfg(all(
+    feature = "local-queryable",
+    feature = "queryable",
+    feature = "config-policy"
+))]
+#[test]
+fn a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session() {
+    let (code, asked, _) = asked_beside_its_own(None);
+    assert_eq!((code, asked), (Z_OK, 1), "CONTROL: a link that takes it");
+    let differ: Vec<String> = FAILURES
+        .into_iter()
+        .filter_map(|failure| {
+            let told = asked_beside_its_own(Some(failure));
+            (told != (Z_ERR_TRANSPORT_TX_FAILED, 0, 1)).then(|| format!("{failure:?}: {told:?}"))
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "the get's code, how often its own queryable was asked and its closure dropped, not \
+         ({Z_ERR_TRANSPORT_TX_FAILED}, 0, 1):\n{}",
         differ.join("\n")
     );
 }

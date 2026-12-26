@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The messages an operation sends of its own ([`OwnMsg`]): a closed list, so the write that
+//! carries one to its link (`Session::write_plan`) reads which it is as data and calls its body by
+//! name. No table of a message's calls is kept in the image where every such write takes the list.
+
+use wz_capi_port::EngineCallbacks;
+use wz_runtime_coop::ClockSource;
+use wz_session_control::ControlMsg;
+
+#[cfg(feature = "queryable")]
+use core::cell::Cell;
+#[cfg(feature = "queryable")]
+use wz_session_core::query_sink::ReplyError;
+#[cfg(feature = "queryable")]
+use wz_session_core::reply_stage::ReplyParts;
+
+#[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+use super::keep_alive_judge::OnLease;
+#[cfg(feature = "lease-beside-read")]
+use super::lease_turn::OnPaced;
+#[cfg(feature = "queryable")]
+use super::query;
+use super::replay::SendTo;
+use super::{CoopLinks, LinkActions, Session, SinkOf};
+
+/// The operation's own message, which its caller hands the write of its legs
+/// (`Session::planned_with`, `Session::write_at_query_place`).
+pub(super) enum OwnMsg<'a, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    /// One reply of an answer (`Session::send_reply`).
+    #[cfg(feature = "queryable")]
+    Reply(&'a AnswerReply<'a, L, C, Abi>),
+    /// The end of one turn of an answer (`Session::end_answer`).
+    #[cfg(feature = "queryable")]
+    End(&'a AnswerEnd<'a, L, C, Abi>),
+    /// The judge of the keep-alives a turn beside the read sends.
+    #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+    Lease(&'a OnLease),
+    /// A turn of the windows the session's senders pace.
+    #[cfg(feature = "lease-beside-read")]
+    Paced(&'a OnPaced<'a>),
+    /// A keep-alive the program asks for on every link ([`Self::KEEP_ALIVE`]).
+    KeepAlive(core::marker::PhantomData<&'a Session<L, C, Abi>>),
+    /// The request of a get, where it is told the faces by the take that decides it and not
+    /// written after that take; and what a test does under a query's place.
+    #[cfg(any(
+        all(feature = "query", not(wz_request_after_take)),
+        all(
+            test,
+            feature = "std",
+            feature = "queryable",
+            feature = "query-replies-with-final",
+            any(feature = "threads", feature = "listen", feature = "group")
+        )
+    ))]
+    Through(&'a dyn SendTo<C, SinkOf<L>>),
+}
+
+impl<L, C, Abi> OwnMsg<'_, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    /// The keep-alive of a program that asks for one.
+    pub(super) const KEEP_ALIVE: Self = Self::KeepAlive(core::marker::PhantomData);
+}
+
+impl<L, C, Abi> SendTo<C, SinkOf<L>> for OwnMsg<'_, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    fn send_to(&self, actions: &LinkActions<C, SinkOf<L>>) -> bool {
+        match self {
+            // An answer's refusal is its own to keep, and not the face's.
+            #[cfg(feature = "queryable")]
+            Self::Reply(reply) => {
+                reply.on_link(actions);
+                true
+            }
+            #[cfg(feature = "queryable")]
+            Self::End(end) => {
+                end.on_link(actions);
+                true
+            }
+            #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+            Self::Lease(lease) => lease.send_to(actions),
+            #[cfg(feature = "lease-beside-read")]
+            Self::Paced(paced) => paced.send_to(actions),
+            Self::KeepAlive(_) => ControlMsg::KeepAlive.send_to(actions),
+            #[cfg(any(
+                all(feature = "query", not(wz_request_after_take)),
+                all(
+                    test,
+                    feature = "std",
+                    feature = "queryable",
+                    feature = "query-replies-with-final",
+                    any(feature = "threads", feature = "listen", feature = "group")
+                )
+            ))]
+            Self::Through(send) => send.send_to(actions),
+        }
+    }
+
+    #[cfg(all(feature = "query", not(wz_request_after_take)))]
+    fn told(&self, at: usize, took: bool) {
+        if let Self::Through(send) = self {
+            send.told(at, took);
+        }
+    }
+
+    #[cfg(all(feature = "query", not(wz_request_after_take)))]
+    fn to_face(&self, at: usize) -> bool {
+        match self {
+            Self::Through(send) => send.to_face(at),
+            _ => false,
+        }
+    }
+
+    #[cfg(all(
+        feature = "query",
+        not(wz_request_after_take),
+        any(wz_plans, wz_request_passes)
+    ))]
+    fn told_no_link(&self, at: usize) {
+        if let Self::Through(send) = self {
+            send.told_no_link(at);
+        }
+    }
+
+    #[cfg(all(feature = "group", feature = "queryable"))]
+    fn answer_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        match self {
+            Self::Reply(reply) => reply.on_group(push),
+            Self::End(end) => end.on_group(push),
+            _ => {}
+        }
+    }
+}
+
+/// One reply of an answer, as its queryable makes it, for the link or the group its query came by:
+/// its parts are the caller's, written there as they lie.
+#[cfg(feature = "queryable")]
+pub(super) struct AnswerReply<'a, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    pub(super) session: &'a Session<L, C, Abi>,
+    pub(super) answer: &'a query::Answer,
+    pub(super) parts: &'a ReplyParts<'a>,
+    /// Whether the reply raises the hold on its link's replies: no earlier one of the turn did.
+    pub(super) raises: bool,
+    /// Whether it raised it.
+    pub(super) raised: Cell<bool>,
+    /// Why the reply is refused to its caller: past the session's bound, no room for it, or its own
+    /// bytes unwritable and no Err in its place (`unwritable-reply`), which zenoh-pico's reply
+    /// answers as its failed send.
+    pub(super) refused: Cell<Option<ReplyError>>,
+    /// Whether the reply is kept for its link where the link has no room
+    /// (`Session::reply_behind_owed`).
+    #[cfg(wz_owes_answers)]
+    pub(super) reads: bool,
+    /// Whether no write of it was made yet. A reply after one its program was told went and that
+    /// was lost is refused: the first write reads the loss as the reply read its row
+    /// (`RowAnswer::short`), and a write again, on a later pass, reads it again.
+    #[cfg(wz_owes_answers)]
+    pub(super) first: Cell<bool>,
+}
+
+#[cfg(feature = "queryable")]
+impl<L, C, Abi> AnswerReply<'_, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    /// Write it over `actions`, the link its query came by.
+    fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        let answer = self.answer;
+        // A reply the link had no room for is written again by the write's next pass once it
+        // has (`Session::answer_after_take`): the hold an earlier try raised stands, and is not
+        // raised twice.
+        if self.raises && !self.raised.get() {
+            self.raised.set(actions.hold_replies());
+        }
+        #[cfg(wz_owes_answers)]
+        let went = {
+            let to = wz_session_core::query_plane::UnsentFinal::of(
+                answer.generation,
+                answer.rid,
+                answer.at,
+                answer.qos,
+            );
+            let short = if self.first.replace(false) {
+                answer.short
+            } else {
+                self.session.plane.with_holds(|holds| holds.is_short(&to))
+            };
+            if short {
+                Err(ReplyError::NoRoom)
+            } else {
+                self.session
+                    .reply_behind_owed(actions, to, self.parts, self.reads)
+            }
+        };
+        // A reply after one told as sent was lost is refused, as the answer is not whole any more.
+        #[cfg(wz_holds_in_call)]
+        let whole = !answer.short && !actions.replies_lost();
+        #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
+        let whole = true;
+        #[cfg(not(wz_owes_answers))]
+        let went = if whole {
+            actions.send_reply_or_err(self.parts).map(|_| ())
+        } else {
+            Err(ReplyError::NoRoom)
+        };
+        #[cfg(wz_holds_in_call)]
+        if went.is_ok() {
+            self.session
+                .plane
+                .with_holds(|holds| holds.joined_held(answer.generation, answer.rid));
+        }
+        #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
+        let _ = (self.session, answer);
+        if let Err(refusal) = went {
+            self.refused.set(Some(refusal));
+        }
+    }
+
+    /// Write it through `push`, the send part of the group its query came in on, under the group's
+    /// row's send place. A group holds no reply back for its Final.
+    #[cfg(feature = "group")]
+    fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        if let Err(refusal) = push.reply(self.parts) {
+            self.refused.set(Some(refusal));
+        }
+    }
+}
+
+/// The end of one turn of an answer: the Final joins the frame the turn's replies were held in, and
+/// the hold the turn raised is let go of after it, so the replies and the Final leave in one send.
+#[cfg(feature = "queryable")]
+pub(super) struct AnswerEnd<'a, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    pub(super) session: &'a Session<L, C, Abi>,
+    pub(super) generation: u64,
+    /// Whether the turn holds the link's replies.
+    pub(super) replies: bool,
+    /// The place the Final goes to, once the decision found it due.
+    #[cfg(wz_owes_answers)]
+    pub(super) owed_at: Cell<Option<usize>>,
+    /// Whether the hold was let go of: by the first try, so the replies it held leave, and only
+    /// once. A leg the link had no room for is written again by the write's next pass once it has
+    /// (`Session::answer_after_take`).
+    #[cfg(wz_owes_answers)]
+    pub(super) released: Cell<bool>,
+    /// Whether the link took the Final, sent as whatever else its place is owed is
+    /// (`Session::write_owed`): one the link had no room for stays in its query's row to be sent
+    /// again (`Session::send_answers_owed`), so no requester waits out its get for a Final a full
+    /// link dropped.
+    #[cfg(wz_owes_answers)]
+    pub(super) took: Cell<bool>,
+    #[cfg(not(wz_owes_answers))]
+    pub(super) rid: wz_session_core::wire_id::RequestId,
+    /// The QoS of the Final the decision found due, until it is sent.
+    #[cfg(not(wz_owes_answers))]
+    pub(super) owes: Cell<Option<wz_session_core::sample::QosLevel>>,
+    /// Whether a reply of the query waits in the hold, read before its row goes with its Final.
+    #[cfg(wz_holds_in_call)]
+    pub(super) held: Cell<bool>,
+}
+
+#[cfg(all(feature = "queryable", wz_owes_answers))]
+impl<L, C, Abi> AnswerEnd<'_, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    /// End the turn over `actions`, the link its query came by.
+    fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        self.final_on(super::direct::OwedOn::Link(actions), actions.room_ask());
+        if !self.released.replace(true) {
+            actions.release_replies(self.replies);
+        }
+    }
+
+    /// End it through `push`, the send part of the group its query came in on, under the group's
+    /// row's send place: its Final offered once and left in its row for the next walk where the
+    /// socket has no room, as a link's is.
+    #[cfg(feature = "group")]
+    fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        self.final_on(
+            super::direct::OwedOn::Group(push),
+            wz_session_core::session_actions::RoomAsk::Tries,
+        );
+    }
+
+    /// The Final due, on what its place holds.
+    fn final_on(
+        &self,
+        on: super::direct::OwedOn<'_, L, C>,
+        ask: wz_session_core::session_actions::RoomAsk,
+    ) {
+        if let Some(at) = self.owed_at.get() {
+            let once = wz_session_core::session_actions::RoomAsk::Tries;
+            let of_link = |of: &wz_session_core::query_plane::UnsentFinal| {
+                of.is_of(self.generation).then_some(true)
+            };
+            self.took.set(
+                self.session
+                    .write_owed(at, Some(on), ask, once, false, &of_link),
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "queryable", not(wz_owes_answers)))]
+impl<L, C, Abi> AnswerEnd<'_, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    /// End the turn over `actions`, the link its query came by.
+    fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        if let Some(qos) = self.owes.take() {
+            #[cfg(wz_holds_in_call)]
+            let whole = !(self.held.get() && actions.replies_lost());
+            #[cfg(not(wz_holds_in_call))]
+            let whole = true;
+            if whole {
+                actions.send_response_final(self.rid, qos);
+            }
+        }
+        let _lost = actions.release_replies(self.replies);
+        #[cfg(wz_holds_in_call)]
+        if self.replies {
+            self.session
+                .plane
+                .with_holds(|holds| holds.end_held(self.generation, _lost));
+        }
+        #[cfg(not(wz_holds_in_call))]
+        let _ = (self.session, self.generation);
+    }
+
+    /// End it through `push`, the send part of the group its query came in on.
+    #[cfg(feature = "group")]
+    fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        if let Some(qos) = self.owes.take() {
+            let _ = push.final_taken(self.rid, qos);
+        }
+    }
+}

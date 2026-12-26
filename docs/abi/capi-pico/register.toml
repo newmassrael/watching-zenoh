@@ -2703,6 +2703,137 @@ states, and the config is left as it was. Its name is never given to another pol
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the number zenoh-pico writes is its API's enum and not the protocol's, and the one value left chooses nothing.
 '''
 
+[[revision]]
+revision = 150
+major = 1
+records = ["clock-advance-stops-at-the-end", "closed-session-answers", "default-config-states-its-values", "deserialize-codes-name-the-cause", "empty-values-are-lent", "length-past-any-object", "long-texts-are-taken", "no-payload-is-no-bytes", "null-and-empty-told-apart", "null-out-declares-in-background", "null-text-is-no-empty-text", "priority-out-of-range-is-refused", "refused-call-lets-its-closure-go", "refused-key-answers", "reply-needs-a-key"]
+summary = '''
+z_clock_advance_s stops at the last time the clock can hold when the advance would go past it, where the time
+came round to one long past.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a deadline set too far ahead never comes, and one that came round had already passed.
+
+What is asked of a closed session is answered as such. z_put and z_delete answer _Z_ERR_SESSION_CLOSED, where
+they answered _Z_ERR_TRANSPORT_NOT_AVAILABLE; the sample miss listener doors of an advanced subscriber answer
+Z_ERR_CANCELLED, where they answered _Z_ERR_SESSION_CLOSED; and z_close of a session value that holds none
+answers Z_OK, where it answered _Z_ERR_NULL. A publisher, a querier and an advanced publisher of a closed
+session still read their key expression, where it read as NULL, and read no matching entity and an id of zeros,
+where they read the last ones; an advanced subscriber of one reads an id of zeros and no key expression.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a program is told the session was closed, and by the code zenoh-pico gives where it has the same door.
+
+z_config_default writes the values zenoh-pico writes, so zp_config_get reads them: Z_CONFIG_MODE_KEY client,
+Z_CONFIG_MULTICAST_SCOUTING_KEY true, Z_CONFIG_MULTICAST_LOCATOR_KEY udp/224.0.0.224:7446 and
+Z_CONFIG_SCOUTING_TIMEOUT_KEY 1000. Until now the config held none of the four and the session took the same
+values when it opened. zp_config_insert into a config that holds nothing takes the key and answers Z_OK, where
+it answered _Z_ERR_NULL.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a program that reads the config it was given reads what the session will use.
+
+The doors that read a serialized value say why they could not. ze_deserialize_int8 through
+ze_deserialize_uint64, ze_deserialize_slice and ze_deserialize_string answer _Z_ERR_DID_NOT_READ where the bytes
+end before the value does, Z_EDESERIALIZE where bytes are left behind an integer, and
+_Z_ERR_MESSAGE_DESERIALIZATION_FAILED where the length of a slice or a string cannot be read;
+ze_deserializer_deserialize_slice and ze_deserializer_deserialize_string answer _Z_ERR_NULL for a NULL
+deserializer. Until now each of these was _Z_ERR_GENERIC. A slice or a string that could not be read is left
+empty, where the value it was handed was left as it stood.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the codes are zenoh-pico's for the same bytes.
+
+A value that holds nothing is lent, cloned and moved as an empty one. The loan and the mutable loan of an
+empty z_owned_bytes_t, z_owned_slice_t, z_owned_string_t, z_owned_sample_t, z_owned_reply_t,
+z_owned_reply_err_t and z_owned_query_t are a value the doors read, of no bytes, where they were NULL. A clone
+of one, z_bytes_copy_from_slice, z_bytes_copy_from_string, z_bytes_to_slice, z_bytes_to_string and
+z_bytes_get_contiguous_view answer Z_OK with an empty value, where they answered _Z_ERR_NULL, and
+z_closure_sample_call, z_closure_reply_call and z_closure_query_call hand one to the callback, where they
+called nothing. A take from a loan (z_bytes_take_from_loaned and the others) answers Z_OK for one, and leaves
+the value it took from empty, where that value read as before the take.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: these are the answers of zenoh-pico, and a value taken from and still read as whole was let go of twice in the eyes of its program.
+
+A length no object has, one past half the address space (PTRDIFF_MAX), is refused where it is given, and
+every length up to it is kept whole. z_bytes_from_buf, z_bytes_from_static_buf and z_slice_from_buf answer
+Z_EINVAL, leave the value null and call the deleter they were handed once; until now they answered Z_OK
+with a value of another length, and the bytes past the caller's were read by whoever read it.
+ze_serialize_buf and ze_serialize_substr answer _Z_ERR_SYSTEM_OUT_OF_MEMORY and leave the value null, where
+they answered Z_OK with a payload nothing could be read from. z_keyexpr_canonize, z_keyexpr_from_substr,
+z_keyexpr_from_substr_autocanonize, z_view_keyexpr_from_substr and z_view_keyexpr_from_substr_autocanonize
+answer Z_EINVAL, read nothing and leave the length they were lent as it was. A z_owned_bytes_writer_t whose
+bytes would come past that length, which pieces that share one buffer can, refuses the write or the append
+with _Z_ERR_SYSTEM_OUT_OF_MEMORY and keeps what it held.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: such a length is a caller's error whose value read memory that is not the caller's, and the refusal names it where it is made.
+
+A text or a buffer longer than 65535 bytes is taken whole, up to the memory there is, by z_bytes_from_str,
+z_bytes_from_static_str, z_bytes_copy_from_str, z_string_copy_from_substr and ze_serialize_str, where it was
+refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY or could not be read back.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the bound was the library's own and no header stated it.
+
+A put, a publisher's put, an advanced publisher's put, a reply and an error reply whose payload is NULL or
+holds nothing are sent with a payload of no bytes and answer Z_OK: z_put, z_publisher_put,
+ze_advanced_publisher_put, z_query_reply and z_query_reply_err. Until now they answered _Z_ERR_NULL and sent
+nothing.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico sends such a message with no bytes, and a payload of no bytes is one a peer can be sent.
+
+A null pointer and a value that holds nothing are answered apart. A door handed NULL where it needs a session,
+a key expression, a query or a config answers _Z_ERR_NULL, and one handed the loan of a value that holds
+nothing answers Z_EINVAL: the declarations of a publisher, a subscriber, a queryable, a querier, a token and a
+key expression, plain, background and advanced, z_put, z_delete, z_get, z_liveliness_get, z_query_reply,
+z_query_reply_del, z_query_reply_err, z_info_links, z_info_transports, z_info_peers_zid, z_info_routers_zid,
+z_cancellation_token_cancel and the get_matching_status doors. Until now the two codes stood the other way
+round or were one. z_open answers _Z_ERR_GENERIC for a NULL config and Z_EINVAL for one that holds nothing,
+z_scout answers _Z_ERR_NULL for a NULL config or closure, and z_undeclare_keyexpr answers Z_EINVAL for both,
+where each answered _Z_ERR_NULL or Z_EINVAL whichever it was handed.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the two are different mistakes of a program, one code told it neither, and z_undeclare_keyexpr, z_open of NULL answer as zenoh-pico does.
+
+z_declare_subscriber, z_declare_queryable and z_liveliness_declare_subscriber handed NULL for the entity they
+would give back declare it in the background, for the life of the session, and answer Z_OK, as
+ze_advanced_subscriber_detect_publishers does. Until now they answered _Z_ERR_NULL and declared nothing.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico declares the entity so.
+
+A NULL buffer with a length, and a NULL text, are refused with _Z_ERR_NULL and leave the value null:
+z_bytes_from_buf, z_bytes_from_static_buf, z_bytes_copy_from_buf and z_string_copy_from_str, which answered
+Z_OK with an empty value; z_entity_global_id_new refuses a NULL zid the same way, where it made an id of zeros.
+A string array of no strings (z_string_array_new, z_hello_locators of none) reads as unset by
+z_internal_string_array_check, and the data of an empty contiguous view or of absent query parameters reads
+as NULL.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a caller that lost its buffer is told so, and what holds nothing reads as nothing, as on zenoh-pico.
+
+A priority an option states that z_priority_t does not name is refused with Z_EINVAL, and nothing is sent or
+declared: z_put, z_delete, z_get, z_get_with_parameters_substr, z_declare_publisher, z_declare_querier and
+ze_declare_advanced_publisher. Options filled with zeros are among them, since no priority is 0. Until now
+they answered Z_OK. z_get_with_parameters_substr refuses NULL parameters of a length other than 0 with
+Z_EINVAL too, where it sent the get.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the refusal names the mistake where the program makes it, where the message went out at another priority than any the program could have meant.
+
+A call that is refused lets go of what was moved into it: the closure's drop runs once before the call
+returns, and the program's closure is left empty. This holds for the link and transport events listeners,
+plain and background, ze_declare_advanced_subscriber, z_scout, z_get, z_get_with_parameters_substr, and for
+z_string_from_str and z_bytes_from_buf with their deleters; and z_open handed no session to fill lets its
+config go. Until now a refusal for a NULL or an empty argument left the closure, its context or the buffer
+neither dropped nor the program's to drop.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a moved value is the call's, whatever the call answers, and one nobody drops is lost.
+
+A key expression that is refused says so everywhere. z_keyexpr_is_canon answers
+Z_KEYEXPR_CANON_EMPTY_CHUNK for an empty one and judges the chunks of one that is not UTF-8, where it answered
+Z_EINVAL for both. A view a constructor refuses is left empty, where it was left as it stood:
+z_view_keyexpr_from_str, z_view_keyexpr_from_substr, z_view_keyexpr_from_substr_autocanonize,
+z_view_slice_from_buf and z_keyexpr_as_view_string.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a view that was refused and still reads as another key is used by mistake, and the status is the one zenoh-pico gives.
+
+z_query_reply and z_query_reply_del handed the loan of a key expression that holds nothing answer
+_Z_ERR_KEYEXPR_NOT_MATCH and send nothing, where they answered _Z_ERR_NULL.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the empty key is no key of the query, which the code says; NULL alone is _Z_ERR_NULL.
+'''
+
+[[revision]]
+revision = 151
+major = 1
+records = ["spent-encoding-keeps-its-id"]
+summary = '''
+An encoding moved into a call keeps its id and loses its schema, where the call used to leave it null:
+z_internal_encoding_check still answers true for it when the id is not the default one, and a program that
+moves it into a second call sends the id again. An encoding of the default id with no schema, zenoh/bytes,
+is read as unset by z_internal_encoding_check, which answered true for one a program made or cloned.
+z_encoding_drop and the calls that take an encoding write nothing into one that has no schema, so
+ZP_ENCODING_TEXT_PLAIN and the other constants may be moved into a call though they lie in read-only data.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico's header offers its constants to be set in a call's options, and a call that wrote into the one it was handed would fault there.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

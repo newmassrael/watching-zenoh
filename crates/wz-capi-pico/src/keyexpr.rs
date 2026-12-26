@@ -753,8 +753,8 @@ fn too_deep(form: &[u8]) -> bool {
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_EINVAL` for a text that is not UTF-8; `Z_EINVAL` for an object of a text
-/// not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
+/// key cannot read; `Z_EINVAL` for a length no object has, at which nothing is read; `Z_EINVAL`
+/// for a text that is not UTF-8; `Z_EINVAL` for an object of a text not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
 /// (`MAX_KEYEXPR_BYTES`) and for a key deeper than the build relates ([`too_deep`]); the
 /// canonizer's status for a text no canonizing makes a key of.
 /// An owned key is null and a view empty before anything is read, so a refusal leaves them so, where
@@ -790,6 +790,9 @@ unsafe fn key_from(
     } else {
         len
     };
+    if len > isize::MAX as usize {
+        return Z_EINVAL;
+    }
     let bytes = core::slice::from_raw_parts(text.cast::<u8>(), len);
     // A checked view's form is judged as its text is read, and one of ASCII bytes is UTF-8 with no
     // second reading; an owned key's form is judged where the key is stored. A view is not held to
@@ -3006,6 +3009,46 @@ mod bound_tests {
             assert!(!z_internal_keyexpr_check(&none));
             z_keyexpr_drop(z_keyexpr_move(&mut by_str));
             z_keyexpr_drop(z_keyexpr_move(&mut by_substr));
+        }
+    }
+
+    /// A length no object has is refused by every door that is told one, with nothing read: the
+    /// length stays as it was and the key made is none. Turned red by a door that reads a text of
+    /// that length, past the memory it lies in.
+    #[test]
+    fn a_length_no_object_has_is_refused_by_every_door_told_one() {
+        for told in [isize::MAX as usize + 1, usize::MAX] {
+            let mut text = *b"demo/a";
+            let at = text.as_mut_ptr().cast::<c_char>();
+            let mut len = told;
+            let mut owned = z_owned_keyexpr_t::null_value();
+            let mut view = z_view_keyexpr_t {
+                _start: at.cast(),
+                _len: 6,
+                _pad: [0; 4],
+            };
+            // SAFETY: each place is this frame's; a door reads no text of a length it refuses.
+            unsafe {
+                assert_eq!(z_keyexpr_canonize(at, &mut len), Z_EINVAL);
+                assert_eq!(
+                    z_keyexpr_from_substr_autocanonize(&mut owned, at, &mut len),
+                    Z_EINVAL
+                );
+                assert!(!z_internal_keyexpr_check(&owned));
+                assert_eq!(
+                    z_view_keyexpr_from_substr_autocanonize(&mut view, at, &mut len),
+                    Z_EINVAL
+                );
+                assert!(
+                    (view._start.is_null(), view._len) == (true, 0),
+                    "an empty view"
+                );
+                assert_eq!(z_keyexpr_from_substr(&mut owned, at, told), Z_EINVAL);
+                assert!(!z_internal_keyexpr_check(&owned));
+                assert_eq!(z_view_keyexpr_from_substr(&mut view, at, told), Z_EINVAL);
+            }
+            assert_eq!(len, told, "the length is left as it was");
+            assert_eq!(&text, b"demo/a");
         }
     }
 

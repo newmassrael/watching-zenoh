@@ -1,0 +1,18 @@
+title = "an operation's own message is one of a closed list"
+design = "docs/size/steps/session2-stack.md"
+section = "9.22"
+status = "branch"
+branch = "s2v1-1226"
+change = "Id9fe8ecfb0e4b180d7252a9eb2ef5348a0e62a89"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# 192 bytes of the library's data: the tables of the reply's, the end's and the lease's sends, 64
+# each (1,824 for 1,760 before the step). The images are read after the step and recorded here.
+deletes = [
+    "replay::Answer, the message made for a link and a group around two closures",
+    "Noted, the message a plan's leg made around the operation's own",
+    "the tables of a message's calls, in a build that writes plans",
+]
+adds = ["own_msg::OwnMsg", "own_msg::AnswerReply", "own_msg::AnswerEnd"]
+after = ["S2W-6"]

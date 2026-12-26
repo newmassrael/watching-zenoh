@@ -3530,17 +3530,40 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// Every token standing, in the table's order.
+    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_token`]).
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        #[cfg(any(test, feature = "liveliness-token"))]
+        let held = usize::from(self.0.own_tokens);
+        #[cfg(not(any(test, feature = "liveliness-token")))]
+        let held = 0;
+        held
+    }
+
+    /// Whether the session holds no token of its own.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every token standing, in the table's order: no row past the last of them is read, and none
+    /// at all where none stands.
     pub fn iter(&self) -> impl Iterator<Item = (TokenHandle, &Subscriber<F, P>)> + '_ {
         self.0
             .entity_rows()
             .filter(|(_, row)| row.callback.kind() == ListenerKind::Token)
+            .take(self.len())
             .map(|(handle, row)| (handle.tag(), row))
     }
 
     /// The next token standing at or after `cursor`, the cursor moved past it, so a walk goes on in
-    /// a later hold: one that stands all along is read once ([`SessionTables::next_entity`]).
+    /// a later hold: one that stands all along is read once ([`SessionTables::next_entity`]), and no
+    /// row where none stands.
+    #[inline(always)]
     pub fn next_from(&self, cursor: &mut usize) -> Option<&Subscriber<F, P>> {
+        if self.is_empty() {
+            return None;
+        }
         while let Some((_, row)) = self.0.next_entity(cursor) {
             if row.callback.kind() == ListenerKind::Token {
                 return Some(row);
@@ -5038,6 +5061,10 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The one table of entities: the subscribers, the liveliness subscribers, the tokens, the
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
+    /// The tokens standing in the table of entities, so a session that holds none reads no row to
+    /// find it so ([`Self::count_token`]). No wider than the count of the table's rows is.
+    #[cfg(any(test, feature = "liveliness-token"))]
+    own_tokens: u16,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
@@ -5520,6 +5547,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             drops_interests: false,
             keyexprs: SlotMap::new(),
             subscribers: SlotMap::new(),
+            #[cfg(any(test, feature = "liveliness-token"))]
+            own_tokens: 0,
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
@@ -6673,6 +6702,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.declared_epoch = self
                     .declared_epoch
                     .wrapping_add(u64::from(kind.judges_writes()));
+                self.count_token(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, number, owner, links) => {
@@ -7339,6 +7369,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.declared_epoch = self
             .declared_epoch
             .wrapping_add(u64::from(kind.judges_writes()));
+        self.count_token(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7349,6 +7380,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let _ = self.end_filter(filter, None, gone);
         }
         Some(())
+    }
+
+    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens, where it
+    /// is one ([`OwnTokens::len`]): the one write of a row and the one end of it alone do.
+    #[inline(always)]
+    fn count_token(&mut self, kind: ListenerKind, by: i16) {
+        #[cfg(any(test, feature = "liveliness-token"))]
+        if Self::TOKEN_ROWS && kind == ListenerKind::Token {
+            self.own_tokens = self.own_tokens.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token")))]
+        let _ = (kind, by);
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
@@ -8221,13 +8264,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a get of `kind` is under its own bound in `gets`, the table every kind shares.
+    /// A table that holds fewer rows than the bound, whatever their kind, has room, and its rows
+    /// are counted by their kind only past that.
     #[cfg(feature = "liveliness-get")]
     fn kind_has_room(&self, kind: GetKind) -> bool {
-        let held = self
-            .kept_pending_get_rows()
+        let bound = self.get_bounds.of_kind(kind);
+        self.pending_gets_table()
+            .is_some_and(|table| table.len() < bound)
+            || self.count_of_kind(kind) < bound
+    }
+
+    /// How many gets of `kind` the table holds, its rows walked.
+    #[cfg(feature = "liveliness-get")]
+    #[cold]
+    #[inline(never)]
+    fn count_of_kind(&self, kind: GetKind) -> usize {
+        #[cfg(test)]
+        quota_counts::one();
+        self.kept_pending_get_rows()
             .filter(|(_, row)| row.is_of(kind))
-            .count();
-        held < self.get_bounds.of_kind(kind)
+            .count()
     }
 
     /// A build that asks for no snapshot holds queries alone, under the table's own rows.

@@ -120,7 +120,7 @@ pub(crate) fn counted_instead(made_up: impl FnOnce() -> bool) -> bool {
 }
 
 /// The releases `run` asks of the one drop body, counted and not run.
-fn releases(run: impl FnOnce()) -> usize {
+pub(crate) fn releases(run: impl FnOnce()) -> usize {
     COUNTED.with(|counted| counted.set(Some(0)));
     run();
     COUNTED.with(Cell::take).unwrap_or(0)

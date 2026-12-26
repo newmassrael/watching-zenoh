@@ -123,7 +123,7 @@ pub(super) struct SendWait {
     took: core::cell::Cell<bool>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
-    whole: bool,
+    whole: core::cell::Cell<bool>,
 }
 
 /// Whether `outcome` is a link's failure to take a message, which leaves the message to the
@@ -138,8 +138,7 @@ pub(super) struct SendWait {
     feature = "push",
     any(
         feature = "local-subscriber",
-        all(any(wz_send_waits, wz_send_legs), not(wz_one_link), not(wz_dial_alone)),
-        all(feature = "admission-retry", feature = "listen", not(wz_face_places))
+        all(any(wz_send_waits, wz_send_legs), not(wz_one_link), not(wz_dial_alone))
     )
 ))]
 pub(in crate::engine) fn of_a_link(outcome: &Result<usize, FanoutError>) -> bool {
@@ -173,18 +172,15 @@ impl SendWait {
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
             #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
-            whole: false,
+            whole: core::cell::Cell::new(false),
         }
     }
 
-    /// This wait, of a message sent to every face of its set or to none: the first link whose own
-    /// wait is spent ends it for all of them.
+    /// Wait as a message sent to every face of its set or to none: the first link whose own wait
+    /// is spent ends it for all of them.
     #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
-    pub(super) const fn every_face_or_none(self) -> Self {
-        Self {
-            whole: true,
-            ..self
-        }
+    pub(super) fn every_face_or_none(&self) {
+        self.whole.set(true);
     }
 
     /// Whether each link the message waits on is waited on for the wait its statement names
@@ -205,30 +201,21 @@ impl SendWait {
 
     /// Whether the links whose own wait is spent end the wait of every other.
     #[cfg(all(feature = "link-times", wz_send_waits))]
-    const fn ends_whole(&self) -> bool {
+    fn ends_whole(&self) -> bool {
         #[cfg(all(feature = "publish-targets", wz_promises))]
         {
-            self.whole
+            self.whole.get()
         }
         #[cfg(not(all(feature = "publish-targets", wz_promises)))]
         false
     }
 
-    /// The wait of a put sent under promises for the rest of the chains its links began
-    /// ([`Self::go_to_the_end`]): past its first fragment a chain cannot be taken back, and
-    /// one cut breaks the message behind it, so neither the message's deadline nor its congestion
-    /// control ends the wait. What ends it is the loss of the links it waits on, and links on none
-    /// of which anything of the message left for a whole lease are lost: in a session whose read
-    /// does not run beside the send, no one else is there to say so.
-    #[cfg(any(wz_atomic_tx, all(test, wz_promises)))]
-    pub(super) fn to_the_end() -> Self {
-        let wait = Self::of(false);
-        wait.go_to_the_end();
-        wait
-    }
-
-    /// Wait to the end from here, whatever of the wait is spent: every link of the put promised it
-    /// room, and it is sent to them.
+    /// Wait to the end from here, whatever of the wait is spent, as a put sent under promises does
+    /// for the rest of the chains its links began: past its first fragment a chain cannot be taken
+    /// back, and one cut breaks the message behind it, so neither the message's deadline nor its
+    /// congestion control ends the wait. What ends it is the loss of the links it waits on, and
+    /// links on none of which anything of the message left for a whole lease are lost: in a session
+    /// whose read does not run beside the send, no one else is there to say so.
     #[cfg(wz_promises)]
     pub(super) fn go_to_the_end(&self) {
         self.to_end.set(true);
@@ -288,6 +275,23 @@ impl SendWait {
             LegFate::NoRoom => self.kept(before, after()),
             LegFate::TookNothing => {}
         }
+    }
+
+    /// Whether a face's link, or a group beside the faces, took the message on any pass.
+    #[cfg(wz_puts_let_go)]
+    pub(super) fn took(&self) -> bool {
+        self.took.get()
+    }
+
+    /// A face's link, or a group beside the faces, took the message.
+    #[cfg(all(
+        feature = "push",
+        feature = "admission-retry",
+        feature = "listen",
+        not(wz_face_places)
+    ))]
+    pub(super) fn taken(&self) {
+        self.took.set(true);
     }
 
     /// What a face's link made of a send of the message that waited for its room in place
@@ -1329,7 +1333,8 @@ mod tests {
     #[cfg(wz_promises)]
     #[test]
     fn a_wait_to_the_end_ends_only_a_lease_after_the_last_fragment_left() {
-        let wait = SendWait::to_the_end();
+        let wait = SendWait::of(false);
+        wait.go_to_the_end();
         let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO), 0);
         for (sent, at) in [(1, 50_000), (2, 100_000), (3, 150_000)] {
             wait.kept(Some(sent - 1), Some(sent));

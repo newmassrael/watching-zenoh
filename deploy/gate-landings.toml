@@ -51,6 +51,7 @@
 "instrumentation.py" = "6011"
 "inventory_edits.py" = "7111"
 "jobs.py" = "5013"
+"jobserver.py" = "7936"
 "kconfig_fragment.py" = "5566"
 "land_making.py" = "7829"
 "landing_size.py" = "6167"
