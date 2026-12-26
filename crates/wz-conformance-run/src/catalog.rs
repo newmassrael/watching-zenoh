@@ -582,6 +582,7 @@ pub(crate) mod tests {
                 "CF-MC-GROUP" => (one, End::Group),
                 "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-ROUTER-THREE" => (&["lt1", "lt2", "lt3"][..], End::Dials),
+                "CF-UC-TWO-DIAL" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
                 other => panic!("{}: {other} is no configuration of a case yet", case.id),
             };

@@ -123,7 +123,7 @@ port's commit against the whole script. It follows five rules, in this order.
    need keeps its minimal closure, named in that header. A script nothing imports is deleted. A
    gate whose script borrows the wired gate's machinery is ported first, onto the port's `pub`
    functions, so no reader of the retired machinery is left in Python. A script that stays is a
-   row of `tools/wz-verify/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
+   row of `scripts/lib/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
    lanes add rows to stays in one place, either the port or a module-level assignment of the
    script that the port reads from the script's syntax and the row names as data, and any other
    edit of the script outside its `__main__` block moves the row's digest and is refused, by the
@@ -140,6 +140,10 @@ port's commit against the whole script. It follows five rules, in this order.
    `docs/deterministic-tests/python-system-layer.tsv`. The lane digest reaches the wz-verify
    sources through the cargo call of `scripts/wz-verify.sh`, which is written on one line so its
    reader sees the manifest and the package. The work list below marks the gate `wired`.
+   A gate that reads each file by itself keeps what a file gave it (`Context::of_files`,
+   `Parts::of_asked`), by the file and by the gate's sources, so a landing reads the files it moved.
+   What the reading takes beside the file is the question it is asked with and part of that name;
+   the reading is handed nothing else, and a test holds one told again equal to a fresh one.
 5. A gate whose output a lane captures (`x="$(bash scripts/wz-verify.sh <module>)"`) declares what
    a run of it reads beside the binary's sources: `pub const READS: Reads` in its port, returned by
    `Gate::reads`, in four fields written in this order: `graph` (whether it asks cargo about the

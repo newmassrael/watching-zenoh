@@ -476,8 +476,8 @@ fn run_upstream_test(name: &str, build: &Build, routed: bool) {
     );
     assert!(
         out.status.success(),
-        "upstream {name}.c failed (status {:?}):\n{text}",
-        out.status.code()
+        "upstream {name}.c failed ({}):\n{text}",
+        out.status
     );
 }
 

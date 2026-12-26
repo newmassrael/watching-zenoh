@@ -9,100 +9,99 @@
 //! `_z_resource_slist_t *res_list = _z_resource_slist_clone(zn->_local_resources);`), so two
 //! threads' sends meet only at the transmit lock.
 //!
-//! The session dials the router stand-in and is stepped by its read task.
+//! The session dials the router stand-in in the simulated world, whose network loses nothing a
+//! test does not have it lose. Over a host's datagram socket the same puts are each answered as
+//! sent and some never arrive, where the reader is off its core for as long as its socket's buffer
+//! fills: the system drops them, and says so to neither end.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+/// The two threads' schedules, run by the model checker in the simulated world.
+mod searches {
+    use wz_capi_port::{KeyHold, PeerLists, SessionApi, SessionDrive, WireKey};
+    use wz_host_sync::model::scope;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::wire_id::ExprId;
 
-use wz_capi_port::{PeerLists, SessionApi, SessionDrive, WireKey};
-use wz_session_core::locality::Locality;
-use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::qos::CongestionControl;
-use wz_session_core::wire_id::ExprId;
+    use super::super::sim::every_schedule;
+    use super::super::{held_mapping, CatchAll};
 
-use super::{config, held_mapping, open_with, CatchAll, Router};
-use wz_host_test_support::stall::until;
+    /// The key expressions the ordered thread declares, each followed by a put on its id.
+    const KEYS: [&str; 2] = ["order/key/0", "order/key/1"];
+    /// The puts the other thread makes on a key of its own meanwhile: one, which a schedule places
+    /// before, between and after each send of the ordered thread.
+    const BESIDE: usize = 1;
 
-/// The key expressions the ordered thread declares, each followed by a put on its id.
-const KEYS: usize = 8;
-/// The puts the other thread makes on a key of its own meanwhile.
-const BESIDE: usize = 256;
-
-/// A blocking put that reaches the session's peers alone.
-fn blocking() -> PublishOptions<'static> {
-    PublishOptions::put()
-        .with_locality(Locality::Remote)
-        .with_congestion_control(CongestionControl::Block)
-}
-
-/// A thread that declares each of [`KEYS`] key expressions and puts on its id next, beside a
-/// thread that puts on a key of its own, reaches the router in its own order: each put arrives
-/// after the declaration it names, and the puts in the order they were made. CONTROL: every put
-/// of both threads arrived. Turned red by a declaration whose write a later send of its thread
-/// can overtake (one left to another thread or to the read to write).
-#[test]
-fn one_threads_declaration_reaches_the_wire_before_its_next_put_beside_another_thread() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(config(&router));
-    SessionDrive::start_read_task(&*engine).expect("the read task starts");
-    until("the session to come up with the router", || {
-        !engine.peer_identities().is_empty()
-    });
-    let beside = AtomicUsize::new(0);
-    let keys: Vec<String> = (0..KEYS).map(|n| format!("order/key/{n}")).collect();
-    let (holds, ids): (Vec<_>, Vec<ExprId>) = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            for n in 0..BESIDE {
-                engine
-                    .publish_on_wire_all(
-                        "order/beside",
-                        &WireKey::literal(),
-                        &n.to_le_bytes(),
-                        &blocking(),
-                    )
-                    .expect("a blocking put the link carries");
-                beside.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        keys.iter()
-            .map(|key| {
-                let hold = engine
-                    .acquire_keyexpr(key)
-                    .expect("room for a key expression declaration");
-                let id = held_mapping(&hold);
-                engine
-                    .publish_on_wire_all(key, &WireKey::aliased(id, None), b"after", &blocking())
-                    .expect("a blocking put the link carries");
-                (hold, id)
-            })
-            .unzip()
-    });
-    let named = |seen: &super::Seen| -> Vec<ExprId> {
-        seen.push_keys
-            .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| ids.contains(id))
-            .collect()
-    };
-    until("the router to see every put of both threads", || {
-        router.seen(|seen| named(seen).len() >= KEYS && seen.pushes >= KEYS + BESIDE)
-    });
-    assert_eq!(
-        beside.load(Ordering::SeqCst),
-        BESIDE,
-        "CONTROL: the other thread made every put"
-    );
-    assert_eq!(
-        router.seen(|seen| seen.undeclared_pushes.clone()),
-        Vec::<ExprId>::new(),
-        "a put reached the router before the declaration its thread made first"
-    );
-    assert_eq!(
-        router.seen(named),
-        ids,
-        "the puts on declared ids reached the router out of their thread's order"
-    );
-    for hold in holds {
-        hold.release(&*engine);
+    /// A blocking put that reaches the session's peers alone.
+    fn blocking() -> PublishOptions<'static> {
+        PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block)
     }
-    SessionDrive::close(&*engine);
+
+    /// A thread that declares each of [`KEYS`] and puts on its id next, beside a thread that puts
+    /// on a key of its own, reaches the router in its own order in every schedule: each put arrives
+    /// after the declaration it names, and the puts in the order they were made. What the threads
+    /// sent is on the wire as they return, with no read of the session in between. CONTROL: every
+    /// put of both threads arrived. Turned red by a declaration whose write a later send of its
+    /// thread can overtake (one left to another thread or to the read to write).
+    #[test]
+    fn one_threads_declaration_reaches_the_wire_before_its_next_put_beside_another_thread() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            assert!(
+                !engine.peer_identities().is_empty(),
+                "CONTROL: the session is up with the router"
+            );
+            let put = |key: &str, wire: &WireKey, payload: &[u8]| {
+                engine
+                    .publish_on_wire_all(key, wire, payload, &blocking())
+                    .expect("a blocking put the link carries");
+            };
+            let held: Vec<(KeyHold, ExprId)> = scope(|threads| {
+                let ordered = threads.spawn(|| {
+                    KEYS.map(|key| {
+                        let hold = engine
+                            .acquire_keyexpr(key)
+                            .expect("room for a key expression declaration");
+                        let id = held_mapping(&hold);
+                        put(key, &WireKey::aliased(id, None), b"after");
+                        (hold, id)
+                    })
+                });
+                let beside = threads.spawn(|| {
+                    for n in 0..BESIDE {
+                        put("order/beside", &WireKey::literal(), &n.to_le_bytes());
+                    }
+                });
+                beside.join();
+                ordered.join().into()
+            });
+            sim.turns_to_rest();
+            let ids: Vec<ExprId> = held.iter().map(|(_, id)| *id).collect();
+            assert_eq!(
+                router.seen(|seen| seen.pushes),
+                KEYS.len() + BESIDE,
+                "CONTROL: every put of both threads arrived"
+            );
+            assert_eq!(
+                router.seen(|seen| seen.undeclared_pushes.clone()),
+                Vec::<ExprId>::new(),
+                "a put reached the router before the declaration its thread made first"
+            );
+            let named: Vec<ExprId> = router.seen(|seen| {
+                let ids_of = seen.push_keys.iter().map(|(id, _)| *id);
+                ids_of.filter(|id| ids.contains(id)).collect()
+            });
+            assert_eq!(
+                named, ids,
+                "the puts on declared ids reached the router out of their thread's order"
+            );
+            for (hold, _) in held {
+                hold.release(&*engine);
+            }
+            SessionDrive::close(&*engine);
+        });
+    }
 }

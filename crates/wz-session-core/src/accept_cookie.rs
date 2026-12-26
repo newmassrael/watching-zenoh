@@ -30,10 +30,10 @@
 //! (`PeerInitCaps::from_init_body` of the body's `s` pair).
 //!
 //! ⚠ THE EXTENSION CHAIN IS NOT AMONG THEM, and checking that is what made
-//! this module possible. The `init_syn_ext` / `init_ack_ext` / `open_syn_ext`
-//! / `open_ack_ext` slots read like stores of what arrived; every one of their
+//! this module possible. The four chains a session keeps, one a role
+//! (`SessionCore::ext_chains`), read like stores of what arrived; every one of their
 //! eight consumers is SEND-side (`set_ext_chain`, both `encode_*_with_role`,
-//! and five `stage_*` writers), and `init_syn_ext` is initialised to a local
+//! and five `stage_*` writers), and the InitSyn one is initialised to a local
 //! `default_init_patch_ext_entry()`. A peer's offers reach the acceptor only
 //! as OUTCOMES, through `negotiate_lowlatency_against_peer(peer_offered:
 //! bool)` and its qos / compression / shm siblings, plus the `min()`-capped

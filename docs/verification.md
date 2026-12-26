@@ -47,14 +47,16 @@ name never passes by running nothing.
 Every lane builds with the nightly `crates/wz-fuzz/rust-toolchain.toml` pins, the one nightly of
 the tree: branch coverage, the sanitizers, `-Zbuild-std` and the interpreter exist only there.
 Moving it is a commit of its own, for the fuzz targets and these lanes together.
-`scripts/verify.sh` installs it and the components a lane needs. The sanitizer lanes also need
+Each lane's program installs it and the components the lane needs. The sanitizer lanes also need
 `llvm-symbolizer` on PATH (the package `llvm`), which names the functions of a report's stacks, and
 refuse to run without it.
 
 ## 2. Layer Vcov: line, branch and function coverage
 
-The units' tests are built with `-Cinstrument-coverage -Zcoverage-options=branch`, every process
-writes its profile, and the merge is exported over every test executable with `llvm-cov export`.
+`scripts/verify-coverage.sh` builds the units' tests with `-Cinstrument-coverage
+-Zcoverage-options=branch`, every process writes its profile, and the merge is exported over every
+test executable with `llvm-cov export`. It is a program of its own because it fills rows by the gate
+below, which reads the whole tree: a lane that ran the same program would move with every file.
 `scripts/wz-verify.sh coverage_floor_gate` sums each crate's files under `crates/<crate>/src/` (without
 the files that hold only tests) and holds lines, branches and functions to the crate's row of
 `deploy/coverage_floor.json`: a fall past the tolerance fails, a rise passes and prints the

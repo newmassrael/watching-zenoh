@@ -612,6 +612,10 @@ path = "docs/size/steps/key-hold-one-life.md"
 about = "A declared key's life: one count, taken and given back at its row"
 
 [[document]]
+path = "docs/size/steps/key-ids-one-block.md"
+about = "KI: a dictionary of key ids in one counted block, in a place of the library's own, read at the prepare"
+
+[[document]]
 path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
@@ -998,6 +1002,10 @@ about = "app-transport-lend: a program's transport receives into the place the s
 [[document]]
 path = "docs/size/steps/tables-at-open.md"
 about = "ALLOC-open: the tables' memory at the open and at no other moment, the on-use form retired (replacement ALLOC-open)"
+
+[[document]]
+path = "docs/size/steps/chain-in-place.md"
+about = "A4: the chain of a token's retraction read in its codec's own read, its cost and what pays it back"
 
 [[document]]
 path = "docs/size/steps/one-declaration-take.md"

@@ -379,6 +379,8 @@ import profile_input  # noqa: E402  the profile a library is built from, registe
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
+# lane-digest: builds in . crates/wz-msvc-asan-probe -- the library its programs link, and the sanitizer's probe
+# lane-digest: names crates/wz-fuzz -- the toolchain it pins is read of its file
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -7401,8 +7403,8 @@ def parts_selftest(expect, refused) -> None:
            and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
            and f"_runci_legs_at_once {len(played)} " in lane, played)
     # Red when the night builds a router another job has built, or a job looks for the entry the interop job
-    # saves under other paths or another key than it was saved with, or a part is left to provide a router of
-    # its own.
+    # saves under other paths or another key than it was saved with, or saves one it built under other paths than
+    # it looked for it by, or a part is left to provide a router of its own.
     flows = {name: (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8") for name in ("ci", "nightly")}
     night = flows["nightly"][flows["nightly"].index("\n  pico-upstream-linux:\n"):]
     night = night[:night.index("--layer Zpu")]
@@ -7418,14 +7420,22 @@ def parts_selftest(expect, refused) -> None:
         return [(paths, key) for paths, key in re.findall(restore, text)
                 if "            target/zenohd\n" in paths or re.match(r"zenohd-\S+-src-", key)]
 
+    def unlike(text: str) -> list[tuple[str, str]]:
+        """The router's entries a job of `text` saves under the key of its restore and under other paths."""
+        out = []
+        for job in re.split(r"\n(?=  [a-z0-9-]+:\n)", text):
+            took = {step: (paths, key) for step, paths, key in made.findall(job) if (paths, key) in routers(job)}
+            out += [(paths, step) for paths, step in save.findall(job) if step in took and took[step][0] != paths]
+        return out
+
     def misread(ci: str, nightly: str) -> list[tuple[str, str]]:
         """The router's entries a job of either workflow restores that are not of the paths and the key the
-        interop job saves its own by: every one where it saves none."""
+        interop job saves its own by, every one where it saves none, and those one saves `unlike` its restore."""
         interop = ci[ci.index("\n  interop:\n") + 1:]
         interop = interop[:re.search(r"\n  [a-z0-9-]+:\n", interop).start()]
         saved = [(paths, key) for step, paths, key in made.findall(interop)
                  if routers(interop) == [(paths, key)] and (paths, step) in save.findall(interop)]
-        return [read for read in routers(ci) + routers(nightly) if [read] != saved]
+        return [read for read in routers(ci) + routers(nightly) if [read] != saved] + unlike(ci) + unlike(nightly)
 
     found = misread(**flows)
     expect("the night's lane, as every job that restores the router the interop job saved, looks for it by its "

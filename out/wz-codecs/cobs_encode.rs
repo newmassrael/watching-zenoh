@@ -1,4 +1,7 @@
-// SCE-MAP: cobs_encode:71 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 8ef49f79860cb6cefd1ee2b8879be50769e399f7bf4824a8d4689168deeea2a9
+// source: cobs_encode.scxml
+// SCE-MAP: cobs_encode.scxml:71 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -9,6 +12,11 @@
 // parameter (this fixture: no_std_clean = false).
 
 use sce_forge_runtime::portable::SceBytes;
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8ef49f79860cb6ce;
 
 #[allow(clippy::all)]
 #[inline]
