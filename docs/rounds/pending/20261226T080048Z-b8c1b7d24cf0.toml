@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A part of a composite is declared by a body that is handed only what the part differs by. Each composite handed it the engine, the policy of its key, the role, whether it is told on the caller's key and the owner of its loan, all read of the one session or of the part's kind; the body reads them now. A part's loan names the session as its owner, as a lone entity's does. The door's one body declaring a part too was built, measured and taken back: api grew by 416 bytes, as the door read a part's values out of memory beside its own and each composite laid them out for it. This is the last of six steps of the replacement ODT as it was planned; api and ship still owe 272 and 128 bytes of what its fourth step cost them.
+'''
+changes = '''
+- door::PartsOf states what every part of a composite is declared on; PicoSession::parts reads it, and door::declare_part takes it, the kind, the key, the ask and the links
+- a token, a detection and a queryable of a composite take no declared key, as none was handed one
+- the ODT-6 row of the size register, its pending record and section 3 of its design document
+'''
+verification = '''
+- wz-capi-pico with advanced and admin-space: door, advanced, admin space, write filter, liveliness and cache tests 89 passed, one new for a part refused and one declared
+- clippy exit 0 for wz-capi-pico in that form, by default and in the bare one-thread form
+- against df0f89d222a: nostd 0, pdef 0, api -24, ship -280, RAM 0 in each; land_preflight --tip: exit 0
+- the instructions of a declaration were not measured; the images without a composite are the same to the byte
+'''
+carry = '''
+- the 272 and 128 bytes api and ship still owe, 148 of api's in the declaration of a matching listener
+- the reading of the declaration cells on the landed change
+'''
