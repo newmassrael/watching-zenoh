@@ -1404,7 +1404,8 @@ impl Implementation {
 
     /// Takes a message of the establishment its peer began, or of the session after it.
     fn accepts(&mut self, message: &[u8], now: Instant) {
-        const INIT_SYN: u8 = 0xc1;
+        const INIT_SYN: u8 = 0x41;
+        const EXTENDED: u8 = 0x80;
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
         const INTEREST: u8 = 0x19;
@@ -1413,8 +1414,8 @@ impl Implementation {
             _ => &[7; COOKIE],
         };
         match message[0] {
-            INIT_SYN if self.fault == Fault::Silent => {}
-            INIT_SYN => {
+            of if of & !EXTENDED == INIT_SYN && self.fault == Fault::Silent => {}
+            of if of & !EXTENDED == INIT_SYN => {
                 let (version, of) = (message[1], message[2]);
                 if version != 9 && self.fault != Fault::TakesOtherVersion {
                     return self.puts(now, &[0x23, 0x02]);
