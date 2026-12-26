@@ -579,12 +579,12 @@ mod tests {
     /// A face's buffers, one for each channel at most, each in a buffer of [`CAP`] bytes.
     type Face = FaceRejoin<PEER_CHANNELS, CAP, LentStaging<PEER_CHANNELS, CAP>>;
 
-    /// A session's table of `N` chain buffers: its record, the links of at most a record's bytes
-    /// of buffers and its bytes, in the test's frame, aligned as an arena's spans are.
+    /// A session's table of `N` chain buffers: its record, the links of at most `PEER_CHANNELS`
+    /// buffers and its bytes, in the test's frame, aligned as an arena's spans are.
     #[repr(C, align(16))]
     struct Table<const N: usize> {
         record: [u8; LentByteCells::RECORD_BYTES],
-        flags: [u8; LentByteCells::RECORD_BYTES],
+        flags: [u8; 4 * LentByteCells::RECORD_BYTES],
         bytes: [[u8; CAP]; N],
     }
 
@@ -592,7 +592,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 record: [0; LentByteCells::RECORD_BYTES],
-                flags: [0; LentByteCells::RECORD_BYTES],
+                flags: [0; 4 * LentByteCells::RECORD_BYTES],
                 bytes: [[0; CAP]; N],
             }
         }
@@ -601,7 +601,7 @@ mod tests {
         fn cells(&mut self) -> LentByteCells {
             const {
                 assert!(
-                    LentByteCells::head_bytes(N) <= 2 * LentByteCells::RECORD_BYTES,
+                    LentByteCells::head_bytes(N) <= 5 * LentByteCells::RECORD_BYTES,
                     "the flags fit their field"
                 )
             };
