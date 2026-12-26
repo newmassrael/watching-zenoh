@@ -4445,6 +4445,8 @@ layer_c0_test_discipline() {
     # What the gate's script hands that planner for each leg, held to the same table, so a row it
     # refuses is found here and not by the run of the legs.
     _runci_leg nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --selftest
+    # The verdict of the census that reads those legs' names, over listings of its own.
+    _runci_leg nondefault_census.selftest -- python3 scripts/lib/nondefault_census.py --selftest
     _runci_leg nondefault_records --after nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --check
     # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
     # workspace, whose build scripts rustc compiles and runs.
@@ -6416,7 +6418,7 @@ layer_c0_test_discipline() {
     # are named by no guarded `--lib` filter, and the number is meaningless
     # because `--workspace` runs them. The hazard its two finds actually shared
     # is "runs in NO lane", and that splits: feature-only-reachable tests are
-    # already covered by `nondefault-tests-census.sh --census` (derived
+    # already covered by the census, `nondefault-tests-census.sh` (derived
     # population, leg-or-SKIPS, 11 crates / 2568 tests), and default-reachable
     # ones by this `--workspace` call — except for what it excludes. This is
     # that corner.
@@ -14605,10 +14607,10 @@ _c1cn_stand_in_build() {
 # Like C1cf it is a LANE and not only a pre-push arm, for the same reason: a
 # changed-crate filter cannot see a crate broken by a change elsewhere.
 layer_c1cn_nondefault_features() {
-    # Hosted CI shards the census (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see the
-    # census, nondefault-tests-census.sh); with the layer unsplit, the two builds
-    # that are not the census run once, in the LAST shard, and every shard runs
-    # its slice of the census. Unset means unsharded, which is shard 0 of 1 and so
+    # Hosted CI shards what the crates hold (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see
+    # nondefault-tests-census.sh); with the layer unsplit, the builds
+    # that are not the census run once, in the LAST shard, and every shard lists
+    # its slice of the crates. Unset means unsharded, which is shard 0 of 1 and so
     # the last.
     #
     # `WZ_C1CN_PART` splits the layer itself when hosted CI wants it split:
@@ -14619,8 +14621,8 @@ layer_c1cn_nondefault_features() {
     # about 1400 s of it and the census slice is the rest, so moving census
     # positions between shards cannot balance them, and the builds get a job of
     # their own. `join` runs the census's verdict alone, over the units the census
-    # shards wrote and the job gathered into `WZ_CENSUS_JOIN_DIR`: a sharded census
-    # lists units and judges nothing, because a member's units may lie in two shards.
+    # shards wrote and the names Layer C1bnl's shards listed, which the job gathered into
+    # `WZ_CENSUS_JOIN_DIR`: no other part builds a leg, so none says which leg runs a test.
     local _part="${WZ_C1CN_PART:-all}"
     local _shard0=0 _census=1
     case "$_part" in
@@ -14643,9 +14645,11 @@ layer_c1cn_nondefault_features() {
         _runci_leg nondefault-features-gate -- bash scripts/lib/nondefault-features-gate.sh
     fi
     # R2156 (unregistered open-debt item 543) — the CENSUS half. The gate above
-    # asks whether feature-gated code COMPILES; this asks whether anything RUNS
+    # asks whether feature-gated code COMPILES; the census asks whether anything RUNS
     # it, and refuses a test that only a feature build reaches when no leg runs
-    # it and no SKIPS row excuses it by name.
+    # it and no SKIPS row excuses it by name. This leg lists what each crate holds and
+    # holds the SKIPS rows to it; which leg runs a test is the `join` part's verdict,
+    # so the leg is named for what it judges.
     #
     # It lives here rather than in pre-push because it builds every crate twice
     # (`-- --list` at default features and again at `--all-features`), which is
@@ -14657,7 +14661,11 @@ layer_c1cn_nondefault_features() {
     # table does -- so this line is now the thing that keeps it closed, not a
     # report on how open it is.
     if [[ $_census -eq 1 ]]; then
-        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-census.sh --census
+        _runci_leg nondefault-tests-populations -- bash scripts/lib/nondefault-tests-census.sh --populations
+    fi
+    if [[ "$_part" == "all" ]]; then
+        # Said by a leg that declines, so no reader takes this layer's pass for the census's.
+        _runci_leg nondefault-tests-verdict -- _runci_skip not-asked "  C1cn SKIP (which leg runs each test is not judged here: WZ_C1CN_PART=join judges it over the names Layer C1bnl's legs list)"
     fi
     # R3335 -- the BUILD half of the domain bundles: the census reads their
     # names, and nothing built one until this line.
@@ -14676,7 +14684,7 @@ layer_c1cn_nondefault_features() {
 layer_c1i_cargo_test_scouting() {
     # The classifier's own six unit tests are NOT here: they live in
     # `wz-session-core` behind `codec-scout` / `codec-hello`, and
-    # `nondefault-tests-census.sh --census` reports that crate 1333/1333 run by a
+    # the census (`nondefault-tests-census.sh`) reports that crate 1333/1333 run by a
     # leg — its `wz-session-core` row is `hook`-scoped and already carries both
     # codecs, so pre-push runs them. That was ASKED of the census rather than
     # worked out by hand, which is the point of having it.

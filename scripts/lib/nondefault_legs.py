@@ -106,6 +106,13 @@ first build, and `ran <leg key>` once each leg has run, whatever it found (`reac
 never ran (its engine could not be had, the build phase stopped) writes nothing. The lane reads the
 file to tell a run that judged its legs from one that stopped before them, which exits the same.
 
+## The names a run listed
+
+A run given `--names` writes there what each leg's harness listed, whatever the leg came to: one block a
+leg, `leg <key>`, a line `test <name>` each and `end <key> <count>` (`keep_names`). A leg one of whose
+commands did not list writes none, and a block with no `end` was cut. The census of the tests no leg runs
+(`nondefault-tests-census.sh`) joins these to what the crates hold, so it builds no leg a second time.
+
 ## The forms a change asks for
 
 `forms` prints, for a range of commits or for files, the clippy commands of the legs' feature sets
@@ -368,6 +375,19 @@ class Reading:
     output: str
     findings: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+    #: The tests the leg's harness lists, sorted; None where a command of it did not list.
+    listed: list[str] | None = None
+
+
+#: The last line of a listing whose command failed (`Slot.listed`), whose names are not all of them.
+UNLISTED = "nondefault-legs: the listing ended with exit "
+
+
+def names_listed(listings: list[str]) -> list[str] | None:
+    """The tests the listings of a leg's commands give, or None when one of them did not list to its end."""
+    if any(line.startswith(UNLISTED) for text in listings for line in text.splitlines()[-1:]):
+        return None
+    return sorted({name for text in listings for name in test_legs.listed(text.splitlines())})
 
 
 #: What the harness prints, as a line, of a test that runs long and, of a test that ended, before its result; with one thread it
@@ -406,12 +426,13 @@ def read_leg(parts: list[tuple[int, str, str, list[str]]]) -> Reading:
     every command judged by the names its listing gives (`test_legs.judge`), the findings and
     names of all of them together, and a leg none of whose commands ran a test is red."""
     output = "".join(p[1] for p in parts)
+    listed = names_listed([p[2] for p in parts])
     findings: list[str] = []
     names: list[str] = []
     passed = 0
     for status, out, listing, argv in parts:
         if status != 0:
-            return Reading(status, output)
+            return Reading(status, output, listed=listed)
         said, ran = test_legs.judge(listing, out, 0, argv)
         findings += [f for f in said if not f.startswith(_EMPTY)]
         names += ran
@@ -421,7 +442,7 @@ def read_leg(parts: list[tuple[int, str, str, list[str]]]) -> Reading:
                         "shape a renamed or moved module leaves behind; re-point it in LEGS")
     elif passed == 0:
         findings.append("no test of the leg passed: every one it listed was ignored")
-    return Reading(0, output, findings, sorted(set(names)))
+    return Reading(0, output, findings, sorted(set(names)), listed)
 
 
 def judge(leg: Leg, reading: Reading, seconds: int) -> tuple[bool, str, str]:
@@ -445,6 +466,14 @@ def keep_time(path: Path | None, line: str) -> None:
     if path is not None:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(line if line.endswith("\n") else line + "\n")
+
+
+def keep_names(path: Path | None, key: str, names: list[str] | None) -> None:
+    """What a leg listed, one block appended whole to the file a run was given (`--names`), its last line the
+    count, so that a reader tells a block that was cut; nothing without a file or of a leg that did not list."""
+    if path is not None and names is not None:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("".join([f"leg {key}\n", *(f"test {name}\n" for name in names), f"end {key} {len(names)}\n"]))
 
 
 #: The share of the build keys, and of the legs, a plan must weigh by a measured row for the
@@ -999,7 +1028,8 @@ class Slot:
     """One process's builds and runs in its target slot (the docstring's run)."""
 
     def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
-                 driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None):
+                 driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None,
+                 names: Path | None = None):
         self.crates = repo / "crates"
         self.target = target
         self.profile = target / "debug"
@@ -1010,6 +1040,7 @@ class Slot:
         self.facts = facts
         self.times = times
         self.tier = tier
+        self.names = names
         # The jobserver the environment names is handed on to every child, as cargo hands it on:
         # a child that reads `MAKEFLAGS` without its descriptors warns that it cannot reach it.
         self.pass_fds = open_fds(jobserver_fds(dict(os.environ)))
@@ -1153,9 +1184,10 @@ class Slot:
             built.docs[leg.idx] = (status, output, self.listed(test_legs.leg_argv(argv, True), self.crates, env), argv)
 
     def listed(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
-        """What the harness of a leg lists, by `argv`."""
-        return subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                              check=False, pass_fds=self.pass_fds).stdout
+        """What the harness of a leg lists, by `argv`; a listing that failed ends with a line that says so (`UNLISTED`)."""
+        done = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                              check=False, pass_fds=self.pass_fds)
+        return done.stdout if done.returncode == 0 else f"{done.stdout}\n{UNLISTED}{exit_status(done.returncode)}\n"
 
     def told(self, argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
         """How the tests `argv` runs ended, and what they printed. Tests that hang are ended here, and the first line says
@@ -1191,14 +1223,15 @@ class Slot:
         dylib = [p for p in linked if p.startswith(inside)]
         dylib += [str(self.profile), *self.facts.sysroot_libs]
         parts: list[tuple[int, str, str, list[str]]] = []
+        ended = False
         base = self.env_with(leg.env)
         for exe in selected(leg, exes, pkg["id"]):
             argv = exec_argv(leg, exe)
             at, env = Path(pkg["manifest_path"]).parent, exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib, self.facts.cargo)
-            status, output = self.told(test_legs.leg_argv(argv, False), at, env)
+            # Once one has failed the rest are listed and not run: the leg's names are all of them.
+            status, output = (0, "") if ended else self.told(test_legs.leg_argv(argv, False), at, env)
             parts.append((status, output, self.listed(test_legs.leg_argv(argv, True), at, env), argv))
-            if status != 0:
-                return read_leg(parts)
+            ended = ended or status != 0
         if leg.idx in built.docs:
             parts.append(built.docs[leg.idx])
         elif leg_target(leg) is None and has_doctests(pkg):
@@ -1220,7 +1253,8 @@ class Slot:
         self.settle(leg, reading, other, round(time.monotonic() - started), time.time())
 
     def settle(self, leg: Leg, reading: Reading, other: Reading | None, seconds: int, at: float) -> None:
-        """Judges what a leg gave, says it and keeps its time, `at` being when it ended."""
+        """Judges what a leg gave, says it and keeps its names and its time, `at` being when it ended."""
+        keep_names(self.names, leg.key, reading.listed)
         passed, out, err = judge(leg, reading, seconds)
         why = disagreement(reading, other) if other is not None else None
         if why is not None and other is not None:
@@ -1290,7 +1324,7 @@ def run(order: list[Key], drive: Callable[[list[Key]], int]) -> int:
 
 
 def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: Path | None = None,
-               tier: str | None = None) -> int:
+               tier: str | None = None, names: Path | None = None) -> int:
     driver = os.environ.get("WZ_LEGS_DRIVER", "exec")
     if driver not in DRIVERS:
         print(f"nondefault-tests: FAIL -- WZ_LEGS_DRIVER={driver} is none of {', '.join(DRIVERS)}",
@@ -1330,7 +1364,7 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: P
     print(f"  legs: target slot {n} ({where}), {len(order)} build key(s), driver {driver}",
           flush=True)
     slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1",
-                driver, facts, times, tier)
+                driver, facts, times, tier, names)
     return 1 if slot.drive() != 0 or failed else 0
 
 
@@ -1537,6 +1571,26 @@ def selftest() -> int:
         assert log_times(times.read_text(encoding="utf-8").splitlines()) == (
             {"a:*:1": (7, "label a:*:1")}, {"a:*:1": (41, "a:0000000b")}), times.read_text()
         assert [p.name for p in Path(kept).iterdir()] == ["shard-0.log"]
+    # Red if a leg that failed, or that lists nothing, keeps no block; if one whose listing failed keeps the names it
+    # had; if a leg of several commands keeps the first one's alone; or if a run given no file writes one.
+    with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        named_in = Path(kept) / "shard-0.names"
+        slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, names=named_in)
+        nothing = Slot(Path("."), Path(kept), [], 1, True, "exec", None)
+        refused = slot.listed([sys.executable, "-c", "print('m::z: test'); raise SystemExit(3)"], Path(kept), dict(os.environ))
+        assert refused.splitlines()[-1] == f"{UNLISTED}3", refused
+        for leg, commands in ((legs[0], [(101, "", "m::b: test\nm::a: test\n", ["x"]), (0, "", "n::c: test\nm::a: test\n", ["y"])]),
+                              (legs[1], [(0, "", "0 tests, 0 benchmarks\n", ["x"])]),
+                              (legs[2], [(0, "", "m::a: test\n", ["x"]), (0, "", refused, ["y"])])):
+            slot.settle(leg, read_leg(commands), None, 1, 0.0)
+            nothing.settle(leg, read_leg(commands), None, 1, 0.0)
+        for made in (slot, nothing):
+            shutil.rmtree(made.tmp, ignore_errors=True)
+        assert named_in.read_text(encoding="utf-8") == (
+            f"leg {legs[0].key}\ntest m::a\ntest m::b\ntest n::c\nend {legs[0].key} 3\n"
+            f"leg {legs[1].key}\nend {legs[1].key} 0\n"), named_in.read_text()
+        assert [p.name for p in Path(kept).iterdir()] == ["shard-0.names"]
     # Red if a leg whose tests hang says no more than that its build passed, names a test that had ended for the one that had
     # not, or is no failure.
     long = "test {} has been running for over 60 seconds\n"
@@ -1901,6 +1955,8 @@ def run_arguments(sub) -> None:
                            help="write each build's and each passed leg's time line here too")
             p.add_argument("--timed-tier", metavar="TIER", default=None,
                            help="say each passed leg's time as measured on this tier of host, for the times record")
+            p.add_argument("--names", type=Path, default=None,
+                           help="write the tests each leg lists here, for the census of the tests no leg runs")
 
 
 def arguments() -> argparse.ArgumentParser:
@@ -1990,12 +2046,13 @@ def legs_mode(args: argparse.Namespace) -> int:
     short = weighing.short() if args.shards > 1 else []
     if args.mode == "run":
         try:
-            if args.times is not None:
-                args.times.parent.mkdir(parents=True, exist_ok=True)
-                args.times.write_text("", encoding="utf-8")
+            for kept in (args.times, args.names):
+                if kept is not None:
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    kept.write_text("", encoding="utf-8")
             return shard_run(keys, owner, args.shard, weights, short,
                              lambda order: drive_keys(args.repo, args.target, args.slots, order,
-                                                      args.times, args.timed_tier))
+                                                      args.times, args.timed_tier, args.names))
         except (OSError, RuntimeError) as err:
             print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
             return 1
