@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Diet. Loops and a drop that one source line laid out more than once in the image are laid out once: a group's joins, the least id of a leaving member, the walk of the gets a claim names, the known nodes of the two zid lists, and the drop of a session's four staged handshake chains, now one field read by role. No behaviour changes.
+'''
+changes = '''
+- crates/wz-session-core/src/session_actions.rs, ext_chain.rs, ext_chain_role.rs: the four staged chains are one field read by their role and dropped by one body
+- crates/wz-session-core/src/session_tables/get_end.rs: a claim of one get ends its walk at the get found, asked outside the walk
+- crates/wz-capi-port/src/peers.rs, crates/wz-capi-pico/src/zid.rs: one loop over the known nodes and one body for the two lists of zids
+'''
+verification = '''
+- Images of cd45c4fa1cd against 383c6164255: nostd -16, pdef -1,056, api -1,056, ship -1,032; RAM 0 in all four
+- Tests: wz-session-core in the session form 171 of bundle_tests, ext_chain_role and ext_chain, with all features 25 of the same modules; wz-capi-port 3 of peers; wz-capi-pico 10 of zid
+- Clippy with warnings denied: wz-session-core in its default form and with all features on cd45c4fa1cd, in the router form on 2fad6f94c36; wz-capi-pico on 73ba34008ca; wz-capi-port on d83d2757136
+- Not run: the whole suites, the performance cells
+'''
+carry = '''
+- The query cells of the performance matrix are to be read at this tip, since the walk of the gets is on their path
+'''
