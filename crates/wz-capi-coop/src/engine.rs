@@ -20400,6 +20400,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|face| self.lend_after_take(face, at, reached, step))
         else {
             leg.on_no_link(at);
+            #[cfg(wz_lane_finds_lost)]
+            if self.fails_unlinked() {
+                *outcome = Err(FanoutError::LinkLost);
+            }
             return;
         };
         #[cfg(all(test, feature = "push"))]
@@ -20410,6 +20414,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(error) = sent.failed {
             *outcome = Err(error);
         }
+    }
+
+    /// Whether a leg that finds no link on a face its take found up fails its put, which left on no
+    /// link of that face: as one decided after the loss is refused, since its caller cannot tell
+    /// which came first (`SendWithoutLink::fails_unsent`). A get's answer is not read off it.
+    // Out of line and cold: it waits for the session's lock, which the read that lost the link holds
+    // as it lets the link go.
+    #[cfg(wz_lane_finds_lost)]
+    #[cold]
+    #[inline(never)]
+    fn fails_unlinked(&self) -> bool {
+        self.live().is_some_and(|held| {
+            let engine = &held.0.engine;
+            (engine.policy.send_without_link()).fails_unsent(engine.config.whatami)
+        })
     }
 
     /// Whether a droppable put one of its faces drops behind another sender is dropped on every

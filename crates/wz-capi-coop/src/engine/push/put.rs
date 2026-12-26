@@ -2827,6 +2827,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let whole = put.saying(own.body);
         let put = KeptPut::of(named, &put, &whole, rides, report);
         let sent = wait.answer(self.put_by_passes(Leg::Kept(&put), reached, &wait, send));
+        #[cfg(wz_puts_let_go)]
         if self.lost_first(&sent, &wait, reached) {
             return None;
         }
