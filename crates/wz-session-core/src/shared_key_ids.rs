@@ -520,17 +520,8 @@ impl<'a> Placing<'a> {
         {
             return None;
         }
-        // A list written in the order of its keys asks one comparison an entry.
-        let past = entries
-            .last()
-            .and_then(|last| entries.get(usize::from(last.by_key)))
-            .is_none_or(|last| last.key(text) < key);
+        let rank = key_rank(text, entries, key).err()?;
         let count = entries.len();
-        let rank = if past {
-            count
-        } else {
-            key_rank(text, entries, key).err()?
-        };
         let at = match entries.last() {
             // A list written in the order of its ids asks one comparison an entry.
             Some(last) if last.id >= entry.id => entries
