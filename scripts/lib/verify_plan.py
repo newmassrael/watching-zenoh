@@ -225,7 +225,7 @@ UNITS: tuple[Unit, ...] = (
     # A table's rows taken a page at a time: a row's place read through the list of the pages'
     # places, a list given back when its first page is refused, and every page given back.
     Unit("paged-rows", "wz-session-core", "args", (), lanes=MIRI,
-         filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
+         filters=("slot_map::tests::a_paged_", "slot_map::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     # A row a holder reaches by its address past the table's borrows, two rows one walk hands held
@@ -432,6 +432,15 @@ def held_findings(text: str, targets: list[str]) -> list[str]:
     passed = passed_by_target(text)
     return [f"the test target {name} {'passed no test' if name in passed else 'did not run'}"
             for name in targets if passed.get(name, 0) == 0]
+
+
+def judge_run(named: list[str], findings, flag: str, what: str) -> None:
+    """The mode `flag` over its words: a captured run, then each `what` that `findings` holds it to."""
+    if len(named) < 2:
+        raise Refused(f"{flag} takes a captured run and at least one {what}")
+    missing = findings(Path(named[0]).read_text(encoding="utf-8", errors="replace"), named[1:])
+    if missing:
+        raise Refused("; ".join(missing))
 
 
 def upstream_args(profile_path: str = LIBRARY_PROFILE, sets: tuple[str, ...] = UPSTREAM_SETS) -> list[str]:
@@ -650,13 +659,13 @@ def selftest() -> int:
         raise AssertionError("a shard of no part was dealt")
 
     # The aliasing model the interpreter's lane judges by is a variable of its caller's
-    # (`WZ_MIRI_BORROWS`, scripts/verify.sh), and bx gives a run, and keys its call and its kept
+    # (`WZ_MIRI_BORROWS`, scripts/verify-miri.sh), and bx gives a run, and keys its call and its kept
     # verdict by, only the variables bx.toml's `[env] pass` names: one it did not name ran the
-    # default model under the other's key. Red if bx.toml stops passing it, or verify.sh reads the
+    # default model under the other's key. Red if bx.toml stops passing it, or the lane reads the
     # model by another name.
     passed = re.search(r"^pass = \[(.*)\]$", (ROOT / "bx.toml").read_text(encoding="utf-8"), re.MULTILINE)
-    verify_text = (ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
-    assert "${WZ_MIRI_BORROWS:-stacked}" in verify_text, "verify.sh reads the model by another name"
+    verify_text = (ROOT / "scripts" / "verify-miri.sh").read_text(encoding="utf-8")
+    assert "${WZ_MIRI_BORROWS:-stacked}" in verify_text, "verify-miri.sh reads the model by another name"
     assert passed is not None and '"WZ_MIRI_BORROWS"' in passed.group(1).split(", "), passed and passed.group(1)
     cases += 1
 
@@ -822,6 +831,15 @@ def selftest() -> int:
         else:
             raise AssertionError(f"{unit.source} was resolved")
 
+    # Red if the interpreter's program (`miri_units.py`), which resolves no unit, says one otherwise
+    # than the resolver does, or a unit written for its lane has arguments to resolve.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import miri_units
+
+    for unit in (u for u in UNITS if "miri" in u.lanes):
+        assert miri_units.line_of(unit) == unit_line(unit, resolver.cargo_args(unit), resolver.unit_env(unit)), unit
+    cases += 1
+
     # A resolution does not see a lane's flags or its nightly, and keeps the rest of the caller's.
     clean = resolution_env({"RUSTFLAGS": "-Zsanitizer=thread", "CARGO_ENCODED_RUSTFLAGS": "-Zx",
                             "RUSTUP_TOOLCHAIN": "nightly", "MIRI_SYSROOT": "/s", "PATH": "/bin"})
@@ -885,19 +903,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.upstream:
             print("\n".join(upstream_args()))
         elif args.held is not None:
-            if len(args.held) < 2:
-                raise Refused("--held takes a captured run and at least one test target")
-            missing = held_findings(Path(args.held[0]).read_text(encoding="utf-8", errors="replace"),
-                                    args.held[1:])
-            if missing:
-                raise Refused("; ".join(missing))
+            judge_run(args.held, held_findings, "--held", "test target")
         elif args.filtered is not None:
-            if len(args.filtered) < 2:
-                raise Refused("--filtered takes a captured run and at least one filter")
-            missing = filtered_findings(Path(args.filtered[0]).read_text(encoding="utf-8", errors="replace"),
-                                        args.filtered[1:])
-            if missing:
-                raise Refused("; ".join(missing))
+            judge_run(args.filtered, filtered_findings, "--filtered", "filter")
         else:
             found = parse_executables(args.executables.read_text(encoding="utf-8", errors="replace"))
             if not found:

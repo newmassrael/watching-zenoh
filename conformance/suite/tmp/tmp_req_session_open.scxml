@@ -19,5 +19,6 @@
     <data id="session_mode" sce:type="enum:TmpReqSessionOpenSessionMode" sce:direction="in"/>
     <data id="connect_to" sce:type="optional&lt;string[255]&gt;" sce:direction="in"/>
     <data id="listen_on" sce:type="optional&lt;string[255]&gt;" sce:direction="in"/>
+    <data id="max_message_size" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
   </datamodel>
 </scxml>

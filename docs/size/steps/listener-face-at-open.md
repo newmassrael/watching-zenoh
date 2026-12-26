@@ -393,7 +393,7 @@ open writes none of them, and a role's first declarations write one page of each
 
 ### 8.8 Where the retirement of `tables-on-use` meets this replacement
 
-The owner is asked to retire the table policy's on-use form (`CONFIG_WZ_TABLE_MEMORY_ON_USE`,
+The form is deleted (`docs/size/steps/tables-at-open.md`, step 2). As asked: the owner is asked to retire the table policy's on-use form (`CONFIG_WZ_TABLE_MEMORY_ON_USE`,
 `wz-capi-pico`'s default `tables-on-use`, the cfg `wz_on_use`), so that every session's tables are
 reserved at its open. If it is, these bodies go with it, and they are the ones this replacement's
 steps reach, so the retirement is AO's next step and not a lane beside it:
@@ -1155,7 +1155,7 @@ that stay. Nothing is built, and what aligning a head takes is not counted.
 | the key space's state | 48 | 48 | |
 | the handles of the application's other tables | 232 | 232 | |
 | the head and the tail of the entities' tables | 328 | 328 | |
-| what the faces were told (`ToldRows`) | 29,944 | 40 | six columns, 29,696, and the two sets of places, 208, which the first declaration writes |
+| what the faces were told (`ToldRows`) | 29,944 | 40 | six columns, 29,696, gone to the rows' slots (`AO-told-tail`), and the two sets of places, 208, which the first declaration writes |
 | all | 36,792 | 1,264 | |
 
 The listeners' 656 B are not a printed size: they are what the library's places are longer by than
@@ -1170,8 +1170,56 @@ page of its own. The first rows of its three columns belong with the first rows 
 the page the first declaration writes whatever it declares. That page has room: its lane reads about
 3,500 B of it free, where three more columns of 16 B widen the tables' step from 496 to 544 B. What
 it costs, as that lane estimates: 4,800 B more reserved and never written, for a page less held by a
-session with a subscriber. The told rows are an array of the state now, and are to be lent as the
-tables' columns are; which lane does it is not settled.
+session with a subscriber.
+
+Built, `AO-told-tail`, and not as columns of their own: a slot of a table has a part past its row
+(`RowCell`), and a row's told set and what its retraction says lie there. A column beside the tables'
+would have kept a second way to a row's place, a handle and three spans among the state's heads, and
+the slots made of it to count. In the slot the set is found by the row's place, is made with the slot,
+and lies on the lines the declaration writes its row in. The six columns, their two ways to be read and
+the unwritten debts' unsafe reads are deleted, and the state keeps the sets of the rows told and gone
+alone. A view of a table does not name the part: a lent slot's place is told by its metadata, and a
+table that keeps its rows itself hands its view the bytes of a cell. A build that tells its one face as
+it declares has no part.
+
+A column packs what a slot pads: a told set is 136 B at 1,000 faces, and the 4 B of an id beside it
+take 8. A key expression's slot keeps no such id, as the head the slot already has holds it past the
+row's going; a write filter's slot has no head and keeps it. At that bound a slot's step goes from 48
+to 184 B for a key, from 192 to 400 for an entity and from 168 to 312 for a filter, the state loses
+109,888 B, and the block's rows end 800 B lower than before.
+
+**The row itself, `AO-told-row`.** The slots' part cost what the columns did not: a column is written
+where a row is told, and a slot's step is taken by every row made. In the library's form a key's slot
+grew by 16 B, an entity's by 88 and a filter's by 24, whether a face was told the row or not, so a
+session of 100 subscribers and 100 keys with no face held 10,400 B more. Two things in the part were
+copies: what a retraction says, which the row says while it stands, and the set's own words, where the
+row had bytes to spare.
+
+So the row that went stays in its slot until its retraction was taken, retired and pinned as one a
+call of which runs, and the retraction is read off it. The told set lies in the row, six bytes in the
+library's form (`RowTold`), where the entities' key keeps its `KeyFacts` and a filter's verdict lost
+its padding. The slot's part, the record of a retraction's words (`Debt`), the state of a slot kept
+with no row, and the walk that dropped the debts as the tables end are deleted.
+
+What the rows' tables take more than the same tables with no told set, in bytes, by the sizes of the
+types in the library's form. The rows are entities and as many keys; the columns are what a session
+wrote of them, of the 29,696 it reserved.
+
+| faces told | rows of each | columns, written | the slots' part | the row |
+|---:|---:|---:|---:|---:|
+| 0 | 1 | 0 | 104 | 0 |
+| 0 | 100 | 0 | 10,400 | 0 |
+| 0 | 232 | 0 | 24,128 | 0 |
+| 1 | 1 | 32 | 104 | 0 |
+| 1 | 100 | 3,200 | 10,400 | 0 |
+| 1 | 232 | 7,424 | 24,128 | 0 |
+| 10 | 1 | 32 | 104 | 0 |
+| 10 | 100 | 3,200 | 10,400 | 0 |
+| 10 | 232 | 7,424 | 24,128 | 0 |
+
+The count of faces moves none of them: a set has a bit for each place of the face table. The text of a
+key or a filter that went is held until its retraction was taken, where before it went with the row.
+At 1,000 faces a set is some 130 B of each row. The pages a session holds are not measured.
 
 **The engine does not fit, by about 140 B.**
 
@@ -1294,7 +1342,11 @@ the build and the plan's offsets give again, are 61 words more, 488 B. That leav
 **Four writes the open owes nobody**, found by the same print in the listener:
 
 1. `RoomTable::over` writes an empty room for every face, 32 B apart: eight pages at 1,000 faces.
-2. The owners' table writes a word for every two faces: a page.
+   Taken away (`AO-late-marks`): the open writes none, and a face that takes a place writes the ones
+   before it.
+2. The owners' table writes a word for every two faces: a page, and its bytes part the engine's
+   fields. Taken away with it: a mark of zero is a row nobody owns, the first eight marks stay among
+   the fields and the rest lie last in the engine's row of the arena.
 3. The dial role's row is made in a session that dials nobody, ahead of the first face's: pages 13
    and 14 of the listener in section 8.17's map, 444 B not zero. `AO-dial-place` makes none.
 4. A third row is written though one face was taken: a port's look asks for the place of its next
@@ -1430,7 +1482,7 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | place, and who writes it first | dialler, several / one | listener, several / one | goes by |
 |---|---:|---:|---|
 | the state's heads (`take_block`) | 88 / 88 | 86 / 86 | packed |
-| one bit of the faces a get asked (`get_legs::set_bit`) | 2 / 2 | | not written: the open owes no get |
+| the faces told of the first subscriber (`ToldRows::tell`, by `get_legs::set_bit`) | 2 / 2 | | the row itself (`AO-told-row`) |
 | the engine's fields, first page (`write_laid_out`) | 85 / 101 | 157 / 95 | packed |
 | the engine's fields, second page (its lock, its state) | 50 / 138 | 40 / 124 | packed |
 | the engine's fields, third page (`place_in`) | 980 / 847 | 979 / 849 | packed |
@@ -1442,7 +1494,7 @@ A page is a line below, with the bytes in it that are not zero as the sessions s
 | the first transmit slot | 26 / | 24 / 24 | packed |
 | the first slot of what a peer declares (`take_span_slot`) | 10 / 13 | 42 / 42 | a page's other half |
 | the list of rows published (`RowList::write`) | 12 / | | a page's other half |
-| the first plan's slot (`Plan::init_at`) | 1 / | 1 / | its three words to the room's head |
+| the first plan's slot (`Plan::init_at`) | 1 / | 1 / | its three words to the operation's hold |
 | a program's link rows (`write_row`) | 59 / 55 | 7, 168 and 100 / 156, 103 and 16 | packed |
 | the application's first row and key | 166 / 171 | 94 / 95 | stays |
 | **a session** | **15 / 12** | **15 / 14** | |
@@ -1472,11 +1524,11 @@ stops it is not bytes, which come to under 7,000 for the two sessions, but two t
 
 | part | what changes | what it frees |
 |---|---|---|
-| the first face's row lies in the run, apart from the rows past it | `BlockRows` holds where row 0 lies and where row 1 does; a read of a row, which compares its number already, compares it with 0. No step of link cells and row together, as only the first row was to share the run | the run's second end |
+| the first face's row ends the run at its lower end | the faces' rows lie down from the run, before the count: a row is reached by its number and a step below zero, as it is by one above, so no read of a row asks whether it is the first. No step of link cells and row together, as only the first row was to share the run | the run's second end |
 | the first link's bytes are read where the queue holds them | the receive buffer is written only where a frame wraps round the queue's end | 2,064 B of the run, and a copy of each batch |
 | the pools' first slot ends where the run starts, and the queue starts where the run ends | the run's two ends each take a table | a page a session |
 | the application's rows end where the keys start | as now | |
-| a plan's three words lie in the room's head, one set a slot | the slot itself is written by an operation that says something | a page a session, several threads |
+| a plan's words, and which entry is the operation's own message, lie in the hold of the operation that took its slot | the slot itself is written by an operation that tells a group a change | a page a session, several threads |
 | a field the open leaves zero lies past the run | rule 3 of section 8.18 | about 1,000 B |
 
 The run's bytes, where a page is 4,096:
@@ -1514,9 +1566,70 @@ of three stays the step after it. The fields to go for it are named one by one b
 |---|---|---:|
 | the walk of the rows ends at the last one made (built) | this lane | 0, and eight faults |
 | the pools' head on one page, the clocks' places unwritten, the first engines' rows static (built) | this lane | 3 / 3 |
-| the plan's three words in the room's head; the get's bit not written | this lane | 3 / 1 |
+| the plan's three words in the operation's hold (built); the entities' told rows beside the words every declaration writes (built) | this lane | 3 / 1 |
+| the owners' marks past the first eight and the rooms of faces no link took, written by no open (built, `AO-late-marks`) | this lane | the packing |
 | the first queue in the block (`ALLOC-link-rows`) | the open's lane | 2 / 2 |
 | the engine's and the state's tables past their heads, and the limits' copies out | this lane | the packing |
-| row 0 of the faces apart from row 1 | the open's lane | the packing |
+| the told sets of a table's rows in the rows (built, `AO-told-tail`, `AO-told-row`) | this lane | the packing |
+| the faces' rows down from the run's lower end | the open's lane | the packing |
 | the first link read from its queue | this lane | with the run's third page |
 | the test of section 8.17, by place | whoever lands last | 0 |
+
+### 8.20 The warm part: what an open and the first work write, in one run
+
+Section 8.19 packs what the open writes. What the first put, the first bytes read and the first end
+of a link write lies elsewhere: at 336046410e4 a session holds a page more for each of a kept put, an
+application's row given back, a key given back and an answer held. The rule for both is one: each
+table's head and its first rows lie in the warm part, its other rows behind it, two tables set with
+their first rows facing, and a list of the free rows is written from the first row given back on, not
+at the open. A table says how many of its rows are warm and the plan places them, so no table is moved
+by hand.
+
+| step | what changes | what goes | pages of a session, read off the places |
+|---|---|---|---:|
+| `AO-prepared-apart` | the slots of the prepared puts (`HeldPuts`), 8,006 B between two parts of the state the open writes, are a row of the engine's late rows; the engine keeps their handle | the array in the engine, where the rows lie apart | -1 at the open, -1 at the first put |
+| free rows | a table of rows given back keeps the count of the rows never used, and its list starts at the first one given back | the walk that writes the list | -1 at the first end |
+| the program's places | the places of the ABI's objects an open writes lie beside the other rows it writes | a part of the plan of their own | -2 with several threads |
+| the published lists | the two lists are one table, each row a place of both | the second table | -2 with several threads |
+| the links' heads | a link's first transmit slot, its link words and its wake lie on one page | the pages between them | with the open's lane |
+
+The state an open writes ends at about 4,600 B once the slots are gone. Where the rows are their
+tables' (a build whose block is not the system's pages) nothing moves and the puts hold their slots.
+None of these is a step of the first cache: the lines two sessions both map to the same set go from
+ten to nine with the first of them, which is the estimate and not a measurement.
+
+### 8.21 The lines of a step, and of a face
+
+What a warm call costs a session of several is the lines it reads that the other sessions' calls
+turned out: a cache of 32 KiB holds 512 lines in 64 sets of eight, and each session's block starts
+at a page, so the line at one offset of every session lies in one set. Three rules lay the words
+out, and none of them takes a byte:
+
+1. **A structure is laid out as declared, its hot end against its neighbour's.** In the compiler's
+   order the fields fall by alignment, so a word read at every step lies among those an open writes
+   once. The parts of a face's row (`peer_row`, "Lines"), of its link's actions and send place, and
+   of the read's record declare what a step reads, then what a send reads, then the rest, and two
+   parts that lie beside each other turn those ends to each other. An assertion beside each holds
+   how far the hot end reaches.
+2. **What a step that finds nothing reads is one run after the session's state** (`Session`, from
+   `direct` to `due`): the faces' table, the reading the dues count from, the rooms, what the last
+   look left, the marks of a move and of the close, the wait's bound and the clock: 48 bytes and the
+   table's and the clock's own on a 64-bit host, held by `Session::STEP_WORDS`. The face's words are one run too: the counts of its
+   link's writes, its due, its marks and what it owes.
+3. **No two of those lines lie in one set.** Where the row lies is the open's plan's to say, so no
+   constant of the build holds this: `the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache`
+   reads the runs off an open session (`Session::step_words`) in the build's own layout and counts
+   their lines and their sets.
+
+What an order cannot reach: the tables a face's lock guards, which stand by their own bounds, and
+the words of a face's due, which a step reads once for each face. Every writer of a due or of a
+write left owed with nothing of the session held would have to say that it moved it
+(`Stirred::stir`) for the step to read the session's run alone, whatever its faces. Those writers
+are a send that brings the batch's due forward, a request to close and a link's end asked from
+another thread; the first writes in the core, which holds no handle of the session.
+
+Starting each session's block a few lines further into its page ("colouring") keeps the same
+offsets of several sessions in different sets. It takes no page where the block's size leaves a
+tail in its last page longer than the offset, and no word, as the block's start is its page's; past
+eight sessions it is the only way, since their equal lines overfill a set however few they are. The
+pool places the blocks, so the offset is the pool's to give.

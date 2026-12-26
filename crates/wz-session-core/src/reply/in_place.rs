@@ -31,6 +31,10 @@
 //! un-swap, or dropped without it, on the owned path), and a reply whose resolved
 //! keyexpr is longer than [`KeyexprBuf`], which only the fixed bounded backing
 //! refuses. Each is still delivered, as the copying path delivers it.
+//!
+//! The delivery is in two halves: what the Response says is read off its view (`ReplyAsk`),
+//! borrowing the frame alone, and its key is resolved after, so a host may hand a reply out with
+//! the view let go of.
 
 #[cfg(any(
     feature = "pubsub-put",
@@ -39,22 +43,18 @@
 ))]
 use wz_codecs::reply::ReplyViewVariant;
 // The view itself is read only by the owned projection, a heap build's (`project_response`).
+use super::{Reach, ReplyRegistry};
+use crate::bounded::Storage;
+use crate::driver_loop::{InPlaceRecord, OwedToProjection};
+use crate::network_message::{encoding_parts, LentBody, ResponseRead};
+use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
+use crate::wireexpr_resolve::{
+    resolve_viewed_parts_held_over, KeyexprBuf, KeyexprPastBound, MappingSpaces, OwnSpace,
+    ViewedParts,
+};
 #[cfg(feature = "alloc")]
 use wz_codecs::response::ResponseView;
 use wz_codecs::response::ResponseViewVariant;
-// The view's own timestamp and encoding: they hold their lists inline, where the lent record's
-// (`wz_codecs::lent`) are sized for the deployment's node.
-use wz_codecs::timestamp::Timestamp;
-
-use super::{Reach, ReplyRegistry};
-use crate::bounded::Storage;
-use crate::driver_loop::OwedToProjection;
-use crate::network_message::ResponseRead;
-use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
-use crate::sample::SourceRef;
-use crate::wireexpr_resolve::{
-    resolve_wireexpr_viewed_held, KeyexprBuf, KeyexprPastBound, MappingSpaces,
-};
 
 /// The reply a Response read in place is delivered as: every field a range of
 /// the frame, of the caller's room, or a value read off them, valid for the delivery call.
@@ -63,148 +63,255 @@ use crate::wireexpr_resolve::{
 /// sink is handed is made as the reply is read, and kept as it is: the reply is laid out once.
 pub struct LentReply<'r>(ReplyRef<'r>);
 
-impl LentReply<'_> {
+impl<'r> LentReply<'r> {
     /// The reply as the record a get's sink is handed.
     pub fn record(&self) -> ReplyRef<'_> {
         self.0
     }
-}
 
-/// The body-level fields of a reply read in place, before the keyexpr is known:
-/// what `dispatch_response`'s body match projects, on the lent form. The
-/// lifetimes are [`LentReply`]'s.
-struct LentBody<'r, 'f> {
-    kind: ReplyKind,
-    payload: &'r [u8],
-    /// The value's encoding for a Put, the error's for an Err, none for a Del.
-    encoding: Option<(u32, Option<&'r [u8]>)>,
-    attachment: Option<&'r [u8]>,
-    source_info: Option<SourceRef<'r>>,
-    timestamp: Option<&'r Timestamp<'f>>,
-}
-
-/// Why a Response read in place is delivered through its owned projection
-/// instead.
-enum Fallback {
-    /// A Put reply whose payload is a list of slices.
-    #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-    Sliced,
-    /// Its keyexpr does not fit the bounded buffer.
-    KeyexprPastBound,
-    /// It carries a timestamp stack, which the delivering node adds to: the stack is an owned
-    /// value the lent form has none of.
-    #[cfg(feature = "pubsub-ts-stack")]
-    Instrumented,
-}
-
-/// An encoding read where its frame lies, as the id word and the schema bytes a lent reply
-/// carries.
-fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Option<&'r [u8]>) {
-    (
-        encoding.packed_id,
-        encoding
-            .schema
-            .as_option()
-            .map(|schema| schema.into_inner().as_slice()),
-    )
-}
-
-/// The body of `response` as a lent reply delivers it, `Ok(None)` for a body
-/// the owned path drops too (an unknown body tag, or a kind this build does not
-/// deliver), and the fallback for a Put whose payload is sliced.
-///
-/// The Response is read as its view, and the attachment and the source info of its body's chain
-/// are the entries the body's view kept as its read decoded the chain: no chain is walked again,
-/// and the bytes they hand out stay in the frame.
-fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
-    match &response.view.body {
-        #[cfg(any(
-            feature = "pubsub-put",
-            feature = "pubsub-delete",
-            feature = "query-reply"
-        ))]
-        ResponseViewVariant::CodecZenohReply(reply) => lent_reply_body(&reply.body),
-        // A build that delivers no kind of reply drops each, as the owned path drops it.
-        #[cfg(not(any(
-            feature = "pubsub-put",
-            feature = "pubsub-delete",
-            feature = "query-reply"
-        )))]
-        ResponseViewVariant::CodecZenohReply(_) => Ok(None),
-        ResponseViewVariant::CodecZenohErr(err) => Ok(Some(LentBody {
-            kind: ReplyKind::Err,
-            payload: err.payload.into_inner().as_slice(),
-            encoding: err.encoding.as_option().map(encoding_parts),
-            attachment: None,
-            source_info: None,
-            timestamp: None,
-        })),
-        ResponseViewVariant::Default { .. } => Ok(None),
+    /// The record where it lies, for a caller that completes it and hands it on from there.
+    pub fn record_mut(&mut self) -> &mut ReplyRef<'r> {
+        &mut self.0
     }
 }
 
-/// The body of a Reply as a lent reply delivers it: its Put or its Del read as a publication's
-/// body is ([`PublicationBody::lent`]), the source info under the gate the owned path reads it
-/// under. `Ok(None)` for an unknown inner body tag or a kind this build does not deliver,
-/// which the owned path drops too, and the fallback for a Put whose payload is sliced.
-///
-/// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn lent_reply_body<'r, 'f>(
-    body: &'r ReplyViewVariant<'f>,
-) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
-    use crate::network_message::PublicationBody;
-    let body = match body {
-        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-        ReplyViewVariant::CodecZenohMsgPut(put) => PublicationBody::Put(put),
-        #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-        ReplyViewVariant::CodecZenohMsgDel(del) => PublicationBody::Del(del),
-        _ => PublicationBody::Other,
-    };
-    let body = match body.lent() {
-        Ok(Some(body)) => body,
-        Ok(None) => return Ok(None),
-        #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
-        Err(()) => return Err(Fallback::Sliced),
-        // Only a Put is sliced, and this build reads none.
-        #[cfg(not(any(feature = "pubsub-put", feature = "query-reply")))]
-        Err(()) => return Ok(None),
-    };
-    Ok(Some(LentBody {
-        kind: match body.kind {
+/// What a Response read in place says, each part a value of its own or a range of the frame: the
+/// view it was read by may go once this is read, so what a get's callback is handed under holds
+/// this and not the view. The key is held as the parts its wireexpr carries and read through the
+/// peer's and our own spaces where the reply is handed ([`Self::lent`]).
+#[derive(Debug)]
+pub(crate) struct ReplyAsk<'f> {
+    rid: crate::wire_id::RequestId,
+    key: ViewedParts<'f>,
+    /// Whether it is an error, whose payload and encoding are the body's.
+    error: bool,
+    /// Whether what it says was read whole ([`Self::read_said`]). One that was not is left with its
+    /// id alone where no owned projection could deliver it ([`OwedToProjection::BUILT`]).
+    said: bool,
+    body: LentBody<'f>,
+    /// The zid of the node that answered, and its entity's id beside it: apart, so an absent one
+    /// takes no word of the row a reply is left in.
+    responder: Option<&'f [u8]>,
+    responder_entity: u32,
+    qos: Option<crate::sample::QosLevel>,
+}
+
+impl<'f> ReplyAsk<'f> {
+    /// What `read` says, `Ok(None)` for a body the owned path drops too (an unknown body tag, or
+    /// a kind this build does not deliver), and [`OwedToProjection`] for one the lent form does not
+    /// represent whatever its key is: a Put whose payload is a list of slices, and a Response that
+    /// carries a timestamp stack, which the delivering node adds to, an owned value the lent form has
+    /// none of.
+    ///
+    /// The Response is read as its view, and what is read of its chains are the entries the view
+    /// kept as its read decoded them: no chain is walked again.
+    fn of(read: &ResponseRead<'f>) -> Result<Option<Self>, OwedToProjection> {
+        let mut ask = Self::envelope(read);
+        Ok(ask.read_said(read)?.then_some(ask))
+    }
+
+    /// The id and the key of `read` ([`Self::of`]), what it says not read yet
+    /// ([`Self::read_said`]).
+    pub(crate) fn envelope(read: &ResponseRead<'f>) -> Self {
+        let view = &read.view;
+        Self {
+            rid: view.request_id,
+            key: ViewedParts::of(&view.keyexpr.body),
+            error: false,
+            said: false,
+            body: LentBody::plain(&[], None),
+            responder: None,
+            responder_entity: 0,
+            qos: None,
+        }
+    }
+
+    /// Read what `read` says beside its envelope, written where the envelope lies, so a reader that
+    /// keeps the ask somewhere holds no second one of it. `false` for a body the owned path drops
+    /// ([`Self::of`]), of which nothing here is to be handed ([`Self::lent`]).
+    pub(crate) fn read_said(&mut self, read: &ResponseRead<'f>) -> Result<bool, OwedToProjection> {
+        let said = self.read_parts(read);
+        self.said = said == Ok(true);
+        said
+    }
+
+    /// [`Self::read_said`], what it comes to not noted.
+    #[inline(always)]
+    fn read_parts(&mut self, read: &ResponseRead<'f>) -> Result<bool, OwedToProjection> {
+        let view = &read.view;
+        if let Some((zid, eid)) = super::kept_responder(view.responder.as_option()) {
+            self.responder = Some(zid);
+            self.responder_entity = eid;
+        }
+        self.qos = crate::sample::extract_qos_in(view.qos.as_option());
+        match &view.body {
+            #[cfg(any(
+                feature = "pubsub-put",
+                feature = "pubsub-delete",
+                feature = "query-reply"
+            ))]
+            ResponseViewVariant::CodecZenohReply(reply) => {
+                if !self.read_body(&reply.body)? {
+                    return Ok(false);
+                }
+            }
+            // A build that delivers no kind of reply drops each, as the owned path drops it.
+            #[cfg(not(any(
+                feature = "pubsub-put",
+                feature = "pubsub-delete",
+                feature = "query-reply"
+            )))]
+            ResponseViewVariant::CodecZenohReply(_) => return Ok(false),
+            ResponseViewVariant::CodecZenohErr(err) => {
+                self.error = true;
+                self.body = LentBody::plain(
+                    err.payload.into_inner().as_slice(),
+                    err.encoding.as_option().map(encoding_parts),
+                );
+            }
+            ResponseViewVariant::Default { .. } => return Ok(false),
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        if view.ts_stack.is_some() {
+            return Err(OwedToProjection);
+        }
+        Ok(true)
+    }
+
+    /// Read the body of a Reply, its Put or its Del, as a publication's body is
+    /// ([`PublicationBody::lent`]). `false` for an unknown inner body tag or a kind this build does
+    /// not deliver, which the owned path drops too, and [`OwedToProjection`] for a Put whose
+    /// payload is sliced.
+    ///
+    /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
+    #[cfg(any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    ))]
+    fn read_body(&mut self, body: &ReplyViewVariant<'f>) -> Result<bool, OwedToProjection> {
+        use crate::network_message::PublicationBody;
+        let body = match body {
+            #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
+            ReplyViewVariant::CodecZenohMsgPut(put) => PublicationBody::Put(put),
+            #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
+            ReplyViewVariant::CodecZenohMsgDel(del) => PublicationBody::Del(del),
+            _ => PublicationBody::Other,
+        };
+        body.lent(&mut self.body).map_err(|()| OwedToProjection)
+    }
+
+    /// The id of the request it answers.
+    #[cfg(wz_asked_replies)]
+    pub(crate) fn rid(&self) -> crate::wire_id::RequestId {
+        self.rid
+    }
+
+    /// Whether it tells an error.
+    #[cfg(wz_asked_replies)]
+    pub(crate) fn tells_error(&self) -> bool {
+        self.error
+    }
+
+    /// The reply as the record a get's sink is handed, under the key `spaces` names, composed in
+    /// `room` when it is not one text of those tables; `Ok(None)` for a key no space holds, which
+    /// the owned path drops too, and for a reply that was not read whole; what a reply the lent
+    /// form does not represent is (`not_lent`) for one past the bounded buffer.
+    fn lent<'r, PS: Storage, OS: Storage>(
+        &self,
+        spaces: MappingSpaces<'r, PS, OS>,
+        room: &'r mut ReplyRoom,
+    ) -> LentResponse<'r>
+    where
+        'f: 'r,
+    {
+        if !self.said {
+            return Ok(None);
+        }
+        let (keyexpr, held) = match resolve_viewed_parts_held_over(
+            &self.key,
+            spaces,
+            None::<&OwnSpace<'_, OS>>,
+            (&mut room.composed).into(),
+        ) {
+            Ok(Some(named)) => named,
+            // An error reply is not about a key: a node that expires a query it forwarded
+            // (upstream's routing does) sends its `Timeout` with no key expression at all, and
+            // the error is what the asker is waiting on. It is delivered with none, as the owned
+            // path delivers it.
+            Ok(None) if self.error => ("", None),
+            Ok(None) => return Ok(None),
+            Err(KeyexprPastBound) => return not_lent(),
+        };
+        Ok(Some(LentReply(self.named(keyexpr, held))))
+    }
+
+    /// The key `spaces` names, owned: of a reply whose key is past the bounded buffer
+    /// ([`Self::lent`]). `None` for a key no space holds.
+    #[cfg(all(wz_asked_replies, feature = "alloc", not(feature = "rx-lent-only")))]
+    fn key_owned<PS: Storage, OS: Storage>(
+        &self,
+        spaces: MappingSpaces<'_, PS, OS>,
+    ) -> Option<alloc::string::String> {
+        let ViewedParts {
+            id,
+            suffix,
+            senders,
+        } = self.key;
+        crate::wireexpr_resolve::resolve_parts_in(senders, id, suffix, spaces)
+    }
+
+    /// The record of the reply under `keyexpr`. A Response is read in place only off a link, so it
+    /// was routed to this node; its bytes are the link's, lent for the call, so the record names no
+    /// storage to share and a sink that keeps them copies them.
+    fn named<'r>(
+        &self,
+        keyexpr: &'r str,
+        held: Option<&'r crate::key_arena::KeyRef>,
+    ) -> ReplyRef<'r>
+    where
+        'f: 'r,
+    {
+        let body = &self.body;
+        let kind = match body.kind() {
+            _ if self.error => ReplyKind::Err,
             crate::sample_kind::SampleKind::Del => ReplyKind::Del,
             _ => ReplyKind::Put,
-        },
-        payload: body.payload,
-        encoding: body.encoding.map(encoding_parts),
-        attachment: body.attachment,
-        source_info: kept_source_info(body.source_info),
-        timestamp: body.timestamp,
-    }))
+        };
+        // Read under the gate the owned path reads it under.
+        #[cfg(feature = "reply-source-info")]
+        let source_info = body.source_info;
+        #[cfg(not(feature = "reply-source-info"))]
+        let source_info = None;
+        ReplyRef {
+            held,
+            encoding: body
+                .encoding()
+                .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
+            attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
+            source_info,
+            timestamp: body.timestamp(),
+            responder: self.responder.map(|zid| (zid, self.responder_entity)),
+            qos: self.qos,
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: true,
+            ..ReplyRef::new(self.rid, keyexpr, kind, body.payload())
+        }
+    }
 }
 
-/// The source info of a reply body's chain, under the gate the owned path reads it under
-/// (`reply-source-info`), off the entry the body's view kept (`entry`).
-#[cfg(any(
-    feature = "pubsub-put",
-    feature = "pubsub-delete",
-    feature = "query-reply"
-))]
-fn kept_source_info<'r>(
-    entry: Option<&'r wz_codecs::ext_entry::ExtEntryView<'_>>,
-) -> Option<SourceRef<'r>> {
-    #[cfg(feature = "reply-source-info")]
+/// What a reply the lent form does not represent is to a caller that hands it out itself: owed to
+/// its owned projection, and dropped with no allocator, or in a build that lends only
+/// (`rx-lent-only`), which has none to fall back on: the get it answers ends by its own timeout,
+/// as it does for a reply that never came.
+fn not_lent<'r>() -> LentResponse<'r> {
+    #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     {
-        crate::sample::source_info_of_entry(entry)
+        Err(OwedToProjection)
     }
-    #[cfg(not(feature = "reply-source-info"))]
+    #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
     {
-        let _ = entry;
-        None
+        Ok(None)
     }
 }
 
@@ -219,29 +326,15 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         spaces: MappingSpaces<'_, PS, OS>,
         reach: Reach,
     ) {
-        match self.deliver_lent(response, spaces, reach) {
-            Ok(()) => {}
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "rx-lent-only"),
-                any(feature = "pubsub-put", feature = "query-reply")
-            ))]
-            Err(Fallback::Sliced) => self.dispatch_owned_projection(response, spaces, reach),
-            #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
-            Err(Fallback::KeyexprPastBound) => {
-                self.dispatch_owned_projection(response, spaces, reach)
-            }
-            #[cfg(all(feature = "pubsub-ts-stack", not(feature = "rx-lent-only")))]
-            Err(Fallback::Instrumented) => self.dispatch_owned_projection(response, spaces, reach),
-            // With no allocator, or in a build that lends only (`rx-lent-only`), there is no
-            // owned projection to fall back on: a reply the lent form cannot represent is
-            // dropped, and the pending get it answers ends by its own timeout, as it does for a
-            // reply that never came.
-            #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
-            Err(_) => {
-                let _ = (spaces, reach);
-            }
+        let lent = self.deliver_lent(response, spaces, reach);
+        #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
+        if lent == Err(OwedToProjection) {
+            self.dispatch_owned_projection(response, spaces, reach);
         }
+        // With no owned projection to fall back on, a reply the lent form cannot represent is
+        // dropped (`not_lent`).
+        #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
+        let _ = lent;
     }
 
     /// The lent delivery itself: nothing on the heap for a reply whose keyexpr
@@ -251,7 +344,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         response: &ResponseRead<'_>,
         spaces: MappingSpaces<'_, PS, OS>,
         reach: Reach,
-    ) -> Result<(), Fallback> {
+    ) -> Result<(), OwedToProjection> {
         let mut room = ReplyRoom::default();
         if let Some(reply) = lent_reply(response, spaces, &mut room)? {
             self.fire_to(&reply.record(), reach);
@@ -277,12 +370,27 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
 }
 
 impl super::ReplyReceive {
-    /// The owned projection of `response`, which the lent form does not represent
+    /// The owned projection of the Response `record` lends, which the lent form does not represent
     /// ([`OwedToProjection`]): the reply the copying receive delivers for it, owned, for a
-    /// caller that hands it to the pending gets itself. `None` for one the projection drops, and
-    /// for every one in a build that lends only (`rx-lent-only`).
+    /// caller that hands it to the pending gets itself. `None` for one the projection drops, for
+    /// every one in a build that lends only (`rx-lent-only`), and for a record that is no Response.
     #[cfg(feature = "alloc")]
-    pub fn project_response<PS: Storage, OS: Storage>(
+    pub fn project_record<PS: Storage, OS: Storage>(
+        &mut self,
+        record: &InPlaceRecord<'_, '_>,
+        spaces: MappingSpaces<'_, PS, OS>,
+    ) -> Option<super::InboundReply> {
+        #[cfg(all(wz_asked_replies, not(feature = "rx-lent-only")))]
+        if let Some(ask) = record.reply_ask() {
+            let keyexpr = ask.key_owned(spaces)?;
+            return Some(super::InboundReply::from_record(&ask.named(&keyexpr, None)));
+        }
+        self.project_response(record.response()?, spaces)
+    }
+
+    /// [`Self::project_record`] of the Response read as `response`.
+    #[cfg(feature = "alloc")]
+    fn project_response<PS: Storage, OS: Storage>(
         &mut self,
         response: &ResponseView<'_>,
         spaces: MappingSpaces<'_, PS, OS>,
@@ -328,82 +436,53 @@ impl Default for ReplyRoom {
 /// caller's room; `None` for a Response the owned path drops too (an unknown body, a kind this
 /// build does not deliver, a key no space holds) and, in a build with no owned projection to fall
 /// back on, for one the lent form does not represent; [`OwedToProjection`] for one the lent form
-/// does not represent, which its owned projection delivers (`ReplyReceive::project_response`).
+/// does not represent, which its owned projection delivers (`ReplyReceive::project_record`).
 pub type LentResponse<'r> = Result<Option<LentReply<'r>>, OwedToProjection>;
 
-/// Read `response` into the reply its pending gets are handed, over its frame, the peer's tables
-/// `spaces` names and `room`, for a caller that hands it to them itself: what
+/// Read the Response `record` lends into the reply its pending gets are handed, over its frame, the
+/// peer's tables `spaces` names and `room`, for a caller that hands it to them itself: what
 /// [`ReplyRegistry::dispatch_borrowed`] is then handed is what the registry's own dispatch of the
-/// same record hands its sinks, field for field.
-pub fn lend_response<'r, 'f, PS: Storage, OS: Storage>(
-    response: &'r ResponseRead<'f>,
+/// same record hands its sinks, field for field. A record that is no Response lends nothing.
+///
+/// `takes_asks` is what the caller's host answers
+/// ([`EventSink::takes_asks`](crate::driver_loop::EventSink::takes_asks)).
+#[inline]
+pub fn lend_response<'r, 'f: 'r, PS: Storage, OS: Storage>(
+    record: &InPlaceRecord<'_, 'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
+    takes_asks: bool,
 ) -> LentResponse<'r> {
-    match lent_reply(response, spaces, room) {
-        Ok(reply) => Ok(reply),
-        #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
-        Err(_) => Err(OwedToProjection),
-        // No owned projection to fall back on: dropped, as the registry's own dispatch drops it.
-        #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
-        Err(_) => Ok(None),
+    #[cfg(wz_asked_replies)]
+    if let Some(ask) = record.reply_ask() {
+        return ask.lent(spaces, room);
+    }
+    // Such a host is handed a view only for the owned projection of it (`AskPlace::leave`), so
+    // where there is none this compiles no second read of a Response.
+    if cfg!(wz_asked_replies) && takes_asks && !OwedToProjection::BUILT {
+        debug_assert!(
+            record.response_read().is_none(),
+            "a reply handed by its view"
+        );
+        return Ok(None);
+    }
+    match record.response_read() {
+        Some(read) => lent_reply(read, spaces, room),
+        None => Ok(None),
     }
 }
 
-/// `response` read into the reply its pending gets are handed, over its frame, the peer's tables
-/// `spaces` names and `room`, where its key is composed when it is not one text of those
-/// tables; `Ok(None)` for one the owned path drops too, and the fallback for one the lent form
-/// does not represent.
-fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
-    response: &'r ResponseRead<'f>,
+/// [`lend_response`] of the Response read as `response`.
+fn lent_reply<'r, 'f: 'r, PS: Storage, OS: Storage>(
+    response: &ResponseRead<'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
-) -> Result<Option<LentReply<'r>>, Fallback> {
-    let Some(body) = lent_body(response)? else {
-        return Ok(None);
-    };
-    // The Response's own chain is read off the entries its view kept as its read decoded it.
-    let view = &response.view;
-    // A Response the nodes record on is delivered with a stack of its own to add to.
-    #[cfg(feature = "pubsub-ts-stack")]
-    if view.ts_stack.is_some() {
-        return Err(Fallback::Instrumented);
+) -> LentResponse<'r> {
+    match ReplyAsk::of(response) {
+        Ok(Some(ask)) => ask.lent(spaces, room),
+        Ok(None) => Ok(None),
+        Err(OwedToProjection) => not_lent(),
     }
-    let (keyexpr, held) =
-        match resolve_wireexpr_viewed_held(&view.keyexpr.body, spaces, (&mut room.composed).into())
-        {
-            Ok(Some(resolved)) => resolved,
-            // An error reply is not about a key: a node that expires a query it forwarded
-            // (upstream's routing does) sends its `Timeout` with no key expression at all, and
-            // the error is what the asker is waiting on. It is delivered with none, as the owned
-            // path delivers it.
-            Ok(None) if body.kind == crate::reply_sink::ReplyKind::Err => ("", None),
-            // An id the space does not hold: dropped, as the owned path drops
-            // it. A sliced Put never reaches here, so there are no shared-memory
-            // slices to settle.
-            Ok(None) => return Ok(None),
-            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
-        };
-    // A Response is read in place only off a link, so it was routed to this node; its bytes are
-    // the link's, lent for the call, so the record names no storage to share and a sink that
-    // keeps them copies them.
-    Ok(Some(LentReply(ReplyRef {
-        held,
-        encoding: body
-            .encoding
-            .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
-        attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
-        source_info: body.source_info,
-        timestamp: body.timestamp.map(|ts| crate::reply_stage::TimestampParts {
-            time: ts.time,
-            zid: ts.zid.into_inner().as_slice(),
-        }),
-        responder: super::response_responder(view.responder.as_option()),
-        qos: crate::sample::extract_qos_in(view.qos.as_option()),
-        #[cfg(feature = "pubsub-ts-stack")]
-        routed: true,
-        ..ReplyRef::new(view.request_id, keyexpr, body.kind, body.payload)
-    })))
 }
 
 // The lent delivery against the owned one on the same wire record: every field
@@ -415,7 +494,6 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
 #[cfg(all(test, feature = "query-reply", feature = "rx-response"))]
 mod tests {
     use super::*;
-    use crate::driver_loop::InPlaceRecord;
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::response_build::{ResponseErrBuilder, ResponseReplyBuilder};
     use crate::sample::{EncodingHint, SourceInfo, TimestampHint};
@@ -507,6 +585,51 @@ mod tests {
         peer
     }
 
+    /// The record a walk lends `read` as.
+    fn lent_record<'a, 'f>(read: &'a ResponseRead<'f>) -> InPlaceRecord<'a, 'f> {
+        InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Response(read),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )
+    }
+
+    /// What a caller that hands the reply to its get itself hands of `read` where the record holds
+    /// what it says and no view of it: as the lent path does, its owned projection included. Turned
+    /// red by a part `ReplyAsk::of` leaves behind, or a key past the room that `ReplyAsk::key_owned`
+    /// reads otherwise.
+    #[cfg(wz_asked_replies)]
+    fn handed_apart(read: &ResponseRead<'_>, peer: &HashMap<u64, String>) -> Vec<Seen> {
+        let mut ask = ReplyAsk::envelope(read);
+        let said = ask.read_said(read) == Ok(true) || !OwedToProjection::BUILT;
+        let said = said.then_some(&ask).ok_or(read);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Replied(said),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
+        let (mut registry, log) = recording();
+        let mut room = ReplyRoom::default();
+        match lend_response(&record, MappingSpaces::from(peer), &mut room, true) {
+            Ok(Some(reply)) => {
+                registry.dispatch_borrowed(&reply.record());
+            }
+            Ok(None) => {}
+            Err(OwedToProjection) => {
+                let projected = registry
+                    .receive
+                    .project_record(&record, MappingSpaces::from(peer));
+                if let Some(reply) = projected {
+                    registry.dispatch_borrowed(&reply.record());
+                }
+            }
+        }
+        let seen = log.lock().expect("not poisoned").clone();
+        seen
+    }
+
     /// What the owned path and the lent path deliver for the same wire record.
     fn both(response: &crate::wire::ResponseOwned) -> (Vec<Seen>, Vec<Seen>) {
         let wire = response
@@ -520,17 +643,15 @@ mod tests {
         owned.dispatch_messages(&messages, &peer);
         let (mut lent, lent_log) = recording();
         let decoded = read_of(&wire);
-        lent.dispatch_record(
-            &InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Response(&decoded),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            ),
-            &peer,
-        );
+        lent.dispatch_record(&lent_record(&decoded), &peer);
         let owned_seen = owned_log.lock().expect("not poisoned").clone();
         let lent_seen = lent_log.lock().expect("not poisoned").clone();
+        #[cfg(wz_asked_replies)]
+        assert_eq!(
+            handed_apart(&decoded, &peer),
+            lent_seen,
+            "a reply handed with its view let go of"
+        );
         (owned_seen, lent_seen)
     }
 
@@ -564,14 +685,19 @@ mod tests {
             .encode_to_vec();
         let decoded = read_of(&wire);
         let mut room = ReplyRoom::default();
-        let Ok(Some(reply)) = lend_response(&decoded, MappingSpaces::from(&peer), &mut room) else {
+        let Ok(Some(reply)) = lend_response(
+            &lent_record(&decoded),
+            MappingSpaces::from(&peer),
+            &mut room,
+            false,
+        ) else {
             panic!("a reply lent where it lies");
         };
         #[cfg(feature = "reply-source-info")]
         {
             let source = reply.record().source_info.expect("the source it says");
             assert!(
-                wire.as_ptr_range().contains(&source.zid.as_ptr()),
+                wire.as_ptr_range().contains(&source.zid().as_ptr()),
                 "read where the frame holds it"
             );
         }
@@ -585,9 +711,33 @@ mod tests {
         let decoded = read_of(&wire);
         let mut room = ReplyRoom::default();
         assert!(matches!(
-            lend_response(&decoded, MappingSpaces::from(&peer), &mut room),
+            lend_response(
+                &lent_record(&decoded),
+                MappingSpaces::from(&peer),
+                &mut room,
+                false
+            ),
             Ok(None)
         ));
+    }
+
+    /// A Response of a body tag no arm names is handed to no get, by its view and by what it says
+    /// alike, though its key is one the peer's tables hold. Turned red by a reply lent off an ask
+    /// that was not read whole (`ReplyAsk::lent`).
+    #[cfg(wz_asked_replies)]
+    #[test]
+    fn a_reply_of_a_body_no_response_names_is_handed_to_no_get() {
+        // The id `RID`, key id 5 of the peer's, and a body of tag 6 read as a Reply of one byte; the
+        // CONTROL is the same record with a Reply's own tag.
+        let wire = |tag| [0x5b, RID as u8, 5, tag, 0x01, 1, b'd'];
+        for (tag, handed) in [(0x04, 1), (0x06, 0)] {
+            let wire = wire(tag);
+            let read = read_of(&wire);
+            let (mut registry, log) = recording();
+            registry.dispatch_record(&lent_record(&read), &peer());
+            assert_eq!(log.lock().expect("not poisoned").len(), handed);
+            assert_eq!(handed_apart(&read, &peer()).len(), handed, "tag {tag:#x}");
+        }
     }
 
     /// A Response that carries a timestamp stack is delivered with it, as one routed to this node:

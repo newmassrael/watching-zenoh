@@ -5,14 +5,14 @@
 //! its plan read and the files of it the open left unread (the `tls-material-at-link` policy):
 //! the material the links take, whether a dial may be made of it, and the first secure listener
 //! the plan states, refused in upstream's words where upstream's listener would not be added. An
-//! ABI hands what this answers to `crate::tls::HostTls::from_config_at_link` and
-//! `crate::quic::quic_tls_at_link`.
+//! ABI hands what this answers to `crate::tls::HostTls::from_session_at_link` and
+//! `crate::quic::HostQuic::from_session_at_link`.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::net::SocketAddr;
 
-use wz_open_plan::open_plan::{EndpointMaterial, TlsFileUnread, TlsUnread};
+use wz_open_plan::open_plan::{EndpointMaterial, TlsFileUnread, TlsSwitchUnread, TlsUnread};
 use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, TlsRole};
 
 /// The scheme of a listener the secure links carry.
@@ -20,7 +20,7 @@ use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, TlsRole};
 pub enum Secure {
     /// `tls/`.
     Tls,
-    /// `quic/`.
+    /// `quic/`, and `quic-datagram/`, whose listener upstream makes by the same builder.
     Quic,
 }
 
@@ -41,7 +41,7 @@ pub fn secure_listener<'e>(endpoint: &'e str, carried: &[Secure]) -> Option<(Sec
     let (scheme, rest) = endpoint.split_once('/')?;
     let secure = match scheme {
         "tls" => Secure::Tls,
-        "quic" => Secure::Quic,
+        "quic" | "quic-datagram" => Secure::Quic,
         _ => return None,
     };
     if !carried.contains(&secure) {
@@ -186,7 +186,7 @@ fn dials_of(stated: &CapiTlsConfig, unread: &TlsUnread) -> bool {
     let roots_read = match &unread.root_ca_certificate {
         None => true,
         Some(TlsFileUnread::Empty) => !stated.refuse_empty_roots,
-        Some(TlsFileUnread::Failed(_)) => false,
+        Some(TlsFileUnread::Failed(_) | TlsFileUnread::NotBase64(_)) => false,
     };
     roots_read
         && !(stated.require_client_auth
@@ -213,10 +213,11 @@ fn with_empty_files(stated: &CapiTlsConfig, unread: &TlsUnread) -> CapiTlsConfig
 
 /// The material of each endpoint of the plan's `connect` and `listen` that stated its own
 /// (`own`, the plan's `endpoint_tls`), by the text and the row the engine is handed it with
-/// (`crate::endpoint_tails::engine_text`). Read at the link (`at_link`), a dial whose files could
-/// not be read is left unmade ([`EndpointTls::dials`]), and a secure listener of a scheme in
-/// `carried` whose half cannot be made refuses the open in upstream's words, as the session's
-/// does ([`material_of`]); otherwise every file was read at the open and the material is whole.
+/// (`crate::endpoint_tails::engine_text`). Read at the link (`at_link`), a dial whose files or
+/// switches could not be read is left unmade ([`EndpointTls::dials`]), and a secure listener of a
+/// scheme in `carried` whose half cannot be made refuses the open in upstream's words, as the
+/// session's does ([`material_of`]); otherwise every file was read at the open and the material is
+/// whole.
 pub fn endpoint_tls(
     connect: &[String],
     listen: &[String],
@@ -237,7 +238,11 @@ pub fn endpoint_tls(
         if at_link && material.role == TlsRole::Listen {
             if let Some((secure, address)) = secure_listener(stated, carried) {
                 let addr = resolved(secure, address)?;
-                if let Some(why) = listen_half_refused(&material.tls, &material.unread) {
+                let refused = match &material.switch_unread {
+                    Some(switch) => Some(switch_refused(switch)),
+                    None => listen_half_refused(&material.tls, &material.unread),
+                };
+                if let Some(why) = refused {
                     return Err(MaterialRefused::Listener { secure, addr, why });
                 }
             }
@@ -247,11 +252,23 @@ pub fn endpoint_tls(
             row: material.row,
             role: material.role,
             tls: with_empty_files(&material.tls, &material.unread),
-            dials: dials_of(&material.tls, &material.unread),
+            dials: material.switch_unread.is_none() && dials_of(&material.tls, &material.unread),
             handshake_timeout_ms: material.handshake_timeout_ms,
         });
     }
     Ok(made)
+}
+
+/// The scheme and the address upstream names the listener on `endpoint` by, one of a scheme in
+/// `carried`, as [`material_of`] names the session's: `None` for one no secure link carries. For an
+/// ABI that says why the links it made of [`endpoint_tls`]'s material refused that listener's.
+pub fn listener_at(
+    endpoint: &str,
+    carried: &[Secure],
+) -> Result<Option<(Secure, SocketAddr)>, MaterialRefused> {
+    secure_listener(endpoint, carried)
+        .map(|(secure, address)| Ok((secure, resolved(secure, address)?)))
+        .transpose()
 }
 
 /// The address upstream names a `secure` listener at `address` by: the first the host resolves it
@@ -268,6 +285,20 @@ fn resolved(secure: Secure, address: &str) -> Result<SocketAddr, MaterialRefused
     })
 }
 
+/// Why upstream's link of an endpoint whose `switch` it cannot read is not made, in its words, which
+/// its two links share (`io/zenoh-link-commons/src/quic/utils.rs` @
+/// `.map_err(|_| zerror!("Unknown close on expiration argument: {}", s))?,`,
+/// `.map_err(|_| zerror!("Unknown enable mTLS argument: {}", s))?,`,
+/// `.map_err(|_| zerror!("Unknown server name verification argument: {}", s))?,`).
+fn switch_refused(switch: &TlsSwitchUnread) -> String {
+    let named = match switch.key {
+        "enable_mtls" => "enable mTLS",
+        "verify_name_on_connect" => "server name verification",
+        _ => "close on expiration",
+    };
+    format!("Unknown {named} argument: {}", switch.value)
+}
+
 /// Why upstream's server makes no listener of `tls`'s listener half before it parses it, in its
 /// words and in the order it reads the half (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
 /// `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`,
@@ -275,8 +306,10 @@ fn resolved(secure: Secure, address: &str) -> Result<SocketAddr, MaterialRefused
 /// `.map_err(|e| zerror!("Invalid TLS certificate file: {}", e))?);`,
 /// `Err(zerror!("Missing tls certificates.").into())`,
 /// `|| Err(zerror!("Missing root certificates while mTLS is enabled.")),`): its key, then its
-/// chain, each a file the open left unread (`unread`, with what reading it answered) or none,
-/// then the roots mutual TLS verifies a client by, a file that could not be opened quoted in the
+/// chain, each a file the open left unread (`unread`, with what reading it answered), a text that is
+/// not base64 (`io/zenoh-link-commons/src/quic/utils.rs` @
+/// `.map_err(|e| zerror!("Unable to perform base64 decoding: {e:?}"))?)`), or none, then the roots
+/// mutual TLS verifies a client by, a file that could not be opened quoted in the
 /// host's words as upstream's `?` on it hands them on. `None` for a half that passes those
 /// reads; what its PEM makes is the library's to judge.
 pub fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<String> {
@@ -284,6 +317,7 @@ pub fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<St
         (Some(TlsFileUnread::Failed(host)), _) => {
             return Some(format!("Invalid TLS private key file: {host}"))
         }
+        (Some(TlsFileUnread::NotBase64(why)), _) => return Some(not_base64(why)),
         (Some(TlsFileUnread::Empty), _) => return Some(String::from("Empty TLS key.")),
         (None, None) => return Some(String::from("Missing TLS private key.")),
         (None, Some([])) => return Some(String::from("Empty TLS key.")),
@@ -293,12 +327,14 @@ pub fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<St
         (Some(TlsFileUnread::Failed(host)), _) => {
             return Some(format!("Invalid TLS certificate file: {host}"))
         }
+        (Some(TlsFileUnread::NotBase64(why)), _) => return Some(not_base64(why)),
         (None, None) => return Some(String::from("Missing tls certificates.")),
         (Some(TlsFileUnread::Empty), _) | (None, Some(_)) => {}
     }
     if tls.require_client_auth {
         match (&unread.root_ca_certificate, &tls.root_ca_pem) {
             (Some(TlsFileUnread::Failed(host)), _) => return Some(host.clone()),
+            (Some(TlsFileUnread::NotBase64(why)), _) => return Some(not_base64(why)),
             (None, None) => {
                 return Some(String::from(
                     "Missing root certificates while mTLS is enabled.",
@@ -308,6 +344,11 @@ pub fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<St
         }
     }
     None
+}
+
+/// Upstream's words for a material whose text is not base64, for `why`.
+fn not_base64(why: &str) -> String {
+    format!("Unable to perform base64 decoding: {why}")
 }
 
 #[cfg(test)]
@@ -330,6 +371,10 @@ mod tests {
         assert_eq!(
             secure_listener("quic/[::1]:7447#rel=1", BOTH),
             Some((Secure::Quic, "[::1]:7447"))
+        );
+        assert_eq!(
+            secure_listener("quic-datagram/127.0.0.1:7447", BOTH),
+            Some((Secure::Quic, "127.0.0.1:7447"))
         );
         assert_eq!(secure_listener("tcp/127.0.0.1:7447", BOTH), None);
         assert_eq!(secure_listener("tls", BOTH), None);
@@ -401,6 +446,24 @@ mod tests {
             refused(&half(None, pem()), &chain_empty),
             None,
             "a chain of no certificate is the library's to judge"
+        );
+        let not_base64 = || Some(TlsFileUnread::NotBase64(String::from("InvalidByte(0, 33)")));
+        let words = "Unable to perform base64 decoding: InvalidByte(0, 33)";
+        let key_text = TlsUnread {
+            listen_private_key: not_base64(),
+            ..TlsUnread::default()
+        };
+        let chain_text = TlsUnread {
+            listen_certificate: not_base64(),
+            ..TlsUnread::default()
+        };
+        assert_eq!(
+            refused(&half(None, None), &key_text).as_deref(),
+            Some(words)
+        );
+        assert_eq!(
+            refused(&half(None, pem()), &chain_text).as_deref(),
+            Some(words)
         );
         let roots_unread = TlsUnread {
             root_ca_certificate: failed(),
@@ -518,6 +581,7 @@ mod tests {
             tls,
             unread,
             handshake_timeout_ms: Some(500),
+            switch_unread: None,
         };
         let connect = [
             "tcp/127.0.0.1:7446".to_owned(),
@@ -579,5 +643,49 @@ mod tests {
         );
         // Read at the open, the material is the channel's to judge where it is made.
         assert!(endpoint_tls(&connect, &listen, &halved, false, BOTH).is_ok());
+    }
+
+    /// A switch of an endpoint its link cannot read refuses the open at the endpoint's own listener,
+    /// in upstream's words for the switch and before the half is read, and leaves the endpoint's
+    /// dial unmade, which fails alone; the same material with every switch read makes both (the
+    /// CONTROL). Turned red by a switch passed over (`EndpointMaterial::switch_unread`), or one said
+    /// in another's words (`switch_refused`).
+    #[test]
+    fn an_endpoints_switch_its_link_cannot_read_is_refused_in_upstreams_words() {
+        let connect = ["quic/127.0.0.1:7447".to_owned()];
+        let listen = ["quic/127.0.0.1:7448".to_owned()];
+        let made = |role, unread: Option<&'static str>| {
+            let own = EndpointMaterial {
+                role,
+                row: 0,
+                tls: CapiTlsConfig {
+                    listen_cert_pem: Some(b"PEM".to_vec()),
+                    listen_key_pem: unread.is_none().then(|| b"KEY".to_vec().into()),
+                    ..CapiTlsConfig::default()
+                },
+                unread: TlsUnread::default(),
+                handshake_timeout_ms: None,
+                switch_unread: unread.map(|key| TlsSwitchUnread {
+                    key,
+                    value: String::from("maybe"),
+                }),
+            };
+            endpoint_tls(&connect, &listen, &[own], true, BOTH)
+                .map(|made| made[0].dials)
+                .map_err(|refused| refused.to_string())
+        };
+        assert_eq!(made(TlsRole::Listen, None), Ok(true), "CONTROL");
+        assert_eq!(made(TlsRole::Dial, None), Ok(true), "CONTROL");
+        for (key, named) in [
+            ("close_link_on_expiration", "close on expiration"),
+            ("enable_mtls", "enable mTLS"),
+            ("verify_name_on_connect", "server name verification"),
+        ] {
+            let said = format!(
+                "Cannot create a new QUIC listener on 127.0.0.1:7448: Unknown {named} argument: maybe"
+            );
+            assert_eq!(made(TlsRole::Listen, Some(key)), Err(said));
+            assert_eq!(made(TlsRole::Dial, Some(key)), Ok(false), "{key}");
+        }
     }
 }

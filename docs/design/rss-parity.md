@@ -333,12 +333,8 @@ before any design:
   go; `capi_library_build.py`'s `capi-run-text` names the plan of the build. The matrix's half
   landed (`perf_matrix.py wz-arm --first-link`, `--run-text`, `lay-out`); the list stays while
   `PICO_CMP_RUN_TEXT=committed` reads the baseline and the Windows build has no plan of its own.
-- **L4-3** (Windows): the Windows build links the order file.
-- **Before the Windows half is built**: the Windows DLL is laid out by the committed list
-  (`pico_windows_package.py` `RUN_TEXT_LIST`). The working set of the DLL laid out by that list and
-  of the same DLL laid out by a list of its own profile (arm X of `pico-compare.sh perf` traces one
-  on Linux, and `pico_windows_package.py --build ... --run-text LIST` takes it) are read on Windows
-  first. The Windows build traces each profile only where the two differ.
+- **L4-3** (Windows): the Windows build links the order file. Built by 7.7, whose plan each package
+  is given and none is committed.
 - **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
@@ -403,7 +399,7 @@ functions lie and not what they are, so the images move by alignment alone, once
 | `pico-compare.sh` `PICO_CMP_RUN_TEXT=committed`, `run-text`, `PICO_CMP_FAULT_ADD`; `perf_matrix.py` `run-text-check`'s default script, `pair_layout`'s committed fallback | the matrix lane's (D3) | b |
 | `lanes.toml` C0hb's declaration of the list (the matrix's selftest reads it) | the matrix lane's, with its selftest | b |
 
-When a, b and c are in, no Linux build reads the committed list, and one Windows build does.
+When a, b and c are in, no Linux build reads the committed list, and one Windows build does, until 7.7.
 
 **Another GNU/Linux triple** (aarch64, i686) is laid out by the plan of the same build for the host:
 the trace runs on the host, so `wz_package.own_plan_of` and `capi_library_build.plan_of_build` build
@@ -438,6 +434,55 @@ guest's own instructions, and a pinned build would hold every tracer of the matr
 verdict is read before c starts, and a growth is paid in a, not carried. The packages of the Linux
 lanes cost a trace each (a short run of three transports under callgrind) and the build of the
 zenoh-pico reference the probe needs, once for each first link, which the store keeps.
+
+### 7.7 L4-3 (C4-5): the Windows package laid out by its own plan
+
+**What was wrong.** The DLL's second link was ordered by a list committed to the tree. Read on
+`068b7b6c718` (the multi-threaded DLL), 396 of the list's 715 lines named a function of it: 319 lines, 44.6
+percent, placed nothing, and the build said nothing of it.
+
+**The plan.** `pico_windows_package.py --plan PLAN` with the options that name a build (`--profile`,
+`--profile-file`, `--preset`, `--library`) makes it on a Linux host with callgrind: the library of the
+same crate, features and limits is linked for that host (`capi_library_build.plan_of_build`), run against
+wz's cells, and its list written with what it is of: the source (`--source`), the digest of the features
+and limits, the crate, and every function of the traced library. `--build` on Windows takes it
+(`--plan PLAN`) and orders its second link by it. One plan serves both widths: their build is one. The
+committed list and its reader are gone.
+
+**Readings** (`068a9a2093`, the DLLs a Linux host links, `--dll-check-release --plans`):
+
+| DLL | lines | name a function of it | share | functions the traced library has not |
+|---|---|---|---|---|
+| host-peer-ext-admin x64 | 1,048 | 1,010 | 96.37 % | 133 |
+| host-peer-ext-admin-st x64 | 990 | 954 | 96.36 % | 127 |
+| host-peer-ext-admin x86 | 1,048 | 1,009 | 96.28 % | 191 |
+| host-peer-ext-admin-st x86 | 990 | 953 | 96.26 % | 183 |
+
+By their names, 34 of the lines of each plan are code of a POSIX host alone, which is most of what is absent.
+Two traces of one build gave one plan, byte for byte. A trace runs by the clock all the same (two cells of the
+`-st` trace ended with no figure on a busy host, their functions counted), so the plan is an input of the DLL and not derived again
+from the commit. The two packages of zenoh-pico's preset were not read. What the layout does to a process's
+resident code is read on Windows.
+
+**What is refused.** A plan of another commit, build or crate; a plan or a list fewer of whose lines name a
+function of the DLL than `run_text.DLL_HELD_SHARE`, judged on the first link's map before the second
+link; a single-form package that names none of `--plan`, `--run-text LIST` (a pinning repository's own
+programs) and `--first-link` (no layout, for a build nothing ships); and a tag's package that no plan of
+its build laid out (`--release`).
+
+**What the trace runs.** The cells of `perf_matrix.py lay-out-external` over tcp, udp and multicast
+(udp left out where the build has no `udp/` listener): `pub` and `ping` dial and put, `sub` and
+`pong` listen and receive, batching off and on, 8, 64 and 1,024 bytes. No cell gets or answers a query, so
+what only a query runs lies in the linker's order, as it did under the committed list.
+
+**What no Linux trace names.** A function Windows alone has (its sockets, its waits) stays where the linker
+puts it. The plan carries the traced library's functions, so the build counts those of the DLL that are none
+of them, and the manifest's `layout` states the count beside the lines and how many of them name a function.
+
+**Where it runs.** The Platform and release workflows make the plans in one Linux job
+(`.github/actions/pico-windows-plans`), which the package jobs wait for; the fleet's performance runs take
+the plans `bx --command pico-windows-plans` made. The plan is an input of the DLL: its digest is in the
+manifest and the file is kept beside the package's input record.
 
 ## 8. A table's rows a page at a time
 
@@ -499,8 +544,8 @@ in (`a_tables_rows_are_found_by_its_columns_layout`).
 ## 9. The library of `host-peer-ext-admin`: the open's frame, the relocated tables, the arena
 
 Sections 1 to 8 read the zenoh-pico preset (arm W). That library is another build:
-`configs/profiles/host-peer-ext-admin.conf`, every door of wz's own on, tables taken at the open
-(`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`). A program measured over it, small messages, multi-threaded arm,
+`configs/profiles/host-peer-ext-admin.conf`, every door of wz's own on, tables taken at the open.
+A program measured over it, small messages, multi-threaded arm,
 read its resident set 4 to 9 percent above the reference library's, in three parts and not in the
 text: the main thread's stack (+24 to 28 KiB), the relocated data (+96 to 100 KiB, with the
 `.bss` the library writes) and the session arena (104 to 188 KiB against 24 to 160 KiB of the
@@ -961,4 +1006,4 @@ The median of three stays for the host's noise; it is not a remedy for layout.
 | C4-2 | the package half of L4: the package form links by its own plan; the committed list and the fixed path of `capi-run-text.toml` go | R3 on the package library; the size gate (alignment alone, 5.4) |
 | C4-3 | a pinning repository's library laid out by the same steps over its own programs; wz's part is the command and its selftests | R3 on that library |
 | C4-4 | `#[cold]` and `#[inline(never)]` on the functions only refusal, diagnostic and parse paths reach; then P1 | the size verdict (images at 0 or less) and R3 |
-| C4-5 | the Windows DLL's second link by its order file (L4-3), its working set read on Windows | the Windows reading |
+| C4-5 | the Windows DLL's second link by the plan of its own build (L4-3, section 7.7); the committed list goes; its working set read on Windows | the Windows reading |

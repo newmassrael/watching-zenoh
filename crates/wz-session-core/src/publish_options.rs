@@ -118,6 +118,13 @@ pub struct PublishOptions<'a> {
     /// Lent for the call: options kept past it hold none.
     #[cfg(feature = "link-report")]
     pub link_report: Option<crate::link_report::ReportRef<'a>>,
+    /// The publisher the publish is made through, named by its write filter's id
+    /// (`link-history-gate`): the publish is sent on no link that publisher's gate is closed on,
+    /// and nowhere once the publisher is gone. `None` (the default, and upstream's behaviour) for a
+    /// publish no gate holds. The key stays the caller's, lent for the call: one publisher's
+    /// publish may run while another thread closes its session, which lets go of the filter.
+    #[cfg(feature = "link-history-gate")]
+    pub publisher: Option<u32>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -183,9 +190,6 @@ pub struct PublishOptions<'a> {
     /// it routes out. `None` is the same stack as [`Self::ts_stack`].
     #[cfg(feature = "pubsub-ts-stack")]
     pub wire_ts_stack: Option<crate::ts_stack::TsStack>,
-    /// Whether a publisher declared with these options stamps the messages it is given a time for:
-    /// see [`Self::with_stamp_timestamp`].
-    stamp_timestamp: crate::timestamp_visibility::StampTimestamp,
 }
 
 /// The encoding a publish carries: read where a holder keeps it for as long as the publish runs,
@@ -256,6 +260,8 @@ impl<'a> PublishOptions<'a> {
             node_fallback: self.node_fallback,
             #[cfg(feature = "link-report")]
             link_report: None,
+            #[cfg(feature = "link-history-gate")]
+            publisher: self.publisher,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -267,7 +273,6 @@ impl<'a> PublishOptions<'a> {
             ts_stack: self.ts_stack.clone(),
             #[cfg(feature = "pubsub-ts-stack")]
             wire_ts_stack: self.wire_ts_stack.clone(),
-            stamp_timestamp: self.stamp_timestamp,
         };
         let encoding = self.encoding.as_ref().map(|encoding| encoding.view());
         (kept, encoding, self.attachment)
@@ -298,6 +303,8 @@ impl<'a> PublishOptions<'a> {
             node_fallback,
             #[cfg(feature = "link-report")]
                 link_report: _,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             reliability,
             kind,
             timestamp,
@@ -309,7 +316,6 @@ impl<'a> PublishOptions<'a> {
             ts_stack,
             #[cfg(feature = "pubsub-ts-stack")]
             wire_ts_stack,
-            stamp_timestamp,
         } = self;
         (
             PublishOptions {
@@ -328,6 +334,8 @@ impl<'a> PublishOptions<'a> {
                 node_fallback,
                 #[cfg(feature = "link-report")]
                 link_report: None,
+                #[cfg(feature = "link-history-gate")]
+                publisher,
                 reliability,
                 kind,
                 timestamp,
@@ -339,35 +347,10 @@ impl<'a> PublishOptions<'a> {
                 ts_stack,
                 #[cfg(feature = "pubsub-ts-stack")]
                 wire_ts_stack,
-                stamp_timestamp,
             },
             encoding,
             attachment,
         )
-    }
-
-    /// Whether a publisher declared with these options takes a time per message and stamps it (the
-    /// publisher's `put_at` and `delete_at`). The publisher supplies its own node's identity beside
-    /// the caller's time, so a caller cannot sign a message as another node. When it does not stamp,
-    /// those calls are refused rather than sent without the stamp.
-    ///
-    /// What a declaration that does not say gets is the `entity-timestamp-opt-in` policy of the
-    /// session it is declared on ([`Self::stamp_timestamp_by`]): it stamps when the policy is off,
-    /// which is upstream's behaviour of attaching what it is given.
-    pub fn with_stamp_timestamp(mut self, stamp: bool) -> Self {
-        self.stamp_timestamp = crate::timestamp_visibility::StampTimestamp::Chosen(stamp);
-        self
-    }
-
-    /// What the declaration says about stamping, or `None` when it leaves it to the session.
-    pub fn stamp_timestamp(&self) -> Option<bool> {
-        self.stamp_timestamp.chosen()
-    }
-
-    /// Whether a publisher declared with these options stamps, on a session whose snapshot is
-    /// `policy`: the session resolves it when the publisher is declared.
-    pub fn stamp_timestamp_by(&self, policy: &crate::policy::SessionPolicy) -> bool {
-        self.stamp_timestamp.resolve(policy)
     }
 
     /// Default Put-kind options: `allowed_destination = Any`, `reliability = Reliable`.
@@ -538,6 +521,29 @@ impl<'a> PublishOptions<'a> {
             return self.node_fallback;
         }
         crate::peer_target::NodeFallback::Nothing
+    }
+
+    /// Make the publish through the publisher that holds write filter `filter`, so it goes on each
+    /// link by that publisher's gate ([`Self::publisher`]).
+    #[cfg(feature = "link-history-gate")]
+    pub fn with_publisher(mut self, filter: u32) -> Self {
+        self.publisher = Some(filter);
+        self
+    }
+
+    /// Whether the publish names the publisher it is made through: never in a build without
+    /// `link-history-gate`, whose options hold none.
+    #[cfg(feature = "codec-push")]
+    #[inline]
+    fn names_publisher(&self) -> bool {
+        #[cfg(feature = "link-history-gate")]
+        {
+            self.publisher.is_some()
+        }
+        #[cfg(not(feature = "link-history-gate"))]
+        {
+            false
+        }
     }
 
     /// Have the engine note in `report` what became of each send of the publish, link by link.
@@ -855,7 +861,7 @@ impl<'a> PublishOptions<'a> {
         PushMetadata {
             timestamp: gated_timestamp(self.timestamp.as_ref()),
             encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view)),
-            source_info: gated_source_info(self.source_info.clone()),
+            source_info: gated_source_info(self.source_info.as_ref()),
             attachment: gated_attachment(self.attachment),
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -948,10 +954,12 @@ impl<'a> PublishOptions<'a> {
             // The plain lane sends each frame with a wait for room and knows neither a retry nor
             // a reservation, and it writes to every face without reading which link a face is, so
             // a publish limited to some links would reach the others. It tells its caller nothing of
-            // a link apart, so a publish that asks for a report of its sends takes the general one.
+            // a link apart, so a publish that asks for a report of its sends takes the general one,
+            // and one whose publisher may be gated on a link.
             if self.kind != SampleKind::Put
                 || self.statement().is_some()
                 || self.states_link_report()
+                || self.names_publisher()
             {
                 return None;
             }
@@ -1064,7 +1072,7 @@ impl<'a> WriteBody<'a> {
         PushMetadata {
             timestamp: gated_timestamp(self.timestamp.as_ref()),
             encoding: gated_encoding(self.encoding),
-            source_info: gated_source_info(self.source_info.clone()),
+            source_info: gated_source_info(self.source_info.as_ref()),
             attachment: gated_attachment(self.attachment),
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1159,7 +1167,7 @@ impl<Body> WriteOwn<'_, Body> {
     /// Whether the write is a put of its payload alone that rides by its entity's levels and asks
     /// nothing of the faces it goes to.
     pub fn is_none(&self) -> bool {
-        self.body.is_none() && self.levels.get().is_none() && self.asks.is_none()
+        self.body.is_none() && self.levels.bits().is_none() && self.asks.is_none()
     }
 }
 
@@ -1348,18 +1356,21 @@ impl QosLevels {
     /// The plain way a write of these levels that brings nothing of its own is sent: read off them
     /// as a put they are laid over ([`Self::apply`]) states it, with no put made to read it from.
     /// `None` in a build with no Push codec, as [`PlainPutParams::of_qos`] answers.
+    pub fn plain_params(self) -> Option<PlainPutParams> {
+        Self::plain_params_in(self.to_bits())
+    }
+
+    /// [`Self::plain_params`] of the levels the low bits of `bits` hold ([`Self::to_bits`]): what a
+    /// holder of the word asks, which then reads no level out of it.
     // Out of line: the declaration, a row's plain way and an engine's decision of a bare put read
     // it, and each copy inlined built the facts from the levels again.
     #[inline(never)]
-    pub fn plain_params(self) -> Option<PlainPutParams> {
+    pub fn plain_params_in(bits: u32) -> Option<PlainPutParams> {
         PlainPutParams::of_qos(
-            self.destination,
-            self.reliability == Reliability::Reliable,
-            Some(QosLevel::from_parts(
-                self.priority,
-                self.congestion_control,
-                self.is_express,
-            )),
+            Self::destination_in(bits),
+            bits & Self::RELIABLE != 0,
+            // The byte lies in the word as it is sent.
+            Some(QosLevel::from_raw((bits & Self::BYTE) as u8)),
         )
     }
 
@@ -1376,6 +1387,20 @@ impl QosLevels {
         }
         opts.reliability = self.reliability;
         opts.allowed_destination = self.destination;
+    }
+}
+
+impl crate::qos::StatedLevels {
+    /// Lay the stated levels over `opts`, where they lie, the others left as they are.
+    pub fn apply(self, opts: &mut PublishOptions<'_>) {
+        #[cfg(feature = "pubsub-qos")]
+        if self.says_qos() {
+            let word = self.over(u32::from(opts.qos_base().raw));
+            opts.qos = Some(QosLevel::from_raw((word & QosLevels::BYTE) as u8));
+        }
+        if let Some(reliable) = self.reliable() {
+            opts.reliability = Reliability::from_reliable_bool(reliable);
+        }
     }
 }
 
@@ -1605,7 +1630,7 @@ macro_rules! metadata_gated {
 
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
-metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
+metadata_gated!(gated_source_info, "pubsub-source-info", &SourceInfo);
 metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
@@ -1902,6 +1927,59 @@ mod plain_put_tests {
             "the shared payload is named for a keeper"
         );
         assert_eq!(record.payload, payload);
+    }
+
+    /// Each part of a publish written past its setter is carried, on the wire and to the session's
+    /// own subscribers alike, only where the build carries it, and there both carry it. The express
+    /// bit goes with the QoS that holds it: an engine reads it off the bundle to end a batch, so a
+    /// build without the QoS would else change its frames by a part it does not carry. Turned red
+    /// by a part read past its gate (`metadata_gated!`) in either.
+    #[test]
+    fn a_part_of_a_publish_is_carried_only_where_the_build_carries_it() {
+        let mut opts = PublishOptions::put();
+        opts.timestamp = Some(TimestampHint::new(0x1122_3344_5566_7788, &[0xAA]).expect("an id"));
+        opts.encoding = Some(PublishEncoding::Owned(crate::sample::EncodingHint {
+            packed_id: 13,
+            schema: Some(b"application/json".to_vec()),
+        }));
+        opts.source_info = Some(SourceInfo::new(&[1, 2, 3, 4], 7, 42));
+        opts.attachment = Some(b"meta");
+        let express = QosLevel::from_raw(1 << 4);
+        opts.qos = Some(express);
+        let built = [
+            cfg!(feature = "pubsub-timestamp"),
+            cfg!(feature = "pubsub-encoding"),
+            cfg!(feature = "pubsub-source-info"),
+            cfg!(feature = "pubsub-attachment"),
+            cfg!(feature = "pubsub-qos"),
+        ];
+
+        let wire = opts.push_metadata();
+        assert_eq!(
+            [
+                wire.timestamp.is_some(),
+                wire.encoding.is_some(),
+                wire.source_info.is_some(),
+                wire.attachment.is_some(),
+                wire.qos.is_some(),
+            ],
+            built,
+            "on the wire: timestamp, encoding, source, attachment, QoS"
+        );
+        assert_eq!(wire.is_express(), cfg!(feature = "pubsub-qos"));
+
+        let own = opts.loopback_record("demo/k", b"v");
+        assert_eq!(
+            [
+                own.timestamp.is_some(),
+                own.encoding.is_some(),
+                own.source_info.is_some(),
+                own.attachment.is_some(),
+                own.qos.is_some(),
+            ],
+            built,
+            "to the session's own subscribers"
+        );
     }
 
     /// The constant the engine's tests read the build from is the answer of the function it
@@ -2227,6 +2305,27 @@ mod plain_put_tests {
             (true, true, true),
             "each is read where an earlier one is stated too"
         );
+    }
+
+    /// A publish that names its publisher leaves the plain lane, which reads no gate, and keeps the
+    /// publisher through the options kept past their call, by either way of keeping them, as one
+    /// handed to a session's holder is sent later. The CONTROL is the same publish naming none.
+    /// Turned red by a plain lane that takes it, or a kept copy that drops the publisher.
+    #[cfg(feature = "link-history-gate")]
+    #[test]
+    fn a_publish_that_names_its_publisher_is_not_plain_and_keeps_it() {
+        assert_eq!(PublishOptions::put().publisher, None);
+        assert_eq!(
+            PublishOptions::put().plain_put_params().is_some(),
+            SENDS_PLAIN_PUTS,
+            "CONTROL: a put that names none is plain where the build sends plain puts"
+        );
+        let named = PublishOptions::put().with_publisher(7);
+        assert!(named.plain_put_params().is_none());
+        let (kept, _, _) = named.lend_apart();
+        assert_eq!(kept.publisher, Some(7), "a kept copy keeps it");
+        let (owned, _, _) = named.into_kept_parts();
+        assert_eq!(owned.publisher, Some(7), "an owned copy keeps it");
     }
 
     /// A publish addressed to one node names it as its statement, leaves the plain lane, which

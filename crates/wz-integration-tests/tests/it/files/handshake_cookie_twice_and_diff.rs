@@ -7,15 +7,16 @@
 //! answers with an OpenSyn of one cookie byte the InitAck did not carry; what the listener sends
 //! next is an OpenAck or is not. The listener is a pico program compiled once against the real
 //! zenoh-pico and once against `wz-capi-pico`, and a zenoh-c program compiled once against the
-//! real zenoh-c and once against `wz-capi-c`; each wz arm is held to what its original did.
+//! real zenoh-c and once against `wz-capi-c`. wz in zenoh-c's place is held to what zenoh-c did;
+//! in zenoh-pico's it refuses what zenoh-pico opens, a promise of the protocol zenoh-pico states
+//! and does not keep: cell `z_open 0 scene-foreign-cookie`.
 //!
 //! zenoh-pico's acceptor reads no cookie off its OpenSyn
 //! (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 //! `param->_initial_sn_rx = tmsg._body._open._initial_sn;`), zenoh's admits only the cookie it
 //! sealed (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
 //! `if input.cookie_nonce != cookie.nonce {`), so the two originals' recordings differ, and a run
-//! where they do not grades nothing. No outcome is written here; each original's is the expected
-//! value.
+//! where they do not grades nothing.
 //!
 //! ## The oracles are build products
 //!
@@ -30,7 +31,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use wz_codecs::wire_const::{
-    FLAG_T_INIT_A, FLAG_T_OPEN_A, PROTOCOL_VERSION, T_MID_CLOSE, T_MID_INIT, T_MID_OPEN,
+    FLAG_T_INIT_A, FLAG_T_INIT_S, FLAG_T_OPEN_A, PROTOCOL_VERSION, T_MID_CLOSE, T_MID_INIT,
+    T_MID_OPEN,
 };
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
@@ -38,6 +40,7 @@ use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
     zenoh_pico_library_dir, ChildGuard,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer as Said, JudgedCell};
 use wz_session_wire_fixtures::craft_opensyn_wire_with_lease;
 
 /// The pico listener: a peer listening at `argv[1]` for a while.
@@ -202,10 +205,37 @@ fn receive(stream: &mut TcpStream) -> Result<Option<Vec<u8>>, std::io::Error> {
     Ok(Some(message))
 }
 
-/// One arm: `listener` dialled once by the bare initiator, whose OpenSyn carries a cookie byte the
-/// InitAck did not; what the listener answered, and what its program printed, which only a
-/// failure shows.
-fn run_arm(listener: &Path, arm: &str) -> (Answer, String) {
+/// The cookie `init_ack` carries: behind its header, its version, the byte of its zid's length and
+/// role, and the zid, then the resolutions and the batch size where the header says so, its bytes
+/// behind one byte of length.
+fn cookie_of(init_ack: &[u8]) -> &[u8] {
+    let zid = usize::from(init_ack[2] >> 4) + 1;
+    let sizes = if init_ack[0] & FLAG_T_INIT_S != 0 {
+        3
+    } else {
+        0
+    };
+    let at = 3 + zid + sizes;
+    let len = usize::from(init_ack[at]);
+    assert!(
+        len < 0x80,
+        "a cookie of one byte of length: {init_ack:02x?}"
+    );
+    &init_ack[at + 1..at + 1 + len]
+}
+
+/// The cookie the bare initiator's OpenSyn carries.
+#[derive(Clone, Copy)]
+enum Echo {
+    /// One byte the InitAck did not carry.
+    Another,
+    /// The InitAck's own.
+    ItsOwn,
+}
+
+/// One arm: `listener` dialled once by the bare initiator, whose OpenSyn carries `echo`; what the
+/// listener answered, and what its program printed, which only a failure shows.
+fn run_arm(listener: &Path, arm: &str, echo: Echo) -> (Answer, String) {
     let port = wz_host_test_support::free_port();
     let mut listener_out = tempfile::tempfile().expect("the listener's capture");
     let listener_child = ChildGuard::wrap(
@@ -242,9 +272,13 @@ fn run_arm(listener: &Path, arm: &str) -> (Answer, String) {
         (T_MID_INIT, FLAG_T_INIT_A),
         "{arm}: the InitSyn is answered with an InitAck: {init_ack:02x?}"
     );
-    // One cookie byte. zenoh-pico's InitAck carries no cookie and zenoh's a sealed one of many
-    // bytes, so neither carried this.
-    send(&mut stream, &craft_opensyn_wire_with_lease(&[0xAA], 10_000));
+    // zenoh-pico's InitAck carries no cookie and every other one of these many bytes, so none
+    // carried the one byte.
+    let cookie: &[u8] = match echo {
+        Echo::Another => &[0xAA],
+        Echo::ItsOwn => cookie_of(&init_ack),
+    };
+    send(&mut stream, &craft_opensyn_wire_with_lease(cookie, 10_000));
     let answer = match receive(&mut stream) {
         Ok(Some(message)) => match (message[0] & 0x1f, message[0] & FLAG_T_OPEN_A) {
             (T_MID_OPEN, FLAG_T_OPEN_A) => Answer::OpenAck,
@@ -260,15 +294,16 @@ fn run_arm(listener: &Path, arm: &str) -> (Answer, String) {
     (answer, read_captured(&mut listener_out))
 }
 
-/// Each wz arm opens a session for an OpenSyn of a cookie its InitAck did not carry where its
-/// original does, and refuses it where its original does: the pico interface opens it, as
-/// zenoh-pico's acceptor reads no cookie, and zenoh-c's refuses it. Turned red by a pico session
-/// that compares the cookie (`handshake-cookie` = `fixed`), or a zenoh-c one that does not.
+/// An OpenSyn of a cookie the InitAck did not carry opens a session on zenoh-pico, whose acceptor
+/// reads no cookie, and on no other: zenoh-c refuses it, and wz in the place of either. The CONTROL
+/// is an OpenSyn that echoes the InitAck's own cookie, which opens one on each. Turned red by a
+/// session of either wz interface that does not compare the cookie (`handshake-cookie` =
+/// `unchecked`), or that refuses the one it sent.
 // wz-proves: none -- grades the cookie admission of both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and dials each \
             with a bare initiator; run by run-ci Layer C1cc"]
-fn a_listener_admits_another_cookie_as_its_original_does_on_wz_and_on_the_original() {
+fn another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (zc_include, _libdir, _examples) = zenoh_c_oracle();
     let zc_libdir = zenoh_c_shared_library()
@@ -303,27 +338,39 @@ fn a_listener_admits_another_cookie_as_its_original_does_on_wz_and_on_the_origin
         "wz_capi_c",
     );
 
-    let (pico, pico_evidence) = run_arm(&pico_reference, "zenoh-pico");
-    let (zenoh_c, zenoh_c_evidence) = run_arm(&zc_reference, "zenoh-c");
-    assert_ne!(
-        pico.opened(),
-        zenoh_c.opened(),
-        "the two originals answered another cookie alike ({pico:?}, {zenoh_c:?}), so this row \
-         tells nothing apart:\n--- zenoh-pico ---\n{pico_evidence}\n--- zenoh-c ---\n\
-         {zenoh_c_evidence}"
+    for (listener, arm) in [
+        (&pico_reference, "zenoh-pico"),
+        (&pico_wz, "wz pico"),
+        (&zc_reference, "zenoh-c"),
+        (&zc_wz, "wz zenoh-c"),
+    ] {
+        let (answer, printed) = run_arm(listener, arm, Echo::ItsOwn);
+        assert!(
+            answer.opened(),
+            "CONTROL: {arm} answered {answer:?} to the cookie it sent:\n{printed}"
+        );
+    }
+
+    let another = |listener, arm| {
+        let (answer, printed) = run_arm(listener, arm, Echo::Another);
+        println!("{arm} answered {answer:?} to another cookie:\n{printed}");
+        answer
+    };
+    let zenoh_c = another(&zc_reference, "zenoh-c");
+    assert!(!zenoh_c.opened(), "zenoh-c refuses another cookie");
+    assert!(
+        !another(&zc_wz, "wz zenoh-c").opened(),
+        "wz under the zenoh-c interface opened a session where zenoh-c answered {zenoh_c:?}"
     );
-    let (wz_pico, wz_pico_evidence) = run_arm(&pico_wz, "wz pico");
-    assert_eq!(
-        wz_pico.opened(),
-        pico.opened(),
-        "wz under the pico interface answered {wz_pico:?} where zenoh-pico answered {pico:?}:\n\
-         --- wz ---\n{wz_pico_evidence}"
-    );
-    let (wz_zenoh_c, wz_zenoh_c_evidence) = run_arm(&zc_wz, "wz zenoh-c");
-    assert_eq!(
-        wz_zenoh_c.opened(),
-        zenoh_c.opened(),
-        "wz under the zenoh-c interface answered {wz_zenoh_c:?} where zenoh-c answered \
-         {zenoh_c:?}:\n--- wz ---\n{wz_zenoh_c_evidence}"
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-foreign-cookie")],
+        Said {
+            said: another(&pico_reference, "zenoh-pico").opened(),
+            own: true,
+        },
+        Said {
+            said: another(&pico_wz, "wz pico").opened(),
+            own: false,
+        },
     );
 }

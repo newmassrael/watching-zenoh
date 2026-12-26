@@ -70,6 +70,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Nothing here allocates but a record `spawn_fn` lays in a block of the heap and the bytes of a
 // file read whole (`alloc`): a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of its owner's.

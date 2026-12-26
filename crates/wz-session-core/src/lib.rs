@@ -32,6 +32,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Decision D2 of docs/session-lifecycle-intent.md: a lifecycle verb is accepted
 // only from a peer whose key a secure channel proved, so a build with no such
 // channel has no peer it could accept one from. It fails here, closed, rather
@@ -226,10 +229,8 @@ pub mod key_arena;
 #[cfg(feature = "alloc")]
 pub mod held_key;
 
-// The columns and the keys of the on-use storage policy ([`bounded::OnUse`]): a sequence's rows
-// taken from the allocator at its first value, all at once, a table's rows a page at a time, and a
-// key an allocation of its own counted against the session's key budget. Gated on `alloc`, whose
-// allocator it takes them from.
+// The column of the on-use storage policy ([`bounded::OnUse`]): a sequence's rows taken from the
+// allocator at its first value, all at once. Gated on `alloc`, whose allocator it takes them from.
 #[cfg(feature = "alloc")]
 pub mod on_use;
 
@@ -270,6 +271,9 @@ pub mod session_tables;
 #[cfg(test)]
 mod built_tables;
 
+// A list of a few values that takes nothing of the heap while it is short.
+#[cfg(feature = "alloc")]
+pub mod few;
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
 // are the `alloc` profile's, as a filter's row keeps one there alone.
@@ -368,6 +372,11 @@ pub mod process_limits;
 // the reader of a JSON5 tree needs `alloc`. Documented from inside.
 pub mod policy_document;
 
+// What a config states of its session's policies, held as the snapshot an open reads and composed as
+// each layer states it. Unconditional, no_std and no_alloc, like `policy_document`; documented from
+// inside.
+pub mod stated_policies;
+
 // The profiles a build holds beside those the declaration states (an original's, and those the
 // build declares from a file outside the tree) and the checks the build makes of them when it is
 // compiled. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
@@ -448,10 +457,9 @@ pub mod link_settings;
 pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
-// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
-// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
-// no_alloc.
+// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), and
+// the entity's own option ([`timestamp_visibility::ExposeTimestamp`]). Unconditional, no_std
+// and no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
@@ -1005,6 +1013,10 @@ pub mod locator_directory;
 #[cfg(feature = "storage-profile")]
 pub mod session_init_params;
 
+// Where a session's policies and limits lie, and how its links hold them.
+#[cfg(feature = "storage-profile")]
+pub mod session_settings;
+
 // Link-layer value types (TxFrame / RxFrame / LinkEvent / LostCause).
 // RxFrame carries `Vec<u8>` so the module is alloc-gated. The
 // LinkDriver trait + concrete TcpDriver/UdpDriver impls remain in
@@ -1050,7 +1062,7 @@ pub mod get_legs;
 pub mod face_row;
 // The session's table of faces: a place for each face it may hold, its row and what its watchers
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
-// the session's form (arena spans, a region's array, allocations made on use).
+// the session's form (arena spans, a region's array).
 pub mod face_table;
 // One peer's row: everything the session keeps of one face and its link in one value of the
 // table of faces, and the part of a peer a link's and a group's member keep alike, identity,
@@ -1350,6 +1362,11 @@ pub mod send_wire_error;
 #[cfg(feature = "storage-profile")]
 pub mod sample;
 
+// Who sent a message and which of theirs it is: what a sample, a query and a reply name
+// their source by (`sample::SourceInfo` re-exports it).
+#[cfg(feature = "storage-profile")]
+pub mod source_info;
+
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
 // rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
 // reaches it (see the module's own header).
@@ -1363,8 +1380,7 @@ pub mod encoding_hint;
 pub mod publish_options;
 
 // The droppable publishes a session that holds its faces under one lock keeps for the faces they
-// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
-// it keeps are.
+// were not dropped on, in rows of its region. Gated on `alloc`, as the options it keeps are.
 #[cfg(feature = "alloc")]
 pub mod handed;
 
@@ -3248,7 +3264,7 @@ pub mod peer_planner;
 /// do. The fixed-memory admin nodes assert at compile time that their session
 /// count is within `SLOT_COUNT` and that one typed slot
 /// (`SessionSlots::slot_bytes`) is within `SLOT_SIZE`, and
-/// `crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs` holds the numbers
+/// `crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs` holds the numbers
 /// equal to the deploy file's. `SLOT_SIZE` stays a ceiling and is not the typed
 /// slot's size: a session's socket queue and reassembly staging are static link
 /// storage, not bytes of the slot. The emitted pool struct is not instantiated

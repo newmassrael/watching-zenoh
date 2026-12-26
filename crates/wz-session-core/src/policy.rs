@@ -113,29 +113,24 @@ impl InterestForm {
 }
 
 /// How a session writes the Request of a query it asks, read off its policy where the Request is
-/// written: whether the Request carries the target its asker states (`request-target`) and how
-/// it numbers the consolidation mode (`consolidation-numbering`). The form is the writing
-/// session's, not the query's: every query a session asks goes in one form.
+/// written: whether the Request carries the target its asker states (`request-target`). The form is
+/// the writing session's, not the query's: every query a session asks goes in one form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueryForm {
     /// Whether a Request carries its asker's target.
     pub target: RequestTarget,
-    /// How a Request numbers its consolidation mode.
-    pub numbering: ConsolidationNumbering,
 }
 
 impl QueryForm {
     /// The form of a session at the build's defaults, zenoh-pico's.
     pub const DEFAULT: Self = Self {
         target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
-        numbering: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
     };
 
     /// The form `policy` states.
     pub const fn of(policy: &SessionPolicy) -> Self {
         Self {
             target: policy.request_target(),
-            numbering: policy.consolidation_numbering(),
         }
     }
 
@@ -175,6 +170,11 @@ impl SendWithoutLink {
     /// ([`Self::refuses_unlinked`]): the build's domain holds `refuse`.
     pub const MAY_REFUSE_UNLINKED: bool =
         <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Refuse as usize);
+
+    /// Whether a session of this build may answer a write no link took as sent: the build's domain
+    /// holds `accept`.
+    pub const MAY_ACCEPT_UNLINKED: bool =
+        <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Accept as usize);
 }
 
 impl SnResolution {
@@ -879,7 +879,6 @@ mod tests {
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
-        carried!(CloseTellsPeers, "carries-close-tells-peers");
         carried!(
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
@@ -936,57 +935,32 @@ mod tests {
         zenoh_rule!(OpenInitialSn, Zero, ZidHash);
         zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
-        zenoh_rule!(FragmentFirstAfterGap, Drop, Restart);
+        zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(StaleSnChain, End, Keep);
-        zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
-        zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
-    /// A session's query form is its `request-target` and its `consolidation-numbering`: the
-    /// default carries the asker's target as its policy's default says, and numbers `none` 0;
-    /// zenoh's numbers the default 0 where the build carries the capability. Turned red by a form
-    /// that reads another policy, or a default that numbers as zenoh.
+    /// A session's query form is its `request-target`: the default carries the asker's target as
+    /// its policy's default says. Turned red by a form that reads another policy.
     #[test]
-    fn a_query_form_is_the_target_and_numbering_its_policy_states() {
+    fn a_query_form_is_the_target_its_policy_states() {
         let defaults = SessionPolicy::defaults();
         assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
-        assert_eq!(
-            QueryForm::of(&defaults).numbering,
-            defaults.consolidation_numbering()
-        );
         assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
         assert_eq!(
             QueryForm::DEFAULT.carries_target(),
             RequestTarget::DEFAULT == RequestTarget::Carry
         );
-        if !ConsolidationNumbering::STATED {
-            assert_eq!(
-                QueryForm::DEFAULT.numbering,
-                ConsolidationNumbering::NoneAtZero,
-                "zenoh-pico's numbers none 0"
-            );
-        }
         if RequestTarget::DOMAIN.contains(RequestTarget::Omit) {
             let mut policy = SessionPolicy::defaults();
             policy
                 .select_request_target(RequestTarget::Omit)
                 .expect("inside the domain");
             assert!(!QueryForm::of(&policy).carries_target());
-        }
-        if ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::AutoAtZero) {
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(ConsolidationNumbering::AutoAtZero)
-                .expect("inside the domain");
-            assert_eq!(
-                QueryForm::of(&policy).numbering,
-                ConsolidationNumbering::AutoAtZero
-            );
         }
     }
 
@@ -1083,11 +1057,11 @@ mod tests {
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
-    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`, the default),
-    /// zenoh's and zenoh-c's seal it into the cookie (`stateless`). The leg with
+    /// is the build's. zenoh-pico's own value of the cookie is a defect (cell
+    /// `z_open 0 scene-foreign-cookie`), so its sessions open at the default (`drawn`); zenoh's and
+    /// zenoh-c's acceptors seal what they negotiated into the cookie (`stateless`). The leg with
     /// `policy-selection` holds both values, so zenoh's value is read there; the default build
-    /// keeps the default alone. Turned
-    /// red by an `of_original` that ignores its original, or opens at a value outside the domain.
+    /// keeps the default alone. Turned red by an `of_original` that ignores its original, or opens at a value outside the domain.
     #[test]
     fn a_session_of_an_original_opens_at_that_originals_own_values() {
         assert_eq!(
@@ -1267,20 +1241,17 @@ mod tests {
             original_default("initial-push-remote", Original::ZenohC),
             Some("north-bound-peer")
         );
-        // zenoh-pico drops a First after a gap with the open message; zenoh restarts on it, and
-        // zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::Zenoh),
-            Some("restart")
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohC),
-            Some("restart")
-        );
+        // A First after a gap restarts, zenoh's rule, in every original's sessions: what zenoh-pico
+        // does is judged by the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("fragment-first-after-gap", original), None);
+            assert_eq!(
+                SessionPolicy::of_original(original).fragment_first_after_gap(),
+                FragmentFirstAfterGap::DEFAULT,
+                "{}",
+                original.id()
+            );
+        }
         // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
         // and zenoh-c opens zenoh's.
         assert_eq!(
@@ -1294,20 +1265,6 @@ mod tests {
         assert_eq!(
             original_default("stale-sn-chain", Original::ZenohC),
             Some("keep")
-        );
-        // zenoh-pico refuses a Reply for any extension it carries; zenoh only for a mandatory one,
-        // and zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("reply-ext-chain", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("reply-ext-chain", Original::Zenoh),
-            Some("read-past")
-        );
-        assert_eq!(
-            original_default("reply-ext-chain", Original::ZenohC),
-            Some("read-past")
         );
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
@@ -1386,19 +1343,10 @@ mod tests {
             original_default("link-refusal", Original::Zenoh),
             Some("close-with-reason")
         );
-        // zenoh-pico lets go of a link whose handshake failed with no Close; zenoh sends one.
-        assert_eq!(
-            original_default("establishment-failure", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("establishment-failure", Original::Zenoh),
-            Some("close-with-reason")
-        );
-        assert_eq!(
-            original_default("establishment-failure", Original::ZenohC),
-            Some("close-with-reason")
-        );
+        // No original has a value of its own: the cell `z_open 0 scene-refused-answer`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("establishment-failure", original), None);
+        }
         // zenoh-pico's listen has no link for a group that names no interface; zenoh's joins it.
         assert_eq!(
             original_default("multicast-link-requires-iface", Original::ZenohPico),
@@ -1461,7 +1409,7 @@ mod tests {
         for (original, own) in [
             (Original::Zenoh, HandshakeCookie::Stateless),
             (Original::ZenohC, HandshakeCookie::Stateless),
-            (Original::ZenohPico, HandshakeCookie::Unchecked),
+            (Original::ZenohPico, HandshakeCookie::Drawn),
         ] {
             let opened = SessionPolicy::of_original(original);
             let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
@@ -1559,10 +1507,10 @@ mod tests {
                 assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
             }
             if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
-                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked));
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Drawn));
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
-                    HandshakeCookie::Unchecked
+                    HandshakeCookie::Drawn
                 );
             }
             if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
@@ -1607,15 +1555,6 @@ mod tests {
                 SessionPolicy::of_original(pico).request_target(),
                 RequestTarget::DEFAULT
             );
-            if !ConsolidationNumbering::STATED
-                && !ConsolidationNumbering::own_allowance_stated(pico)
-            {
-                assert!(ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::NoneAtZero));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).consolidation_numbering(),
-                    ConsolidationNumbering::NoneAtZero
-                );
-            }
             if !LivelinessInterestQos::STATED && !LivelinessInterestQos::own_allowance_stated(pico)
             {
                 assert!(LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Omit));
@@ -1645,14 +1584,6 @@ mod tests {
                     LinkRefusal::Fin
                 );
             }
-            if !FragmentFirstAfterGap::STATED && !FragmentFirstAfterGap::own_allowance_stated(pico)
-            {
-                assert!(FragmentFirstAfterGap::DOMAIN.contains(FragmentFirstAfterGap::Drop));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).fragment_first_after_gap(),
-                    FragmentFirstAfterGap::Drop
-                );
-            }
             if !TcpKeepalive::STATED && !TcpKeepalive::own_allowance_stated(pico) {
                 assert!(TcpKeepalive::DOMAIN.contains(TcpKeepalive::On));
                 assert_eq!(
@@ -1665,13 +1596,6 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).loss_close(),
                     LossClose::ClientSessions
-                );
-            }
-            if !ReplyExtChain::STATED && !ReplyExtChain::own_allowance_stated(pico) {
-                assert!(ReplyExtChain::DOMAIN.contains(ReplyExtChain::Refuse));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).reply_ext_chain(),
-                    ReplyExtChain::Refuse
                 );
             }
             if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
@@ -1723,13 +1647,12 @@ mod tests {
                     LeaseExpiry::OnceALease
                 );
             }
-            if !EstablishmentFailure::STATED && !EstablishmentFailure::own_allowance_stated(pico) {
-                assert!(EstablishmentFailure::DOMAIN.contains(EstablishmentFailure::Fin));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).establishment_failure(),
-                    EstablishmentFailure::Fin
-                );
-            }
+            // No original states a value of its own (`establishment-failure` of
+            // deploy/wz-config.toml).
+            assert_eq!(
+                SessionPolicy::of_original(pico).establishment_failure(),
+                EstablishmentFailure::DEFAULT
+            );
             if !MulticastLinkRequiresIface::STATED
                 && !MulticastLinkRequiresIface::own_allowance_stated(pico)
             {
@@ -1940,7 +1863,8 @@ mod tests {
         assert!(!LivelinessInterestKeyexprs::Omit.admitted(false));
     }
 
-    /// Every policy defaults to zenoh-pico's own value, the core's default; zenoh and zenoh-c
+    /// Every policy defaults to zenoh-pico's own value, or to the one it promises where its value
+    /// breaks its promise, the core's default; zenoh and zenoh-c
     /// state theirs in `original_default` and their ABIs open at it. A build whose environment
     /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
     /// a policy only the build decides at that original's value. The TLS refusal is `on` only
@@ -1960,7 +1884,7 @@ mod tests {
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
-        pico!(HandshakeCookie, HandshakeCookie::Unchecked);
+        pico!(HandshakeCookie, HandshakeCookie::Drawn);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
@@ -1972,21 +1896,17 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(UnwritableReply, UnwritableReply::Refuse);
-        pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
-        pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
         pico!(StaleSnChain, StaleSnChain::End);
-        pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(TcpKeepalive, TcpKeepalive::On);
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
-        pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On
         } else {

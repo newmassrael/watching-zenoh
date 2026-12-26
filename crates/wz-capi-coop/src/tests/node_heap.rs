@@ -23,11 +23,13 @@ fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
-/// A listening peer that is no node, holding `faces` links of nodes of the role `role`.
+/// A listening peer that is no node, holding `faces` links of nodes of the role `role`, which
+/// becomes one at its first link to a remote south of it where `becomes`.
 fn peer_holding(
     sim: &Sim,
     faces: u8,
     role: WhatAmI,
+    becomes: bool,
 ) -> (EngineHold<IpEngine>, Vec<super::sim::StandIn>) {
     let at = host(2);
     let peer = sim.open_ip_on(
@@ -36,6 +38,7 @@ fn peer_holding(
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
+                node_at_south: becomes.then(super::router_role::node_ask),
                 ..config
             })
             .listen(vec![format!("tcp/{at}:0")]),
@@ -67,7 +70,7 @@ fn what_becoming_a_node_takes_of_the_heap_by_its_faces() {
         for faces in FACES {
             let read = |bytes: bool| {
                 let sim = Sim::new(1);
-                let (peer, ends) = peer_holding(&sim, faces, role);
+                let (peer, ends) = peer_holding(&sim, faces, role, false);
                 let mut routed = 0;
                 let taken = if bytes {
                     held_after(|| routed = peer.route_faces())
@@ -88,5 +91,62 @@ fn what_becoming_a_node_takes_of_the_heap_by_its_faces() {
                 read(true)
             );
         }
+    }
+}
+
+/// A listening peer that becomes a node with its first client has its router from its open, so that
+/// becoming one with no face takes nothing of the heap. The CONTROL is a peer that states no node,
+/// whose router is made as it is asked for. Turned red by a router made at the first client
+/// (`Session::ports_bound`).
+#[test]
+fn a_peer_becomes_a_node_with_the_router_of_its_open() {
+    let taken = |becomes: bool| {
+        let sim = Sim::new(1);
+        let (peer, _ends) = peer_holding(&sim, 0, WhatAmI::Peer, becomes);
+        assert!(!peer.router_made(), "CONTROL: it is no node yet");
+        let taken = counted(|| {
+            peer.route_faces();
+        });
+        assert!(peer.router_made());
+        taken
+    };
+    assert_ne!(taken(false), 0, "CONTROL: a router takes of the heap");
+    assert_eq!(taken(true), 0, "and none once a session becomes a node");
+}
+
+/// What a listening peer takes of the heap as its first client comes, beside each of [`FACES`]
+/// peers it holds: printed, over what the same client costs a peer that becomes no node, and no
+/// more than that where it holds no peer. The CONTROL is that it is a node by then. Turned red by a
+/// place of the first face, or a list of the faces taken over, that is made as the client comes.
+#[test]
+fn what_a_first_client_takes_of_the_heap_by_the_peers_beside_it() {
+    for faces in FACES {
+        let read = |becomes: bool| {
+            let sim = Sim::new(1);
+            let (peer, _ends) = peer_holding(&sim, faces, WhatAmI::Peer, becomes);
+            let to: SocketAddr = crate::tests::listened(&peer)[0]
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a tcp endpoint names an address");
+            let client = sim.tcp_stand_in_dialling(host(9), to, 0x9, WhatAmI::Client);
+            let mut held = 0;
+            let blocks = counted(|| {
+                held = held_after(|| {
+                    sim.reads_until(&peer, "the client", || {
+                        uncounted(|| sim.turn());
+                        peer.faces_up() == usize::from(faces) + 1 && client.established()
+                    });
+                    // The node is made by the session's own entry, due at once after the link.
+                    let _ = wz_capi_port::SessionDrive::read(&*peer, false);
+                });
+            });
+            assert_eq!(peer.router_made(), becomes);
+            (blocks, held)
+        };
+        let (node, none) = (read(true), read(false));
+        println!(
+            "first client beside {faces} peer(s): {node:?} blocks and bytes, {none:?} of no node"
+        );
+        assert!(faces > 0 || node.0 == none.0, "{node:?} against {none:?}");
     }
 }

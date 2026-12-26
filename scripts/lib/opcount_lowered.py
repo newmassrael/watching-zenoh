@@ -60,7 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_artifacts  # noqa: E402
 import opcount_ratchet as ratchet  # noqa: E402
 from opcount_ratchet import EMPTY, LOWERED, Refused  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 PENDING = "deploy/opcount-ratchet/pending"
 #: The landing's derive that files the receipts, its command, and what bx names the action it runs in (`BX_ACTION`).

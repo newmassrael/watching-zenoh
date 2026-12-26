@@ -89,6 +89,12 @@ mod door_reads;
 #[path = "../../wz-capi-pico/src/owned_rule.rs"]
 mod owned_rule;
 
+// Where the headers of the doors are, which the tests of the doors and of the result codes read,
+// compiled here as the core compiles it.
+#[cfg(test)]
+#[path = "../../wz-capi-pico/src/zext_headers/place.rs"]
+mod zext_headers;
+
 // The macro each block of imports from the core is written in, naming the core library the build
 // names (`build.rs`).
 include!(concat!(env!("OUT_DIR"), "/core_imports.rs"));

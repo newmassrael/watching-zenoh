@@ -205,13 +205,11 @@ value (for example `choices = ["on", "off"]`, `default = "on"`); rule 3 then rea
 ### 4.3 Where the zenoh and zenoh-pico originals differ
 
 A policy has one `default`. Every new policy here is read only by the cooperative engine of the
-pico ABI, so its default is zenoh-pico's. handshake-cookie is the exception: the session core reads
-it for both ABIs, its default `stateless` is zenoh's, and zenoh-pico's acceptor is `fixed` with an
-empty cookie. It states `pico_default = "fixed"` (Q1): `configs/zenoh-pico_defconfig` chooses
-it, so every preset over zenoh-pico, `host-peer-ext-admin` among them, accepts as zenoh-pico does,
-and zenoh-pico's own statement names `fixed` as its upstream. A cargo-only build of the pico ABI
-still defaults to `stateless`, and the `standard` profile states `stateless`: a document that
-names `standard` on a pico build moves the acceptor to zenoh's.
+pico ABI, so its default is zenoh-pico's, but where a cell judges that value a defect
+(`docs/capi-pico-differential.md`, 4.5). handshake-cookie is such a policy: zenoh-pico's acceptor is
+`unchecked`, and its default `drawn` holds each accept as zenoh-pico does and admits the OpenSyn
+that echoes the bytes drawn for the link alone. zenoh's and zenoh-c's own value, `stateless`, is
+stated beside it, and their sessions open at it.
 
 ### 4.4 The full-capability profile
 
@@ -219,7 +217,7 @@ The profile `host-peer-ext-admin` (`configs/profiles/host-peer-ext-admin.conf` a
 single-threaded arm `host-peer-ext-admin-st.conf`) carries every behaviour capability whose policy
 chooses it at the open (the owner's ruling of section 1); it states no behaviour policy, so each stays at its default, the
 behaviour of zenoh-pico's session, and a session opens as zenoh-pico's. `accept-cookie` is carried
-under `handshake-cookie = fixed`, zenoh-pico's acceptor, and `concurrent-reads` in the
+under `handshake-cookie = drawn`, which holds each accept, and `concurrent-reads` in the
 multi-threaded arm alone, which it implies. Because the profile has `config-policy` and
 `config-document`, rule 3 does not turn them on. It leaves out `face-send-places`, a choice of the
 build; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which

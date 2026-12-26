@@ -116,9 +116,11 @@ written is seen by neither: nothing in a commit says which step it builds until 
 
 A step whose change landed unfiled is filed late, by a record that also names the `commit` of main
 that carries the change, and its row keeps it. The history judges that name wherever it is read:
-the commit is an ancestor of main (of `origin/main`, which on the landing's candidate is the main
-it lands on) and carries the record's change, so an item files late only what landed before it, and
-never its own change. Only a step filed late may say why it has no measurement of its own
+the commit is in the tree's history and carries the record's change. That main held it before the
+item, so that an item files late only what landed before it and never its own change, is a question
+of the item and not of a tree: `--check-at` asks it of BASE, the main the landing's preflight names,
+and `--check`, which is named none, says it asked nothing of main. A clone's own `origin/main` is as
+old as its last fetch, and the landing queue's clone fetches into none. Only a step filed late may say why it has no measurement of its own
 (`unmeasured`), as one read together with others in one verdict, whose figure is then given whole in
 that reason and to no step: a step the landing files as it lands is measured by the record of its
 landing.
@@ -184,7 +186,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
+from decl_toml import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
 import size_image  # noqa: E402  the images the verdict builds, and the package DLL's name
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -216,8 +218,6 @@ PENDING = pathlib.Path("deploy/size-steps/pending")
 #: in (`BX_ACTION`), the one place the filing runs.
 FILE_ACTION = "size-file"
 FILE_LANDED_RUN = "python3 -I scripts/lib/size_register_gate.py --file-landed"
-#: The ref of main the history is asked of: the remote's, which the landing moves.
-MAIN_REF = "refs/remotes/origin/main"
 CHANGE_ID = re.compile(r"I[0-9a-f]{40}")
 LANDED_HEAD = """# The size steps that landed, each named by the Change-Id of the change that carries it: written
 # whole by `size_register_gate.py --file-landed` alone, the landing's derive `size-file` of
@@ -281,8 +281,10 @@ class Git:
     """The questions the register asks of the history: what the checked tree holds."""
 
     def __init__(self, root: pathlib.Path, head: str = "HEAD",
-                 histories: dict[str, dict[str, str] | None] | None = None):
+                 histories: dict[str, dict[str, str] | None] | None = None, main: str | None = None):
         self.root = root
+        #: the commit main is at, None where whoever asks names none
+        self.main = main
         #: the commit whose history is the tree's: the checkout's, or a commit judged off its objects
         self.head = head
         #: each history read (`history`), by its revision; one two trees are judged over is read once
@@ -324,8 +326,8 @@ class Git:
         return self._in(self.head, sha) is not None
 
     def on_main(self, sha: str) -> bool | None:
-        """Whether main holds the commit 'sha'; None when the clone holds no main to ask."""
-        return None if self.history(MAIN_REF) is None else self._in(MAIN_REF, sha) is not None
+        """Whether main holds the commit 'sha'; None where no main was named."""
+        return None if self.main is None or self.history(self.main) is None else self._in(self.main, sha) is not None
 
     def changes(self, rev: str) -> dict[str, str] | None:
         """Each Change-Id the history of 'rev' carries, to the first commit that carries it (the
@@ -343,7 +345,7 @@ class Git:
         return self.changes(self.head) or {}
 
     def main_changes(self) -> dict[str, str] | None:
-        return self.changes(MAIN_REF)
+        return None if self.main is None else self.changes(self.main)
 
     def change_of(self, sha: str) -> str:
         """The Change-Id the commit 'sha' carries, empty for none."""
@@ -943,7 +945,7 @@ def late_problems(label: str, entry: dict, git: Git, notes: list[str]) -> list[s
         return [f"{label}: commit {commit} is not in this tree's history"]
     on_main = git.on_main(commit)
     if on_main is None:
-        note = f"this clone holds no {MAIN_REF}: no commit a landed step names was asked of main"
+        note = "no main was named: no commit a landed step names was asked of main"
         if note not in notes:
             notes.append(note)
     elif not on_main:
@@ -1012,8 +1014,7 @@ def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]],
     if records:
         main = git.main_changes()
         if main is None:
-            notes.append(f"this clone holds no {MAIN_REF}: no pending record was asked whether main "
-                         "holds its change")
+            notes.append("no main was named: no pending record was asked whether main holds its change")
         for path, record in records:
             label = f"{PENDING.as_posix()}/{path.name}"
             if record["change"] not in head:
@@ -1334,8 +1335,8 @@ def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
 def check_at(root: pathlib.Path, rev: str, against: str | None = None) -> list[str] | None:
     """What `check` finds of the register the commit `rev` holds, its history the commit's, read
     off its objects (`tree_at`); with `against`, only what the same check of `against` does not
-    find, so a finding the base already holds stops no item merged onto it. None where git cannot
-    answer. The landing's preflight asks it of the merge the queue would make of an item: a row
+    find, so a finding the base already holds stops no item merged onto it, and `against` is the main
+    a step filed late is asked of. None where git cannot answer. The landing's preflight asks it of the merge the queue would make of an item: a row
     and the change it names can land in two items, and neither item's own tree holds both."""
     histories: dict[str, dict[str, str] | None] = {}
 
@@ -1344,7 +1345,7 @@ def check_at(root: pathlib.Path, rev: str, against: str | None = None) -> list[s
             place = pathlib.Path(tmp)
             if not tree_at(root, at, place):
                 return None
-            return check_tree(place, Git(root, at, histories))[0]
+            return check_tree(place, Git(root, at, histories, against))[0]
 
     found = judged(rev)
     # The base is asked only of a finding, as the check of a whole register takes seconds.
@@ -2211,15 +2212,15 @@ def selftest() -> int:
         expect("a real clone names the commit that carries each Change-Id of its history",
                real.head_changes() == {change: third} and real.change_of(third) == change
                and real.change_of(first) == "", (real.head_changes(), real.change_of(third)))
-        expect("a clone with no remote main cannot say what main holds",
+        # Red if a clone's own main, however old, answers for the one nobody named.
+        run("update-ref", "refs/remotes/origin/main", first)
+        expect("a history asked with no main named cannot say what main holds",
                real.main_changes() is None and real.on_main(first) is None)
-        run("update-ref", MAIN_REF, first)
-        real = Git(repo)
-        expect("a clone's remote main is asked of its own commits",
+        real = Git(repo, main=first)
+        expect("the main named is asked of its own commits",
                real.on_main(first) is True and real.on_main(third) is False, real.on_main(third))
-        run("update-ref", MAIN_REF, third)
-        real = Git(repo)
-        expect("a clone's remote main is asked of its own history",
+        real = Git(repo, main=third)
+        expect("the main named is asked of its own history",
                real.main_changes() == {change: third}, real.main_changes())
         calls: list[tuple[str, ...]] = []
 
@@ -2228,7 +2229,7 @@ def selftest() -> int:
                 calls.append(args)
                 return super()._run(*args)
 
-        counted = Counted(repo)
+        counted = Counted(repo, main=third)
         said = [(counted.landed(sha[:n]), counted.on_main(sha[:n]), counted.change_of(sha[:n]))
                 for sha in (first, third) for n in (40, 12)]
         # Red when a landed row costs a call of git of its own: five hundred rows took the check past the
@@ -2321,6 +2322,19 @@ def selftest() -> int:
         told = check_at(cand, tip(), row)
         expect("the merge of an item that files the step the row names is not refused for it",
                told is not None and not any('step = "S1", change' in f for f in told), told)
+        # A step filed late, by an item that lands the change itself and by one whose change main holds: the
+        # clone's own main is older than either. Red if it is what the row is held to.
+        at("update-ref", "refs/remotes/origin/main", start)
+        late = lambda sha: (cand / PENDING / "S1.toml").write_text(
+            f'step = "S1"\nchange = "{other}"\ncommit = "{sha}"\nunmeasured = "with another"\n', encoding="utf-8")
+        late(code)
+        at("commit", "-q", "-a", "-m", "filed late")
+        own = check_at(cand, tip(), row)
+        expect("an item that files its own change late is refused at the merge",
+               own is not None and any(f"commit {code} is not on main" in f for f in own), own)
+        filed_late = check_at(cand, tip(), merged)
+        expect("and one whose change landed before it is not",
+               filed_late is not None and not any("is not on main" in f for f in filed_late), filed_late)
         expect("a commit git does not have is not answered", check_at(cand, "0" * 40, row) is None)
         expect("a merge nothing is found of is answered without its base",
                before == [] and check_at(cand, row, "0" * 40) == [], before)

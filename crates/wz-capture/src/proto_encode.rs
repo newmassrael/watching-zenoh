@@ -74,9 +74,10 @@
 //! The bytes are written by the workspace's one protobuf writer
 //! (`wz_app_frame::proto_write`), the one a program's payload set field by
 //! field writes through too, so the two cannot write one message apart. This
-//! module reads the values and judges each against its field; the writer turns
-//! a judged value into bytes, holding an integer to nanopb's range
-//! (`Narrowing::NanopbIntSize`).
+//! module reads the values and judges each against its field, holding an integer
+//! to nanopb's range (`Narrowing::NanopbIntSize`); what it judged is a list
+//! that borrows the values and knows its exact length (`proto_judged`), and the
+//! writer turns that list into bytes.
 //!
 //! * Fields are written in ascending field NUMBER, whatever the order in the
 //!   file or in the JSON. Each field is written once.
@@ -190,12 +191,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::json5_lex::{Json5Error, Lexer};
 
 use wz_app_frame::proto_write::{self, Narrowing, PackedRefusal, Wire};
 
+use crate::proto_judged::{Base64, Judged, Value, UNTAGGED};
 use crate::proto_nanopb::IntSize;
 use crate::proto_parse::{Label, OptionValue, ScalarKind, Syntax};
 use crate::proto_range::{value_range, RangeRefusal, RangeSource, ValueRange};
@@ -326,7 +329,9 @@ fn write_linked(
         schema: linker,
         tables: (0..linker.msgs.len()).map(|_| None).collect(),
     };
-    encoder.message(root, tree, "")
+    let mut judged = Judged::default();
+    encoder.message(root, tree, "", &mut judged)?;
+    Ok(judged.to_vec())
 }
 
 /// The values text as a tree, or where it stops being JSON.
@@ -505,76 +510,6 @@ fn string_integer(text: &str) -> Option<i128> {
     Some(if negative { -magnitude } else { magnitude })
 }
 
-/// Base64, either alphabet (not both in one string), padding optional.
-fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-    let bytes = text.as_bytes();
-    let padding = bytes.iter().rev().take_while(|&&b| b == b'=').count();
-    if padding > 2 {
-        return Err(format!(
-            "{padding} padding characters; a base64 group has at most two"
-        ));
-    }
-    let body = &bytes[..bytes.len() - padding];
-    // The characters first, so that a space or a newline is called what it is
-    // and not a length that comes out wrong because of it.
-    if let Some((i, &b)) = body
-        .iter()
-        .enumerate()
-        .find(|(_, b)| !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_')))
-    {
-        return Err(format!(
-            "byte {b:#04x} at index {i} is not a base64 character"
-        ));
-    }
-    if padding > 0 && !bytes.len().is_multiple_of(4) {
-        return Err(String::from(
-            "padding is present but the text is not a whole number of four-character groups",
-        ));
-    }
-    let standard = body.iter().any(|b| matches!(b, b'+' | b'/'));
-    let url_safe = body.iter().any(|b| matches!(b, b'-' | b'_'));
-    if standard && url_safe {
-        return Err(String::from(
-            "the standard alphabet (+ /) and the URL-safe alphabet (- _) are mixed in one string",
-        ));
-    }
-    if body.len() % 4 == 1 {
-        return Err(String::from(
-            "one character left over after the last whole group: not a valid length",
-        ));
-    }
-    let mut out = Vec::with_capacity(body.len() / 4 * 3 + 2);
-    let mut accumulator = 0u32;
-    let mut bits = 0u32;
-    for (i, &b) in body.iter().enumerate() {
-        let sextet = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => {
-                return Err(format!(
-                    "byte {b:#04x} at index {i} is not a base64 character"
-                ))
-            }
-        };
-        accumulator = (accumulator << 6) | u32::from(sextet);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((accumulator >> bits) as u8);
-            accumulator &= (1 << bits) - 1;
-        }
-    }
-    if accumulator != 0 {
-        return Err(String::from(
-            "the last character carries bits beyond the data: not the canonical encoding",
-        ));
-    }
-    Ok(out)
-}
-
 /// protoc's default JSON name for a field: each `_` is dropped and the letter
 /// after it is upper-cased (`descriptor.cc`, `ToJsonName`).
 pub(crate) fn default_json_name(name: &str) -> String {
@@ -619,11 +554,11 @@ fn describe(value: &Json5Value) -> &'static str {
 }
 
 /// A map key, ordered the way the entries are written.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum MapKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MapKey<'v> {
     /// Every integer kind and `bool`, as the number the wire carries.
     Number(i128),
-    Text(String),
+    Text(&'v str),
 }
 
 // ---- the encoder ---------------------------------------------------------
@@ -648,6 +583,15 @@ struct Encoder<'l, 'f, 'a> {
     /// Per message, filled on first use: building it can fail on a malformed
     /// `json_name`, which only matters to a message the values reach.
     tables: Vec<Option<Spellings>>,
+}
+
+/// How a value is written: under which tag, and whether at its default.
+#[derive(Clone, Copy)]
+struct Slot {
+    /// The field's number, or [`UNTAGGED`].
+    number: u64,
+    /// Whether the value is written when it is its type's default.
+    presence: bool,
 }
 
 /// A JSON member resolved to the field it is for.
@@ -802,13 +746,14 @@ impl Encoder<'_, '_, '_> {
         Ok(members)
     }
 
-    /// The bytes of the message `msg` whose fields `value` gives.
-    fn message(
+    /// Judge the message `msg` whose fields `value` gives, onto `judged`.
+    fn message<'v>(
         &mut self,
         msg: usize,
-        value: &Json5Value,
+        value: &'v Json5Value,
         path: &str,
-    ) -> Result<Vec<u8>, EncodeError> {
+        judged: &mut Judged<'v>,
+    ) -> Result<(), EncodeError> {
         let Json5Value::Object(entries) = value else {
             let name = self.msg(msg).full_name.clone();
             let mut reason = format!(
@@ -877,10 +822,10 @@ impl Encoder<'_, '_, '_> {
 
         // Ascending field number, whatever the order written.
         members.sort_by_key(|m| self.msg(msg).fields[m.field].number);
-        let mut out = Vec::new();
+        let before = judged.len();
         for m in &members {
-            self.field(msg, m, path, &mut out)?;
-            if out.len() > MAX_ENCODED_BYTES {
+            self.field(msg, m, path, judged)?;
+            if judged.len() - before > MAX_ENCODED_BYTES {
                 return Err(self.value_error(
                     &child(path, m.key),
                     None,
@@ -889,16 +834,16 @@ impl Encoder<'_, '_, '_> {
                 ));
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    /// Append one field, tags included.
-    fn field(
+    /// Judge one field.
+    fn field<'v>(
         &mut self,
         msg: usize,
-        member: &Member<'_>,
+        member: &Member<'v>,
         path: &str,
-        out: &mut Vec<u8>,
+        judged: &mut Judged<'v>,
     ) -> Result<(), EncodeError> {
         let here = child(path, member.key);
         let (number, kind, label, presence, name, range, file) = {
@@ -928,40 +873,58 @@ impl Encoder<'_, '_, '_> {
                  start-group and end-group markers, which this library does not write",
             )),
             FieldKind::Map { key, value } => {
-                self.map(number, file, key, value, member.value, &place, out)
+                self.map(number, file, key, value, member.value, &place, judged)
             }
-            _ if label == Label::Repeated => {
-                self.repeated(msg, member.field, number, kind, member.value, &place, out)
-            }
-            _ => {
-                let wire = self.single(kind, member.value, &place)?;
-                proto_write::put_singular(out, number, presence, &wire);
-                Ok(())
-            }
+            _ if label == Label::Repeated => self.repeated(
+                msg,
+                member.field,
+                number,
+                kind,
+                member.value,
+                &place,
+                judged,
+            ),
+            _ => self.single(
+                kind,
+                member.value,
+                &place,
+                Slot { number, presence },
+                judged,
+            ),
         }
     }
 
-    /// One non-repeated value of a field of this kind.
-    fn single(
+    /// Judge one non-repeated value of a field of this kind.
+    fn single<'v>(
         &mut self,
         kind: FieldKind,
-        value: &Json5Value,
+        value: &'v Json5Value,
         place: &Place<'_>,
-    ) -> Result<Wire<'static>, EncodeError> {
-        match kind {
-            FieldKind::Scalar(scalar) => self.scalar(scalar, value, place),
-            FieldKind::Enum(e) => self.enum_value(e, value, place),
+        slot: Slot,
+        judged: &mut Judged<'v>,
+    ) -> Result<(), EncodeError> {
+        let leaf = match kind {
+            FieldKind::Scalar(scalar) => self.scalar(scalar, value, place)?,
+            FieldKind::Enum(e) => Value::Wire(self.enum_value(e, value, place)?),
             FieldKind::Message(inner) => {
-                let bytes = self.message(inner, value, place.path)?;
-                Ok(Wire::delimited(bytes))
+                let opened = judged.open(slot.number);
+                self.message(inner, value, place.path, judged)?;
+                judged.close(opened);
+                return Ok(());
             }
-            FieldKind::Group | FieldKind::Map { .. } => Err(self.value_error(
-                place.path,
-                Some(place.field),
-                None,
-                "internal: a group or a map reached the single-value path",
-            )),
+            FieldKind::Group | FieldKind::Map { .. } => {
+                return Err(self.value_error(
+                    place.path,
+                    Some(place.field),
+                    None,
+                    "internal: a group or a map reached the single-value path",
+                ))
+            }
+        };
+        if slot.presence || !leaf.is_default() {
+            judged.value(slot.number, leaf);
         }
+        Ok(())
     }
 
     // ---- repeated and map ------------------------------------------------
@@ -989,15 +952,15 @@ impl Encoder<'_, '_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn repeated(
+    fn repeated<'v>(
         &mut self,
         msg: usize,
         field: usize,
         number: u64,
         kind: FieldKind,
-        value: &Json5Value,
+        value: &'v Json5Value,
         place: &Place<'_>,
-        out: &mut Vec<u8>,
+        judged: &mut Judged<'v>,
     ) -> Result<(), EncodeError> {
         let Json5Value::Array(items) = value else {
             return Err(self.value_error(
@@ -1008,7 +971,14 @@ impl Encoder<'_, '_, '_> {
             ));
         };
         let packed = self.packed(msg, &self.msg(msg).fields[field])?;
-        let mut wires: Vec<Wire<'static>> = Vec::with_capacity(items.len());
+        if items.is_empty() {
+            return Ok(());
+        }
+        let run = packed.then(|| judged.open(number));
+        let slot = Slot {
+            number: if packed { UNTAGGED } else { number },
+            presence: true,
+        };
         for (i, item) in items.iter().enumerate() {
             let at = format!("{}/{i}", place.path);
             if matches!(item, Json5Value::Null) {
@@ -1019,7 +989,7 @@ impl Encoder<'_, '_, '_> {
                     "null is not an element: there is nothing to leave out of an array",
                 ));
             }
-            wires.push(self.single(
+            self.single(
                 kind,
                 item,
                 &Place {
@@ -1027,24 +997,28 @@ impl Encoder<'_, '_, '_> {
                     field: place.field,
                     range: place.range,
                 },
-            )?);
+                slot,
+                judged,
+            )?;
         }
-        proto_write::put_repeated(out, number, packed, &wires);
+        if let Some(run) = run {
+            judged.close(run);
+        }
         Ok(())
     }
 
     /// A map field written in file `file`, whose entries' key and value take
     /// their ranges from that file's options alone.
     #[allow(clippy::too_many_arguments)]
-    fn map(
+    fn map<'v>(
         &mut self,
         number: u64,
         file: usize,
         key: ScalarKind,
         value: MapValueKind,
-        json: &Json5Value,
+        json: &'v Json5Value,
         place: &Place<'_>,
-        out: &mut Vec<u8>,
+        judged: &mut Judged<'v>,
     ) -> Result<(), EncodeError> {
         let Json5Value::Object(entries) = json else {
             return Err(self.value_error(
@@ -1063,7 +1037,9 @@ impl Encoder<'_, '_, '_> {
             MapValueKind::Enum(e) => (FieldKind::Enum(e), Err(RangeRefusal::Enum)),
             MapValueKind::Message(m) => (FieldKind::Message(m), Err(RangeRefusal::NotAnInteger)),
         };
-        let mut sorted: BTreeMap<MapKey, Vec<u8>> = BTreeMap::new();
+        let start = judged.here();
+        // Where each entry's steps are, by its key.
+        let mut sorted: BTreeMap<MapKey<'v>, Range<usize>> = BTreeMap::new();
         for (text, item) in entries {
             let at = child(place.path, text);
             if matches!(item, Json5Value::Null) {
@@ -1085,9 +1061,16 @@ impl Encoder<'_, '_, '_> {
                 field: place.field,
                 range: entry_value_range,
             };
-            let value_wire = self.single(value_kind, item, &value_place)?;
-            let entry = proto_write::map_entry(&key_wire, &value_wire);
-            if sorted.insert(ordering, entry).is_some() {
+            let first = judged.here();
+            let entry = judged.open(number);
+            judged.value(1, Value::Wire(key_wire));
+            let slot = Slot {
+                number: 2,
+                presence: true,
+            };
+            self.single(value_kind, item, &value_place, slot, judged)?;
+            judged.close(entry);
+            if sorted.insert(ordering, first..judged.here()).is_some() {
                 return Err(self.value_error(
                     &at,
                     Some(place.field),
@@ -1096,24 +1079,19 @@ impl Encoder<'_, '_, '_> {
                 ));
             }
         }
-        for entry in sorted.into_values() {
-            proto_write::put_field(out, number, &Wire::delimited(entry));
-        }
+        judged.reorder(start, sorted.into_values());
         Ok(())
     }
 
     /// A map key from the text of the object member that holds it.
-    fn map_key(
+    fn map_key<'v>(
         &self,
         kind: ScalarKind,
-        text: &str,
+        text: &'v str,
         place: &Place<'_>,
-    ) -> Result<(MapKey, Wire<'static>), EncodeError> {
+    ) -> Result<(MapKey<'v>, Wire<'v>), EncodeError> {
         match kind {
-            ScalarKind::String => Ok((
-                MapKey::Text(String::from(text)),
-                Wire::delimited(text.as_bytes().to_vec()),
-            )),
+            ScalarKind::String => Ok((MapKey::Text(text), Wire::delimited(text.as_bytes()))),
             ScalarKind::Bool => match text {
                 "true" => Ok((MapKey::Number(1), Wire::Varint(1))),
                 "false" => Ok((MapKey::Number(0), Wire::Varint(0))),
@@ -1273,12 +1251,12 @@ impl Encoder<'_, '_, '_> {
         }
     }
 
-    fn scalar(
+    fn scalar<'v>(
         &self,
         kind: ScalarKind,
-        value: &Json5Value,
+        value: &'v Json5Value,
         place: &Place<'_>,
-    ) -> Result<Wire<'static>, EncodeError> {
+    ) -> Result<Value<'v>, EncodeError> {
         let bad = |reason: String| {
             self.value_error(
                 place.path,
@@ -1289,19 +1267,19 @@ impl Encoder<'_, '_, '_> {
         };
         match kind {
             ScalarKind::Bool => match value {
-                Json5Value::Bool(b) => Ok(Wire::Varint(u64::from(*b))),
+                Json5Value::Bool(b) => Ok(Value::Wire(Wire::Varint(u64::from(*b)))),
                 other => Err(bad(format!(
                     "expected true or false, found {}",
                     describe(other)
                 ))),
             },
             ScalarKind::String => match value {
-                Json5Value::String(s) => Ok(Wire::delimited(s.as_bytes().to_vec())),
+                Json5Value::String(s) => Ok(Value::Wire(Wire::delimited(s.as_bytes()))),
                 other => Err(bad(format!("expected a string, found {}", describe(other)))),
             },
             ScalarKind::Bytes => match value {
-                Json5Value::String(s) => base64_decode(s)
-                    .map(Wire::delimited)
+                Json5Value::String(s) => Base64::read(s)
+                    .map(Value::Base64)
                     .map_err(|why| bad(format!("not valid base64: {why}"))),
                 other => Err(bad(format!(
                     "expected a base64 string, found {}",
@@ -1320,6 +1298,7 @@ impl Encoder<'_, '_, '_> {
                     }
                 };
                 self.float(kind, text, matches!(value, Json5Value::String(_)))
+                    .map(Value::Wire)
                     .map_err(bad)
             }
             _ => {
@@ -1337,7 +1316,7 @@ impl Encoder<'_, '_, '_> {
                     .and_then(|range| {
                         Self::integer(kind, range, text, matches!(value, Json5Value::String(_)))
                     })
-                    .map(|v| Wire::integer(kind, v))
+                    .map(|v| Value::Wire(Wire::integer(kind, v)))
                     .map_err(bad)
             }
         }

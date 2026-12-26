@@ -20,8 +20,8 @@ pub type zext_session_phase_t = u8;
 /// Made by `zext_open` under `ZEXT_OPEN_START_LATER` and not started: its declarations held,
 /// nothing dialled, bound or joined.
 pub const ZEXT_SESSION_PREPARED: zext_session_phase_t = 1;
-/// Started, its links not opened yet: `zext_session_start` under way, or the links handed to the
-/// first run of its read task.
+/// Started, its links not opened yet: `zext_session_start` under way, or, of a session whose open
+/// returned before its links (`link-activation` `at-first-run`), until its steps opened them.
 pub const ZEXT_SESSION_STARTING: zext_session_phase_t = 2;
 /// Open.
 pub const ZEXT_SESSION_OPEN: zext_session_phase_t = 3;
@@ -48,14 +48,18 @@ pub struct zext_session_state_t {
     /// answering, one the program keeps, a Final not sent yet), which `zext_close` under
     /// `ZEXT_CLOSE_PENDING_REFUSE` waits for; 0 otherwise, and for a closed session.
     pub busy: u8,
+    /// Why the opening of the links ended the session, where the open returned before them
+    /// (`link-activation` `at-first-run`): the code `z_open` would have answered. 0 for none
+    /// failed, and for a session whose open, or whose start, answered itself.
+    pub open_failure: ZResult,
     /// Zero.
-    pub reserved: [u8; 6],
+    pub reserved: [u8; 5],
 }
 
 impl zext_session_state_t {
-    /// `phase`, and `settled` whether the session owes its program nothing, in a struct of this
-    /// build's size.
-    fn of(phase: SessionPhase, settled: bool) -> Self {
+    /// `phase`, `settled` whether the session owes its program nothing and `open_failure` why its
+    /// opening ended it, in a struct of this build's size.
+    fn of(phase: SessionPhase, settled: bool, open_failure: ZResult) -> Self {
         let phase = match phase {
             SessionPhase::Prepared => ZEXT_SESSION_PREPARED,
             SessionPhase::Starting => ZEXT_SESSION_STARTING,
@@ -68,7 +72,8 @@ impl zext_session_state_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             phase,
             busy: u8::from(!settled),
-            reserved: [0; 6],
+            open_failure,
+            reserved: [0; 5],
         }
     }
 }
@@ -78,6 +83,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_session_state_t, phase) == 8);
     assert!(offset_of!(zext_session_state_t, busy) == 9);
+    assert!(offset_of!(zext_session_state_t, open_failure) == 10);
     assert!(size_of::<zext_session_state_t>() == 16);
 };
 
@@ -113,7 +119,13 @@ pub unsafe extern "C" fn zext_session_get_state(
         // never open and settled for a close that ended what it owed.
         let phase = handle.drive.phase();
         let settled = phase == SessionPhase::Closed || handle.drive.is_settled();
-        out.put(&zext_session_state_t::of(phase, settled));
+        // Read after the phase, so a session read closed by its opening is read with why.
+        let open_failure = handle
+            .drive
+            .opening_failed()
+            .filter(|_| phase == SessionPhase::Closed)
+            .map_or(Z_OK, |refused| handle.open_refusal(&refused));
+        out.put(&zext_session_state_t::of(phase, settled, open_failure));
         Z_OK
     })
 }
@@ -137,19 +149,25 @@ mod tests {
             (SessionPhase::Closed, ZEXT_SESSION_CLOSED),
         ];
         for (phase, code) in phases {
-            let written = zext_session_state_t::of(phase, true);
+            let written = zext_session_state_t::of(phase, true, Z_OK);
             assert_eq!((written.phase, written.busy), (code, 0), "{phase:?}");
-            assert_eq!(zext_session_state_t::of(phase, false).busy, 1, "{phase:?}");
+            assert_eq!(written.open_failure, 0, "{phase:?}");
+            assert_eq!(
+                zext_session_state_t::of(phase, false, Z_OK).busy,
+                1,
+                "{phase:?}"
+            );
         }
         let codes: std::collections::BTreeSet<_> = phases.iter().map(|(_, code)| *code).collect();
         assert_eq!(codes.len(), phases.len(), "each phase its own code");
         assert!(!codes.contains(&0), "a zeroed struct reads no phase");
-        let written = zext_session_state_t::of(SessionPhase::Open, true);
+        let written = zext_session_state_t::of(SessionPhase::Closed, true, Z_EINVAL);
+        assert_eq!(written.open_failure, Z_EINVAL);
         assert_eq!(
             written.struct_size,
             core::mem::size_of::<zext_session_state_t>()
         );
-        assert_eq!(written.reserved, [0; 6]);
+        assert_eq!(written.reserved, [0; 5]);
     }
 
     /// A struct short of its base is refused before the session is looked at, untouched; a NULL
@@ -162,7 +180,7 @@ mod tests {
             |out| unsafe { zext_session_get_state(core::ptr::null(), out) },
             Z_EINVAL,
         );
-        let before = zext_session_state_t::of(SessionPhase::Prepared, false);
+        let before = zext_session_state_t::of(SessionPhase::Prepared, false, Z_OK);
         let mut out = before;
         // SAFETY: each pointer is null or to a live local.
         unsafe {

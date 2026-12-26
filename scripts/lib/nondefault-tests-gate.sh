@@ -51,16 +51,14 @@
 #   * a leg that ran NO test. `cargo test` prints `ok` for a filter that selects
 #     nothing, so "the leg passed" and "the leg ran" are different facts and only
 #     the second one is worth anything;
-#   * (`--census`) a test that only a feature build reaches and that no leg runs,
-#     no SKIPS row excuses and the landing has not filed as owed a leg
-#     (docs/test-legs/owed.toml, scripts/lib/leg_filter_gate.py).
+#   * (`nondefault-tests-census.sh`) a test that only a feature build reaches and that no leg runs.
 #
 # ## Why the feature set is NAMED and `--all-features` is refused
 #
 # R2156 (open-debt item 543). The obvious way to widen this table is one row per
 # crate reading `--all-features`, and it is wrong twice over:
 #
-#  1. It makes `--census` VACUOUS. The census defines the population as the tests
+#  1. It makes the census VACUOUS. The census defines the population as the tests
 #     `--all-features` lists minus the ones default features list. A leg built
 #     with `--all-features` therefore covers that set BY CONSTRUCTION -- the
 #     remainder is zero for every tree, forever, and the check can never fire
@@ -104,22 +102,13 @@
 #                                                        # run nothing
 #   bash scripts/lib/nondefault-tests-gate.sh --records  # each leg as the plan is
 #                                                        # handed it, no cargo run
-#   bash scripts/lib/nondefault-tests-gate.sh --census   # what is claimed by
-#                                                        # nothing (a LANE, not
-#                                                        # the hook: it builds
-#                                                        # every crate twice)
-#   bash scripts/lib/nondefault-tests-gate.sh --census N [CRATE...]
-#                                                        # the hosted shape on
-#                                                        # one machine: N shards
-#                                                        # in turn, then the join
-#   bash scripts/lib/nondefault-tests-gate.sh --census-join DIR
-#                                                        # the verdict over the
-#                                                        # units the census
-#                                                        # shards wrote to DIR
+#   bash scripts/lib/nondefault-tests-gate.sh --all-legs # the whole table, Layer C1bnl
+#
+# What no leg claims is `nondefault-tests-census.sh`'s, which sources this file for the table.
 
 set -uo pipefail
 
-# `--census` decides set membership with `sort`/`comm`, and those two agree only
+# The census decides set membership with `sort`/`comm`, and those two agree only
 # when they collate the same way. This tree's shells are not all in the same
 # locale, and a `comm` reading a differently-collated `sort` silently reports
 # bogus differences -- which here would read as "a test nothing claims". Pinning
@@ -138,12 +127,12 @@ source "$here/build-evidence.sh"
 # The legs, each a row `package|scope|features|test-name-filter|handed-off-tests` with its features
 # joined by commas, none for a package in its own default form. They are the row table
 # `nondefault_test_legs.toml` (`scripts/lib/row_table.py`), whose header says what each field means,
-# read through `row_table.py --legs`, the one reader every program of the legs shares and the one
+# read through `leg_table.py`, the one reader every program of the legs shares and the one
 # judge of a row's shape. `LEG_NAMES` holds each leg's name, which is its key (`leg_keys`).
 LEGS_TABLE="$here/nondefault_test_legs.toml"
 LEGS=()
 LEG_NAMES=()
-if ! legs_listed="$(python3 "$here/row_table.py" --legs "$LEGS_TABLE")"; then
+if ! legs_listed="$(python3 "$here/leg_table.py" "$LEGS_TABLE")"; then
     echo "nondefault-tests: FAIL -- $LEGS_TABLE does not read as a table of legs" >&2
     exit 1
 fi
@@ -158,55 +147,120 @@ unset legs_listed leg_name leg_row
 #
 # Tests a leg must NOT run, each with what was MEASURED about it. This is the
 # only escape hatch, and it is deliberately the narrowest one available: a NAME,
-# not a count and not a whole feature. `--census` refuses a row whose test no
+# not a count and not a whole feature. The census refuses a row whose test no
 # longer exists, so a rename cannot leave a silent excuse behind.
 #
 # A SKIPS row does double duty: the leg run passes `--skip <path>`, and the
 # census treats the name as claimed. Both readings come from this one table, so
 # "what we do not run" and "what we do not count" cannot drift apart.
 SKIPS=(
-    # A pinned OpenMetrics body. `transport-stats` adds four counters (tx_bytes,
-    # rx_bytes, wz_tx_batches, wz_rx_batches) that the pinned text does not
-    # carry, so the equality fails on a body that is CORRECT for the wider build.
-    # Not a defect and not a network risk -- the pin simply describes a narrower
-    # build than this leg makes.
-    "wz-runtime-tokio|session::tests::declare_adminspace_metrics_get_returns_openmetrics_text|\
-the pinned OpenMetrics text describes a build without transport-stats' four counters"
+    # The tests that start an io_uring ring, which a machine of the legs may refuse (ENOSYS): Layer
+    # C1br asks its machine for one before it runs them. The rest of these modules start none.
+    "wz-runtime-tokio|stream_link::ring_selection::a_descriptor_bearing_half_is_read_through_the_ring|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|stream_link::ring_selection::a_half_with_no_descriptor_keeps_the_framed_body|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|stream_link::ring_selection::an_expiring_link_keeps_the_framed_body|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|udp_pipeline::ring_selection::a_dialed_link_reads_its_datagrams_through_the_ring|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|udp_pipeline::ring_selection::an_unconnected_socket_stays_on_the_tokio_read|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|the_window_counts_an_allocation_on_the_ring_worker|\
+counts what an io_uring ring's worker allocates, run by lane C1br datagram receive allocation"
+    "wz-runtime-tokio|uring::tests::a_frame_split_across_two_completions_is_assembled_on_the_second|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::a_short_read_narrows_the_frame_to_what_the_kernel_wrote|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::a_spilled_frame_is_refused_because_it_is_not_in_the_registration|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::an_empty_completion_is_reported_as_eof_and_frames_nothing|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::one_completion_carrying_two_frames_is_framed_inside_the_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::registration_covers_every_link_rx_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::the_kernel_writes_into_the_frames_own_link_rx_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::the_registered_table_outlives_the_callers_handle|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_cancelled_poll_does_not_lose_its_frame|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_datagram_read_through_the_ring_takes_the_class_its_size_picks|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_detached_links_read_is_cancelled_and_its_slot_comes_home|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_dry_table_still_delivers_frames_the_ordinary_way|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_frame_split_across_two_completions_arrives_on_the_second|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_second_link_is_served_while_the_first_read_never_completes|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_width_flip_at_a_frame_boundary_is_honoured|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_width_flip_between_two_frames_of_one_completion_is_honoured|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::an_attached_link_holds_room_for_its_ask_until_it_detaches|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::an_ended_stream_loses_the_link_and_keeps_it_lost|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::an_oversize_lowlatency_prefix_loses_the_link|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::datagrams_on_a_connected_socket_arrive_one_frame_each|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::dropping_the_reactor_ends_a_worker_with_a_read_outstanding|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::every_slot_goes_home_when_the_links_do|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::one_completion_carrying_two_frames_yields_two_events|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::two_frames_of_one_completion_are_ranges_of_its_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::two_links_on_one_ring_each_get_their_own_bytes|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::with_every_slot_out_a_datagram_is_consumed_counted_and_the_link_reads_on|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
     # A session over the kernel's loopback vsock transport (`vsock_loopback`), which the machines of
     # the legs do not load: `bx --require module:vsock_loopback --command vsock-loopback` runs it.
     "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\
 needs the vsock_loopback kernel module, run by the bx command vsock-loopback"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
-    # (`tests/it/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the merged target `it`,
+    # (`tests/system/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the target `system`,
     # so a row names its test by the path `-- --list` reports there). `run-ci.sh` runs the file
-    # whole in the lane `C1co tls os-host`, with 13 passed guarded; a row for each.
+    # whole in the lane `C1co tls os-host`, with 14 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_hold_no_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
-    # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locator_of_long_material_paths_presents_its_client_certificate|\
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+    # The `quic/` listen (`tests/system/files/quic_listen_cert.rs`), whose link needs a `host-std`
+    # build: a listening link of the lane C1bm, which reads its features off `pico-listen-links`.
+    "wz-capi-pico|files::quic_listen_cert::z_open_listen_quic_with_cert_config_binds|\
+a host-std build's test, run by lane C1bm quic_listen_cert under transport-link-quic"
+    # The listener's event for a dropped handshake (`tests/system/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.
     "wz-capi-pico|a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told|\
@@ -221,12 +275,6 @@ an Mbed TLS build's test, run by lane C1co tls handshake drop event"
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory tls_memory_door"
     "wz-capi-pico|the_library_starts_on_the_memory_a_program_provides|\
 a test that starts the TLS library's memory once for its process, run by lane C1co tls memory memory_provider_tls_door"
-    # A pico session in two multicast groups (`tests/it/files/session_groups_sockets.rs`, a module
-    # of the merged target `it`): `#[ignore]` for the multicast route it needs, so a leg of this
-    # table, which never passes `--ignored`, would run none of it. Layer M runs it with
-    # `--ignored` (`pico-session-groups`).
-    "wz-capi-pico|files::session_groups_sockets::a_session_in_two_groups_hears_each_and_the_groups_stay_apart|\
-a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
     # The C ABI's node beside a REAL zenohd (`tests/system/files/router_node_zenohd_interop.rs`, a
     # module of the target `wz_capi_c_system`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it
@@ -395,6 +443,12 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dials_are_refused_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_whose_dial_is_never_answered_tears_down_without_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_open_its_peer_never_answers_fails_as_its_time_passes|\
 Layer C1mc's, in its part quick; a run of the model this table would run again"
     "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\
@@ -404,6 +458,13 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     # --ignored; the leg of the target runs the test beside it.
     "wz-capi-pico|allocations_after_open_are_counted_per_operation_family|\
 Layer C1nh's measurement of a process's allocations, run by it with --ignored; this table never passes --ignored"
+    # Two group links on one port (`multicast::tests`, needs `group-destinations`): `#[ignore]`
+    # because a group's datagram needs a multicast route, so a leg that listed these two alone
+    # would run none. Layer M runs them in the network it makes, with --ignored.
+    "wz-runtime-posix|multicast::tests::two_group_links_on_one_port_read_their_own_groups_alone|\
+a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
+    "wz-runtime-posix|multicast::tests::two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing|\
+a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
 )
 
 if [[ ${#LEGS[@]} -eq 0 ]]; then
@@ -526,7 +587,7 @@ leg_filter_check() {
 leg_all_features_check() {
     local pkg="$1" feats="$2"
     # Refused BY NAME, not merely absent. `--all-features` in a leg would make
-    # `--census` vacuous -- the population is DEFINED as what all-features lists,
+    # the census vacuous -- the population is DEFINED as what all-features lists,
     # so such a leg covers it by construction and the check could never fire
     # again. The header carries the argument; this is the guard that enforces it.
     if [[ "$feats" == *"all-features"* ]]; then
@@ -683,6 +744,9 @@ leg_keys() {
     LEG_KEYS=("${LEG_NAMES[@]}")
 }
 
+# A script that sources this one (`nondefault-tests-census.sh`) reads what is above, and runs nothing.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 # The legs' keys, one a line in table order: what a shard plans, and the names
 # `c1bnl_leg_weights.tsv` is written in.
 if [[ "${1:-}" == "--list-legs" ]]; then
@@ -731,579 +795,23 @@ if [[ "${1:-}" == "--plan" ]]; then
     plan_records="$(mktemp)" || exit 1
     trap 'rm -f -- "$plan_records"' EXIT
     emit_leg_records "$plan_records" 1 || exit 1
-    python3 "$here/nondefault_legs.py" plan --records "$plan_records" \
+    python3 "$here/leg_run.py" plan --records "$plan_records" \
         --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv" \
         --build-weights "$here/c1bnl_build_weights.tsv"
     exit $?
 fi
 
-# ─── --census (R2156, open-debt item 543) ───────────────────────────
-#
-# The LEGS table says what the hook RUNS. It does not say what the hook LEAVES,
-# and item 542 landed with a single leg precisely because nobody had counted the
-# rest. This mode counts them, and then refuses the ones nothing claims.
-#
-# THE POPULATION IS DERIVED, not observed: per crate, the tests
-# `cargo test -- --list` reports with `--all-features` minus the ones it reports
-# at default features. Every member of that difference must be run by a leg or
-# named in SKIPS. A crate whose difference is empty needs nothing.
-#
-# ⚠ LISTING at `--all-features` is not RUNNING at `--all-features`. `-- --list`
-# compiles and enumerates; it never executes a test, so it is safe for crates
-# whose all-features RUN is red (`wz-ap-demo` and `wz-runtime-tokio` both are).
-# That distinction is what lets the population be defined this way while every
-# leg is still built from a named feature set.
-#
-# It belongs in a LANE, not the hook: it builds every crate twice over. Layer
-# C1cn already pays for the all-features side.
-#
-# ⚠ Two things measured while building this, so the next round does not
-# re-derive them:
-#   * `-- --list` INCLUDES `#[ignore]`d tests (wz-session-core lists 1646 and
-#     runs 1645 + 1 ignored), so a listed count is not a run count;
-#   * the difference is not one-way -- `wz-capi-c` LOSES a test under
-#     `--all-features` -- so this counts only the "only with features" side and
-#     says so rather than pretending all-features is a superset.
-if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
-    census_mode="$1"
-    tmp="$(mktemp -d)" || exit 1
-    trap 'rm -rf "$tmp"' EXIT
-
-    # `cargo test -- --list` for one package at one feature spelling, reduced to
-    # sorted unique test paths. Never runs a test.
-    #
-    # A listing that cargo could not produce FAILS, and says what it ran. It used
-    # to drop cargo's status and its stderr, so a build that did not compile listed
-    # nothing, and nothing reads as a crate with nothing to claim: on a build host
-    # the all-features listing of wz-runtime-tokio came back empty once and the
-    # census skipped the crate without a word (only its SKIPS rows, reported as
-    # never examined, said anything), and a leg that did not compile (Round 3579's
-    # lifecycle row without a secure channel) was reported as two unclaimed tests
-    # rather than as the refusal that emptied it.
-    list_names() {
-        local pkg="$1" feats="$2" filter="$3" out
-        local -a argv=(test -p "$pkg")
-        LEG_ENV=()
-        if [[ "$feats" == "@all" ]]; then
-            argv+=(--all-features)
-        elif [[ "$feats" == @args:* ]]; then
-            # A feature set a crate declares (`doc_feature_sets.py --tests`), as its cargo
-            # arguments: the test selectors its targets build, then its features.
-            local -a set_argv
-            read -r -a set_argv <<<"${feats#@args:}"
-            argv+=("${set_argv[@]}")
-        elif [[ -n "$feats" ]]; then
-            leg_feature_args "$feats" || return 1
-            argv+=(${LEG_FEATURE_ARGS[@]+"${LEG_FEATURE_ARGS[@]}"})
-        fi
-        leg_filter_args "$pkg" "$filter" || return 1
-        argv+=(${LEG_FILTER_ARGS[@]+"${LEG_FILTER_ARGS[@]}"})
-        if ! out="$(cd "$repo/crates" &&
-            env ${LEG_ENV[@]+"${LEG_ENV[@]}"} cargo "${argv[@]}" -- --list 2>"$tmp/list.err")"; then
-            echo "nondefault-tests: FAIL -- cargo ${argv[*]} -- --list did not list:" >&2
-            echo "  a census that cannot list a build cannot say what it holds." >&2
-            wz_build_evidence "$tmp/list.err" 15 | sed 's/^/    /' >&2
-            return 1
-        fi
-        grep -E ': test$' <<<"$out" | sed 's/: test$//' | sort -u
-        return 0
-    }
-
-    # UNITS AND THE JOIN (hosted C1cn). The census used to deal whole members to its shards, and
-    # run 47633449680 read two members past what one job holds: wz-capi-coop and wz-capi-pico were
-    # each the only member of their shard and were cancelled at the 1800 s timeout with their legs
-    # still listing. So a member's census is cut into UNITS: its population (`pop-<crate>`, the
-    # listings at default features and with every feature) and one unit per feature set its legs
-    # name (`legs-<crate>-<first leg's index>`), whose legs build once and so list in one shard.
-    # A shard lists its units and writes them under `WZ_CENSUS_OUT`; the verdict needs a member's
-    # population AND every leg of it, so it is the JOIN's (`--census-join <dir>`), which reads
-    # every shard's units and judges each member whole. A unit that did not reach the join is
-    # named and fails it: a missing unit is a member nobody judged, never a pass. Unsharded, the
-    # census lists every unit and joins them itself, which is what a local run wants.
-    #
-    # Each line is `<unit> <crate> <key>...`, the keys its weight is read by
-    # (`census_shard_plan --units`): `<crate>:population`, or each leg's name (`--list-legs`).
-    # `UNIT_LEGS` holds each leg unit's legs, by their index in LEGS. Every shard and the join
-    # compute the same units from the same tree and member set.
-    declare -A UNIT_LEGS=()
-    census_units() {
-        local members="$1" idx lp lfeats pkg tier unit
-        local -A group=() units_of=()
-        UNIT_LEGS=()
-        for idx in "${!LEGS[@]}"; do
-            IFS='|' read -r lp _ lfeats _ _ <<<"${LEGS[$idx]}"
-            lfeats="${lfeats//[[:space:]]/}"
-            unit="${group["$lp|$lfeats"]:-}"
-            if [[ -z "$unit" ]]; then
-                unit="legs-$lp-$idx"
-                group["$lp|$lfeats"]="$unit"
-                units_of[$lp]+=" $unit"
-                UNIT_LEGS[$unit]="$idx"
-            else
-                UNIT_LEGS[$unit]+=" $idx"
-            fi
-        done
-        while read -r pkg tier; do
-            [[ -n "$pkg" ]] || continue
-            # Not listed at all, so it has no unit; the join names why.
-            [[ "$tier" == "excluded" || "$tier" == "lib-only" ]] && continue
-            echo "pop-$pkg $pkg $pkg:population"
-            for unit in ${units_of[$pkg]:-}; do
-                local -a keys=()
-                for idx in ${UNIT_LEGS[$unit]}; do
-                    keys+=("${LEG_NAMES[$idx]}")
-                done
-                echo "$unit $pkg ${keys[*]}"
-            done
-        done <<<"$members"
-    }
-
-    # A crate gate 7 checks once per feature set it declares (`sets`) cannot be listed with every
-    # feature on: its population is the union of what each declared set lists, at the targets the
-    # set declares (`doc_feature_sets.py --tests`), the ones gate 7 and Layer C1bf build it at. A
-    # set narrowed to targets that build no test (its library alone) has no test to list, and is
-    # named rather than built.
-    listed_all() {
-        local pkg="$1" tier="$2" set_lines label set_args
-        if [[ "$tier" != "sets" ]]; then
-            list_names "$pkg" "@all" ""
-            return
-        fi
-        set_lines="$(bash "$here/../wz-verify.sh" doc_feature_sets --tests "$pkg")" || return 1
-        [[ -n "$set_lines" ]] || return 1
-        while read -r label set_args; do
-            [[ -n "$label" ]] || continue
-            if [[ -z "$set_args" ]]; then
-                echo "  census: $pkg set $label builds no test target (its" \
-                     "clippy-targets), so it adds no test to the population" >&2
-                continue
-            fi
-            list_names "$pkg" "@args:$set_args" "" || return 1
-        done <<<"$set_lines" | sort -u
-        return "${PIPESTATUS[0]}"
-    }
-
-    # A unit's `status` is written last, so a unit cut off before its end (a shard cancelled at
-    # its timeout) has none and reaches the join as missing. Each population and each leg that
-    # listed prints its own cost as a `test-sets timed` line, which the verification run files into
-    # the layer's time record (`scripts/lib/test_sets.py`, deploy/test-sets/times/C1cn.txt), the
-    # record a sharded census weighs its units by (`census_weights`). One that did not list stopped early,
-    # so its time says nothing of its cost and is not recorded.
-    # Each time names the tier of host it was measured on (`wz_host_tier`): the nightly census
-    # job asks the record for its own tier, `hosted-$ImageOS`.
-    # shellcheck source=scripts/lib/host-tier.sh
-    source "$here/host-tier.sh"
-    census_tier="$(wz_host_tier)"
-    census_timed() {
-        echo "test-sets timed: C1cn $census_tier $1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2"
-    }
-    census_population() {
-        local pkg="$1" tier="$2" dir="$3" started=$SECONDS
-        mkdir -p "$dir" || return 1
-        if list_names "$pkg" "" "" >"$dir/d" && listed_all "$pkg" "$tier" >"$dir/a"; then
-            echo "  census: $pkg:population $(grep -c . <"$dir/d" || true) at default features," \
-                 "$(grep -c . <"$dir/a" || true) with its features ($((SECONDS - started))s)"
-            census_timed "$pkg:population" "$((SECONDS - started))"
-            echo ok >"$dir/status"
-            return 0
-        fi
-        # Refused above with cargo's own words.
-        echo "  census: $pkg:population did not list ($((SECONDS - started))s)"
-        echo fail >"$dir/status"
-        return 1
-    }
-
-    # What a leg RUNS is what it lists less what it is told to skip: its package's SKIPS and its own
-    # handoffs, or the census would credit a leg with tests it deliberately does not execute. A leg
-    # builds at its own named feature set, which is NOT `--all-features`, so it is asked what it
-    # lists rather than credited with every name its filter matches: 42 of ap-demo's population
-    # match its narrow leg's filter while that leg's build holds 35 of them.
-    census_legs() {
-        local unit="$1" dir="$2" idx lp lfeats lfilter lhand row sp spath started rc=0
-        mkdir -p "$dir" || return 1
-        for idx in ${UNIT_LEGS[$unit]}; do
-            started=$SECONDS
-            IFS='|' read -r lp _ lfeats lfilter lhand <<<"${LEGS[$idx]}"
-            : >"$tmp/legskip"
-            for row in "${SKIPS[@]}"; do
-                IFS='|' read -r sp spath _ <<<"$row"
-                [[ "$sp" == "$lp" ]] && echo "$spath" >>"$tmp/legskip"
-            done
-            : >"$dir/leg-$idx.handed"
-            if [[ -n "$lhand" ]]; then
-                tr ',' '\n' <<<"${lhand//[[:space:]]/}" | { grep -v '^$' || true; } \
-                    >"$dir/leg-$idx.handed"
-                cat "$dir/leg-$idx.handed" >>"$tmp/legskip"
-            fi
-            { grep -v '^$' "$tmp/legskip" || true; } | sort -u >"$tmp/legskip.s"
-            if list_names "$lp" "$(leg_feats "$lfeats")" "$lfilter" >"$tmp/leg"; then
-                comm -23 "$tmp/leg" "$tmp/legskip.s" >"$dir/leg-$idx.runs"
-                echo "  census: ${LEG_NAMES[$idx]} lists $(grep -c . <"$tmp/leg" || true)" \
-                     "($((SECONDS - started))s)"
-                census_timed "${LEG_NAMES[$idx]}" "$((SECONDS - started))"
-                echo ok >"$dir/leg-$idx.status"
-            else
-                : >"$dir/leg-$idx.runs"
-                echo "  census: ${LEG_NAMES[$idx]} did not list ($((SECONDS - started))s)"
-                echo fail >"$dir/leg-$idx.status"
-                rc=1
-            fi
-        done
-        echo "done" >"$dir/status"
-        return "$rc"
-    }
-
-    # The verdict over every unit of every shard, under `dir`.
-    census_join() {
-        local dir="$1" members first f unit pkg tier n idx row sp spath hname line
-        local rc=0 total=0 crates_with=0 checked_rows="" expected=0 received=0
-        local -a mfiles=() missing=()
-        shopt -s nullglob
-        mfiles=("$dir"/members.*)
-        shopt -u nullglob
-        if [[ ${#mfiles[@]} -eq 0 ]]; then
-            echo "nondefault-tests: FAIL -- $dir holds no census shard's units (no members.*" \
-                 "file): no shard handed the join anything, so no member is judged." >&2
-            return 1
-        fi
-        first="${mfiles[0]}"
-        for f in "${mfiles[@]}"; do
-            if ! cmp -s "$f" "$first"; then
-                echo "nondefault-tests: FAIL -- the census shards read different member sets" \
-                     "($first, $f): their units are no partition of one census." >&2
-                return 1
-            fi
-        done
-        members="$(cat "$first")"
-        census_units "$members" >"$tmp/units.all" || return 1
-        while read -r unit _; do
-            [[ -n "$unit" ]] || continue
-            expected=$((expected + 1))
-            if [[ -f "$dir/units/$unit/status" ]]; then
-                received=$((received + 1))
-            else
-                missing+=("$unit")
-            fi
-        done <"$tmp/units.all"
-        echo "  census: the join received $received of $expected unit(s)"
-        if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "nondefault-tests: FAIL -- the census join received $received of $expected" \
-                 "unit(s); missing: ${missing[*]}" >&2
-            echo "  a unit that did not reach the join was judged by nobody: its shard was" >&2
-            echo "  cancelled or failed before it wrote the unit, and its log says which." >&2
-            rc=1
-        fi
-
-        while read -r pkg tier; do
-            [[ -n "$pkg" ]] || continue
-            if [[ "$tier" == "excluded" ]]; then
-                echo "  census: $pkg SKIPPED -- gate 7 excludes it from all-features"
-                continue
-            fi
-            # Gate 7 checks a `lib-only` member's library alone because a test target of it does
-            # not build with every feature on (nondefault-features-gate.sh says which, measured).
-            # The census population is what `--all-features` lists, so it cannot be derived for
-            # such a member, and it is said here: the listing used to fail unseen and read as a
-            # crate with nothing to claim. Its legs still run; what is not checked is that no test
-            # of it is claimed by none.
-            if [[ "$tier" == "lib-only" ]]; then
-                echo "  census: $pkg SKIPPED -- gate 7 checks it lib-only (its tests do not build" \
-                     "with every feature on), so its feature-only tests are not derived"
-                continue
-            fi
-            local -a pkg_units=()
-            mapfile -t pkg_units < <(awk -v p="$pkg" '$2 == p { print $1 }' "$tmp/units.all")
-            local judged=1 why=""
-            for unit in "${pkg_units[@]}"; do
-                if [[ ! -f "$dir/units/$unit/status" ]]; then
-                    judged=0 why="a unit of it did not reach the join (named above)"
-                fi
-            done
-            if [[ $judged -eq 1 ]] && [[ "$(cat "$dir/units/pop-$pkg/status")" != "ok" ]]; then
-                judged=0 why="its population did not list (its shard said why)"
-            fi
-            if [[ $judged -eq 0 ]]; then
-                echo "nondefault-tests: FAIL -- $pkg is not judged: $why." >&2
-                # Its SKIPS rows are not reported a second time as never examined.
-                for row in "${SKIPS[@]}"; do
-                    IFS='|' read -r sp spath _ <<<"$row"
-                    [[ "$sp" == "$pkg" ]] && checked_rows="$checked_rows $sp>$spath"
-                done
-                rc=1
-                continue
-            fi
-            comm -13 "$dir/units/pop-$pkg/d" "$dir/units/pop-$pkg/a" >"$tmp/diff"
-            n="$(grep -c . <"$tmp/diff" || true)"
-            if [[ "$n" -eq 0 ]]; then
-                echo "  census: $pkg 0 only-with-features"
-                continue
-            fi
-            total=$((total + n))
-            crates_with=$((crates_with + 1))
-
-            # What the legs actually RUN, intersected with the population. Claiming the whole
-            # crate because it has a leg is the trap: `wz-ap-demo` has two legs and each runs a
-            # different part of its population. Both scopes count as covered: the census answers
-            # "does anything RUN this test", and a `lane` leg runs it, just not in front of every
-            # push.
-            : >"$tmp/cov"
-            : >"$tmp/handed"
-            for unit in "${pkg_units[@]}"; do
-                [[ "$unit" == "pop-$pkg" ]] && continue
-                for idx in ${UNIT_LEGS[$unit]}; do
-                    # A leg that did not list was refused in its shard with cargo's words.
-                    [[ "$(cat "$dir/units/$unit/leg-$idx.status")" == "ok" ]] || rc=1
-                    comm -12 "$tmp/diff" "$dir/units/$unit/leg-$idx.runs" >>"$tmp/cov"
-                    cat "$dir/units/$unit/leg-$idx.handed" >>"$tmp/handed"
-                done
-            done
-            sort -u "$tmp/cov" -o "$tmp/cov"
-            { grep -v '^$' "$tmp/handed" || true; } | sort -u >"$tmp/handed.s"
-
-            # A handoff is a CLAIM that another leg runs the test. Verify it: if the name is not
-            # in what some leg actually runs, the field has quietly dropped a test instead of
-            # moving it, which is the one thing it must never be able to do.
-            while read -r hname; do
-                [[ -n "$hname" ]] || continue
-                if ! grep -qxF -- "$hname" "$tmp/cov"; then
-                    echo "nondefault-tests: FAIL -- $pkg hands off $hname, but no" >&2
-                    echo "  other leg RUNS it. A handoff may move a test between" >&2
-                    echo "  legs; it may not remove it. Point a leg at it, or make" >&2
-                    echo "  it a SKIPS row with a reason." >&2
-                    rc=1
-                fi
-            done <"$tmp/handed.s"
-
-            # A skipped name counts as claimed -- that is what a skip IS -- but only for its own
-            # package, and only while the test still exists.
-            : >"$tmp/exc"
-            for row in "${SKIPS[@]}"; do
-                IFS='|' read -r sp spath _ <<<"$row"
-                [[ "$sp" == "$pkg" ]] || continue
-                checked_rows="$checked_rows $sp>$spath"
-                if ! grep -qxF -- "$spath" "$dir/units/pop-$pkg/a"; then
-                    echo "nondefault-tests: FAIL -- SKIPS names $sp $spath, which" >&2
-                    echo "  no longer exists at --all-features. A renamed or deleted" >&2
-                    echo "  test must not leave its excuse behind. Drop the row." >&2
-                    rc=1
-                    continue
-                fi
-                grep -xF -- "$spath" "$tmp/diff" >>"$tmp/exc" || true
-            done
-            sort -u "$tmp/exc" -o "$tmp/exc"
-
-            local covered excused remainder
-            covered="$(grep -c . <"$tmp/cov" || true)"
-            excused="$(grep -c . <"$tmp/exc" || true)"
-            cat "$tmp/cov" "$tmp/exc" | sort -u >"$tmp/claimed"
-            comm -13 "$tmp/claimed" "$tmp/diff" >"$tmp/left"
-
-            # A test the landing filed as owed a leg (docs/test-legs/owed.toml) is counted and named
-            # as owed: the landing took its tree with it, and what is left for the census to say is a
-            # test nobody has named, which the reader of the sources did not see.
-            local owing=0
-            : >"$tmp/owed"
-            if [[ -s "$tmp/left" ]]; then
-                if ! python3 -I "$here/leg_filter_gate.py" --owed "$pkg" >"$tmp/owed.all"; then
-                    echo "nondefault-tests: FAIL -- the tests of $pkg owed a leg could not be read" >&2
-                    rc=1
-                fi
-                sort -u "$tmp/owed.all" | comm -12 - "$tmp/left" >"$tmp/owed"
-                owing="$(grep -c . <"$tmp/owed" || true)"
-            fi
-            comm -23 "$tmp/left" "$tmp/owed" >"$tmp/rest"
-            remainder="$(grep -c . <"$tmp/rest" || true)"
-
-            if [[ "$remainder" -eq 0 ]]; then
-                line="  census: $pkg $n only-with-features -- $covered run by a leg"
-                [[ "$excused" -gt 0 ]] && line="$line, $excused skipped by name"
-                [[ "$owing" -gt 0 ]] && line="$line, $owing owed a leg"
-                echo "$line"
-            else
-                echo "nondefault-tests: FAIL -- $pkg has $n test(s) only a feature" >&2
-                echo "  build reaches; legs run $covered, SKIPS excuses $excused and" >&2
-                echo "  $owing are owed a leg, leaving $remainder claimed by NOTHING." >&2
-                echo "  Widen a leg's feature list, add a leg, or write a SKIPS row" >&2
-                echo "  saying why not." >&2
-                # Every name: a test that joins a list already red is seen by nobody where the
-                # list is cut, and the units that would give the rest are gone in days.
-                sed 's/^/    unclaimed: /' "$tmp/rest" >&2
-                rc=1
-            fi
-        done <<<"$members"
-
-        # A population of zero would make every check above vacuously green.
-        if [[ "$total" -eq 0 ]]; then
-            echo "nondefault-tests: FAIL -- no crate has a test that only a feature" >&2
-            echo "  build reaches. Either the derivation is dead or this workspace" >&2
-            echo "  stopped gating tests on features; both make this census report" >&2
-            echo "  a clean tree while measuring nothing." >&2
-            return 1
-        fi
-
-        # The mirror defect: an excuse kept for a package no member's verdict reached, so the
-        # staleness check above never ran on it. The join judges every member, so a row no
-        # verdict checked names a package that is no member or one the census does not list.
-        for row in "${SKIPS[@]}"; do
-            IFS='|' read -r sp spath _ <<<"$row"
-            # A rehearsal narrowed to some crates (`--census N CRATE...`) judges theirs alone.
-            [[ -n "${CENSUS_ONLY:-}" && "$CENSUS_ONLY" != *" $sp "* ]] && continue
-            if [[ " $checked_rows " != *" $sp>$spath "* ]]; then
-                echo "nondefault-tests: FAIL -- SKIPS names $sp $spath, but the" >&2
-                echo "  census never examined that package, so nothing checked the" >&2
-                echo "  row is still true. Drop it, or make the package a member." >&2
-                rc=1
-            fi
-        done
-
-        echo "  census: $crates_with crate(s) carry $total test(s) only a feature build reaches"
-        python3 -I "$here/leg_filter_gate.py" --owed || rc=1
-        return "$rc"
-    }
-
-    if [[ "$census_mode" == "--census-join" ]]; then
-        if [[ -z "${2:-}" ]]; then
-            echo "nondefault-tests: FAIL -- --census-join takes the directory the census" \
-                 "shards' units were gathered into" >&2
-            exit 1
-        fi
-        census_join "$2"
-        exit $?
-    fi
-
-    members="$(bash "$here/nondefault-features-gate.sh" --list-members)" || {
-        echo "nondefault-tests: FAIL -- could not read the member set from" \
-             "nondefault-features-gate.sh --list-members" >&2
-        exit 1
-    }
-    [[ -n "$members" ]] || {
-        echo "nondefault-tests: FAIL -- the member set came back empty" >&2
-        exit 1
-    }
-
-    # The weights the census's units are dealt by: each key of the file `WZ_CENSUS_TIMES` names,
-    # `<key> <seconds>` lines (`test_sets.py --timed C1cn`: the layer's time record and its pending
-    # files folded, the time each key's last run measured), and each crate row of
-    # `c1cn_census_weights.tsv` the file does not hold, whose share a key with no time takes. Unset,
-    # the table alone deals. The record moves with every run that files a time, so the census reads
-    # it only through the file its caller names: read here from the tree, each filing would move this
-    # lane's digest and run the lane again for weights that judge nothing.
-    census_weights() {
-        local times="${WZ_CENSUS_TIMES:-}"
-        if [[ -n "$times" && ! -r "$times" ]]; then
-            echo "nondefault-tests: FAIL -- WZ_CENSUS_TIMES=$times names no file to read" >&2
-            return 1
-        fi
-        awk 'FILENAME == ARGV[1] { if (NF == 2) { seen[$1] = 1; print } next }
-             { sub(/#.*/, ""); if (NF == 2 && !($1 in seen)) print $1, $2 }' \
-            "${times:-/dev/null}" "$here/c1cn_census_weights.tsv"
-    }
-
-    # The units of shard `shard` of `shards`, listed into `out`. Which units a shard lists is
-    # `census_shard_plan --units`'s: the units dealt by measured cost (`census_weights`),
-    # heaviest first, to the least loaded shard. Every shard computes
-    # the same plan from the same tree, so it is a partition, and the join names any unit no shard
-    # handed it. `shard_matrix_binding.py` holds the workflow's `shard` list to
-    # `WZ_CENSUS_SHARDS`, and the `c1cn_part_binding` gate the join to the shards.
-    census_map() {
-        local shards="$1" shard="$2" out="$3" planned unit pkg tier rc=0
-        mkdir -p "$out/units" || return 1
-        printf '%s\n' "$members" >"$out/members.$shard" || return 1
-        census_units "$members" >"$tmp/units.all" || return 1
-        if [[ "$shards" -gt 1 ]]; then
-            # A rehearsal narrowed to some crates reads no other crate's weight, which is not stale.
-            local -a narrow=()
-            [[ -n "${CENSUS_ONLY:-}" ]] && narrow=(--narrowed)
-            census_weights >"$tmp/census.weights" || return 1
-            planned="$(bash "$here/../wz-verify.sh" census_shard_plan --units ${narrow[@]+"${narrow[@]}"} \
-                --weights "$tmp/census.weights" --shards "$shards" --shard "$shard" <"$tmp/units.all")" || {
-                echo "nondefault-tests: FAIL -- census_shard_plan could not plan" \
-                     "shard $shard of $shards" >&2
-                return 1
-            }
-        else
-            planned="$(awk '{ print $1 }' "$tmp/units.all")"
-        fi
-        echo "  census: shard $shard of $shards lists $(grep -c . <<<"$planned" || true) of" \
-             "$(grep -c . <"$tmp/units.all" || true) unit(s)"
-        while read -r unit; do
-            [[ -n "$unit" ]] || continue
-            read -r _ pkg _ < <(awk -v u="$unit" '$1 == u' "$tmp/units.all")
-            case "$unit" in
-                pop-*)
-                    tier="$(awk -v p="$pkg" '$1 == p { print $2 }' <<<"$members")"
-                    census_population "$pkg" "$tier" "$out/units/$unit" || rc=1
-                    ;;
-                *) census_legs "$unit" "$out/units/$unit" || rc=1 ;;
-            esac
-        done <<<"$planned"
-        return "$rc"
-    }
-
-    # A REHEARSAL of the hosted shape on one machine: `--census N [CRATE...]` lists the units of
-    # each of N shards in turn, as N jobs would, then joins them. CRATE... narrows the members to
-    # those crates, so the whole path runs in minutes; the join then leaves the SKIPS rows of
-    # other packages unjudged rather than call them stale.
-    if [[ -n "${2:-}" ]]; then
-        if ! [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
-            echo "nondefault-tests: FAIL -- --census takes a count of shards to rehearse," \
-                 "and '$2' is none" >&2
-            exit 1
-        fi
-        rehearse="$2"
-        if [[ $# -gt 2 ]]; then
-            narrowed=""
-            for crate in "${@:3}"; do
-                line="$(awk -v p="$crate" '$1 == p' <<<"$members")"
-                if [[ -z "$line" ]]; then
-                    echo "nondefault-tests: FAIL -- $crate is no member of the census" >&2
-                    exit 1
-                fi
-                narrowed+="$line"$'\n'
-            done
-            members="${narrowed%$'\n'}"
-            CENSUS_ONLY=" ${*:3} "
-        fi
-        echo "  census: a rehearsal of $rehearse shard(s) over" \
-             "$(grep -c . <<<"$members" || true) member(s)"
-        rc=0
-        for ((k = 0; k < rehearse; k++)); do
-            census_map "$rehearse" "$k" "$tmp/rehearsal" || rc=1
-        done
-        census_join "$tmp/rehearsal" || rc=1
-        exit "$rc"
-    fi
-
-    shards="${WZ_CENSUS_SHARDS:-1}"
-    shard="${WZ_CENSUS_SHARD:-0}"
-    if ! [[ "$shards" =~ ^[1-9][0-9]*$ && "$shard" =~ ^[0-9]+$ ]] ||
-        (( shard >= shards )); then
-        echo "nondefault-tests: FAIL -- WZ_CENSUS_SHARD=$shard of" \
-             "WZ_CENSUS_SHARDS=$shards is not a shard of a positive count" >&2
-        exit 1
-    fi
-    out="${WZ_CENSUS_OUT:-}"
-    if [[ "$shards" -gt 1 && -z "$out" ]]; then
-        echo "nondefault-tests: FAIL -- a census shard (WZ_CENSUS_SHARD=$shard of $shards) lists" \
-             "units for the join, and WZ_CENSUS_OUT names no directory to hand them over in" >&2
-        exit 1
-    fi
-    [[ -n "$out" ]] || out="$tmp/out"
-    [[ "$out" == /* ]] || out="$repo/$out"
-    rc=0
-    census_map "$shards" "$shard" "$out" || rc=1
-    if [[ "$shards" -gt 1 ]]; then
-        echo "  census: shard $shard wrote its units to $out; the join judges them"
-        exit "$rc"
-    fi
-    census_join "$out" || rc=1
-    exit "$rc"
-fi
-
 # `--all-legs` is Layer C1bnl's shape: hosted CI runs the whole table. With no
 # argument this is the HOOK's shape and runs only the `hook` legs.
 want_all=0
-[[ "${1:-}" == "--all-legs" ]] && want_all=1
+case "${1:-}" in
+    "") ;;
+    --all-legs) want_all=1 ;;
+    *)
+        echo "nondefault-tests: FAIL -- $1 is no mode of this script" >&2
+        exit 2
+        ;;
+esac
 
 # SHARDING (hosted C1bnl). The table only grows, and one job read `elapsed 1727s of 1800s
 # budget (95%)` with every leg green. Hosted CI therefore runs `--all-legs` as
@@ -1356,7 +864,7 @@ if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
     legs_plan+=(--only-part "$WZ_LEGS_PART")
     echo "  legs: the part $WZ_LEGS_PART alone"
 fi
-shard_list="$(python3 "$here/nondefault_legs.py" shard "${legs_plan[@]}")" || {
+shard_list="$(python3 "$here/leg_run.py" shard "${legs_plan[@]}")" || {
     echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
          "$legs_shard of $legs_shards" >&2
     exit 1
@@ -1373,61 +881,6 @@ in_shard() {
 leg_runs() {
     [[ $want_all -eq 1 || "$2" == "hook" ]] && in_shard "$1"
 }
-
-# ── R2163: PROVISION what a leg's features need, before running any leg ──
-#
-# `runtime-tokio-uring`'s registering tests pin the whole reassembly pool and
-# the kernel charges those pages to RLIMIT_MEMLOCK. That precondition used to
-# live only inside Layer C1br, so this gate -- which names the feature in its
-# wide `wz-runtime-tokio` leg -- ran the same two tests with the limit a stock
-# runner grants. MEASURED, hosted run 33059064203, ONE job: C1br `pass (41s)`,
-# and this gate `1318 passed; 2 failed`, both `uring::tests::`, at
-# `soft=8388608 hard=8388608`. The two lanes disagreed about the same tests on
-# the same machine, and provisioning was the whole difference.
-#
-# ⚠ It runs in THIS shell, unconditionally on whether any leg is selected, and
-# both of those are deliberate. `ulimit` is inherited by children, so a raise in
-# a subshell would raise nothing the cargo runs below can see; and probing even
-# when no uring leg is selected keeps the report the same on every invocation
-# instead of appearing only in the mode that fails.
-#
-# ⛔ NOT a silent skip on failure. The verdict below mirrors Layer C1br's,
-# because it is the same host capability being judged: an errno that is not
-# ENOMEM is a DEFECT and fails everywhere; a genuine absence fails hosted (or
-# under `WZ_URING_REQUIRE=1`) and is reported by name locally.
-uring_legs=()
-leg_idx=-1
-for leg in "${LEGS[@]}"; do
-    leg_idx=$((leg_idx + 1))
-    IFS='|' read -r _p _s _f _r _h <<<"$leg"
-    [[ "${_f//[[:space:]]/}" == *"runtime-tokio-uring"* ]] || continue
-    leg_runs "$leg_idx" "$_s" || continue
-    uring_legs+=("$_p")
-done
-if [[ ${#uring_legs[@]} -gt 0 ]]; then
-    # shellcheck source=scripts/lib/uring-memlock.sh
-    source "$here/uring-memlock.sh"
-    uring_memlock_provision "$repo"
-    uring_rc=$?
-    if (( uring_rc != 0 )); then
-        echo "nondefault-tests: ${uring_legs[*]} names runtime-tokio-uring, whose" >&2
-        echo "  registering tests pin the reassembly pool: $URING_MEMLOCK_WHY" >&2
-        if (( uring_rc == 4 )); then
-            echo "nondefault-tests: FAIL -- that errno is a DEFECT, not provisioning." >&2
-            exit 1
-        fi
-        if [[ "${WZ_URING_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-            echo "nondefault-tests: FAIL -- WZ_URING_REQUIRE/GITHUB_ACTIONS is set," >&2
-            echo "  so a host that cannot register is a verdict, not a condition." >&2
-            exit 1
-        fi
-        echo "nondefault-tests: the two uring::tests:: registrations will FAIL on" >&2
-        echo "  this host for that reason. Raise RLIMIT_MEMLOCK (ulimit -l, or" >&2
-        echo "  prlimit --memlock) and re-run; the leg is NOT being skipped." >&2
-    else
-        echo "  provisioned for runtime-tokio-uring: $URING_MEMLOCK_WHY"
-    fi
-fi
 
 # The build keys of this shard, each built once in this process's target slot, then their legs.
 # `WZ_LEGS_TIMES_DIR` (relative to the checkout) names where the run writes its time lines as well,
@@ -1446,7 +899,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     source "$here/host-tier.sh"
     times+=(--timed-tier "$(wz_host_tier)")
 fi
-python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
+python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
     --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" || rc=1
 

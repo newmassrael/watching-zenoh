@@ -11,8 +11,8 @@
 //! ## The gap this closes
 //!
 //! `adminspace-metrics` (R311y35) has been active + wz-unit-proven
-//! (`declare_adminspace_metrics_get_returns_openmetrics_text`,
-//! wz-runtime-tokio/src/session/tests.rs) since it was built, but it sat
+//! (`metrics_key_and_build_info_match_zenoh`, wz-admin/src/adminspace.rs) since
+//! it was built, but it sat
 //! `unproven` on the cross-impl proof axis: no foreign decoder had ever read the
 //! metrics body. The y270 E6b witness (`wz_peer_adminspace_to_pico_zget`) even
 //! asserts the metrics leg is ABSENT, because its binary is built WITHOUT

@@ -16,6 +16,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::cmp::Ordering;
 
 /// The major of this face. A package's crate written against another major is refused.
@@ -48,7 +51,7 @@ impl Zid {
 pub type ZidOrder = fn(&Zid, &Zid) -> Ordering;
 
 /// The kind of an entity a session retracts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RetractedEntity {
     /// A subscriber.
     Subscriber,
@@ -62,8 +65,7 @@ pub enum RetractedEntity {
 /// entity by its id whatever is named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetractionName {
-    /// No key: beside an empty key for a subscriber and a queryable, and the id alone for a
-    /// token, as upstream zenoh's session writes them.
+    /// No key: the id alone, as upstream zenoh retracts a subscriber.
     NoKey,
     /// The key as the declaring library names the entity's own: the id of the key expression
     /// declared for it and the rest of the key, or the whole key where none was declared.

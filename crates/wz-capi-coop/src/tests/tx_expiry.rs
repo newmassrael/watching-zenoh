@@ -306,7 +306,11 @@ fn assert_answers_are_deliveries(stalled: &Stalled, bound_us: u64) {
         .as_ref()
         .expect("a blocking put that found no room within its deadline was answered as sent");
     let took_us = *took_us;
-    assert_eq!(*refusal, FanoutError::Expired);
+    // A build whose one face's wait is its own answers the wait spent as no room.
+    assert!(
+        matches!(refusal, FanoutError::Expired | FanoutError::NoRoom),
+        "{refusal:?} after {took_us} us"
+    );
     assert!(
         took_us >= bound_us,
         "the refused put was refused after {took_us} us, before its {bound_us} us"

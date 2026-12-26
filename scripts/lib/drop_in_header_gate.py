@@ -24,7 +24,7 @@ UPSTREAM  the functions zenoh-pico's own header declares at the pinned source
           needed, and the header is read under three configurations whose union is the set:
           upstream's defaults, every switch on, and every switch on but single-threaded (the
           thread switch changes which functions exist rather than adding some).
-EXT       the functions `crates/wz-capi-core/include/zext.h` declares through the `zext/`
+EXT       the functions `crates/wz-capi-port/include/zext.h` declares through the `zext/`
           headers it includes (`ext_headers`), every one `zext_*`. Most of them stand under a
           switch (`ZEXT_FEATURE_*`, `Z_FEATURE_*`) a program reads from the `zenoh-pico/config.h`
           it includes first, so the headers are read after each config.h an arm holds, as the ABI
@@ -58,11 +58,12 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import upstream_switch_map as usm  # noqa: E402  the one reader of where a pico release defines its switches
+import wz_config  # noqa: E402  where wz's own headers live
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PICO = ROOT / "vendor" / "zenoh-pico"
 DROP_IN = ROOT / "crates" / "wz-capi-pico" / "include" / "wz_capi_pico.h"
-EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
+EXT = ROOT / wz_config.ZEXT_INCLUDE / "zext.h"
 EXT_API = EXT.parent / "zext" / "api.h"
 EXT_PREFIX = "zext_"
 # The switches whose headers need what the pinned source does not carry.

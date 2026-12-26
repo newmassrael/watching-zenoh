@@ -47,10 +47,10 @@ use alloc::boxed::Box;
 #[cfg(target_has_atomic = "ptr")]
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 use core::task::Waker;
 
-use crate::atomic::AtomicU32;
+use crate::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 
 use wz_own::ONE_THREAD_LETS_GO;
 use wz_platform::sync::ThreadsLock;
@@ -65,7 +65,7 @@ use crate::app_link_table::{
 #[cfg(feature = "app-link-lend")]
 use crate::app_link_table::{Committed, LentPlace};
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, QueueRows, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
@@ -80,7 +80,7 @@ pub trait AppPort: Send + Sync {
     /// Open `link`, a link of `kind`, for `locator`, which is at most the
     /// [`AppLinkKind::longest_locator`] of `kind` bytes ([`AppTransport::begin_open`]). A
     /// dial of an endpoint is named by the endpoint's locator as it is written, its address not
-    /// written again (`wz-capi-core/include/zext/transport.h`, the program's transport).
+    /// written again (`wz-capi-port/include/zext/transport.h`, the program's transport).
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen;
     /// Send `bytes` on `link`.
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend;
@@ -515,13 +515,21 @@ impl AppTransport {
         word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
     }
 
+    /// [`Self::in_program_call`] of the calling thread. With `alone`, a build whose sessions one
+    /// thread runs, on a transport no session bound too, whose mark no other thread writes over.
+    pub fn calls_program_here(&self, alone: bool) -> bool {
+        let word = self.caller();
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && (alone || self.is_bound())
+    }
+
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
     /// program may hand its events in on the drive thread alone, after the call that would wait.
     pub fn waits_are_looks(&self) -> bool {
         self.thread.is_some() && self.is_bound()
     }
 
-    /// Count a datagram send not made because the calling thread may not call the program.
+    /// Count a datagram lost because the calling thread may not call the program, on a link that
+    /// does not keep it for the thread that may.
     pub fn count_send_not_made(&self) {
         self.sends_not_made.fetch_add(1, Ordering::Relaxed);
     }
@@ -1078,14 +1086,12 @@ impl SessionTransport {
     /// and the lease withdraws them when it drops.
     pub fn lend_rows<K: KeepsStorage>(&mut self, lent: KeptQueues<K>) -> Option<RowsLease> {
         let KeptQueues { queues, hold } = lent;
+        let QueueRows { rows, queue, .. } = queues.links();
         debug_assert_eq!(
-            queues.queue(),
-            self.queue,
+            queue, self.queue,
             "the session's rows are laid out to its own bound"
         );
-        if queues.rows() == 0
-            || LentQueues::row_bytes(queues.queue()) < LentQueues::row_bytes(self.queue)
-        {
+        if rows == 0 || LentQueues::row_bytes(queue) < LentQueues::row_bytes(self.queue) {
             return None;
         }
         // A keep the table does not take goes back as `hold` drops, after the lock.
@@ -1115,7 +1121,7 @@ mod tests {
     use alloc::string::String;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use std::sync::Mutex;
+    use wz_host_sync::Mutex;
 
     #[derive(Default)]
     struct Calls {
@@ -1136,9 +1142,9 @@ mod tests {
 
     impl AppPort for Port {
         fn open(&self, link: LinkHandle, _kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            self.0.opens.lock().unwrap().push(link);
-            self.0.locators.lock().unwrap().push(locator.into());
-            let inside = self.0.on_open.lock().unwrap().take();
+            self.0.opens.lock().push(link);
+            self.0.locators.lock().push(locator.into());
+            let inside = self.0.on_open.lock().take();
             if let Some(inside) = inside {
                 inside(link);
             }
@@ -1148,14 +1154,14 @@ mod tests {
             ProgramSend::Wrote(bytes.len())
         }
         fn close(&self, link: LinkHandle) {
-            self.0.closes.lock().unwrap().push(link);
-            let inside = self.0.on_close.lock().unwrap().take();
+            self.0.closes.lock().push(link);
+            let inside = self.0.on_close.lock().take();
             if let Some(inside) = inside {
                 inside();
             }
         }
         fn drained(&self, link: LinkHandle) {
-            self.0.drained.lock().unwrap().push(link);
+            self.0.drained.lock().push(link);
         }
     }
 
@@ -1174,19 +1180,23 @@ mod tests {
         (calls, transport)
     }
 
-    std::thread_local! {
-        static MARK: u8 = const { 0 };
-    }
-
-    /// The calling thread's word: the address of its own mark, which no other running thread
-    /// shares, and never 0.
-    fn this_thread() -> usize {
-        MARK.with(|mark| core::ptr::from_ref(mark) as usize)
-    }
+    /// The word of the thread a test drives its transport on, which it poses as unless it says
+    /// otherwise.
+    const DRIVE: usize = 1;
+    /// The word of another thread of the program's.
+    const OTHER: usize = 2;
 
     std::thread_local! {
         /// The word the calling thread poses as (`posed`).
-        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
+        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(DRIVE) };
+    }
+
+    /// What `f` answers with the calling thread posing as another of the program's.
+    fn elsewhere<R>(f: impl FnOnce() -> R) -> R {
+        let own = POSED.replace(OTHER);
+        let answer = f();
+        POSED.set(own);
+        answer
     }
 
     /// The word the calling thread poses as, so one thread of a test is the drive thread and
@@ -1197,7 +1207,7 @@ mod tests {
 
     /// A transport over `Port` that can be bound to a drive thread.
     fn bindable() -> (Arc<Calls>, TransportHold) {
-        read_by(this_thread)
+        read_by(posed)
     }
 
     /// A stream link of `transport`, opened from the calling thread.
@@ -1238,7 +1248,7 @@ mod tests {
             "no row left"
         );
         assert_eq!(
-            calls.opens.lock().unwrap().as_slice(),
+            calls.opens.lock().as_slice(),
             [link],
             "the refused open never reached the port"
         );
@@ -1262,7 +1272,7 @@ mod tests {
             "the link reads in its row past the lease"
         );
         session.transport.release(link);
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert_eq!(calls.closes.lock().as_slice(), [link]);
         assert_eq!(
             session.transport.with(|table| table.lent_rows()),
             0,
@@ -1299,7 +1309,7 @@ mod tests {
         impl Drop for Noting {
             fn drop(&mut self) {
                 let rows = self.transport.with(|table| table.lent_rows());
-                *self.rows_left.lock().unwrap() = Some(rows);
+                *self.rows_left.lock() = Some(rows);
             }
         }
 
@@ -1327,10 +1337,10 @@ mod tests {
 
         let (lease, rows_left) = lend(&mut session);
         assert_eq!(transport.with(|table| table.lent_rows()), 1, "CONTROL");
-        assert_eq!(*rows_left.lock().unwrap(), None, "CONTROL: the hold stands");
+        assert_eq!(*rows_left.lock(), None, "CONTROL: the hold stands");
         drop(lease);
         assert_eq!(
-            *rows_left.lock().unwrap(),
+            *rows_left.lock(),
             Some(0),
             "the rows left the table before the storage went back"
         );
@@ -1340,10 +1350,10 @@ mod tests {
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .expect("the lent row");
         drop(lease);
-        assert_eq!(*rows_left.lock().unwrap(), None, "the link keeps the hold");
+        assert_eq!(*rows_left.lock(), None, "the link keeps the hold");
         transport.release(link);
         assert_eq!(
-            *rows_left.lock().unwrap(),
+            *rows_left.lock(),
             Some(0),
             "the hold went with the link's close, after its rows"
         );
@@ -1372,7 +1382,7 @@ mod tests {
         );
         let left = transport.with(|table| {
             let _ = table.hold_stream(other, None);
-            table.let_go_stream(other, 32)
+            table.let_go_stream(other, 32).0
         });
         assert!(
             !left.is_empty(),
@@ -1390,9 +1400,9 @@ mod tests {
         assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the session is woken");
         assert_eq!(transport.commit_place(link, next.loan, 0), Some(Ok(None)));
         assert_eq!(transport.commit_place(link, next.loan, 0), None);
-        assert!(calls.drained.lock().unwrap().is_empty());
+        assert!(calls.drained.lock().is_empty());
         transport.perform(left);
-        assert_eq!(calls.drained.lock().unwrap().as_slice(), [other]);
+        assert_eq!(calls.drained.lock().as_slice(), [other]);
     }
 
     /// Two sessions over one transport each open in the rows of their own storage, and the one
@@ -1493,7 +1503,8 @@ mod tests {
             rows: None,
         };
         // SAFETY: no row: nothing is reached through the pointer.
-        let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, 0, queue) };
+        let none =
+            unsafe { LentQueues::over(core::ptr::NonNull::dangling(), QueueRows::of(0, 0, queue)) };
         // SAFETY: no row lies in it.
         assert!(session.lend_rows(unsafe { none.kept_by(()) }).is_none());
         assert_eq!(session.rows, None);
@@ -1589,35 +1600,41 @@ mod tests {
         );
     }
 
-    /// Whether the transport is bound, and the marks of its links, are read with no hold of its
-    /// table: a thread asks them while another holds the table, and is answered. Turned red by a
-    /// binding read in a hold (`AppTransport::waits_are_looks`, `AppTransport::is_bound`) or
-    /// marks read in one (`AppTransport::marked`), whose thread waits for the hold to end.
+    /// Whether the transport is bound, whether a thread may call the program, and the marks of its
+    /// links are read with no hold of its table, as at every look of a step: a thread asks them
+    /// while another holds the table and waits for the answer, in every schedule of the two. The
+    /// CONTROL is the same answers with the table free. Turned red by a reading made in a hold
+    /// (`AppTransport::waits_are_looks`, `is_bound`, `may_call`, `marked`), which is a deadlock
+    /// the model checker's search fails on.
+    #[cfg(feature = "model")]
     #[test]
     fn a_bound_transport_and_its_marks_are_read_while_another_holds_the_table() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        let (_, transport) = bindable();
-        let link = open(&transport);
-        transport.received(link, b"abc", None).unwrap();
-        let word = transport.bind_drive().expect("binds");
-        let (told, heard) = mpsc::channel();
-        std::thread::scope(|scope| {
-            transport.with(|_| {
-                let transport = &transport;
-                scope.spawn(move || {
-                    let marked = transport.marked(link);
-                    let _ = told.send((transport.is_bound(), transport.waits_are_looks(), marked));
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let (_, transport) = bindable();
+            let link = open(&transport);
+            transport.received(link, b"abc", None).unwrap();
+            let word = transport.bind_drive().expect("binds");
+            let read = || {
+                elsewhere(|| {
+                    (
+                        transport.is_bound(),
+                        transport.waits_are_looks(),
+                        transport.may_call(),
+                        transport.marked(link),
+                    )
+                })
+            };
+            let answers = (true, true, false, true);
+            assert_eq!(read(), answers, "CONTROL: the table free");
+            scope(|threads| {
+                transport.with(|_| {
+                    assert_eq!(threads.spawn(read).join(), answers, "the table held");
                 });
-                assert_eq!(
-                    heard.recv_timeout(Duration::from_secs(10)),
-                    Ok((true, true, true)),
-                    "answered while the table is held"
-                );
             });
+            transport.release_drive(word);
+            assert!(!transport.is_bound(), "the binder let it go");
         });
-        transport.release_drive(word);
-        assert!(!transport.is_bound(), "CONTROL: the binder let it go");
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
@@ -1631,14 +1648,14 @@ mod tests {
         let at_bound = "l".repeat(crate::caps::MAX_LOCATOR_LEN);
         let asked = transport.begin_open(AppLinkKind::StreamDial, &at_bound, Quota::at_most(64));
         assert_eq!(
-            calls.opens.lock().unwrap().as_slice(),
+            calls.opens.lock().as_slice(),
             [asked],
             "CONTROL: a locator at the bound is asked for"
         );
         let past = "l".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
         let refused = transport.begin_open(AppLinkKind::StreamDial, &past, Quota::at_most(64));
         assert_eq!(
-            calls.opens.lock().unwrap().as_slice(),
+            calls.opens.lock().as_slice(),
             [asked],
             "the port is not asked for a locator past the bound"
         );
@@ -1702,12 +1719,12 @@ mod tests {
         written.push(locator);
 
         assert_eq!(
-            calls.opens.lock().unwrap().as_slice(),
+            calls.opens.lock().as_slice(),
             asked.as_slice(),
             "no locator past its own kind's bound is asked, and every other one is"
         );
         assert_eq!(
-            calls.locators.lock().unwrap().as_slice(),
+            calls.locators.lock().as_slice(),
             written.as_slice(),
             "each locator asked reaches the port as written"
         );
@@ -1727,11 +1744,9 @@ mod tests {
     fn a_close_made_due_off_the_drive_thread_is_made_by_the_drive_threads_settle() {
         let (calls, transport) = bindable();
         let unbound = open(&transport);
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(unbound));
-        });
+        elsewhere(|| transport.release(unbound));
         assert_eq!(
-            calls.closes.lock().unwrap().as_slice(),
+            calls.closes.lock().as_slice(),
             [unbound],
             "CONTROL: not bound, closed where released"
         );
@@ -1739,25 +1754,19 @@ mod tests {
         let word = transport
             .bind_drive()
             .expect("the opener binds the transport");
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                transport.release(link);
-                transport.settle();
-            });
+        elsewhere(|| {
+            transport.release(link);
+            transport.settle();
         });
         assert_eq!(
-            calls.closes.lock().unwrap().as_slice(),
+            calls.closes.lock().as_slice(),
             [unbound],
             "nothing closed off the drive thread"
         );
         transport.settle();
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [unbound, link]);
+        assert_eq!(calls.closes.lock().as_slice(), [unbound, link]);
         transport.settle();
-        assert_eq!(
-            calls.closes.lock().unwrap().as_slice(),
-            [unbound, link],
-            "made once"
-        );
+        assert_eq!(calls.closes.lock().as_slice(), [unbound, link], "made once");
         transport.release_drive(word);
     }
 
@@ -1777,16 +1786,14 @@ mod tests {
             !transport.calls_owed.load(Ordering::Relaxed),
             "CONTROL: nothing due"
         );
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(link));
-        });
+        elsewhere(|| transport.release(link));
         assert!(
             transport.calls_owed.load(Ordering::Relaxed),
             "the hold that left the close due set it"
         );
-        assert!(calls.closes.lock().unwrap().is_empty());
+        assert!(calls.closes.lock().is_empty());
         transport.settle();
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert_eq!(calls.closes.lock().as_slice(), [link]);
         assert!(
             !transport.calls_owed.load(Ordering::Relaxed),
             "clear once made"
@@ -1803,10 +1810,7 @@ mod tests {
     /// leaves it set once every close is made.
     #[test]
     fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
-        const DRIVE: usize = 1;
-        const OTHER: usize = 2;
-        let (calls, transport) = read_by(posed);
-        POSED.set(DRIVE);
+        let (calls, transport) = bindable();
         let (first, second) = (open(&transport), open(&transport));
         let word = transport.bind_drive().expect("the drive thread binds");
         let owed = || transport.calls_owed.load(Ordering::Acquire);
@@ -1817,17 +1821,17 @@ mod tests {
         transport.release(first);
         transport.settle();
         assert!(
-            calls.closes.lock().unwrap().is_empty(),
+            calls.closes.lock().is_empty(),
             "CONTROL: another thread makes no close"
         );
         assert!(owed(), "the close another thread queued is owed");
         POSED.set(DRIVE);
         transport.settle();
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [first]);
+        assert_eq!(calls.closes.lock().as_slice(), [first]);
         assert!(!owed(), "clear once made");
 
         let beside = transport.clone();
-        *calls.on_close.lock().unwrap() = Some(Box::new(move || {
+        *calls.on_close.lock() = Some(Box::new(move || {
             POSED.set(OTHER);
             beside.release(second);
             POSED.set(DRIVE);
@@ -1838,7 +1842,7 @@ mod tests {
         POSED.set(DRIVE);
         transport.settle();
         assert_eq!(
-            calls.closes.lock().unwrap().as_slice(),
+            calls.closes.lock().as_slice(),
             [first, third, second],
             "the close queued inside the settle's call is made by that settle"
         );
@@ -1853,12 +1857,10 @@ mod tests {
         let (calls, transport) = bindable();
         let link = open(&transport);
         let word = transport.bind_drive().expect("binds");
-        std::thread::scope(|scope| {
-            scope.spawn(|| transport.release(link));
-        });
-        assert!(calls.closes.lock().unwrap().is_empty(), "CONTROL: left due");
+        elsewhere(|| transport.release(link));
+        assert!(calls.closes.lock().is_empty(), "CONTROL: left due");
         transport.release_drive(word);
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert_eq!(calls.closes.lock().as_slice(), [link]);
     }
 
     /// On a bound transport an open asked off the drive thread asks the program nothing and is
@@ -1868,14 +1870,9 @@ mod tests {
     fn an_open_off_the_drive_thread_asks_the_program_nothing_and_is_refused() {
         let (calls, transport) = bindable();
         let word = transport.bind_drive().expect("binds");
-        let link = std::thread::scope(|scope| {
-            scope
-                .spawn(|| open(&transport))
-                .join()
-                .expect("the other thread")
-        });
+        let link = elsewhere(|| open(&transport));
         assert!(
-            calls.opens.lock().unwrap().is_empty(),
+            calls.opens.lock().is_empty(),
             "the program was asked to open nothing"
         );
         assert_ne!(
@@ -1884,7 +1881,7 @@ mod tests {
         );
         let own = open(&transport);
         assert_eq!(
-            calls.opens.lock().unwrap().as_slice(),
+            calls.opens.lock().as_slice(),
             [own],
             "CONTROL: the drive thread's open is asked"
         );
@@ -1905,56 +1902,12 @@ mod tests {
         assert!(!transport.waits_are_looks(), "CONTROL: not bound yet");
         let word = transport.bind_drive().expect("binds");
         assert!(transport.waits_are_looks());
-        let other = std::thread::scope(|scope| {
-            scope
-                .spawn(|| (transport.bind_drive(), transport.may_call()))
-                .join()
-                .expect("the other thread")
-        });
+        let other = elsewhere(|| (transport.bind_drive(), transport.may_call()));
         assert_eq!(other, (Err(DriveRefused::OtherThread), false));
         assert!(transport.may_call());
         transport.release_drive(word);
         assert!(!transport.waits_are_looks(), "the binder let it go");
-        let freed = std::thread::scope(|scope| {
-            scope
-                .spawn(|| transport.may_call())
-                .join()
-                .expect("the other thread")
-        });
-        assert!(freed);
-    }
-
-    /// Whether the transport is bound, and whether a thread may call the program, is read with no
-    /// hold of the table: answered while another thread holds it, as at every look of a step.
-    /// CONTROL: the same answers with the table free. Turned red by a reading that takes the
-    /// table's lock, which waits out the hold and answers nothing within the bound.
-    #[test]
-    fn the_binding_is_read_with_no_hold_of_the_table() {
-        let (_, transport) = bindable();
-        let word = transport.bind_drive().expect("binds");
-        let read = || {
-            (
-                transport.is_bound(),
-                transport.waits_are_looks(),
-                transport.may_call(),
-            )
-        };
-        let free = std::thread::scope(|scope| scope.spawn(read).join().expect("the other thread"));
-        assert_eq!(free, (true, true, false), "CONTROL: the table free");
-        let (tell, told) = std::sync::mpsc::channel();
-        let held = std::thread::scope(|scope| {
-            transport.with(|_| {
-                scope.spawn(|| tell.send(read()).expect("the test waits"));
-                told.recv_timeout(std::time::Duration::from_secs(10)).ok()
-            })
-        });
-        assert_eq!(
-            held,
-            Some((true, true, false)),
-            "answered under another's hold"
-        );
-        transport.release_drive(word);
-        assert!(!transport.is_bound(), "the binder let it go");
+        assert!(elsewhere(|| transport.may_call()));
     }
 
     /// A call into the program of a bound transport is marked for its length on the calling thread
@@ -1968,8 +1921,15 @@ mod tests {
             !transport.call(|_| transport.in_program_call(transport.caller())),
             "CONTROL: not bound, no mark read"
         );
+        assert!(!transport.call(|_| transport.calls_program_here(false)));
+        assert!(
+            transport.call(|_| transport.calls_program_here(true)),
+            "one thread's own mark needs no binding"
+        );
         let word = transport.bind_drive().expect("binds");
         assert!(transport.call(|_| transport.in_program_call(transport.caller())));
+        assert!(transport.call(|_| transport.calls_program_here(false)));
+        assert!(!transport.calls_program_here(true), "no call is under way");
         assert!(
             transport.call(|_| transport.call(|_| transport.in_program_call(transport.caller()))),
             "nested"
@@ -1985,15 +1945,8 @@ mod tests {
             !transport.in_program_call(transport.caller()),
             "the mark goes with the call"
         );
-        let elsewhere = transport.call(|_| {
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(|| transport.in_program_call(transport.caller()))
-                    .join()
-                    .expect("the other thread")
-            })
-        });
-        assert!(!elsewhere, "another thread is not inside the call");
+        let other = transport.call(|_| elsewhere(|| transport.in_program_call(transport.caller())));
+        assert!(!other, "another thread is not inside the call");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             transport.call(|_| -> u8 { panic!("the program's call unwinds") })
         }));
@@ -2064,7 +2017,7 @@ mod tests {
             .expect("taken");
         assert_eq!(wakes(&on_first), 2, "the first stream's waiter");
         assert_eq!(wakes(&on_second), 1, "the second stream's waiter");
-        let closes = calls.closes.lock().unwrap().clone();
+        let closes = calls.closes.lock().clone();
         assert!(
             closes.contains(&first) && closes.contains(&second),
             "each stream is closed on the program: {closes:?}"
@@ -2280,7 +2233,7 @@ mod tests {
             Some(crate::app_link::AppLinkState::Open)
         );
         transport.release(link);
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert_eq!(calls.closes.lock().as_slice(), [link]);
         assert_eq!(transport.link_count(), 0);
     }
 
@@ -2299,17 +2252,17 @@ mod tests {
 
         let (calls, transport) = transport();
         let (inside, hold) = (Arc::clone(&calls), transport.clone());
-        *calls.on_open.lock().unwrap() = Some(Box::new(move |link| {
+        *calls.on_open.lock() = Some(Box::new(move |link| {
             hold.release(link);
-            assert!(inside.closes.lock().unwrap().is_empty(), "CONTROL");
+            assert!(inside.closes.lock().is_empty(), "CONTROL");
         }));
         let let_go = open(&transport);
-        assert_eq!(calls.closes.lock().unwrap().as_slice(), [let_go]);
+        assert_eq!(calls.closes.lock().as_slice(), [let_go]);
         assert_eq!(transport.link_count(), 0);
 
         let woken = Arc::new(Woken(AtomicUsize::new(0)));
         let (inside, hold) = (Arc::clone(&woken), transport.clone());
-        *calls.on_open.lock().unwrap() = Some(Box::new(move |link| {
+        *calls.on_open.lock() = Some(Box::new(move |link| {
             let waker = Waker::from(Arc::clone(&inside));
             let progress = hold.with(|table| table.poll_open(link, Some(&waker)));
             assert_eq!(progress, crate::app_link_table::OpenProgress::Opening);
@@ -2337,12 +2290,9 @@ mod tests {
             let _ = table.read_stream(link, &mut buf, None);
             table.take_drained()
         });
-        assert!(
-            calls.drained.lock().unwrap().is_empty(),
-            "told only by perform"
-        );
+        assert!(calls.drained.lock().is_empty(), "told only by perform");
         transport.perform(effects);
-        assert_eq!(calls.drained.lock().unwrap().as_slice(), [link]);
+        assert_eq!(calls.drained.lock().as_slice(), [link]);
         transport.received(link, b"e", None).unwrap();
     }
 
@@ -2369,11 +2319,11 @@ mod tests {
                 unsafe { place.hold() }
                     .is_some_and(|transport| transport.in_program_call(transport.caller()))
             });
-            self.0.marked.lock().unwrap().push(marked);
+            self.0.marked.lock().push(marked);
             if self.0.unwind.load(std::sync::atomic::Ordering::Relaxed) {
                 panic!("the program's send unwinds");
             }
-            self.0.answers.lock().unwrap().remove(0)
+            self.0.answers.lock().remove(0)
         }
         fn close(&self, _link: LinkHandle) {}
     }
@@ -2384,7 +2334,7 @@ mod tests {
         let transport = AppTransport::over_port(
             AppLinkTable::new(),
             ProbePort(Arc::clone(&probe)),
-            bindable.then_some(this_thread as fn() -> usize),
+            bindable.then_some(posed as fn() -> usize),
         );
         let _ = probe.transport.set(TransportHold::loose(&transport));
         (probe, transport)
@@ -2401,10 +2351,10 @@ mod tests {
     fn a_send_is_one_gate_and_one_marked_call_of_the_program() {
         let (probe, plain) = probed(false);
         let link = open(&plain);
-        probe.answers.lock().unwrap().push(ProgramSend::Wrote(2));
+        probe.answers.lock().push(ProgramSend::Wrote(2));
         assert_eq!(plain.send_once(link, b"ab"), Sent::Took(2));
         assert_eq!(
-            probe.marked.lock().unwrap().as_slice(),
+            probe.marked.lock().as_slice(),
             [false],
             "CONTROL: a transport never bound marks nothing"
         );
@@ -2412,32 +2362,22 @@ mod tests {
         let (probe, transport) = probed(true);
         let word = transport.bind_drive().expect("binds");
         let link = open(&transport);
-        probe.answers.lock().unwrap().push(ProgramSend::Wrote(3));
+        probe.answers.lock().push(ProgramSend::Wrote(3));
         assert_eq!(transport.send_once(link, b"abcdef"), Sent::Took(3));
-        assert_eq!(probe.marked.lock().unwrap().as_slice(), [true]);
+        assert_eq!(probe.marked.lock().as_slice(), [true]);
         assert!(
             !transport.in_program_call(transport.caller()),
             "the mark goes with the call"
         );
 
-        let elsewhere = std::thread::scope(|scope| {
-            scope
-                .spawn(|| transport.send_once(link, b"x"))
-                .join()
-                .expect("the other thread")
-        });
-        assert_eq!(elsewhere, Sent::NotHere);
-        assert_eq!(
-            probe.marked.lock().unwrap().len(),
-            1,
-            "the program is not asked"
-        );
+        assert_eq!(elsewhere(|| transport.send_once(link, b"x")), Sent::NotHere);
+        assert_eq!(probe.marked.lock().len(), 1, "the program is not asked");
 
-        probe.answers.lock().unwrap().push(ProgramSend::WouldBlock);
+        probe.answers.lock().push(ProgramSend::WouldBlock);
         assert_eq!(transport.send_once(link, b"def"), Sent::NotNow);
         assert_eq!(transport.send_once(link, b"def"), Sent::NotNow);
         assert_eq!(
-            probe.marked.lock().unwrap().len(),
+            probe.marked.lock().len(),
             2,
             "a blocked link's program is not asked again"
         );
@@ -2550,19 +2490,15 @@ mod tests {
 
     impl AppPort for ScriptedPort {
         fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            self.0
-                .opens
-                .lock()
-                .unwrap()
-                .push((link, kind, locator.into()));
+            self.0.opens.lock().push((link, kind, locator.into()));
             self.1
         }
         fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
-            self.0.sends.lock().unwrap().remove(0)
+            self.0.sends.lock().remove(0)
         }
         fn close(&self, _link: LinkHandle) {}
         fn drained(&self, link: LinkHandle) {
-            self.0.drained.lock().unwrap().push(link);
+            self.0.drained.lock().push(link);
         }
     }
 
@@ -2591,7 +2527,7 @@ mod tests {
             let asked = held.call(|port| port.open(9, AppLinkKind::DatagramListen, locator));
             assert_eq!(asked, answer);
             assert_eq!(
-                script.opens.lock().unwrap().as_slice(),
+                script.opens.lock().as_slice(),
                 [(9, AppLinkKind::DatagramListen, String::from(locator))]
             );
             let sends = [
@@ -2600,12 +2536,12 @@ mod tests {
                 ProgramSend::Closed,
                 ProgramSend::Failed,
             ];
-            script.sends.lock().unwrap().extend(sends);
+            script.sends.lock().extend(sends);
             for sent in sends {
                 assert_eq!(held.call(|port| port.send(9, b"ab")), sent);
             }
             held.call(|port| port.drained(9));
-            assert_eq!(script.drained.lock().unwrap().as_slice(), [9]);
+            assert_eq!(script.drained.lock().as_slice(), [9]);
             let other = held.clone();
             assert!(
                 TransportHold::ptr_eq(&held, &other),

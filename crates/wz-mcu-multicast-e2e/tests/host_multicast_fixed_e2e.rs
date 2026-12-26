@@ -27,6 +27,8 @@
     lwip_real_build
 ))]
 
+use wz_test_panics as _;
+
 use wz_mcu_multicast_e2e::{
     run_multicast_e2e_fixed, ClockSource, LwipLink, MulticastE2eStatics, MulticastOutcome,
     MulticastStage,

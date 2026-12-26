@@ -1,0 +1,15 @@
+title = "a program's stream is read where its queue holds it, step 1: where nothing is lent"
+design = "docs/size/steps/receive-hand.md"
+section = "8"
+status = "branch"
+branch = "rxs-ring2-1225"
+change = "I3f7d61c09a8e4b25b1d0c2e79f5a36840b7ce119"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+after = ["rxs-R1"]
+# A step of the replacement receive-hand, R2-1 of the design's section 8. The body that is still beside it is the lent
+# form's Places, which R2-2 deletes.
+# Images MEASURED at 496a7f09a65 over main 4e528a8a4bc: nostd, pdef, api and ship 0, RAM 0 in each: none has a program's
+# transport. The 58 instructions a message of the design are an estimate and not measured yet.
+deletes = ["the copy from a link's queue to its buffer of every batch of a bounded stream that the storage's end does not cut"]

@@ -191,6 +191,59 @@ fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them(
     }
 }
 
+/// A read asked for one unit takes one datagram, whichever group brought it: what lies behind it
+/// and in the other group is left to the reads after, and each put is heard once. CONTROL: a whole
+/// read hears more than one of the same puts. Turned red by a group's step that reads to its bound
+/// for such a read, by a second group read after the first gave it its datagram
+/// (`Session::group_step`), or by a wait that goes on past a datagram (`DirectSink::reads_on`).
+#[test]
+#[cfg(all(feature = "push", not(feature = "threads")))]
+fn a_read_of_one_unit_takes_one_datagram_of_both_groups() {
+    use crate::ReadTook;
+    const PUTS: u8 = 2;
+    let turns = Turns::new(SEED);
+    let groups = Arc::new(Groups::default());
+    let both = started(&turns, &groups, 1, &[FIRST, SECOND]);
+    let peers = [
+        started(&turns, &groups, 2, &[FIRST]),
+        started(&turns, &groups, 3, &[SECOND]),
+    ];
+    turns.until("each session to list the members of its groups", || {
+        members(&both) == [zid(2), zid(3)] && peers.iter().all(|engine| members(engine) == [zid(1)])
+    });
+    let heard = subscribe(&both, "demo/one/**");
+    for single in [true, false] {
+        heard.lock().unwrap().clear();
+        for (at, peer) in (0..).zip(&peers) {
+            for n in 0..PUTS {
+                put(peer, "demo/one/x", &[at * PUTS + n]);
+            }
+        }
+        let mut most = 0;
+        for read in 0.. {
+            assert!(read < 64, "STALL: single {single}: reads that never end");
+            let before = heard.lock().unwrap().len();
+            let took = both.read_took(single).expect("the session reads");
+            let handed = heard.lock().unwrap().len() - before;
+            most = most.max(handed);
+            if took != ReadTook::Input {
+                assert_eq!(
+                    handed, 0,
+                    "single {single}: a read of nothing hands nothing"
+                );
+                break;
+            }
+        }
+        assert_eq!(most == 1, single, "single {single}: {most} at most a read");
+        let mut puts = heard.lock().unwrap().concat();
+        puts.sort_unstable();
+        assert_eq!(puts, [0, 1, 2, 3], "single {single}: each put heard once");
+    }
+    for engine in peers.iter().chain([&both]) {
+        SessionDrive::close(&**engine);
+    }
+}
+
 /// Each group of a session is a link of its own on the program's transport, opened with its own
 /// locator in the order the session names its groups, and what is handed in on one link reaches
 /// that group's session alone: a member of the first group is listed once by a session in both.

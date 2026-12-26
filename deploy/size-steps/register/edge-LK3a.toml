@@ -5,4 +5,4 @@ status = "withdrawn"
 families = ["links", "read-turn"]
 cases = ["*"]
 owner = "sessionsback"
-measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178", "pico-peer-coop=+365"]
+measured = ["pico-client-coop-nostd=+175", "pico-peer-coop=+365"]

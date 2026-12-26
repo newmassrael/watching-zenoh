@@ -95,10 +95,6 @@ macro_rules! sample_cases {
             use super::*;
             use $z::{
                 handlers::CallbackParameter,
-                internal::traits::{
-                    EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait,
-                    TimestampBuilderTrait, TimestampInstrumentationBuilderTrait,
-                },
                 key_expr::KeyExpr,
                 qos::{CongestionControl, Priority, Reliability},
                 sample::{
@@ -517,7 +513,11 @@ fn compare(group: &str, up: &[String], wz: &[String]) {
 fn the_priority_of_a_message() {
     let (u, w) = (up::priority(), wz::priority());
     assert!(u.iter().any(|l| l == "try_from(5): Ok(Data)"), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("try_from(0): Err(0 is not a valid priority")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("try_from(0): Err(0 is not a valid priority")),
+        "{u:#?}"
+    );
     compare("priority", &u, &w);
 }
 
@@ -531,7 +531,10 @@ fn the_locality_and_the_kind_of_a_sample() {
 #[test]
 fn the_builders_of_a_sample() {
     let (u, w) = (up::builders(), wz::builders());
-    assert!(u.iter().any(|l| l.starts_with("put from a delete: Err(")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.starts_with("put from a delete: Err(")),
+        "{u:#?}"
+    );
     compare("builders", &u, &w);
 }
 
@@ -545,7 +548,10 @@ fn the_sample_of_a_frame() {
 #[test]
 fn the_timestamp_stack() {
     let (u, w) = (up::timestamp_stack(), wz::timestamp_stack());
-    assert!(u.iter().any(|l| l.starts_with("builder 000: \"Err(")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.starts_with("builder 000: \"Err(")),
+        "{u:#?}"
+    );
     compare("timestamp stack", &u, &w);
 }
 

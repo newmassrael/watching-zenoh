@@ -302,8 +302,9 @@ unserved until it catches up, with or without this step. `ClockSource` promises 
 
 **What goes, and when.** IDLE-1 takes the wait out of a step whose links tell, and the second walk of
 the dues out of every step whose look found nothing. The bodies a session over sockets still takes
-stay until one-read 5 writes the turn in one loop: `Session::rows_due_us`, and `Session::step_asks`
-as a body apart from `Session::seat_wait`. `Session::rung_alone` stood here too and went with rxs-K
+went with one-read 5b, which writes the turn in one loop: `Session::rows_due_us` as a walk of its
+own, and `Session::step_asks` as a body apart from `Session::seat_wait`. `Session::rung_alone` stood
+here too and went with rxs-K
 (2.7).
 
 **Measured on the program's transport**, session 2, the first form of the step against rxs-W3:
@@ -1501,8 +1502,74 @@ the engine asked again without end (`hand_repeats`).
 
 **Left in api and ship**: `QueryMarshal::write_at`, `SampleParts::write_kept`, `send_on_advanced`,
 `lend_view` of a Request and `Record::write`, 85 to 153 bytes each, where the parts of a source are written one by one;
-and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). `rxs-S4` is to repay
+and the receive buffer's own bodies of `rxs-B4-1` (`shared_head`, `try_clone`, `share_of_cell`). `rxs-S4` repays
 them. No instruction of a receive was counted on this step.
+
+**S4, a source is its bytes** (`rxs-S4`). The body of the source extension says its own length: a nibble for the zid, then
+two numbers, each a VLE. So `SourceRef` is that body where it lies and nothing else, one slice in place of the zid's slice
+and two numbers, and `SourceInfo` is the same bytes with a place of their own:
+
+| who | S3 | now |
+|---|---|---|
+| a Request, a Response and a Push that state one | wrote its nibble, its zid and its numbers (`Layout::identity`) | lay the run (`Layout::zbuf`) |
+| a record of a cache or of a held sample | three words and the zid's bytes | the run behind the one byte of its length |
+| a kept C sample or query | copied the zid, and the two numbers beside it | copies the run |
+| a source this process states | the parts kept, written at each send | written once, by one body (`SourceInfo::laid`), and lent from there |
+| who asks for a number | read a field | `SourceRef::eid_and_sn`, one walk of the bytes behind the zid by the slice reader (`vle::read_vle_u64`) |
+| whether a body is whole | `read_source_info`, by a cursor for each number | `said`, the same one walk, out of line |
+
+- A source of no node is no value: `SourceInfo::new` takes 1 to 16 bytes of a zid, `z_source_info_t::checked` is the one place
+  that reads the C ABI's null source, and no writer and no reader asks again whether a zid is empty.
+- An answer of a query is lent to the engine (`QueryAnswer` holds a reference), where it was moved by value.
+- A push's metadata takes its source by reference, as its timestamp.
+- A build without `unstable-api` has no source field in any options, and reads none: `SendParts::source_info` is `None` there
+  before a field is looked for.
+- It deletes `sample::read_source_info`, the sequence number `Layout::identity` wrote (which is a replier's identity alone
+  now), the source's numbers in the records' layout, the copies of the zid apart from its numbers in
+  `QueryMarshal::write_at` and `SampleParts::write_kept`, and the filters for an empty zid.
+
+**Measured**, bytes of the images against `74feb83c2f1`, RAM 0 in each; beside it what the three steps before had left:
+
+| image | left by S1 to S3 | S4 | the four steps |
+|---|---:|---:|---:|
+| nostd | -112 | -208 | -320 |
+| pdef | 0 | -984 | -984 |
+| api | +816 | -848 | -32 |
+| ship | +452 | -668 | -216 |
+
+**The 57 and 62 of `read_body`** that S2 owed are not the source's: `source_at` is the same in S1 and S2. What S2 changed on
+that way is `read_stamps`. S1 asked once whether a time or an encoding follows, and S2 asks for the time and then for the
+encoding, a test and a branch more for each record that has neither: 32 of a stretch of sixteen. The other 25 and 30 have
+no line of the source to them and are not explained. S4 leaves that as it is, and the instructions of a receive were not
+counted on this step.
+
+**S5, a source is what its read judged** (`rxs-S5`). The codec's read of a source, and of a replier's name, now judges the
+body as its document says it and hands its parts, and keeps no run of the whole body. The run of S4 would be a second walk of
+bytes already judged. So the wire's form is one writer's and one reader's, and everything between holds the parts:
+
+| who | S4 | now |
+|---|---|---|
+| `SourceRef` | the body's run | the zid where it lies, and the two numbers in the order the body says them |
+| a view's source | read again, by `said` | `SourceRef::judged`, one question for the 32 bits of both numbers |
+| bytes no view judged (a repeat of a Push, an owned chain) | `said` | `SourceRef::read`, the one reader |
+| a Request, a Response and a Push that state one | lay the run | `Layout::source`, the one writer, by the body a replier's name is written by |
+| who asks for a number | a walk of the bytes | a field |
+| a record of a cache | the run behind its length | the two numbers and the zid's length, and the zid behind them |
+| a reply left past its read (`LentBody`, `ReplyAsk`) | the runs of its source and its replier, read as it was handed | their parts |
+
+It deletes `SourceInfo::laid`, `SourceRef::kept` with its unsafe contract, `bytes`, `eid_and_sn`, `id_and_sn` and `said`.
+A Hello is read by its document as every other message is, where the build has one rule for its chain
+(`ScoutingExtRule::HELD`), so such a build links no walk by a set.
+
+**Owed: instructions.** S4 made a source its bytes for who receives one, sends one on and keeps one. Those are the cells that
+must not lose, each against the commit before S5:
+
+- a receive of a put with one node's source, with two nodes' in turn, with a source here and gone, and of a deletion with a
+  source: one and sixteen in a batch, with threads and in one thread;
+- a kept C sample with a source, and an advanced cache's record of one, kept and replayed;
+- a put, a query and a reply that state a source.
+
+`SourceRef` takes 24 bytes on a target of 64 bits, 16 before, so a query and a reply each hold eight more.
 
 ## 3. Axis 1: the read of the link
 

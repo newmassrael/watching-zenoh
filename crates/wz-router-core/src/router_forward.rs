@@ -356,6 +356,7 @@ use wz_routing_graph::{
     AutoConnect, Changes, LinkId, LinkWeights, LinksInfo, LinkstateNetwork, WhatAmI, Zid,
 };
 use wz_session_core::declare_ext_keyexpr::resolve_ext_keyexpr;
+use wz_session_core::declare_form::EntityKind;
 use wz_session_core::declare_routing_context::{read_declare_source, set_declare_source};
 use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 #[cfg(feature = "router-multicast-faces")]
@@ -457,6 +458,7 @@ use crate::tick::{RouterClock, Tick};
 use test_engine::SessionFaces;
 use wz_node_time::node_clock::ForwardStamp;
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
+use wz_session_core::few::Few;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
@@ -487,6 +489,9 @@ use wz_session_core::transport_profile::owned::{
 use wz_session_core::wire::PushOwnedVariant;
 use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned};
 
+mod behind_gateways;
+#[cfg(test)]
+mod behind_gateways_tests;
 #[cfg(feature = "routing-interest-pending-gc")]
 mod brokered_interest;
 #[cfg(test)]
@@ -511,7 +516,7 @@ use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
 use face_table::{Face, FaceRowRef, FaceTable};
 mod held_route;
-use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, SharedCarrier};
+use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, NamedAlias, SharedCarrier};
 
 /// The client leg's routes of a broker hat, each naming its faces by the seats they are held in.
 type HeldClientRoutes<L> = ClientRoutes<FaceSeat, L>;
@@ -535,6 +540,9 @@ mod table_sharing_pair_tests;
 mod table_sharing_tests;
 mod tables;
 mod tables_cell;
+mod taken_over;
+#[cfg(test)]
+mod taken_over_tests;
 use crate::counter::Counter;
 use crate::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
 use crate::router_engine::RouterEngine;
@@ -543,6 +551,7 @@ use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
+pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, ToldBefore};
 /// The `routing-table-sharing` policy [`FaceRouter::with_table_sharing`] takes; its
 /// `Default` is the build's value.
 pub use wz_session_core::policy::RoutingTableSharing;
@@ -604,24 +613,49 @@ fn keyless_declaration(
         .map(|declare| NetworkMessage::Declare(Box::new(declare)))
 }
 
-/// Whether a queryable declared on `declared`, held in the hat of `region`, meets a querier's key
-/// `keyexpr`. The session counts its own queryables that intersect the key, or the complete ones
-/// that include it when the querier asks for those (`zenoh/src/api/session.rs` @
-/// `fn matching_status_local`); the hat counts the queryables of the faces by inclusion, complete
-/// or not.
-fn queryable_meets(
-    region: Region,
-    declared: &str,
-    keyexpr: &str,
-    complete: bool,
+/// Which queryables a querier's key counts, read off what is asked of the tables
+/// ([`QueryableRule::of`]).
+#[derive(Clone, Copy)]
+struct QueryableRule {
+    /// Only a complete one that includes the key.
     complete_required: bool,
-) -> bool {
-    let covers = if region == Region::Local && !complete_required {
-        keyexpr_intersects(declared, keyexpr)
-    } else {
-        wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
-    };
-    covers && (!complete_required || complete)
+    /// Of another node's, only one that includes the key.
+    includes: bool,
+}
+
+impl QueryableRule {
+    /// The rule `plane` counts by under the node's `policy`, `None` for one that counts no
+    /// queryable. The session counts its own queryables that intersect the key, or the complete
+    /// ones that include it when the querier asks for those (`zenoh/src/api/session.rs` @
+    /// `fn matching_status_local`). Those of the faces a matching status counts as
+    /// `querier-matching-includes` says: on, by inclusion, complete or not, as zenoh's hats do
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`); off, as the
+    /// session's own.
+    fn of(plane: MatchPlane, policy: &wz_session_core::policy::SessionPolicy) -> Option<Self> {
+        match plane {
+            MatchPlane::Subscribers => None,
+            MatchPlane::Queryables { complete_required } => Some(Self {
+                complete_required,
+                includes: policy.querier_matching_includes(),
+            }),
+            MatchPlane::Answering { complete_required } => Some(Self {
+                complete_required,
+                includes: false,
+            }),
+        }
+    }
+
+    /// Whether the queryable declared on `declared`, `complete` or not, held in the hat of
+    /// `region`, counts for `keyexpr`.
+    fn counts(self, region: Region, declared: &str, complete: bool, keyexpr: &str) -> bool {
+        let by_inclusion = self.complete_required || (self.includes && region != Region::Local);
+        let covers = if by_inclusion {
+            wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
+        } else {
+            keyexpr_intersects(declared, keyexpr)
+        };
+        covers && (!self.complete_required || complete)
+    }
 }
 
 /// The region a router's CLIENTS land in, which a broker hat serves. It has no
@@ -2027,60 +2061,10 @@ struct Snapshot<P: DeclPlane> {
 /// north and the few south regions it serves.
 const INLINE_REGIONS: usize = 4;
 
-/// A value for each of some regions, in the order they were pushed: inline up to
-/// [`INLINE_REGIONS`], on the heap past them. Every declaration takes a snapshot of its plane's
-/// fold per mesh region, and on a node of a few mesh regions that allocates nothing.
-enum RegionValues<V> {
-    Inline {
-        len: usize,
-        slots: [(Region, Option<V>); INLINE_REGIONS],
-    },
-    Heap(Vec<(Region, Option<V>)>),
-}
-
-impl<V: Copy> Default for RegionValues<V> {
-    fn default() -> Self {
-        Self::Inline {
-            len: 0,
-            slots: [(Region::North, None); INLINE_REGIONS],
-        }
-    }
-}
-
-impl<V: Copy> RegionValues<V> {
-    fn push(&mut self, entry: (Region, Option<V>)) {
-        match self {
-            Self::Inline { len, slots } if *len < INLINE_REGIONS => {
-                slots[*len] = entry;
-                *len += 1;
-            }
-            Self::Inline { len, slots } => {
-                let mut heap = Vec::with_capacity(2 * INLINE_REGIONS);
-                heap.extend_from_slice(&slots[..*len]);
-                heap.push(entry);
-                *self = Self::Heap(heap);
-            }
-            Self::Heap(heap) => heap.push(entry),
-        }
-    }
-
-    fn as_slice(&self) -> &[(Region, Option<V>)] {
-        match self {
-            Self::Inline { len, slots } => &slots[..*len],
-            Self::Heap(heap) => heap,
-        }
-    }
-}
-
-impl<V: Copy> FromIterator<(Region, Option<V>)> for RegionValues<V> {
-    fn from_iter<I: IntoIterator<Item = (Region, Option<V>)>>(entries: I) -> Self {
-        let mut values = Self::default();
-        for entry in entries {
-            values.push(entry);
-        }
-        values
-    }
-}
+/// A value for each of some regions, in the order they were pushed. Every declaration takes a
+/// snapshot of its plane's fold per mesh region, and on a node of a few mesh regions that allocates
+/// nothing.
+type RegionValues<V> = Few<(Region, Option<V>), INLINE_REGIONS>;
 
 /// A [`Snapshot`] of a change that moves the contribution of one hat alone, the `owner`'s, as a
 /// face's declaration or withdrawal does, for a plane whose fold is of its holders'
@@ -2274,7 +2258,7 @@ impl GroupMember {
 /// it declares at first. A clone is what a version that writes this face needs
 /// ([`Tables::face_mut`]).
 #[derive(Clone)]
-struct RouterFaceState<L: RouterEngine> {
+struct RouterFaceState {
     /// The graph link in the face's tier-net, or `None` for a held face (a
     /// Client, or a Router/Peer whose routing zid never surfaced).
     ///
@@ -2288,6 +2272,10 @@ struct RouterFaceState<L: RouterEngine> {
     /// shape the retired single-net forwarder's face state had
     /// (`hashbrown` to match `resolve_wireexpr`'s table type).
     keyexpr_table: hashbrown::HashMap<u64, String>,
+    /// The keys the node's session declared to the face's peer before the router held the face
+    /// (`taken_over`), by the ids the peer names them by; `None` for a peer it declared none to.
+    /// The router declares no key to a face, so nothing is added.
+    named_before: Option<Arc<hashbrown::HashMap<wz_session_core::wire_id::ExprId, String>>>,
     /// Whether the face has ended its initial declarations: the `DeclareFinal` of
     /// [`INITIAL_INTEREST_ID`] came in from it. Two peers that meet north-bound each push what
     /// they hold when a face comes up and end it with that message (`zenoh/src/net/routing/hat/peer/mod.rs`
@@ -2296,20 +2284,27 @@ struct RouterFaceState<L: RouterEngine> {
     /// the link came up is held when the program can declare anything
     /// ([`FaceRouter::initial_declares_pending`]). Set by the arrival, never by a timer.
     initial_final: bool,
-    /// The client legs of the routes of this face's Puts that named one of its aliases with no
-    /// suffix, by the alias ([`AliasRoutes`]). Shared by every version of the tables that holds
-    /// these aliases, and given anew when they change ([`OnTables::absorb_keyexpr_declaration`]).
-    alias_routes: Arc<AliasRoutes<L>>,
+    /// Whether the far end told this node a link-state list since the face came up, one of no
+    /// entry among them ([`FaceRouter::list_told`]).
+    list_told: bool,
+    /// How often the aliases above changed ([`OnTables::absorb_keyexpr_declaration`]): the legs the
+    /// face keeps for them ([`AliasRoutes`]) are of one count alone.
+    aliases_changed: u64,
 }
 
 impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
     /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
     /// then the dictionary of key ids every node shares when the link holds one, and the build's
     /// key table where the link agreed it, for an id the peer did not declare. The router
-    /// declares no key expression to a face, so an `M=0` id can name only one of those.
+    /// declares no key expression to a face, so an `M=0` id can name only one of those, or a key
+    /// the node's session declared to the peer before the router held the face.
     fn key_spaces(self) -> MappingSpaces<'a, wz_session_core::bounded::Heap> {
-        let spaces = MappingSpaces::peer_only(&self.facts.keyexpr_table)
-            .reading_key_table(self.runtime.key_table);
+        let theirs = &self.facts.keyexpr_table;
+        let spaces = match &self.facts.named_before {
+            Some(ours) => MappingSpaces::with_own(theirs, &**ours),
+            None => MappingSpaces::peer_only(theirs),
+        }
+        .reading_key_table(self.runtime.key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.runtime.key_form.ids() {
             return spaces.with_shared(ids);
@@ -2482,9 +2477,8 @@ fn classify_inbound<F: FaceIo, L: RouterEngine>(
     }
 }
 
-/// The legs a face keeps for its aliases ([`AliasRoutes`]), and the alias a Put named, by the key
-/// the face's alias table holds it under.
-type AliasOf<'a, L> = (&'a AliasRoutes<L>, u64);
+/// The legs a face keeps for its aliases ([`AliasRoutes`]), and the alias a Put named.
+type AliasOf<'a, L> = (&'a AliasRoutes<L>, NamedAlias);
 
 /// A Put's key as the face it came from resolves it: the text, and the alias the Put named when it
 /// named one of the face's with no suffix ([`RoutedKey`]).
@@ -3283,13 +3277,18 @@ pub enum LocalFaceEvent {
     Changed,
 }
 
-/// Which declarations a watch of the node's own face counts: the subscribers that intersect a
-/// key (a publisher), or the queryables that do (a querier), those that include the key when the
-/// querier asks for completeness (a target of `AllComplete`).
+/// Which declarations a watch of the node's own face counts. A querier that asks for completeness
+/// (a target of `AllComplete`) counts only a complete queryable that includes its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchPlane {
+    /// The subscribers that intersect a key, a publisher's.
     Subscribers,
+    /// The queryables a matching status of a querier counts, which the `querier-matching-includes`
+    /// policy of the node says.
     Queryables { complete_required: bool },
+    /// The queryables a get on a key is sent to: every one that intersects it, whatever a matching
+    /// status counts.
+    Answering { complete_required: bool },
 }
 
 /// What receives what the router tells its own `Local` face (see
@@ -3373,9 +3372,9 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     #[cfg(feature = "routing-accept")]
     links: Arc<wz_session_core::link_admission::LinkRegistry<L::Runtime>>,
     /// The sessions this router holds, as far as closing the newest of them for capacity needs
-    /// them (see [`shed`]). Behind a lock and not in [`faces`](Self#structfield.faces), so that
+    /// them (see [`shed`]), once a capacity control asked for them. Behind a lock and not in [`faces`](Self#structfield.faces), so that
     /// the capacity control, a task of the control runtime, can shed while the loop is starved.
-    shed_registry: Arc<shed::ShedRegistry<F, L>>,
+    shed_registry: std::sync::OnceLock<Arc<shed::ShedRegistry<F, L>>>,
     /// R2639 — the gossip AUTOCONNECT policy, part of the residual that named
     /// `gossip` / `gossip_multihop` / `gossip_target` / `AutoConnect` as never
     /// wired into this forwarder's nets.
@@ -3955,8 +3954,17 @@ const TABLE_READS_PER_GUARD: usize = 64;
 
 /// How a log line names the remote node of a face: its zid as zenoh prints it, or `-` for a face
 /// whose peer has not told one (a client that never surfaced an id).
-fn peer_label(zid: Option<Zid>) -> String {
-    zid.map_or_else(|| "-".to_owned(), |zid| zid.to_string())
+fn peer_label(zid: Option<Zid>) -> impl std::fmt::Display {
+    struct Label(Option<Zid>);
+    impl std::fmt::Display for Label {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match &self.0 {
+                Some(zid) => std::fmt::Display::fmt(zid, f),
+                None => f.write_str("-"),
+            }
+        }
+    }
+    Label(zid)
 }
 
 /// What a log line calls a message by: the kind of network message, which is what tells a wait on a
@@ -4158,7 +4166,7 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
 
     /// What this version says of face `id`, for writing: copied first if another version of the
     /// tables shares it. What the face is at run time is one either way.
-    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<L>> {
+    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState> {
         self.faces.get_mut(&id)
     }
 
@@ -5189,6 +5197,7 @@ router_entry_points! { on_tables_mut:
     fn unregister_local_queryable(&self, keyexpr: &str) -> bool;
     fn unregister_local_subscriber(&self, keyexpr: &str) -> bool;
     fn set_self_locators(&self, locators: Vec<String>);
+    fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>;
 }
 
 router_entry_points! { on_tables:
@@ -5227,9 +5236,9 @@ router_entry_points! { on_tables:
     fn ingested(&self) -> usize;
     fn initial_declares_pending(&self) -> usize;
     fn initial_declarations_owed(&self, id: FaceId) -> Option<bool>;
+    fn list_told(&self, id: FaceId) -> bool;
     fn autoconnects_pending(&self) -> usize;
     fn data_seen(&self) -> usize;
-    fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>;
     fn data_sent(&self) -> usize;
     #[cfg(feature = "transport-shm")]
     fn shm_unnegotiated_dropped(&self) -> usize;
@@ -5424,12 +5433,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let mut replies = wz_session_core::reply_pass::ReplyPass::new(
                 self.reply_bounds(),
                 |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
-                    self.on_tables().send_queryable_reply(
-                        wz_session_core::query::QueryReply::from_parts(parts),
-                        inbound,
-                        reliable,
-                        namespaced,
-                    );
+                    self.on_tables()
+                        .send_queryable_reply(parts, inbound, reliable, namespaced)
                 },
             );
             let mut responder = QueryResponder::new(
@@ -5768,7 +5773,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
         match plane {
             MatchPlane::Subscribers => self.policy.local_subscriber(),
-            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+            MatchPlane::Queryables { .. } | MatchPlane::Answering { .. } => {
+                self.policy.local_queryable()
+            }
         }
     }
 
@@ -5944,7 +5951,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let keeps_draft_routes = on.tables.keeps_draft_routes;
             let tables: &mut Tables<F, L> = &mut on.tables;
             let keys = Arc::make_mut(&mut tables.keys);
-            tables.hats = regions_of(node_mode, &partition)
+            let regions = regions_of(node_mode, &partition);
+            tables.faces.serve(&regions);
+            tables.hats = regions
                 .into_iter()
                 .map(|region| {
                     let hat =
@@ -6153,12 +6162,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     ) -> Self {
         let epoch_us = clock();
         let mut tree = KeyTree::new(keys);
+        let regions = regions_of(node_mode, &SouthPartition::Auto);
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
             tables: Arc::new(C::new(
                 Tables {
-                    hats: regions_of(node_mode, &SouthPartition::Auto)
+                    faces: FaceTable::new(&regions),
+                    hats: regions
                         .into_iter()
                         .map(|region| {
                             let hat =
@@ -6169,7 +6180,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     node_mode,
                     partition: SouthPartition::Auto,
                     keeps_draft_routes: false,
-                    faces: FaceTable::new(),
                     #[cfg(feature = "resource-snapshot")]
                     receive_ledger: Default::default(),
                     joined_links: Arc::new(HashMap::new()),
@@ -6213,7 +6223,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     &wz_session_core::limits::SessionLimits::BUILD,
                 ),
             )),
-            shed_registry: Arc::default(),
+            shed_registry: std::sync::OnceLock::new(),
             // R2639 — `disabled` seeds the empty matcher, so a router that never
             // enables autoconnect behaves byte-for-byte as before.
             autoconnect: LockCell::new(AutoConnect::disabled(self_zid)),
@@ -6659,6 +6669,16 @@ impl<
         })
     }
 
+    /// Whether the far end of face `id` told this node a link-state list since the face came up,
+    /// whatever the list held: what an open waits for of a node that ends no declarations. No for
+    /// a face the node does not hold.
+    pub fn list_told(&self, id: FaceId) -> bool {
+        self.tables
+            .faces
+            .get(&id)
+            .is_some_and(|state| state.facts.list_told)
+    }
+
     /// How many nodes an autoconnect dial was sent for whose face has not come up
     /// ([`pending_dials`](Self#structfield.pending_dials)).
     pub fn autoconnects_pending(&self) -> usize {
@@ -6678,8 +6698,19 @@ impl<
 
     /// The handle the capacity control sheds through: the sessions this router holds, as far as
     /// closing the newest of them goes ([`ShedRegistry`]). Send and Sync, unlike the router.
-    pub fn shed_registry(&self) -> Arc<ShedRegistry<F, L>> {
-        Arc::clone(&self.shed_registry)
+    ///
+    /// Asked with the tables held for writing: a face that comes up or leaves once the registry is
+    /// made finds it, and one that did before is read here as it is.
+    pub fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>
+    where
+        T: std::ops::DerefMut,
+    {
+        Arc::clone(self.shed_registry.get_or_init(|| {
+            let held = self.tables.faces.iter();
+            Arc::new(ShedRegistry::of(
+                held.map(|(id, face)| (id, face.runtime.actions.clone())),
+            ))
+        }))
     }
 
     /// R2904 — the data `Push` messages this router SENT on (see
@@ -7875,16 +7906,16 @@ impl<
         wire: bool,
     ) -> Arc<[FaceSeat]> {
         let memo = &hat.client_routes;
-        let Some((legs, id)) = key.alias.filter(|_| memo.is_at(client_inputs(&hat.subs))) else {
+        let Some((legs, alias)) = key.alias.filter(|_| memo.is_at(client_inputs(&hat.subs))) else {
             return self.client_leg(hat, key.text, wire);
         };
-        if let Some(route) = legs.get(id, region, memo) {
+        if let Some(route) = legs.get(alias, region, memo) {
             #[cfg(test)]
             self.alias_legs_served.bump();
             return route;
         }
         let route = self.client_leg(hat, key.text, wire);
-        legs.keep(id, region, memo, &route);
+        legs.keep(alias, region, memo, &route);
         #[cfg(test)]
         self.alias_legs_kept.bump();
         route
@@ -8106,12 +8137,29 @@ impl<
     ) -> bool {
         // A declaration for a face that keeps declarations by id is numbered first: the gate then
         // reads the message that goes out.
-        let msg = self.number_declaration(state, msg);
+        let mut others = Vec::new();
+        let Some(msg) = self.number_declaration(state, msg, &mut others) else {
+            // The face holds it: nothing leaves, and nothing was refused.
+            return true;
+        };
         let context = RouterFaceContext {
             face: state,
             known,
             clock: &*self.clock,
         };
+        for other in others {
+            if let Some(other) = taken_over::withdrawal_under(&msg, other) {
+                self.egress_through(
+                    id,
+                    state.runtime,
+                    &context,
+                    other,
+                    reliable,
+                    express,
+                    priority,
+                );
+            }
+        }
         self.egress_through(
             id,
             state.runtime,
@@ -8507,6 +8555,9 @@ impl<
         // originate, so a later tier cannot be added and silently miss it.
         self.emit_dial_intents(tier, &changes);
         self.ingested.bump();
+        if let Some(face) = self.tables.face_mut(face) {
+            face.list_told = true;
+        }
         changes
     }
 
@@ -8699,7 +8750,7 @@ impl<
         };
         absorb_keyexpr_into(&mut state.keyexpr_table, declare);
         // A leg kept for an alias was routed by the key the alias named when it was kept.
-        state.alias_routes = Arc::default();
+        state.aliases_changed += 1;
     }
 
     /// R2876 (step 3e) — resolve a declaration on `inbound` against the hat
@@ -9980,7 +10031,9 @@ impl<
     fn send_own_interest(&self, face: FaceId, id: u64, keyexpr: &str, plane: OwnInterestPlane) {
         use wz_session_core::interest_build::{build_interest_propagated, InterestKinds};
         // A publisher's or a querier's interest the node sends on, stamped as upstream's hat
-        // stamps the ones it propagates; a liveliness subscriber's as its session sends it.
+        // stamps the ones it propagates; a liveliness subscriber's as its session sends it, in the
+        // form the node's policies state (`liveliness-interest-keyexprs`,
+        // `liveliness-interest-qos`).
         let built = match plane {
             OwnInterestPlane::Subscribers => build_interest_propagated(
                 id,
@@ -9998,9 +10051,10 @@ impl<
             ),
             #[cfg(feature = "routing-token-tables")]
             OwnInterestPlane::Tokens { history } => {
-                wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                wz_session_core::interest_build::build_interest_asked(
                     id,
-                    history,
+                    wz_session_core::interest_build::InterestAsk::tokens(history, true),
+                    wz_session_core::policy::InterestForm::of(&self.policy),
                     0,
                     Some(keyexpr),
                 )
@@ -11000,9 +11054,16 @@ impl<
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
-                // whose legs the face keeps.
-                let alias = (key.id != 0 && key.suffix.is_none())
-                    .then(|| (&*s.facts.alias_routes, peer_key(key.id)));
+                // whose legs the face keeps by that id alone: not where the id is one of ours,
+                // which may be the number of an alias of the face's too.
+                let aliased = key.senders || s.facts.named_before.is_none();
+                let alias = (aliased && key.id != 0 && key.suffix.is_none()).then(|| {
+                    let named = NamedAlias {
+                        id: peer_key(key.id),
+                        aliases_changed: s.facts.aliases_changed,
+                    };
+                    (&s.runtime.alias_routes, named)
+                });
                 Some((text, alias))
             }
             // A source-only face carries no per-peer alias table, so a literal
@@ -12129,7 +12190,7 @@ impl<
         if owner_after == owner_before {
             return;
         }
-        for &(target, rest) in rest.as_slice() {
+        for &(target, rest) in rest.iter() {
             let before = fold_parts(rest, owner_before, P::merge);
             let after = fold_parts(rest, owner_after, P::merge);
             if after != before {
@@ -12181,7 +12242,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let changed = self.advertisement_changes(&snapshot);
-        for &(target, after) in changed.as_slice() {
+        for &(target, after) in changed.iter() {
             self.advertise_change::<P>(target, &snapshot.keyexpr, after);
         }
     }
@@ -12197,7 +12258,7 @@ impl<
     {
         let keyexpr = snapshot.keyexpr.borrowed();
         let mut changed = RegionValues::default();
-        for &(target, derived_before) in snapshot.before.as_slice() {
+        for &(target, derived_before) in snapshot.before.iter() {
             let after = P::fold_outside(self, target, keyexpr);
             let before = P::advertised(self, target, keyexpr, derived_before);
             P::remember(self, target, keyexpr, after);
@@ -14246,49 +14307,38 @@ impl<
         keyexpr: &str,
     ) -> bool {
         let declared_by = |by: &Zid| state.runtime.peer_zid.as_ref() == Some(by);
+        let queryables = QueryableRule::of(plane, &self.policy);
         self.tables.hats.iter().any(|(region, hat)| {
             region != Region::Local
-                && match (hat, plane) {
-                    (Hat::Mesh(hat), MatchPlane::Subscribers) => hat
+                && match (hat, queryables) {
+                    (Hat::Mesh(hat), None) => hat
                         .subs
                         .on(&self.tables.keys)
                         .matching_entries(keyexpr, None)
                         .iter()
                         .any(|(_, by, _)| declared_by(by)),
-                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Mesh(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, by, info)| {
                                 declared_by(by)
-                                    && queryable_meets(
-                                        region,
-                                        declared,
-                                        keyexpr,
-                                        info.complete,
-                                        complete_required,
-                                    )
+                                    && rule.counts(region, declared, info.complete, keyexpr)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => hat
+                    (Hat::Broker(hat), None) => hat
                         .subs
                         .on(&self.tables.keys)
                         .keys_intersecting(keyexpr)
                         .into_iter()
                         .any(|(_, holders)| holders.faces().any(|holder| holder == face)),
-                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Broker(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(holder, info)| {
                                     holder == face
-                                        && queryable_meets(
-                                            region,
-                                            declared,
-                                            keyexpr,
-                                            info.complete,
-                                            complete_required,
-                                        )
+                                        && rule.counts(region, declared, info.complete, keyexpr)
                                 })
                             },
                         )
@@ -14493,12 +14543,7 @@ impl<
         let mut replies = wz_session_core::reply_pass::ReplyPass::new(
             self.fwd.reply_bounds(),
             |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
-                self.send_queryable_reply(
-                    wz_session_core::query::QueryReply::from_parts(parts),
-                    to.face,
-                    record.reliable,
-                    record.namespaced,
-                );
+                self.send_queryable_reply(parts, to.face, record.reliable, record.namespaced)
             },
         );
         let mut responder = QueryResponder::new(
@@ -14591,11 +14636,8 @@ impl<
     /// admits: those of the node's own face (the `Local` region's hat) are the session's own, and
     /// those of every other region are remote ones, as upstream's matching status counts them
     /// (`zenoh/src/api/session.rs` @ `matching_status_local`, `matching_status_remote`). A
-    /// subscriber matches a publisher's key when the two intersect. A queryable of a face matches
-    /// a querier's key only when its own key INCLUDES it, complete or not
-    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), a queryable of
-    /// the session itself when the two intersect, and a querier that asks for complete queryables
-    /// is met by a complete one that includes its key in both.
+    /// subscriber matches a publisher's key when the two intersect, and a queryable a querier's as
+    /// [`MatchPlane`] and the node's `querier-matching-includes` say.
     pub fn matching(
         &self,
         plane: MatchPlane,
@@ -14604,9 +14646,7 @@ impl<
     ) -> bool {
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
-        let meets = |region: Region, declared: &str, complete: bool, complete_required: bool| {
-            queryable_meets(region, declared, keyexpr, complete, complete_required)
-        };
+        let queryables = QueryableRule::of(plane, &self.policy);
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
                 locality.allows_local() && self.counts_own(plane)
@@ -14614,29 +14654,25 @@ impl<
                 locality.allows_remote()
             };
             admitted
-                && match (hat, plane) {
-                    (Hat::Mesh(hat), MatchPlane::Subscribers) => {
-                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
-                    }
-                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                && match (hat, queryables) {
+                    (Hat::Mesh(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
+                    (Hat::Mesh(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, _, info)| {
-                                meets(region, declared, info.complete, complete_required)
+                                rule.counts(region, declared, info.complete, keyexpr)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => {
-                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
-                    }
+                    (Hat::Broker(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
                     // A key that includes the querier's intersects it, so the keys the index
                     // finds intersecting are every key either rule can count.
-                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Broker(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(_, info)| {
-                                    meets(region, declared, info.complete, complete_required)
+                                    rule.counts(region, declared, info.complete, keyexpr)
                                 })
                             },
                         )
@@ -15971,30 +16007,65 @@ impl<
     /// ([`Self::publish_shm_with`]): the faces are sent its descriptor with a reference of their
     /// own or its bytes, through the pass that holds it, and a get of the session itself is
     /// handed the buffer.
+    ///
+    /// An Err goes to another node in the form the node's policies state (`reply-err-key`,
+    /// `reply-err-qos`), and a reply whose own bytes cannot be written is answered as its
+    /// `unwritable-reply` says, by an Err in its place or refused to its queryable, as a session
+    /// that is no node writes and answers them (`SessionLinkActions::send_reply_or_err`). A get of the
+    /// session itself crosses no wire, so it is handed an Err as its queryable made it.
     fn send_queryable_reply(
+        &self,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+        target: FaceId,
+        reliable: bool,
+        namespaced: bool,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        let form = wz_session_core::policy::ErrForm::of(&self.policy);
+        let send = |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
+            let parts = if target == LOCAL_FACE {
+                *parts
+            } else {
+                parts.with_err_form(form)
+            };
+            // An Err that names no key is the query's by its id, under a namespace too.
+            let namespaced = namespaced && !parts.keyexpr.is_empty();
+            let reply = wz_session_core::query::QueryReply::from_parts(&parts);
+            self.send_hosted_response(reply, target, reliable, namespaced)
+        };
+        if send(parts).is_ok() {
+            return Ok(());
+        }
+        wz_session_core::diag_warn!("a reply to request {} could not be written", parts.rid);
+        parts
+            .err_in_place(form)
+            .and_then(|err| send(&err).ok())
+            .ok_or(wz_session_core::query_sink::ReplyError::Unwritable)
+    }
+
+    /// [`Self::send_queryable_reply`] for the one reply `reply`, as it is; refused where its bytes
+    /// cannot be written.
+    fn send_hosted_response(
         &self,
         reply: wz_session_core::query::QueryReply,
         target: FaceId,
         reliable: bool,
         namespaced: bool,
-    ) {
+    ) -> Result<(), CodecError> {
         #[cfg(feature = "transport-shm")]
         if let Some(handle) = reply.shared_payload().cloned() {
-            self.send_hosted_shm_reply(reply, handle, target, reliable, namespaced);
-            return;
+            return self.send_hosted_shm_reply(reply, handle, target, reliable, namespaced);
         }
-        let Ok(mut resp) = reply.into_response() else {
-            return;
-        };
+        let mut resp = reply.into_response()?;
         if namespaced {
             self.fwd.put_under_namespace(&mut resp);
         }
         self.send_hosted_reply(target, reliable, || {
             NetworkMessage::Response(Box::new(resp.clone()))
         });
+        Ok(())
     }
 
-    /// [`Self::send_queryable_reply`] for one reply whose payload is the buffer `handle`.
+    /// [`Self::send_hosted_response`] for one reply whose payload is the buffer `handle`.
     #[cfg(feature = "transport-shm")]
     fn send_hosted_shm_reply(
         &self,
@@ -16003,14 +16074,12 @@ impl<
         target: FaceId,
         reliable: bool,
         namespaced: bool,
-    ) {
+    ) -> Result<(), CodecError> {
         // The session's own get is answered without a router between the two: its face reads
         // no descriptor, so it is told the reply with the buffer as the value, and with the bytes
         // where the buffer cannot be viewed.
         if target == LOCAL_FACE {
-            let Ok(mut resp) = reply.into_response() else {
-                return;
-            };
+            let mut resp = reply.into_response()?;
             if namespaced {
                 self.fwd.put_under_namespace(&mut resp);
             }
@@ -16020,21 +16089,20 @@ impl<
                     self.tell_local_face(NetworkMessage::Response(Box::new(resp)), false);
                 }
             }
-            return;
+            return Ok(());
         }
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and the face is sent a reference of its own by the pass.
         let descriptor = handle.reserve_for_receiver().descriptor();
         let _pass = self.shm_relay.adopt(descriptor, handle);
-        let Ok(mut resp) = reply.into_response_naming(descriptor) else {
-            return;
-        };
+        let mut resp = reply.into_response_naming(descriptor)?;
         if namespaced {
             self.fwd.put_under_namespace(&mut resp);
         }
         self.send_to_face(target, reliable, || {
             NetworkMessage::Response(Box::new(resp.clone()))
         });
+        Ok(())
     }
 
     /// [`send_to_face`](Self::send_to_face) for a message that names no key although it is about
@@ -16741,7 +16809,11 @@ impl<
     /// inter-region filter a face's coming can move
     /// ([`reconcile_token_advertisements`](Self::reconcile_token_advertisements)). A client's
     /// face, or any face without a routing identity, adds no link.
-    fn register(&mut self, id: FaceId, actions: &F) -> bool
+    ///
+    /// A face taken over from the node's session (`taken_over`) is not told the end of its initial
+    /// declarations, which its peer may hold already: [`settle`](Self::settle) tells it where it
+    /// is owed.
+    fn register(&mut self, id: FaceId, actions: &F, coming: taken_over::Coming) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -16799,12 +16871,16 @@ impl<
             RouterFaceState {
                 link: added.map(|(link, _, _)| link),
                 keyexpr_table: hashbrown::HashMap::new(),
+                named_before: None,
                 initial_final: false,
-                alias_routes: Arc::default(),
+                list_told: false,
+                aliases_changed: 0,
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
         );
-        self.shed_registry.add(id, actions.clone());
+        if let Some(registry) = self.shed_registry.get() {
+            registry.add(id, actions.clone());
+        }
         let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
         // bootstrap the new face + delta the existing same-tier faces NOW
@@ -16818,8 +16894,15 @@ impl<
             }
         }
         let flood_done = self.now_us();
-        self.replay_declarations_to_new_face(id, tier);
-        self.end_initial_declarations(id, tier);
+        // A face taken over that is to wait does so once every face is
+        // ([`FaceRouter::wait_for_gateways`]).
+        let waits = coming == taken_over::Coming::New && self.wait_for_gateways(id);
+        if !waits {
+            self.replay_declarations_to_new_face(id, tier);
+        }
+        if coming == taken_over::Coming::New {
+            self.end_initial_declarations(id, tier);
+        }
         // The publishers, queriers and liveliness subscribers the node already has ask the router
         // that comes up now, as they asked the ones that were there.
         if self.router_faces().contains(&id) {
@@ -16887,7 +16970,9 @@ impl<
         if let Some(state) = self.tables.faces.get(&id) {
             state.runtime.actions.release_link_admission();
         }
-        self.shed_registry.remove(id);
+        if let Some(registry) = self.shed_registry.get() {
+            registry.remove(id);
+        }
         let (ids, keys) = self.tables.mesh_ids_mut();
         ids.forget_face(keys, id);
         // OBLIGATION-1: purge ALL FaceId-keyed leaf state BEFORE the linkless
@@ -17613,6 +17698,9 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // link-local alias for resolution; the Request/Response query
                 // plane is the COMPUTE slice.
                 NetworkMessage::Declare(declare) => {
+                    if on.hear_handled(id, declare) {
+                        return;
+                    }
                     // A solicited answer on a gateway face, to an interest THIS node
                     // brokered, belongs to the client that is waiting: consumed here, and
                     // not a topology change for the ordinary ingest.
@@ -17906,6 +17994,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.host.leaves_long_request(wire)
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }
@@ -17934,26 +18026,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     type Engine = L;
 
     fn register(&self, id: FaceId, face: &F) {
-        let mut on = self.on_tables_mut();
-        // The accept loop mints every id once (`FaceId::mint`), so a face still held under this one
-        // is gone, and leaves as any face does: its seat is no other's while a route names it.
-        while on.tables.faces.contains_key(&id) {
-            drop(on);
-            self.deregister(id);
-            on = self.on_tables_mut();
-        }
-        let moved_graph = on.register(id, face);
-        // A face that joined may be a gateway of a region, which moves what is advertised. It can
-        // be one only through the link it adds to a mesh's graph, the filter's one input a face
-        // moves (`GatewayView` reads the graphs, and every holder's change of what it holds is
-        // propagated where it is made): a face that added none, a client's, is not reconciled
-        // for, so its coming costs no walk of every token held.
-        #[cfg(feature = "routing-token-tables")]
-        if moved_graph {
-            on.reconcile_token_advertisements();
-        }
-        #[cfg(not(feature = "routing-token-tables"))]
-        let _ = moved_graph;
+        self.enrol(id, face, taken_over::Coming::New);
     }
 
     /// The face leaves, and nothing is sent to it once this has returned
@@ -17980,6 +18053,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
             let mut on = self.on_tables_mut();
             // Reconciled only for a face whose link left a mesh's graph, as on its coming.
             let (moved_graph, left) = on.deregister(id);
+            // The face may be the gateway another waited for.
+            on.go_on_past_gateways();
             #[cfg(feature = "routing-token-tables")]
             if moved_graph {
                 on.reconcile_token_advertisements();
@@ -18033,9 +18108,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         // The tables are written only where a tree is due: a write publishes a version and has the
         // node's own face look at the tables again, and a node at rest would do both every period.
         // A tree made due after the look is the next tick's.
-        let due = self.on_tables().trees_due();
-        if due {
-            self.on_tables_mut().flush_trees();
+        let (due, overdue) = {
+            let on = self.on_tables();
+            (on.trees_due(), on.gateways_overdue())
+        };
+        if due || overdue {
+            let mut on = self.on_tables_mut();
+            on.flush_trees();
+            on.go_on_past_gateways();
         }
         self.on_tables().tick();
         // Transitions a telling that unwound left queued are told with no write to wait for.
@@ -18086,10 +18166,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
         Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>
     }
 
-    /// The held face is asked to close through the registry that holds the handle of every
-    /// session of this router, which a thread other than the loop's can use.
+    /// The session behind the face is asked to close with the tables let go of, as the close writes.
     fn close_face(&self, id: FaceId) -> bool {
-        self.shed_registry.close_replaced(id)
+        let held = self
+            .tables
+            .read()
+            .faces
+            .get(&id)
+            .map(|face| face.runtime.actions.clone());
+        let Some(actions) = held else {
+            return false;
+        };
+        actions.close_for_replacement();
+        true
     }
 
     fn south_partition(&self) -> SouthPartition {
@@ -19423,6 +19512,25 @@ mod tests {
         );
     }
 
+    /// A face told a list once one came in on it, one of no entry among them, and no other face
+    /// told it: an open waits for each node by itself. A face that comes up in its place told
+    /// none. Turned red by a list noted for every face, or by the nodes it names.
+    #[test]
+    fn a_list_is_told_by_the_face_it_came_in_on_whatever_it_names() {
+        let fwd = RouterForwarder::peer(zid(0x01));
+        for (id, z) in [(0, 0xAA), (1, 0xBB)] {
+            fwd.register(FaceId(id), &face(zid(z), WIRE_ROUTER).0);
+        }
+        let told = || [0, 1, 2].map(|id| fwd.list_told(FaceId(id)));
+        assert_eq!(told(), [false; 3], "no list came, and no face 2 is held");
+        let empty = build_linkstate_oam_owned(&list(Vec::new())).expect("build oam");
+        forward_one(&fwd, FaceId(1), NetworkMessage::Oam(empty));
+        assert_eq!(told(), [false, true, false], "face 1 told one of no entry");
+        fwd.deregister(FaceId(1));
+        fwd.register(FaceId(1), &face(zid(0xBB), WIRE_ROUTER).0);
+        assert_eq!(told(), [false; 3], "the link that came up since told none");
+    }
+
     /// A face owes the end of its initial declarations until the end comes in, whether read on
     /// its link or handed over by the engine with what the peer declared before the router held
     /// the face; a face that owes none, and one the router does not hold, are told apart.
@@ -19702,6 +19810,62 @@ mod tests {
             vec![asked[1]],
             "the end of a subscriber is a Final under the id it asked under"
         );
+    }
+
+    /// The interest of a node's liveliness subscriber goes to its router in the form the node's
+    /// policies state: asking for key expressions or not (`liveliness-interest-keyexprs`), and
+    /// with the QoS extension or not (`liveliness-interest-qos`). Turned red by a router that
+    /// writes it in one form whatever they say (`OnTables::send_own_interest`).
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_nodes_liveliness_subscriber_asks_in_the_form_its_policies_state() {
+        use wz_session_core::declare_ext_qos::{read_interest_qos, QOS_DECLARE};
+        use wz_session_core::policy::{
+            LivelinessInterestKeyexprs, LivelinessInterestQos, SessionPolicy,
+        };
+        let mut read = 0usize;
+        for keyexprs in [
+            LivelinessInterestKeyexprs::Ask,
+            LivelinessInterestKeyexprs::Omit,
+        ] {
+            for qos in [LivelinessInterestQos::Omit, LivelinessInterestQos::Carry] {
+                let mut policy = SessionPolicy::defaults();
+                if policy
+                    .select_liveliness_interest_keyexprs(keyexprs)
+                    .is_err()
+                    || policy.select_liveliness_interest_qos(qos).is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Peer,
+                    zid(0x05),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (router, sink) = face(zid(0xAA), WIRE_ROUTER);
+                fwd.register(FaceId(0), &router);
+                sink.reset();
+                fwd.ask_local_tokens(1, "live/**", true, true);
+                let asked = forwarded_interest(&sink.frame_bytes(0));
+                let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
+                    .expect("an interest that asks has a body");
+                assert!(body.to(), "it asks for tokens");
+                assert_eq!(
+                    body.ke(),
+                    keyexprs == LivelinessInterestKeyexprs::Ask,
+                    "{keyexprs:?}"
+                );
+                assert_eq!(
+                    read_interest_qos(&asked) == QOS_DECLARE,
+                    qos == LivelinessInterestQos::Carry,
+                    "{qos:?}"
+                );
+                read += 1;
+            }
+        }
+        assert_ne!(read, 0, "the build holds a form");
     }
 
     /// A router has no router to ask: the publisher of its own session keeps its interest for
@@ -28058,35 +28222,6 @@ mod tests {
         }
     }
 
-    /// The values of a few regions stay inline and the ones past them move to the heap, in the
-    /// order they were pushed either way.
-    #[test]
-    fn region_values_keep_their_order_inline_and_past_it() {
-        let entry = |n: usize| {
-            let region = if n.is_multiple_of(2) {
-                Region::North
-            } else {
-                Region::Local
-            };
-            (region, (!n.is_multiple_of(3)).then_some(n as u32))
-        };
-        let mut values: RegionValues<u32> = RegionValues::default();
-        assert!(values.as_slice().is_empty());
-        for n in 0..3 * INLINE_REGIONS {
-            values.push(entry(n));
-            assert_eq!(
-                matches!(values, RegionValues::Inline { .. }),
-                n < INLINE_REGIONS,
-                "inline while it fits, after {n}"
-            );
-            let expected: Vec<(Region, Option<u32>)> = (0..=n).map(entry).collect();
-            assert_eq!(values.as_slice(), expected.as_slice(), "after {n}");
-        }
-        let collected: RegionValues<u32> = (0..INLINE_REGIONS + 1).map(entry).collect();
-        let expected: Vec<(Region, Option<u32>)> = (0..INLINE_REGIONS + 1).map(entry).collect();
-        assert_eq!(collected.as_slice(), expected.as_slice());
-    }
-
     #[test]
     fn client_undeclare_without_prior_sub_is_silent() {
         // A client UndeclareSubscriber for a keyexpr it never subscribed floods no
@@ -28651,7 +28786,7 @@ mod tests {
                 "{who}: the source info is sent once: {chain:?}"
             );
             assert_eq!(
-                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn),
+                wz_session_core::sample::extract_source_info(chain).map(|s| s.sn()),
                 Some(2),
                 "{who}: the entry sent is the last one received"
             );
@@ -33788,6 +33923,102 @@ mod tests {
         assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
+    /// An Err of a queryable the node hosts goes to a querier in the form the node's policies
+    /// state: under the query's key or none (`reply-err-key`), and at the query's QoS or
+    /// zenoh-pico's own (`reply-err-qos`). The CONTROL is a reply that is no Err, which goes under
+    /// its key at the query's QoS whatever they say. Turned red by a router that writes every reply
+    /// as its queryable made it (`OnTables::send_queryable_reply`).
+    #[test]
+    fn a_hosted_queryables_err_goes_in_the_form_the_nodes_policies_state() {
+        use wz_session_core::declare_ext_qos::{read_response_qos, set_request_qos};
+        use wz_session_core::policy::{ReplyErrKey, ReplyErrQos, SessionPolicy};
+        use wz_session_core::reply_stage::ReplyParts;
+        let asked = wz_session_core::sample::QosLevel::from_parts(
+            wz_session_core::qos::Priority::RealTime,
+            wz_session_core::qos::CongestionControl::Drop,
+            true,
+        );
+        let mut read = 0usize;
+        for key in [ReplyErrKey::QueryKey, ReplyErrKey::Empty] {
+            for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
+                let mut policy = SessionPolicy::defaults();
+                if policy.select_reply_err_key(key).is_err()
+                    || policy.select_reply_err_qos(qos).is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Router,
+                    zid(0x01),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (querier, sink) = face(zid(0xAA), WIRE_CLIENT);
+                fwd.register(FaceId(0), &querier);
+                fwd.tick();
+                fwd.host_queryable(
+                    test_entity_id(),
+                    "demo/h",
+                    true,
+                    Box::new(
+                        |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                            let _ = out.send(AnswerParts::put(b"now"));
+                            let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+                                None, None, b"no",
+                            ));
+                        },
+                    ),
+                );
+                sink.reset();
+                let NetworkMessage::Request(mut request) = request_best(41, "demo/h") else {
+                    panic!("a query is a Request");
+                };
+                set_request_qos(&mut request, asked).expect("the request carries a QoS");
+                forward_one(&fwd, FaceId(0), NetworkMessage::Request(request));
+                let sent: Vec<_> = responses_in(&sink)
+                    .iter()
+                    .map(|response| {
+                        (
+                            wireexpr_is_empty(&response.keyexpr.body),
+                            read_response_qos(response),
+                        )
+                    })
+                    .collect();
+                let err = (
+                    key == ReplyErrKey::Empty,
+                    match qos {
+                        ReplyErrQos::DataBlock => ReplyParts::DATA_BLOCK_ERR_QOS,
+                        ReplyErrQos::Query => asked,
+                    },
+                );
+                assert_eq!(sent, [(false, asked), err], "{key:?} at {qos:?}");
+                read += 1;
+            }
+        }
+        assert_ne!(read, 0, "the build holds a form");
+    }
+
+    /// The Responses a recorded sink was sent, in their order.
+    fn responses_in(sink: &RecordingLinkDriver) -> Vec<ResponseOwned> {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
+        (0..sink.frame_count())
+            .flat_map(|index| {
+                let InboundFrame::Frame { payload, .. } =
+                    parse_inbound(&sink.frame_bytes(index)).expect("parse frame")
+                else {
+                    panic!("not a Frame");
+                };
+                parse_frame_payload(&payload).expect("parse payload")
+            })
+            .filter_map(|message| match message {
+                NetworkMessage::Response(response) => Some(*response),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A hosted queryable that keeps its query keeps the branch open: the final waits for the
     /// last hold to be dropped, replies made meanwhile reach the querier, and a reply made after
     /// the query timed out is dropped.
@@ -34910,13 +35141,27 @@ mod tests {
         );
     }
 
+    /// A router whose policies are zenoh's own.
+    fn under_zenohs_policies(self_zid: Zid) -> RouterForwarder {
+        RouterForwarder::for_node(
+            WhatAmI::Router,
+            self_zid,
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        )
+    }
+
     /// What the router's tables hold for a key is counted by the locality that admits it: a
     /// declaration of a face is a remote one, a queryable the node hosts is the session's own,
-    /// and a queryable of a face matches a querier only when its key includes the querier's.
+    /// and a queryable of a face matches a querier, under zenoh's policies, only when its key
+    /// includes the querier's.
     #[test]
     fn matching_counts_the_declarations_the_locality_admits() {
         use wz_session_core::locality::Locality;
-        let fwd = RouterForwarder::new(zid(0x01));
+        let fwd = under_zenohs_policies(zid(0x01));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
         fwd.tick();
@@ -34983,6 +35228,58 @@ mod tests {
         assert!(!fwd.matching(MatchPlane::Subscribers, "demo/p/x", Locality::Any));
     }
 
+    /// A matching status counts another node's queryable as the node's `querier-matching-includes`
+    /// says, whether a client the node brokers or a peer of a mesh declared it: on, one narrower
+    /// than the querier's key does not match, off, it does; where a get on the key is sent, it is
+    /// under either value. A querier that asks for complete queryables is matched only by a
+    /// complete one that includes its key, whatever is asked. Turned red by
+    /// `QueryableRule::of` that reads no policy for a matching status, or that reads it for where
+    /// a get goes.
+    #[test]
+    fn matching_counts_a_faces_queryable_as_the_nodes_policy_says() {
+        use wz_session_core::locality::Locality;
+        use wz_session_core::policy::{QuerierMatchingIncludes, SessionPolicy};
+        for includes in [false, true] {
+            for whatami in [WIRE_CLIENT, WIRE_PEER] {
+                let mut policy = SessionPolicy::defaults();
+                if policy
+                    .select_querier_matching_includes(QuerierMatchingIncludes::from(includes))
+                    .is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Router,
+                    zid(0x01),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (remote, _sink) = face(zid(0xAA), whatami);
+                fwd.register(FaceId(0), &remote);
+                fwd.tick();
+                forward_one(&fwd, FaceId(0), declare_qabl("demo/q/part", true));
+                let asked = |plane: MatchPlane, key: &str| {
+                    let every = fwd.matching(plane, key, Locality::Remote);
+                    let one = fwd.matching_to(plane, key, zid(0xAA).as_slice());
+                    assert_eq!(every, one, "{plane:?} on {key} of its one node");
+                    every
+                };
+                for complete_required in [false, true] {
+                    let status = MatchPlane::Queryables { complete_required };
+                    let answering = MatchPlane::Answering { complete_required };
+                    assert!(asked(status, "demo/q/part") && asked(answering, "demo/q/part"));
+                    assert_eq!(
+                        asked(status, "demo/q/**"),
+                        !includes && !complete_required,
+                        "includes {includes}, complete {complete_required}"
+                    );
+                    assert_eq!(asked(answering, "demo/q/**"), !complete_required);
+                }
+            }
+        }
+    }
+
     /// A Put the node's own session addresses to one node goes to that node's face alone, and only
     /// where that node declared a subscriber that matches: C, a client that declared the key, is
     /// sent the one addressed to it and B, which declared it too, is not; a node that declared
@@ -34996,7 +35293,7 @@ mod tests {
     #[test]
     fn a_put_addressed_to_one_node_goes_to_that_nodes_face_alone() {
         use wz_session_core::locality::Locality;
-        let fwd = RouterForwarder::new(zid(0x01));
+        let fwd = under_zenohs_policies(zid(0x01));
         let (b, sink_b) = face(zid(0xBB), WIRE_CLIENT);
         let (c, sink_c) = face(zid(0xCC), WIRE_CLIENT);
         let (d, sink_d) = face(zid(0xDD), WIRE_CLIENT);

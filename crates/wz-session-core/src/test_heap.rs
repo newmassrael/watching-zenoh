@@ -7,8 +7,7 @@
 //!
 //! A test asks only for the call it weighs: an assertion that fails inside [`refused`] cannot
 //! allocate its message, so each assertion is made after it. A test that weighs what a call takes
-//! and gives back reads it by `weighed`, and one that refuses a call's later allocations alone
-//! by `refused_after`.
+//! and gives back reads it by `weighed`.
 
 use core::cell::Cell;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -19,19 +18,16 @@ struct Refusing;
 std::thread_local! {
     /// Whether every allocation this thread asks for is refused now.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
-    /// How many allocations this thread may still be given before every one is refused, when a
-    /// test counts them (`refused_after`).
-    static GIVEN_BEFORE_REFUSAL: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 std::thread_local! {
     /// The bytes this thread was given and gave back while a test weighs them (`weighed`).
     static WEIGHED: Cell<Option<Weight>> = const { Cell::new(None) };
 }
 
 /// The bytes a thread was given and gave back while [`weighed`] ran.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Weight {
     /// The bytes of every allocation given.
@@ -51,18 +47,8 @@ pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
     answer
 }
 
-/// `run`'s answer, the calling thread given its first `given` allocations while it runs and
-/// refused every one after: what a caller meets when the heap fills partway through a call.
-#[cfg(feature = "alloc")]
-pub(crate) fn refused_after<R>(given: usize, run: impl FnOnce() -> R) -> R {
-    GIVEN_BEFORE_REFUSAL.with(|left| left.set(Some(given)));
-    let answer = run();
-    GIVEN_BEFORE_REFUSAL.with(|left| left.set(None));
-    answer
-}
-
 /// `run`'s answer and the bytes the calling thread was given and gave back while it ran.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub(crate) fn weighed<R>(run: impl FnOnce() -> R) -> (R, Weight) {
     WEIGHED.with(|weight| weight.set(Some(Weight::default())));
     let answer = run();
@@ -70,28 +56,15 @@ pub(crate) fn weighed<R>(run: impl FnOnce() -> R) -> (R, Weight) {
     (answer, weight)
 }
 
-/// Whether the allocation being asked for is refused: every one inside [`refused`], and those past
-/// the count `refused_after` gives.
+/// Whether the allocation being asked for is refused: every one inside [`refused`].
 fn refusing() -> bool {
-    if REFUSING.try_with(Cell::get).unwrap_or(false) {
-        return true;
-    }
-    GIVEN_BEFORE_REFUSAL
-        .try_with(|left| match left.get() {
-            Some(0) => true,
-            Some(more) => {
-                left.set(Some(more - 1));
-                false
-            }
-            None => false,
-        })
-        .unwrap_or(false)
+    REFUSING.try_with(Cell::get).unwrap_or(false)
 }
 
 /// Count `bytes` taken, or with `back` given back, on a thread whose test weighs them; a `block`
 /// taken counts as one allocation given, a block grown in place does not.
 fn weigh(bytes: usize, back: bool, block: bool) {
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     let _ = WEIGHED.try_with(|weight| {
         if let Some(mut now) = weight.get() {
             if back {
@@ -103,7 +76,7 @@ fn weigh(bytes: usize, back: bool, block: bool) {
             weight.set(Some(now));
         }
     });
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(not(all(feature = "alloc", not(feature = "heap-tables-refused"))))]
     let _ = (bytes, back, block);
 }
 

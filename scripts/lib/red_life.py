@@ -902,10 +902,9 @@ def submit_item(root: Path, commit: str) -> int:
 
 def land_change(root: Path, file: str, branch: str, text: str, message: str,
                 submit: Callable[[Path, str], int]) -> tuple[int, str]:
-    """A sheriff's `--land` (this one's of WRITES, perf_landings.py's of its register): `file`, relative to
-    `root`, written as `text`, committed alone on the branch `<branch>-<the commit it is read at>`, and
-    submitted (`submit`), when it differs from the checkout's; nothing when it does not, so a reading
-    that changes nothing lands nothing. The checkout must be clean: what is committed is the sheriff's
+    """The sheriff's `--land`: `file`, relative to `root`, written as `text`, committed alone on the branch
+    `<branch>-<the commit it is read at>`, and submitted (`submit`), when it differs from the checkout's; nothing
+    when it does not, so a reading that changes nothing lands nothing. The checkout must be clean: what is committed is the sheriff's
     reading and nothing else."""
     path = root / file
     if git(root, "status", "--porcelain").strip():

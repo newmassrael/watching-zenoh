@@ -81,6 +81,7 @@ use crate::link::{BoxedLinkDriver, SessionRuntime};
 use crate::peer_tables::PeerTables;
 use crate::session_actions::SessionLinkActions;
 use crate::session_init_params::SessionInitParams;
+use crate::session_settings::SettingsOwned;
 
 /// What every handle to one slot shares: how many handles are out, and how to
 /// free the slot when the last of them goes. The first field of its cell
@@ -535,7 +536,10 @@ where
         self,
         params: impl FnOnce() -> SessionInitParams,
         clock: T,
-    ) -> (SlotRef<R, T>, &'static mut E) {
+    ) -> (SlotRef<R, T>, &'static mut E)
+    where
+        R::Settings: SettingsOwned,
+    {
         let params = params();
         let cell = self.cell;
         // The peer tables are the slot's and outlive each session in it: every session opened here

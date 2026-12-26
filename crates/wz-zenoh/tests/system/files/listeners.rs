@@ -118,6 +118,35 @@ fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
     );
 }
 
+/// A session's sockets are placed as its endpoints state, read back from the kernel: the listener's on
+/// the device it names, the dial's at the address it binds by, each with its mark; the put of a link
+/// between them still arrives. Turned red by an open that refuses the keys, or one whose dial or
+/// listener is not handed the endpoint they stand in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sessions_sockets_are_placed_as_its_endpoints_state() {
+    use wz_host_test_support::socket_place::{of_dial_to, of_listener};
+
+    let listener = opened(peer(&["tcp/127.0.0.1:0#iface=lo;dscp=0x28"], &[]));
+    let at = reached_at(&listener);
+    let port = at.rsplit(':').next().and_then(|port| port.parse().ok());
+    let port = port.unwrap_or_else(|| panic!("a port the kernel chose: {at}"));
+    let held = of_listener(port);
+    assert_eq!((held.device.as_str(), held.class), ("lo", 0x28));
+    let dialler = opened(peer(&[], &[&format!("{at}#bind=127.0.0.2:0;dscp=0x50")]));
+    let subscriber = dialler.declare_subscriber("lab/coop/placed").wait();
+    let subscriber = subscriber.expect("declares");
+    let publisher = listener.declare_publisher("lab/coop/placed").wait();
+    let publisher = publisher.expect("declares");
+    matched(&publisher);
+    let held = of_dial_to(port);
+    assert_eq!((held.device.as_str(), held.class), ("", 0x50));
+    assert_eq!(held.local.ip().octets(), [127, 0, 0, 2]);
+    publisher.put("p").wait().expect("puts");
+    let heard = subscriber.recv().expect("the subscriber stands");
+    assert_eq!(heard.payload().to_bytes(), b"p".as_slice());
+}
+
 /// Each end of a link over loopback lists the NICs the host names for its loopback address, the names
 /// its stack gave the link's local address when the link was made. Turned red by a link that keeps no
 /// NIC of its making, listed as none (upstream's reading of a lookup that failed), or one that names

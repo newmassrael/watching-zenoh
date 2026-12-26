@@ -43,9 +43,6 @@ const GENERATION: u32 = 0xFFFF_0000;
 const PUBLISHED: u32 = 1;
 /// The row's filter holds what it filters back.
 const HOLDS_BACK: u32 = 1 << 1;
-/// Every write of the row's entity is addressed to one node, which the plain way, written to every
-/// face, never reaches alone.
-const NODE: u32 = 1 << 2;
 /// The row keeps no plain way: a write that brings nothing of its own is sent the general way.
 const NO_WAY: u32 = 1 << 3;
 /// The row's plain way admits the session's own subscribers.
@@ -239,6 +236,12 @@ fn lay_words<R>(
             *bits |= bit;
         }
     }
+    keep_words(words, written, now);
+}
+
+/// Leave of the words `written` names those at the places `now` names, the rest cleared, and
+/// `written` naming `now`.
+fn keep_words(words: &[AtomicU32; FILTER_ROWS], written: &Places, now: [u32; PLACE_WORDS]) {
     let mut base = 0usize;
     for (was, now) in written.0.iter().zip(now) {
         let mut gone = set_mark_word(was, now) & !now;
@@ -316,20 +319,15 @@ impl FilterVerdicts {
             if verdict.shut_peers {
                 word |= SHUT_PEERS;
             }
-            if row.node().is_some() {
-                word |= NODE;
-            }
             word
         });
     }
 
-    /// Whether no row's word is written: none was since the last [`Self::publish`] of no row, or
-    /// ever. Read by the words' one writer, under the session's lock.
-    pub fn none_written(&self) -> bool {
-        self.written
-            .0
-            .iter()
-            .all(|word| word.load(Ordering::Relaxed) == 0)
+    /// Clear the word of every row written, as [`Self::publish`] of no row does, with nothing of
+    /// the session read: what a session that keeps no write filter leaves. Nothing is stored where
+    /// none was written.
+    pub fn clear(&self) {
+        keep_words(&self.words, &self.written, [0; PLACE_WORDS]);
     }
 
     /// Whether the write filter `filter` holds what it filters back, as last written: `None`
@@ -339,9 +337,8 @@ impl FilterVerdicts {
     }
 
     /// How a put through the write filter `filter` that `brings` what it says goes, as last
-    /// written: held back, not plain on this session (a plain put of a row addressed to one node,
-    /// a bare put of a row that keeps no way, a plain put a subscriber of the session wants), or
-    /// as it came. `None` where nothing was written for that row.
+    /// written: held back, not plain on this session (a bare put of a row that keeps no way, a
+    /// plain put a subscriber of the session wants), or as it came. `None` where nothing was written for that row.
     ///
     /// A put that states where it may go is held back by that reach, whatever reach the row keeps
     /// (the word's two halves, [`RowVerdict::shut_own`] and [`RowVerdict::shut_peers`]): its
@@ -364,11 +361,10 @@ impl FilterVerdicts {
             PutBrings::Nothing if word & NO_WAY != 0 => return Some(PutWay::NotPlain),
             PutBrings::Nothing => word & WAY_LOCAL != 0,
         };
-        let plain = word & NODE == 0 && !(local && word & WANTED_HERE != 0);
-        Some(if plain {
-            PutWay::Goes
-        } else {
+        Some(if local && word & WANTED_HERE != 0 {
             PutWay::NotPlain
+        } else {
+            PutWay::Goes
         })
     }
 }
@@ -504,6 +500,11 @@ mod ways {
             });
         }
 
+        /// Clear every way written, as [`FilterVerdicts::clear`] clears the verdicts.
+        pub fn clear(&self) {
+            super::keep_words(&self.words, &self.written, [0; super::PLACE_WORDS]);
+        }
+
         /// The plain way the write filter `filter` keeps, as last written: `None` where it keeps
         /// none, or nothing was written for that row.
         pub fn plain_way(&self, filter: WriteFilterHandle) -> Option<PlainPutParams> {
@@ -560,7 +561,7 @@ mod ways {
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod held;
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
-pub use held::{HeldPuts, Kept};
+pub use held::{HeldPuts, Kept, PutSlots};
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,6 +595,35 @@ mod tests {
             assert_eq!(mark_stores::of(|| written.clear()), 1);
             assert_eq!(written.0[0].load(Ordering::Relaxed), 0);
         }
+    }
+
+    /// Clearing the verdicts leaves no word of a row and no place named, and stores no set word
+    /// where none was written. The CONTROL is the verdict read back before. Turned red by a clear
+    /// that leaves a word (`keep_words`), or one that writes a set that names no place.
+    #[test]
+    fn cleared_verdicts_name_no_row() {
+        let verdicts = FilterVerdicts::new();
+        assert_eq!(mark_stores::of(|| verdicts.clear()), 0, "none was written");
+        let at = FILTER_ROWS - 1;
+        lay_words(
+            &verdicts.words,
+            &verdicts.written,
+            [at],
+            |&at| at,
+            |_| PUBLISHED | HOLDS_BACK,
+        );
+        assert_eq!(
+            verdicts.words[at].load(Ordering::Relaxed),
+            PUBLISHED | HOLDS_BACK,
+            "CONTROL"
+        );
+        assert_eq!(mark_stores::of(|| verdicts.clear()), 1);
+        assert_eq!(verdicts.words[at].load(Ordering::Relaxed), 0);
+        assert!(verdicts
+            .written
+            .0
+            .iter()
+            .all(|word| word.load(Ordering::Relaxed) == 0));
     }
 
     /// Each row's word is stored at the row's place, a row past the table is written nowhere, and

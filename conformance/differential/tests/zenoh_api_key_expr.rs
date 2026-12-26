@@ -432,8 +432,14 @@ fn compare(group: &str, up: &[String], wz: &[String]) {
 #[test]
 fn key_expressions_made_by_every_route() {
     let (u, w) = (up::constructors(), wz::constructors());
-    assert!(u.iter().any(|l| l.starts_with("\"a/b\": new=Ok(a/b)")), "{u:#?}");
-    assert!(u.iter().any(|l| l.starts_with("\"a//b\": new=Err(")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.starts_with("\"a/b\": new=Ok(a/b)")),
+        "{u:#?}"
+    );
+    assert!(
+        u.iter().any(|l| l.starts_with("\"a//b\": new=Err(")),
+        "{u:#?}"
+    );
     compare("constructors", &u, &w);
 }
 
@@ -450,14 +456,21 @@ fn the_unchecked_constructors_and_the_conversions() {
 fn what_is_done_with_a_key_expression() {
     let (u, w) = (up::operations(), wz::operations());
     assert!(u.iter().any(|l| l.contains("concat(\"*\")=Err(")), "{u:#?}");
-    assert!(u.iter().any(|l| l.contains("nonwild_prefix=Some(\"a\")")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.contains("nonwild_prefix=Some(\"a\")")),
+        "{u:#?}"
+    );
     compare("operations", &u, &w);
 }
 
 #[test]
 fn key_expressions_in_and_out_of_serde() {
     let (u, w) = (up::serde(), wz::serde());
-    assert!(u.iter().any(|l| l.starts_with("from json \"a/b\": Ok(a/b)")), "{u:#?}");
+    assert!(
+        u.iter()
+            .any(|l| l.starts_with("from json \"a/b\": Ok(a/b)")),
+        "{u:#?}"
+    );
     compare("serde", &u, &w);
 }
 
@@ -471,7 +484,10 @@ fn the_dummy_and_the_names_the_module_re_exports() {
 #[test]
 fn selectors_made_and_unmade() {
     let (u, w) = (up::selectors(), wz::selectors());
-    assert!(u.iter().any(|l| l.contains("debug=sel\"a/b?x=1;y=2\"")), "{u:#?}");
+    assert!(
+        u.iter().any(|l| l.contains("debug=sel\"a/b?x=1;y=2\"")),
+        "{u:#?}"
+    );
     compare("selectors", &u, &w);
 }
 

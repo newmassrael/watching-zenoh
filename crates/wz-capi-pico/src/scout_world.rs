@@ -51,6 +51,8 @@ pub(crate) struct Group {
     beside: RefCell<Option<Beside>>,
     /// How long each look at a socket with nothing to read takes, in milliseconds.
     look_ms: Cell<u64>,
+    /// Whether a socket opens to ask the group.
+    opens: Cell<bool>,
 }
 
 impl Group {
@@ -75,6 +77,11 @@ impl Group {
     /// for an open, which looks between waits of its own that the group sees nothing of.
     pub(crate) fn each_look_takes(&self, ms: u64) {
         self.look_ms.set(ms);
+    }
+
+    /// Have no socket open to ask the group from here on.
+    pub(crate) fn opens_no_socket(&self) {
+        self.opens.set(false);
     }
 
     /// How many Scouts the group was sent.
@@ -105,9 +112,9 @@ pub(crate) fn lookup() -> Option<LookupPort> {
     stands().then(LookupPort::of::<LookSocket<GroupSocket>>)
 }
 
-/// A scout's window over a socket of the calling thread's group.
-pub(crate) fn window(clock: &impl ClockSource, ask: ScoutAsk, table: &mut HelloTable<'_>) {
-    scout_window::<GroupSocket, _>(clock, ask, table);
+/// A scout's window over a socket of the calling thread's group: whether one opened.
+pub(crate) fn window(clock: &impl ClockSource, ask: ScoutAsk, table: &mut HelloTable<'_>) -> bool {
+    scout_window::<GroupSocket, _>(clock, ask, table)
 }
 
 /// The group a test stood up on its thread, which is gone when this is.
@@ -125,6 +132,7 @@ impl ScoutingGroup {
             named: Cell::new(0),
             beside: RefCell::new(None),
             look_ms: Cell::new(0),
+            opens: Cell::new(true),
         });
         let before = GROUP.with(|here| here.borrow_mut().replace(Rc::clone(&group)));
         assert!(before.is_none(), "one group stands on a thread at a time");
@@ -156,7 +164,7 @@ impl DatagramSocket for GroupSocket {
     type Waits = NoWaits;
 
     fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
-        let group = here().ok_or(())?;
+        let group = here().filter(|group| group.opens.get()).ok_or(())?;
         let socket = group.named.get();
         group.named.set(socket + 1);
         group.sockets.borrow_mut().push(Open {
@@ -262,11 +270,13 @@ mod tests {
     use super::ScoutingGroup;
     use crate::config::ConfigState;
     use crate::result::{
-        ZResult, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_SCOUT_NO_RESULTS, Z_OK,
+        ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        Z_ERR_SCOUT_NO_RESULTS, Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK,
     };
     use crate::scout::{
         z_closure_hello, z_closure_hello_move, z_hello_zid, z_loaned_hello_t,
-        z_owned_closure_hello_t, z_scout, Z_CONFIG_SCOUTING_TIMEOUT_KEY,
+        z_owned_closure_hello_t, z_scout, Z_CONFIG_MULTICAST_LOCATOR_KEY,
+        Z_CONFIG_SCOUTING_TIMEOUT_KEY,
     };
     use crate::time_base::zext_config_set_time_base;
     use crate::world_time::WorldTime;
@@ -540,6 +550,52 @@ mod tests {
                 len,
             )
         })
+    }
+
+    /// A scout with no socket to ask from is refused at once, with the locator's code where it names
+    /// the interface and as a link that did not open where the host has none, no Scout sent; the
+    /// CONTROL is the same two scouts of a group a socket opens for. Turned red by a scout that
+    /// answers success for a window that never began.
+    #[test]
+    fn a_scout_with_no_socket_to_ask_from_is_refused() {
+        const CASES: [(&core::ffi::CStr, ZResult); 2] = [
+            (
+                c"udp/224.0.0.224:7446#iface=named",
+                Z_ERR_CONFIG_LOCATOR_INVALID,
+            ),
+            (c"udp/224.0.0.224:7446", Z_ERR_TRANSPORT_OPEN_FAILED),
+        ];
+        for (locator, refused) in CASES {
+            let time = standing();
+            let group = group_of(&time);
+            let ask = || {
+                let mut config = scouting(&time, BUDGET_MS);
+                // SAFETY: live values, which the scout consumes.
+                unsafe {
+                    assert_eq!(
+                        zp_config_insert(
+                            z_config_loan_mut(&mut config),
+                            Z_CONFIG_MULTICAST_LOCATOR_KEY,
+                            locator.as_ptr()
+                        ),
+                        Z_OK
+                    );
+                    telling(&|_| {}, |closure| {
+                        z_scout(
+                            z_config_move(&mut config),
+                            z_closure_hello_move(closure),
+                            core::ptr::null(),
+                        )
+                    })
+                }
+            };
+            assert_eq!(ask(), Z_OK, "CONTROL: {locator:?}");
+            let ended = time.now_ms();
+            group.opens_no_socket();
+            assert_eq!(ask(), refused, "{locator:?}");
+            assert_eq!(time.now_ms(), ended, "{locator:?}: it waited for nobody");
+            assert_eq!(group.scouts(), 1, "{locator:?}: the CONTROL's");
+        }
     }
 
     /// A scout asked from inside a scout's callback runs a window of its own for its whole budget

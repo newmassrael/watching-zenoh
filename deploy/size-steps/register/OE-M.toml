@@ -1,0 +1,13 @@
+title = "the first key id a dictionary leaves is asked once"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.5"
+status = "branch"
+branch = "open-mint-next-1226"
+change = "I4aa53e92e6cf27a6e403bc1c4831083f7de1ec7c"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The step moves the first declaration of a session that holds a dictionary of shared key ids. The
+# four images judged at 8f930f0f5b0 against 490bfbd9d54, each section of the same size.
+estimate = [-100, 100]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]

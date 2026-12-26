@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The upper tester of the zenoh conformance test suite above wz's own crate of zenoh's Rust API, on
+# the cooperative engine: the source of `..`, which is above upstream's, with the other
+# `zenoh`. A package of its own, because the two crates have one name and the source says it; of the
+# workspace of `..`, so that both are locked and built by one lock file, and under it, where the
+# lanes' reader looks for the packages of a workspace.
+[package]
+name = "wz-conformance-ut-zenoh-wz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "ut-zenoh-wz"
+path = "../src/main.rs"
+
+[dependencies]
+# `unstable` as `..` takes it of upstream's crate, and of its links the ones a test configuration
+# opens a session over: a stream, and by `transport_udp` a datagram and a multicast group.
+zenoh = { path = "../../../crates/wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp", "transport_udp", "unstable"] }
+zenoh-ext = { path = "../../../crates/wz-zenoh-ext", default-features = false, features = ["unstable"] }
+wz-conformance-ut = { path = "../../../crates/wz-conformance-ut" }
+wz-conformance-ut-c = { path = "../../../crates/wz-conformance-ut-c" }
+sce-forge-runtime = { path = "../../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+# The rows the program's answers are held to, and the fixture that builds the program.
+wz-conformance-suite = { path = "../../../crates/wz-conformance-suite" }
+wz-codegen-build = { path = "../../../crates/wz-codegen-build" }
+wz-host-test-support = { path = "../../../crates/wz-host-test-support" }
+socket2 = "0.6"
+
+[[test]]
+name = "wz_conformance_ut_zenoh_wz_system"
+path = "tests/system/main.rs"

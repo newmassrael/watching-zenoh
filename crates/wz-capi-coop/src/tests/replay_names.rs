@@ -93,19 +93,6 @@ fn amid_a_replay(id: ExprId, key: &str, told: bool) -> (ExprId, Option<String>) 
     }
 }
 
-/// How a get names the key declared as `id` right after a put named it `put`. The same, but where
-/// each face keeps a place of its own and no plan is written: there a get writes the link what it is
-/// owed before it names its key, and a put does not, so the get names by `id` what the put, made
-/// before that declaration was told, named whole.
-#[cfg(feature = "query")]
-fn get_after_a_put(put: &(ExprId, Option<String>), id: ExprId) -> (ExprId, Option<String>) {
-    if cfg!(all(wz_face_places, not(wz_plans), not(wz_told_at_once))) {
-        (id, None)
-    } else {
-        put.clone()
-    }
-}
-
 /// How `peer` was sent the key of each put, none of them by a declaration the peer had not been
 /// told; what it was sent of each get is [`requests_of`].
 fn names_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
@@ -182,8 +169,8 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
         #[cfg(feature = "query")]
         assert_eq!(
             requests_of(&next),
-            [get_after_a_put(&named[0], id), (id, None)],
-            "a get before the replay and one after it (seed {seed:#x})"
+            named,
+            "a get names its key as the put before it (seed {seed:#x})"
         );
         for hold in holds {
             hold.release(&*client);

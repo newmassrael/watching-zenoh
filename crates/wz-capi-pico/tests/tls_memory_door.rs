@@ -13,6 +13,8 @@
 //! RED reproduction: with the start taking the heap's block whatever was placed, the placed
 //! memory keeps its fill and the assertion on its first bytes fails.
 
+use wz_test_panics as _;
+
 use std::ffi::{CStr, CString};
 
 use base64::{engine::general_purpose, Engine};

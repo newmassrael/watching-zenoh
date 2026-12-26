@@ -21,7 +21,9 @@
 # package the performance matrix on Windows measures (docs/pico-perf-matrix.md section 6), which no
 # host profile's package carries; the release workflow never names it. `with` adds features to that preset
 # (`--with`): the preset with `udp-listen` is the build the matrix runs arm W's udp cells on, since the
-# preset has no udp/ listener (docs/pico-perf-matrix.md sections 1 and 6). Composite steps take no
+# preset has no udp/ listener (docs/pico-perf-matrix.md sections 1 and 6). `plan` is the plan the one DLL's code
+# is laid out by, made of the same build on a Linux host by the action `pico-windows-plans`; a caller that gives
+# none has a package that says so in its manifest and that no tag carries (`--first-link`). Composite steps take no
 # `timeout-minutes`, so the caller's job timeout bounds the build.
 #
 # The DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1), over the system's own
@@ -57,6 +59,10 @@ inputs:
     default: ""
   library:
     description: Empty for wz's own library; else the library name, the crate whose cdylib it is and that crate's manifest, comma separated (`NAME,CRATE,CARGO_TOML`), as `pico_windows_package.py --library --crate --manifest-path` take them
+    required: false
+    default: ""
+  plan:
+    description: Empty for a package nothing ships, whose DLL keeps its first link's order; else the plan of the build (`pico-windows-plans`), as `pico_windows_package.py --plan` takes it (the `single` form only)
     required: false
     default: ""
 outputs:
@@ -105,6 +111,7 @@ runs:
         WZ_PACKAGE_PRESET: ${{ inputs.preset }}
         WZ_PACKAGE_WITH: ${{ inputs.with }}
         WZ_PACKAGE_LIBRARY: ${{ inputs.library }}
+        WZ_PACKAGE_PLAN: ${{ inputs.plan }}
       run: |
         named=()
         if [ -n "$WZ_PACKAGE_LIBRARY" ]; then
@@ -143,12 +150,19 @@ runs:
               ;;
           esac
         fi
+        # The split form's two DLLs keep the linker's order, so nothing is said of theirs.
+        laid_out=()
+        if [ -n "$WZ_PACKAGE_PLAN" ]; then
+          laid_out=(--plan "$WZ_PACKAGE_PLAN")
+        elif [ "$WZ_PACKAGE_FORM" = single ]; then
+          laid_out=(--first-link)
+        fi
         # The packager carries no licence of its own: the licence is its maker's input, and the packages
         # these lanes make are the core's own, so they carry the core's.
         licensed=(--license-file LICENSE --license-file LICENSE-COMMERCIAL.md --notice-name watching-zenoh
                   --spdx-id "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
                   --copyright "Copyright (c) 2026 newmassrael")
-        python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM" "${named[@]}" "${licensed[@]}"
+        python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM" "${named[@]}" "${laid_out[@]}" "${licensed[@]}"
 
     - name: the package's regression test (its zip, extracted, verified, compiled against and run)
       shell: bash

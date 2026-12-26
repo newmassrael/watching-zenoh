@@ -3964,66 +3964,63 @@ mod held_table_tests {
     }
 
     /// The place, sent to the thread that reads it under the lock the walk changes it under.
+    #[cfg(feature = "model")]
     struct Reader<'a>(&'a TablePlace<4>);
 
     // SAFETY: the place is reached by one thread at a time, each holding the lock of the test
     // below while it does, and the walk lets that lock go only while it hands an event out.
+    #[cfg(feature = "model")]
     unsafe impl Send for Reader<'_> {}
 
     /// Another thread that reads the table under the lock the walk lets go of while it hands an
     /// event out finds the member the walk admitted, as a program's thread that lists the
-    /// transports does while a group's record is handed out. The CONTROL is the read the thread
-    /// makes once the walk is over, which finds the same member. Turned red by an arrival handed
-    /// out before the admission (`dispatch_multicast_message`).
+    /// transports does while a group's record is handed out: the hand-out waits for that thread,
+    /// so the read falls inside it in every schedule the model checker searches. The CONTROL is
+    /// the read made once the walk is over, which finds the same member. Turned red by an arrival
+    /// handed out before the admission (`dispatch_multicast_message`).
+    #[cfg(feature = "model")]
     #[test]
     fn a_second_thread_reading_under_the_lock_during_a_hand_out_sees_the_admitted_member() {
-        let place = running_place();
-        let lock = std::sync::Mutex::new(());
-        let (ask, asked) = std::sync::mpsc::channel::<()>();
-        let (tell, told) = std::sync::mpsc::channel::<usize>();
-        std::thread::scope(|scope| {
-            let reader = Reader(&place);
-            let shared_lock = &lock;
-            scope.spawn(move || {
-                let reader = reader;
-                while asked.recv().is_ok() {
-                    let _held = shared_lock.lock().expect("the lock is whole");
-                    // SAFETY: read under the lock the walk changes the table under.
-                    let count =
-                        unsafe { reader.0.read() }.map_or(0, |table| table.members().count());
-                    tell.send(count).expect("the walk listens");
-                }
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::Mutex;
+        check(|| {
+            let place = running_place();
+            let lock = Mutex::new(());
+            let members = |place: &TablePlace<4>| {
+                // SAFETY: each caller holds the lock the walk changes the table under.
+                unsafe { place.read() }.map_or(0, |table| table.members().count())
+            };
+            scope(|threads| {
+                let mut guard = Some(lock.lock());
+                let (reader, shared_lock) = (Reader(&place), &lock);
+                let mut reader = Some(threads.spawn(move || {
+                    let reader = reader;
+                    let _held = shared_lock.lock();
+                    members(reader.0)
+                }));
+                // SAFETY: the other thread reads the table only under `lock`, which this thread
+                // holds but while it hands an event out.
+                let mut held = unsafe { place.handle() }.expect("the place built its table");
+                let mut during = None;
+                dispatch_multicast_inbound_held(
+                    &mut held,
+                    &params(&[0x11; 4]),
+                    &join_then_keep_alive(),
+                    PEER,
+                    1_000,
+                    &mut |event: IterationEvent<'_, '_>| {
+                        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+                            guard = None;
+                            during = reader.take().map(|reader| reader.join());
+                            guard = Some(lock.lock());
+                        }
+                    },
+                    &(),
+                );
+                assert_eq!(during, Some(1), "during the hand-out");
+                assert_eq!(members(&place), 1, "CONTROL: after the walk");
+                drop(guard);
             });
-            let mut guard = Some(lock.lock().expect("the lock is whole"));
-            // SAFETY: the other thread reads the table only under `lock`, which this thread holds
-            // but while it hands an event out.
-            let mut held = unsafe { place.handle() }.expect("the place built its table");
-            let mut counts = Vec::new();
-            dispatch_multicast_inbound_held(
-                &mut held,
-                &params(&[0x11; 4]),
-                &join_then_keep_alive(),
-                PEER,
-                1_000,
-                &mut |event: IterationEvent<'_, '_>| {
-                    if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
-                        guard = None;
-                        ask.send(()).expect("the reader listens");
-                        counts.push(told.recv().expect("the reader answers"));
-                        guard = Some(lock.lock().expect("the lock is whole"));
-                    }
-                },
-                &(),
-            );
-            drop(guard);
-            ask.send(()).expect("the reader listens");
-            counts.push(told.recv().expect("the reader answers"));
-            drop(ask);
-            assert_eq!(
-                counts,
-                [1, 1],
-                "during the hand-out, and the CONTROL after the walk"
-            );
         });
     }
 }

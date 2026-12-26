@@ -67,7 +67,7 @@ use std::sync::Arc;
 // The lanes' lock and the senders' wait for room are the runtime's own (`crate::sync`), so a
 // debug build checks them with every other lock of the node: a sender that waits for room while
 // it holds another lock (the routing tables) is reported where it waits.
-use crate::sync::{now, NeverPoisoned, PlainCondvar, PlainGuard, PlainMutex, WaitTimeoutResult};
+use crate::sync::{NeverPoisoned, PlainCondvar, PlainGuard, PlainMutex, WaitTimeoutResult};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{watch, Notify};
@@ -83,6 +83,17 @@ use crate::runtime_pool::WzRuntime;
 // owns a pool under the feature (a stream, the serial link, or a datagram link).
 #[cfg(feature = "runtime-zero-copy")]
 use crate::link_tx_pool::{TxPoolStats, TxPools, TxSlotState};
+
+/// The clock the deadline of a [`PlainCondvar::wait_timeout`] is reckoned on: the host's, and in a
+/// test the one the test's waits move (`stand_in`).
+#[inline]
+fn now() -> Instant {
+    #[cfg(test)]
+    let now = crate::sync::stand_in::now();
+    #[cfg(not(test))]
+    let now = Instant::now();
+    now
+}
 
 /// R2919 — the outbound channel between a session's emit and its link's
 /// writer: one FIFO LANE per `Priority`, drained in strict ascending priority.
@@ -1857,13 +1868,12 @@ impl LaneState {
 /// for a lane that stays full (the session whose lane it is closes as unresponsive), reached
 /// earlier and without a thread. The count of those refusals is [`ParkStats::refused`].
 ///
-/// 32 is below both caps with room for the blocking tasks the runtime has besides: a host that
-/// runs the faces on a runtime capped lower sets it lower ([`set_park_budget`]).
+/// 32 is below both caps with room for the blocking tasks the runtime has besides.
 pub const DEFAULT_PARK_BUDGET: usize = 32;
 
 /// The bulkhead's counts. One per node ([`NODE_PARK_BUDGET`]); a value of its own for a test.
 pub struct ParkBudget {
-    limit: AtomicUsize,
+    limit: usize,
     parked: AtomicUsize,
     refused: AtomicU64,
 }
@@ -1892,7 +1902,7 @@ impl ParkBudget {
     /// A budget of `limit` parked senders.
     pub const fn new(limit: usize) -> Self {
         Self {
-            limit: AtomicUsize::new(limit),
+            limit,
             parked: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
         }
@@ -1900,11 +1910,10 @@ impl ParkBudget {
 
     /// Take a place, or count the refusal and say there is none.
     fn try_park(&self) -> Option<ParkPermit<'_>> {
-        let limit = self.limit.load(Ordering::Acquire);
         let took = self
             .parked
             .try_update(Ordering::AcqRel, Ordering::Acquire, |parked| {
-                (parked < limit).then_some(parked + 1)
+                (parked < self.limit).then_some(parked + 1)
             })
             .is_ok();
         if took {
@@ -1918,7 +1927,7 @@ impl ParkBudget {
     /// The budget's counts now.
     pub fn stats(&self) -> ParkStats {
         ParkStats {
-            limit: self.limit.load(Ordering::Acquire),
+            limit: self.limit,
             parked: self.parked.load(Ordering::Acquire),
             refused: self.refused.load(Ordering::Relaxed),
         }
@@ -1927,12 +1936,6 @@ impl ParkBudget {
 
 /// The node's bulkhead, read by every [`OutboundTx::link_room`] of the process.
 pub static NODE_PARK_BUDGET: ParkBudget = ParkBudget::new(DEFAULT_PARK_BUDGET);
-
-/// How many senders may park at once on this node. Zero turns every wait that would park into an
-/// immediate congested answer.
-pub fn set_park_budget(limit: usize) {
-    NODE_PARK_BUDGET.limit.store(limit, Ordering::Release);
-}
 
 /// The node's bulkhead now: what the capacity report says about parked senders.
 pub fn park_stats() -> ParkStats {
@@ -3999,12 +4002,6 @@ impl OutboundQueue {
         timeout(Duration::from_millis(WRITER_STALL_MS), write)
             .await
             .ok()
-    }
-
-    /// Whether the queue has been sealed — true once teardown has asked the
-    /// writer to finish what it holds and exit.
-    pub fn is_sealed(&self) -> bool {
-        self.sealed
     }
 
     /// Close the receiving half: no further enqueue can land, so what is already

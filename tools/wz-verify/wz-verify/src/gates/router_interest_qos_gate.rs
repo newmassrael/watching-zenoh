@@ -89,8 +89,7 @@ static MODULE_END: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\}", pyre::NONE));
 /// Every Rust file under `crates/` the corpus lists, in git's order.
 fn tracked_rust(corpus: &Corpus) -> Vec<String> {
     corpus
-        .entries()
-        .iter()
+        .entries_in(&["crates/**/*.rs"])
         .filter(|(path, entry)| {
             entry.is_blob() && path.starts_with("crates/") && path.ends_with(".rs")
         })

@@ -7,15 +7,19 @@
 //! on the reliable channel; which of them the subscriber prints is the outcome. The listener is a
 //! pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
 //! zenoh-c program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz
-//! arm is held to what its original did. A run where the two originals print alike grades
-//! nothing. No outcome is written here; each original's is the expected value.
+//! arm is held to what its original did, but where what zenoh-pico did is judged a defect
+//! (the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`
+//! of `deploy/capi-pico-differential/cells.toml`), where both are held to what zenoh-c did and
+//! zenoh-pico to the outcome that is its own. A run where the two originals print alike grades
+//! nothing. No other outcome is written here; an original's is the expected value.
 //!
 //! - `fragment-first-after-gap`: zenoh-pico judges a fragment's sequence number before its
 //!   markers and drops the open message with a First that follows a gap
 //!   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 //!   `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`);
 //!   zenoh reads the markers first and restarts on the First
-//!   (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
+//!   (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`), and so does
+//!   wz under either interface.
 //! - `stale-sn-chain`: zenoh-pico clears the buffer of a channel whose Frame or Fragment its
 //!   gate drops as stale (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 //!   `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,`);
@@ -49,6 +53,7 @@ use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
     zenoh_pico_library_dir, ChildGuard,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_core::extfragment::FRAGMENT_FIRST_EXT_ID;
 use wz_session_core::frame_encode::encode_frame_with_push;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
@@ -430,9 +435,20 @@ fn build_listeners(dir: &Path) -> Listeners {
     }
 }
 
+/// The original whose outcome wz under the pico interface is held to.
+enum PicoHeldTo {
+    ZenohPico,
+    /// What zenoh-pico does, handing its subscriber `pico`, is judged by the cell.
+    ZenohC {
+        cell: JudgedCell,
+        pico: BTreeSet<usize>,
+    },
+}
+
 /// Sends `fragments` to each listener; asserts that the originals' subscribers were handed
-/// `control` and differ, and that each wz arm's was handed what its original's was.
-fn grade(listeners: &Listeners, fragments: &[Vec<u8>], control: usize) {
+/// `control` and differ, that wz's under the zenoh-c interface was handed what zenoh-c's was, and
+/// under the pico interface what `held_to`'s was.
+fn grade(listeners: &Listeners, fragments: &[Vec<u8>], control: usize, held_to: PicoHeldTo) {
     let (pico, pico_evidence) = run_arm(&listeners.pico_reference, "zenoh-pico", fragments);
     let (zenoh_c, zenoh_c_evidence) = run_arm(&listeners.zc_reference, "zenoh-c", fragments);
     assert!(
@@ -446,11 +462,21 @@ fn grade(listeners: &Listeners, fragments: &[Vec<u8>], control: usize) {
          --- zenoh-pico ---\n{pico_evidence}\n--- zenoh-c ---\n{zenoh_c_evidence}"
     );
     let (wz_pico, wz_pico_evidence) = run_arm(&listeners.pico_wz, "wz pico", fragments);
-    assert_eq!(
-        wz_pico, pico,
-        "wz under the pico interface handed {wz_pico:?} where zenoh-pico handed {pico:?}:\n\
-         --- wz ---\n{wz_pico_evidence}"
-    );
+    match held_to {
+        PicoHeldTo::ZenohPico => assert_eq!(
+            wz_pico, pico,
+            "wz under the pico interface handed {wz_pico:?} where zenoh-pico handed {pico:?}:\n\
+             --- wz ---\n{wz_pico_evidence}"
+        ),
+        PicoHeldTo::ZenohC { cell, pico: own } => each_its_own(
+            &[cell],
+            Answer { said: pico, own },
+            Answer {
+                said: wz_pico,
+                own: zenoh_c.clone(),
+            },
+        ),
+    }
     let (wz_zenoh_c, wz_zenoh_c_evidence) = run_arm(&listeners.zc_wz, "wz zenoh-c", fragments);
     assert_eq!(
         wz_zenoh_c, zenoh_c,
@@ -459,15 +485,17 @@ fn grade(listeners: &Listeners, fragments: &[Vec<u8>], control: usize) {
     );
 }
 
-/// Each wz arm hands its subscriber the messages after a gap its original hands: three messages,
-/// the first losing its last fragment, the second's First following that gap, the third following
-/// the second. Turned red by a pico session whose reassembly reads the marker first
-/// (`fragment-first-after-gap` = `restart`), or a zenoh-c one that reads the gap first.
+/// Both wz arms hand their subscriber the messages after a gap zenoh-c hands, the second and the
+/// third, where zenoh-pico loses the second, which came whole, as the cell
+/// `z_declare_subscriber 0 scene-first-fragment-after-a-gap` judges: three messages, the first losing its
+/// last fragment, the second's First following that gap, the third following the second. Turned
+/// red by a session of either interface whose reassembly reads the gap before the marker
+/// (`fragment-first-after-gap` = `drop`).
 // wz-proves: none -- grades a First after a gap on both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
             fragments from a bare initiator; run by run-ci Layer C1cc"]
-fn a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original() {
+fn a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original() {
     let dir = tempfile::tempdir().expect("tempdir");
     let listeners = build_listeners(dir.path());
     let (first, second, third) = (push_of(FIRST_LEN), push_of(SECOND_LEN), push_of(THIRD_LEN));
@@ -483,7 +511,11 @@ fn a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_ori
         fragment(5, third_head, true, true),
         fragment(6, third_tail, false, false),
     ];
-    grade(&listeners, &fragments, THIRD_LEN);
+    let judged = PicoHeldTo::ZenohC {
+        cell: JudgedCell::named("z_declare_subscriber 0 scene-first-fragment-after-a-gap"),
+        pico: BTreeSet::from([THIRD_LEN]),
+    };
+    grade(&listeners, &fragments, THIRD_LEN, judged);
 }
 
 /// Each wz arm rejoins the messages around its original's bound that its original rejoins: one
@@ -516,7 +548,7 @@ fn a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and
     let (head_part, tail_part) = control.split_at(control.len() / 2);
     fragments.push(fragment(next, head_part, true, true));
     fragments.push(fragment(next + 1, tail_part, false, false));
-    grade(&listeners, &fragments, THIRD_LEN);
+    grade(&listeners, &fragments, THIRD_LEN, PicoHeldTo::ZenohPico);
 }
 
 /// Each wz arm keeps or ends the message under way across a stale Frame as its original does: the
@@ -546,5 +578,5 @@ fn a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_
         fragment(2, control_head, true, true),
         fragment(3, control_tail, false, false),
     ];
-    grade(&listeners, &fragments, THIRD_LEN);
+    grade(&listeners, &fragments, THIRD_LEN, PicoHeldTo::ZenohPico);
 }

@@ -28,8 +28,8 @@
 //!
 //! ## What differs, on purpose
 //!
-//! * The state is one `AtomicU64` advanced by compare-and-swap. `uhlc` holds the same word behind
-//!   a lock.
+//! * The state is one `AtomicU64` advanced by compare-and-swap, or by a load and a store where one
+//!   thread at a time asks the clock anything. `uhlc` holds the same word behind a lock.
 //! * A refusal returns [`ForwardStepRefused`], which carries no text and allocates nothing.
 //! * The last stamp plus one saturates at `u64::MAX` and does not wrap. A clock is not within
 //!   2^60 stamps of that, so the two cannot be told apart by any run, and a saturating stamp stays
@@ -67,17 +67,33 @@ pub struct ForwardStepRefused;
 /// The state of a Hybrid Logical Clock: the last stamp it produced or absorbed.
 ///
 /// Zero is "no stamp yet", which `uhlc` also starts from.
+///
+/// `ONE_THREAD`: one thread at a time asks the clock anything, so its word moves by a load and a
+/// store. Any other clock moves it by a compare-and-swap.
 #[derive(Debug, Default)]
-pub struct HlcCore {
+pub struct HlcCore<const ONE_THREAD: bool> {
     last: AtomicU64,
 }
 
-impl HlcCore {
+impl<const ONE_THREAD: bool> HlcCore<ONE_THREAD> {
     /// A clock that has stamped nothing.
     pub const fn new() -> Self {
         Self {
             last: AtomicU64::new(0),
         }
+    }
+
+    /// Move the word from `last`, loaded before, to `next`: the word it holds instead where another
+    /// thread moved it since. `took` is the order of a move that took.
+    #[inline(always)]
+    fn replace(&self, last: u64, next: u64, took: Ordering) -> Result<(), u64> {
+        if ONE_THREAD {
+            self.last.store(next, Ordering::Relaxed);
+            return Ok(());
+        }
+        self.last
+            .compare_exchange_weak(last, next, took, Ordering::Acquire)
+            .map(drop)
     }
 
     /// The next stamp for a reading of `now`. Strictly above every earlier stamp of this clock,
@@ -94,11 +110,8 @@ impl HlcCore {
             };
             // The strongest order, as `give`'s: a holder that keeps a flag beside the clock reads
             // the flag after its stamp, and the flag's writer reads the stamp after the flag.
-            match self
-                .last
-                .compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::Acquire)
-            {
-                Ok(_) => return Ntp64::from_word(next),
+            match self.replace(last, next, Ordering::SeqCst) {
+                Ok(()) => return Ntp64::from_word(next),
                 Err(seen) => last = seen,
             }
         }
@@ -117,11 +130,8 @@ impl HlcCore {
             } else {
                 last.checked_add(1)?
             };
-            match self
-                .last
-                .compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::Acquire)
-            {
-                Ok(_) => return Some(Ntp64::from_word(next)),
+            match self.replace(last, next, Ordering::SeqCst) {
+                Ok(()) => return Some(Ntp64::from_word(next)),
                 Err(seen) => last = seen,
             }
         }
@@ -153,11 +163,8 @@ impl HlcCore {
             } else {
                 last.saturating_add(1)
             };
-            match self
-                .last
-                .compare_exchange_weak(last, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return Ok(()),
+            match self.replace(last, next, Ordering::AcqRel) {
+                Ok(()) => return Ok(()),
                 Err(seen) => last = seen,
             }
         }
@@ -177,14 +184,16 @@ impl HlcCore {
 ///
 /// The source is read once per call, so a source that steps is seen exactly as `uhlc` sees its
 /// `fn() -> NTP64`.
+///
+/// `ONE_THREAD` as [`HlcCore`]'s.
 #[derive(Debug)]
-pub struct Hlc<S> {
-    core: HlcCore,
+pub struct Hlc<S, const ONE_THREAD: bool> {
+    core: HlcCore<ONE_THREAD>,
     source: S,
     max_delta: Ntp64,
 }
 
-impl<S: EpochSource> Hlc<S> {
+impl<S: EpochSource, const ONE_THREAD: bool> Hlc<S, ONE_THREAD> {
     /// A clock over `source` that refuses a remote timestamp more than `max_delta` ahead of it.
     pub const fn new(source: S, max_delta: Ntp64) -> Self {
         Self {
@@ -211,7 +220,7 @@ impl<S: EpochSource> Hlc<S> {
     }
 
     /// The state, for observation.
-    pub fn core(&self) -> &HlcCore {
+    pub fn core(&self) -> &HlcCore<ONE_THREAD> {
         &self.core
     }
 
@@ -234,14 +243,14 @@ mod tests {
 
     #[test]
     fn a_reading_above_the_last_stamp_is_the_stamp_with_its_counter_cleared() {
-        let hlc = HlcCore::new();
+        let hlc = HlcCore::<false>::new();
         let stamp = hlc.new_timestamp(Ntp64::from_word(0x1234_5678_9abc_def7));
         assert_eq!(stamp.as_word(), 0x1234_5678_9abc_def0);
     }
 
     #[test]
     fn a_frozen_reading_counts_up_through_the_counter_bits_and_past_them() {
-        let hlc = HlcCore::new();
+        let hlc = HlcCore::<false>::new();
         let now = word(1_700_000_000, 0);
         let mut previous = hlc.new_timestamp(now);
         for _ in 0..(3 * (COUNTER_MASK + 1)) {
@@ -256,10 +265,16 @@ mod tests {
 
     /// A word given is the stamp whole, its low bits too, where it is above the last one; the last
     /// one plus one where it is not, a stamp made or a remote time absorbed alike; and nothing past
-    /// the greatest word. Turned red by a word masked as a reading, or one given twice.
+    /// the greatest word, whether one thread or several ask the clock. Turned red by a word masked as
+    /// a reading, one given twice, or a clock of one thread that does not keep what it gave.
     #[test]
     fn a_word_is_given_whole_and_past_every_stamp_and_absorbed_time() {
-        let hlc = HlcCore::new();
+        gives_words_whole::<false>();
+        gives_words_whole::<true>();
+    }
+
+    fn gives_words_whole<const ONE_THREAD: bool>() {
+        let hlc = HlcCore::<ONE_THREAD>::new();
         let given = |word| hlc.give(Ntp64::from_word(word)).map(Ntp64::as_word);
         assert_eq!(given(0x1007), Some(0x1007));
         assert_eq!(given(0x1007), Some(0x1008));
@@ -278,7 +293,7 @@ mod tests {
 
     #[test]
     fn a_reading_that_steps_back_never_lowers_a_stamp() {
-        let hlc = HlcCore::new();
+        let hlc = HlcCore::<false>::new();
         let first = hlc.new_timestamp(word(2_000, 0));
         let after_step = hlc.new_timestamp(word(1_000, 0));
         assert!(after_step > first);
@@ -286,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_remote_timestamp_within_the_bound_is_stamped_over() {
-        let hlc = HlcCore::new();
+        let hlc = HlcCore::<false>::new();
         let now = word(1_000, 0);
         let delta = Ntp64::from_word(1 << 31);
         let remote = Ntp64::from_word(now.as_word() + (1 << 30));
@@ -296,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_remote_timestamp_past_the_bound_is_refused_and_changes_nothing() {
-        let hlc = HlcCore::new();
+        let hlc = HlcCore::<false>::new();
         let now = word(1_000, 0);
         let before = hlc.new_timestamp(now);
         let delta = Ntp64::from_word(1 << 30);
@@ -310,7 +325,7 @@ mod tests {
 
     #[test]
     fn the_last_stamp_saturates_and_does_not_wrap() {
-        let hlc = HlcCore {
+        let hlc = HlcCore::<false> {
             last: AtomicU64::new(u64::MAX),
         };
         assert_eq!(hlc.new_timestamp(word(1, 0)).as_word(), u64::MAX);
@@ -325,7 +340,7 @@ mod tests {
     fn threads_stamping_beside_an_absorbed_time_are_given_one_order() {
         use wz_host_sync::model::{check, scope};
         check(|| {
-            let hlc = HlcCore::new();
+            let hlc = HlcCore::<false>::new();
             let now = word(1_000, 0);
             let remote = Ntp64::from_word(now.as_word() + 100);
             let mut first = [now; 2];
@@ -357,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_source_without_the_date_stamps_nothing() {
-        let hlc = Hlc::new(Steppable(Cell::new(None)), Ntp64::from_word(1 << 30));
+        let hlc = Hlc::<_, false>::new(Steppable(Cell::new(None)), Ntp64::from_word(1 << 30));
         assert_eq!(hlc.new_timestamp(), Err(EpochUnavailable));
         assert_eq!(hlc.core().last(), None);
         assert_eq!(hlc.update_with_timestamp(word(5, 0)), Err(EpochUnavailable));
@@ -369,7 +384,7 @@ mod tests {
             secs: 1_700_000_000,
             nanos: 0,
         })));
-        let hlc = Hlc::new(source, Ntp64::from_word(1 << 30));
+        let hlc = Hlc::<_, false>::new(source, Ntp64::from_word(1 << 30));
         let stamp = hlc.new_timestamp().expect("the source answers");
         assert_eq!(stamp.whole_secs(), 1_700_000_000);
     }

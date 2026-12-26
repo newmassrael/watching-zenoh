@@ -5,12 +5,9 @@
 //! an ABI that holds `Arc<dyn SessionApi>` gets exactly what it got by naming
 //! [`SharedSession`] (`docs/capi-pico-on-coop-engine.md`, step 2).
 
-use std::any::Any;
-
 use wz_capi_port::{
     BatchStep, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, MatchId,
-    MatchingSink, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, Refusal, SessionClosed,
-    SessionDrive, WireKey,
+    MatchingSink, PeerIdentity, Refusal, WireKey,
 };
 use wz_capi_port::{Declared, EntityRow, ListenerAsk};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -23,7 +20,6 @@ use wz_session_core::session_zid::SessionZid;
 
 use std::sync::Arc;
 
-use crate::drive::SessionState;
 use crate::faces::SharedSession;
 
 /// This registry as the port's engine, made HERE and handed out.
@@ -48,120 +44,6 @@ impl SharedSession {
     #[inline(never)]
     pub fn engine_ref(&self) -> &wz_capi_port::PortEngine {
         self
-    }
-}
-
-/// The session a C handle holds, as the port's [`SessionDrive`]. This engine drives itself on a
-/// thread of its own, so pico's single-threaded calls find the work already done and answer as
-/// for a live session: the one-directional divergence `docs/capi-pico-on-coop-engine.md`
-/// describes, which the cooperative engine removes.
-impl SessionDrive for SessionState {
-    fn zid(&self) -> [u8; 16] {
-        wz_capi_port::SessionApi::zid(self.shared.engine_ref())
-    }
-
-    fn close(&self) {
-        SessionState::close(self)
-    }
-
-    fn is_closed(&self) -> bool {
-        SessionState::is_closed(self)
-    }
-
-    fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        // This engine's read task is a gate on its own runtime and takes no thread to start.
-        SessionState::start_read_task(self).map_err(ReadTaskStartRefused::from)
-    }
-
-    fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
-        SessionState::stop_read_task(self).map_err(ReadTaskStopRefused::from)
-    }
-
-    fn read_task_is_running(&self) -> bool {
-        SessionState::read_task_is_running(self)
-    }
-
-    fn read(&self, _single: bool) -> Result<(), SessionClosed> {
-        // This engine reads continuously on its own runtime: a call processes nothing, so
-        // there is no per-call read for `single` to bound.
-        self.live()
-    }
-
-    fn send_keep_alive(&self) -> Result<(), SessionClosed> {
-        self.live()
-    }
-
-    fn spin_once(&self) -> bool {
-        // pico answers `false` only for a closed session or an idle task queue; this engine
-        // has no queue to be empty.
-        !SessionState::is_closed(self)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// The session a C handle holds on this engine: the session as the port's [`SessionDrive`], and
-/// the engine its entities keep. The engine is reached through trait objects, so it is this drive
-/// that hands the engine out, and not the port's trait, which a build of one engine reaches by the
-/// engine's own type.
-///
-/// It reads as the session's drive ([`Deref`](core::ops::Deref)): the handle closes, steps and
-/// asks the session through it.
-pub struct CoreDrive {
-    session: Box<dyn SessionDrive>,
-    engine: Arc<wz_capi_port::PortEngine>,
-}
-
-impl CoreDrive {
-    /// The engine the session's entities keep.
-    pub fn engine(&self) -> Arc<wz_capi_port::PortEngine> {
-        self.engine.clone()
-    }
-
-    /// The engine, borrowed for the length of one call.
-    pub fn engine_ref(&self) -> &wz_capi_port::PortEngine {
-        &*self.engine
-    }
-
-    /// The session's own hold of the engine, borrowed for the length of one call: a caller that
-    /// keeps the engine clones it where it keeps it, and one that only reaches it counts nothing.
-    pub fn engine_hold(&self) -> &Arc<wz_capi_port::PortEngine> {
-        &self.engine
-    }
-}
-
-impl core::ops::Deref for CoreDrive {
-    type Target = dyn SessionDrive;
-
-    fn deref(&self) -> &Self::Target {
-        &*self.session
-    }
-}
-
-impl SessionState {
-    /// This session as the drive a C handle holds, made HERE (out of line) for the reason
-    /// [`SharedSession::as_engine`] is: a trait object made in an ABI crate brings the session's
-    /// drop glue there a second time. The ABI then frees the session through the drive's vtable
-    /// (pico `z_session_drop`), whose drop is this crate's; a `Box<SessionState>` dropped in the
-    /// ABI crate measured 35 KB of duplicate text on the pico client build.
-    #[inline(never)]
-    pub fn into_drive(self) -> CoreDrive {
-        let engine = self.shared.as_engine();
-        CoreDrive {
-            session: Box::new(self),
-            engine,
-        }
-    }
-
-    /// What a single-threaded entry point answers: done, for a live session.
-    fn live(&self) -> Result<(), SessionClosed> {
-        if SessionState::is_closed(self) {
-            Err(SessionClosed)
-        } else {
-            Ok(())
-        }
     }
 }
 

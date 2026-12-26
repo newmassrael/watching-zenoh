@@ -88,6 +88,7 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = [
 ] }
 # The seeds a test in the simulated world runs under.
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [[test]]
 name = "switchboard_on_session"

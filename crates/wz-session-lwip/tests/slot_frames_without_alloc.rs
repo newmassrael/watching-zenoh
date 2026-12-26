@@ -30,6 +30,9 @@
     feature = "session-unicast-accept",
     feature = "declare-subscriber"
 ))]
+
+use wz_test_panics as _;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};

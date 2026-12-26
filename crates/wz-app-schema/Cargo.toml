@@ -66,5 +66,8 @@ transfer-endpoint = ["wz-session-core/transfer-endpoint"]
 # pieces (`wz_session_core::text_out`), which need no allocator and no `core::fmt`.
 wz-session-core = { path = "../wz-session-core", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

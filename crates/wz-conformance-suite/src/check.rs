@@ -13,7 +13,7 @@ use crate::selection::{is_item_id, Selection};
 use crate::{
     AnswerFile, AnswerKind, Aspect, Catalogue, CitedAnswers, Class, Layer, PicsItem, PixitKind,
     Requirement, Suite, ANSWERS_FORMAT, CITED_ANSWERS_FORMAT, FORMAT_VERSION, PICS_FORMAT,
-    PIXIT_FORMAT, REQUIREMENTS_FORMAT,
+    PIXIT_FORMAT, REQUIREMENTS_FORMAT, STATING_MESSAGES,
 };
 
 /// The top-level directories of the pinned upstream checkout, the ones a base requirement's
@@ -53,6 +53,12 @@ const NEEDLE_MAX: usize = 200;
 const PICO_ROOT: &str = "vendor/zenoh-pico/";
 const PICO_KINDS: &[&str] = &[".c", ".h", ".h.in", ".cmake"];
 
+/// The first segment of a path of zenoh-c, whose sources an answer of zenoh-c cites, and the kinds
+/// of its files the upstream citation gate resolves at the version `scripts/zenoh-c-oracle.pin`
+/// states.
+const ZENOH_C_ROOT: &str = "zenoh-c/";
+const ZENOH_C_KINDS: &[&str] = &[".rs", ".h", ".c", ".in", ".toml", ".txt", ".cmake"];
+
 /// The path and the needle of a source written as an anchor, `` `<path>` @ `<needle>` ``, or
 /// `None` when the source is not of that form.
 fn anchor(source: &str) -> Option<(&str, &str)> {
@@ -74,15 +80,19 @@ fn anchored_path(source: &str) -> Option<&str> {
 }
 
 /// Whether `cite` is an anchor the upstream citation gate resolves: to a Rust file of the
-/// pinned upstream, or to a source of the zenoh-pico submodule.
-fn resolvable_cite(cite: &str) -> bool {
+/// pinned upstream, or to a source of the zenoh-pico submodule or of the pinned zenoh-c.
+pub(crate) fn resolvable_cite(cite: &str) -> bool {
     anchor(cite).is_some_and(|(path, _)| {
-        let pico = path.strip_prefix(PICO_ROOT).is_some_and(|rest| {
-            PICO_KINDS
-                .iter()
-                .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
-        });
-        pico || (path.ends_with(".rs") && is_upstream(path))
+        let of = |root: &str, kinds: &[&str]| {
+            path.strip_prefix(root).is_some_and(|rest| {
+                kinds
+                    .iter()
+                    .any(|kind| rest.len() > kind.len() && rest.ends_with(kind))
+            })
+        };
+        of(PICO_ROOT, PICO_KINDS)
+            || of(ZENOH_C_ROOT, ZENOH_C_KINDS)
+            || (path.ends_with(".rs") && is_upstream(path))
     })
 }
 
@@ -406,6 +416,37 @@ fn check_pics(suite: &Suite, out: &mut Vec<String>) {
                 }
             },
         }
+        for (n, message) in item.stated_in.iter().enumerate() {
+            if !STATING_MESSAGES.contains(&message.as_str()) {
+                out.push(format!(
+                    "{at}: is stated in {message}, which is none of {}",
+                    STATING_MESSAGES.join(", ")
+                ));
+            }
+            if item.stated_in[..n].contains(message) {
+                out.push(format!("{at}: is stated in {message} twice"));
+            }
+        }
+        if item.answer == AnswerKind::Support && !item.stated_in.is_empty() {
+            out.push(format!(
+                "{at}: a support item has no value a message states"
+            ));
+        }
+        if let Some(shown_by) = &item.shown_by {
+            if shown_by.trim().is_empty() {
+                out.push(format!("{at}: is shown by nothing"));
+            }
+            if item.answer == AnswerKind::Support {
+                out.push(format!("{at}: a support item has no value to show"));
+            }
+            if !item.stated_in.is_empty() {
+                out.push(format!(
+                    "{at}: is stated in a message, and shown by something else"
+                ));
+            }
+        } else if item.shown_of.is_some() {
+            out.push(format!("{at}: is shown of an implementation by nothing"));
+        }
         if item.reference.is_empty() {
             out.push(format!("{at}: names no requirement it decides"));
         }
@@ -611,11 +652,6 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
             }
         }
         if let Some(policy) = &row.policy {
-            if item.answer != AnswerKind::Value {
-                out.push(format!(
-                    "{at}: a policy answers with a value, and the item takes yes or no"
-                ));
-            }
             match catalogue.policies.get(policy) {
                 None => out.push(format!("{at}: {policy} is no policy of the declaration")),
                 Some(declared) => {
@@ -628,7 +664,7 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
                         ));
                     }
                     for (value, mapped) in &row.map {
-                        if !item.admits(mapped) {
+                        if !item.takes(mapped) {
                             out.push(format!(
                                 "{at}: maps {value} to {mapped:?}, which the item does not admit"
                             ));
@@ -743,7 +779,7 @@ pub fn check_cited_answers(suite: &Suite, answers: &CitedAnswers) -> Vec<String>
         for cite in &row.cites {
             if !resolvable_cite(cite) {
                 out.push(format!(
-                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT}"
+                    "{at}: {cite:?} is not an anchor `<path>` @ `<needle>` to a Rust file of the pinned upstream or to a source under {PICO_ROOT} or {ZENOH_C_ROOT}"
                 ));
             }
         }
@@ -1046,15 +1082,18 @@ why = "The fixture says so."
     }
 
     #[test]
-    fn a_cite_resolves_to_a_rust_file_of_the_pin_or_a_pico_source() {
+    fn a_cite_resolves_to_a_source_of_an_upstream_library() {
         let cite = |path: String| format!("`{path}` @ `x`");
         let pico = PICO_ROOT.trim_end_matches('/');
+        let c = ZENOH_C_ROOT.trim_end_matches('/');
         for good in [
             path("commons", &["zenoh-protocol", "src", "lib.rs"]),
             path(pico, &["src", "net", "session.c"]),
             path(pico, &["include", "zenoh-pico", "config.h"]),
             path(pico, &["include", "zenoh-pico", "config.h.in"]),
             path(pico, &["cmake", "feature_config.cmake"]),
+            path(c, &["src", "session.rs"]),
+            path(c, &["Cargo.toml"]),
         ] {
             assert!(resolvable_cite(&cite(good.clone())), "{good}");
         }
@@ -1064,6 +1103,8 @@ why = "The fixture says so."
             path(pico, &["README.md"]),
             path(pico, &["src", "lib.rs"]),
             path(pico, &[".cmake"]),
+            path(c, &["README.md"]),
+            path(c, &[".toml"]),
         ] {
             assert!(!resolvable_cite(&cite(bad.clone())), "{bad}");
         }
@@ -1266,6 +1307,61 @@ why = "The fixture says so."
         let pics = edit(PICS_FIXTURE, "reference = [\"B-FIX-1\"]", "reference = []");
         let found = violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE);
         refused(&found, "T-ONE: names no requirement it decides");
+    }
+
+    #[test]
+    fn a_value_item_is_stated_in_messages_of_the_opening_each_once() {
+        let stated = |id: &str, messages: &str| {
+            let of = format!("id = \"{id}\"\n");
+            let pics = edit(PICS_FIXTURE, &of, &format!("{of}stated_in = {messages}\n"));
+            violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE)
+        };
+        let plain = violations(&[REQUIREMENTS], PICS_FIXTURE, PIXIT_FIXTURE);
+        assert_eq!(stated("T-VAL", r#"["Init", "Open", "Join"]"#), plain);
+        refused(
+            &stated("T-VAL", r#"["Frame"]"#),
+            "T-VAL: is stated in Frame, which is none of Init, Open, Join",
+        );
+        refused(
+            &stated("T-VAL", r#"["Init", "Init"]"#),
+            "T-VAL: is stated in Init twice",
+        );
+        refused(
+            &stated("T-ONE", r#"["Init"]"#),
+            "T-ONE: a support item has no value a message states",
+        );
+    }
+
+    #[test]
+    fn a_value_no_message_states_is_shown_by_something() {
+        let shown = |id: &str, by: &str| {
+            let of = format!("id = \"{id}\"\n");
+            let pics = edit(PICS_FIXTURE, &of, &format!("{of}{by}\n"));
+            violations(&[REQUIREMENTS], &pics, PIXIT_FIXTURE)
+        };
+        let plain = violations(&[REQUIREMENTS], PICS_FIXTURE, PIXIT_FIXTURE);
+        assert_eq!(shown("T-VAL", r#"shown_by = "what it does""#), plain);
+        refused(
+            &shown("T-VAL", r#"shown_by = " ""#),
+            "T-VAL: is shown by nothing",
+        );
+        refused(
+            &shown("T-ONE", r#"shown_by = "what it does""#),
+            "T-ONE: a support item has no value to show",
+        );
+        refused(
+            &shown(
+                "T-VAL",
+                "stated_in = [\"Init\"]\nshown_by = \"what it does\"",
+            ),
+            "T-VAL: is stated in a message, and shown by something else",
+        );
+        let of_one = "shown_by = \"what it does\"\nshown_of = \"wz\"";
+        assert_eq!(shown("T-VAL", of_one), plain);
+        refused(
+            &shown("T-VAL", r#"shown_of = "wz""#),
+            "T-VAL: is shown of an implementation by nothing",
+        );
     }
 
     #[test]
@@ -1474,6 +1570,9 @@ why = "The fixture says so."
 
         let text = edit(wz, "\"bits-8\" = \"8\"", "\"bits-8\" = \"12\"");
         refused(&answer_violations(&text), "maps bits-8 to \"12\"");
+
+        let text = edit(wz, "\"on\" = \"yes\"", "\"on\" = \"1\"");
+        refused(&answer_violations(&text), "maps on to \"1\"");
     }
 
     #[test]

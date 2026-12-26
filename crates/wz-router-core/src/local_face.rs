@@ -291,6 +291,12 @@ impl<H> LocalFace<H> {
         });
     }
 
+    /// The next interest the session asks the router for tokens under is numbered after `last`, the
+    /// number of one the session asked its faces itself.
+    pub fn interests_after(&self, last: u64) {
+        self.next_interest.fetch_max(last, Ordering::Relaxed);
+    }
+
     /// The id of an interest the session asks the router for tokens under: never zero.
     pub fn interest(&self) -> u64 {
         self.next_interest
@@ -942,6 +948,97 @@ mod tokens {
                 None,
                 "an ended get is handed nothing"
             );
+        }
+
+        /// A second row, so a test can hold two subscribers apart.
+        fn other_row() -> DeclaredRow {
+            DeclaredRow {
+                table: DeclaredTable::LivelinessSubscribers,
+                row: core::num::NonZeroU32::MAX,
+            }
+        }
+
+        fn told_to(owed: &mut VecDeque<TokenSample>, to: DeclaredRow) -> Vec<(bool, String, u64)> {
+            let mut to_it: VecDeque<TokenSample> = owed
+                .iter()
+                .filter(|sample| sample.0 == to)
+                .cloned()
+                .collect();
+            told(&mut to_it)
+        }
+
+        /// A retraction that names a key and no id the router numbered ends every token of the
+        /// other nodes on that key and no other, and the session's own keeps the key alive. Turned
+        /// red by `RoutedTokens::down` ending one of them, or the own one with them.
+        #[test]
+        fn a_retraction_by_key_ends_every_routed_token_on_it() {
+            let mut tokens = RoutedTokens::default();
+            tokens.subscribe(3, row(), "demo/**", false, HeardTokens::default());
+            for (id, key) in [(40, "demo/a"), (41, "demo/a"), (42, "demo/b")] {
+                tokens.up(id, key.to_owned(), None);
+            }
+            tokens.owed.clear();
+            tokens.down(0, Some("demo/a".to_owned()));
+            assert_eq!(told(&mut tokens.owed), [delete("demo/a", 40)]);
+            tokens.down(41, None);
+            assert!(tokens.owed.is_empty(), "an ended id ends nothing again");
+            tokens.own_up(5, "demo/b");
+            tokens.down(0, Some("demo/b".to_owned()));
+            assert!(tokens.owed.is_empty(), "the session's own holds the key");
+            tokens.own_down(5);
+            assert_eq!(told(&mut tokens.owed), [delete("demo/b", 42)]);
+        }
+
+        /// A token told as the answer to one subscriber's interest is that subscriber's alone, told
+        /// to it if it asked for history and counted if it did not; one more token on the key,
+        /// pushed to all, is news only to the one that counted none. Turned red by
+        /// `RoutedTokens::up` telling an answer to every subscriber, or to one that asked for no
+        /// history.
+        #[test]
+        fn an_answer_reaches_the_subscriber_that_asked_alone() {
+            for history in [true, false] {
+                let mut tokens = RoutedTokens::default();
+                tokens.subscribe(3, row(), "demo/**", history, HeardTokens::default());
+                tokens.subscribe(4, other_row(), "demo/**", true, HeardTokens::default());
+                tokens.up(40, "demo/a".to_owned(), Some(3));
+                let asked: &[_] = if history { &[put("demo/a", 40)] } else { &[] };
+                assert_eq!(told_to(&mut tokens.owed, row()), asked, "history {history}");
+                assert!(told_to(&mut tokens.owed, other_row()).is_empty());
+                tokens.owed.clear();
+                tokens.up(41, "demo/a".to_owned(), None);
+                assert!(told_to(&mut tokens.owed, row()).is_empty(), "no news to it");
+                assert_eq!(told_to(&mut tokens.owed, other_row()), [put("demo/a", 41)]);
+            }
+        }
+
+        /// A key alive when a subscriber asked is told gone, whether or not it asked to be told
+        /// what was alive. Turned red by `RoutedTokens::up` not counting an answer that is not told.
+        #[test]
+        fn a_key_alive_as_a_subscriber_asked_is_told_gone_whatever_its_history() {
+            for history in [true, false] {
+                let mut tokens = RoutedTokens::default();
+                tokens.subscribe(3, row(), "demo/**", history, HeardTokens::default());
+                tokens.up(40, "demo/a".to_owned(), Some(3));
+                tokens.up(41, "demo/a".to_owned(), Some(3));
+                tokens.owed.clear();
+                tokens.down(40, None);
+                assert!(tokens.owed.is_empty(), "history {history}: one is left");
+                tokens.down(41, None);
+                assert_eq!(told(&mut tokens.owed), [delete("demo/a", 40)]);
+            }
+        }
+
+        /// An id retracted while no subscriber stood names the next key it is announced on. Turned
+        /// red by `RoutedTokens::down` keeping the id of a token no subscriber counted, whose
+        /// second key is then refused.
+        #[test]
+        fn a_retracted_id_is_free_for_another_key() {
+            let mut tokens = RoutedTokens::default();
+            tokens.up(40, "demo/a".to_owned(), None);
+            tokens.down(40, None);
+            tokens.subscribe(3, row(), "demo/**", false, HeardTokens::default());
+            tokens.up(40, "demo/b".to_owned(), None);
+            assert_eq!(told(&mut tokens.owed), [put("demo/b", 40)]);
         }
     }
 }

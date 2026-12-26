@@ -8,7 +8,6 @@ mod handshake;
 mod key_catalogue_model;
 mod multicast_in_place_reassembly;
 mod pico_preset_limits;
-mod session_slot_pool_deploy;
 mod slot_observer_cell;
 mod slot_observer_heap;
 mod slot_observer_sessions;

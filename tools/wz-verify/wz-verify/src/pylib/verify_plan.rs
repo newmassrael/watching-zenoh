@@ -207,37 +207,23 @@ pub fn crates_of(lane: &str, units: &[Unit]) -> Result<Vec<&'static str>, String
 mod tests {
     use super::*;
 
+    /// A plan of this test's own: what the lanes of the tree run is for `UNITS` to say.
+    const PLAN: &[Unit] = &[
+        unit("library", "b", "library"),
+        unit("library", "a", "library").lanes(SAFETY),
+        unit("again", "b", "args").lanes(SAFETY),
+        unit("cells", "c", "args").lanes(MIRI),
+    ];
+
     #[test]
     fn verify_plan_names_each_lanes_crates_in_first_order() {
+        assert_eq!(crates_of("coverage", PLAN), Ok(vec!["b", "a"]));
+        assert_eq!(crates_of("tsan", PLAN), Ok(vec!["b"]));
+        assert_eq!(crates_of("miri", PLAN), Ok(vec!["c"]));
+        assert_eq!(crates_of("miri", &PLAN[..3]), Ok(vec![]));
         assert_eq!(
-            crates_of("coverage", UNITS),
-            Ok(vec![
-                "wz-capi-pico",
-                "wz-capi-coop",
-                "wz-runtime-coop",
-                "wz-session-core",
-                "wz-session-mcu",
-            ])
-        );
-        assert_eq!(
-            crates_of("tsan", UNITS),
-            Ok(vec!["wz-capi-pico", "wz-capi-coop", "wz-runtime-coop"])
-        );
-        assert_eq!(
-            crates_of("miri", UNITS),
-            Ok(vec![
-                "wz-session-core",
-                "wz-capi-coop",
-                "wz-runtime-coop",
-                "wz-platform",
-                "wz-host-sync",
-                "wz-node-time",
-            ])
-        );
-        assert_eq!(
-            crates_of("lint", UNITS),
+            crates_of("lint", PLAN),
             Err("no lane 'lint': the lanes are coverage, tsan, asan, miri".to_string())
         );
-        assert_eq!(UNITS.len(), 23);
     }
 }

@@ -21,17 +21,22 @@ use std::sync::atomic::Ordering;
 #[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
 use std::sync::{Arc, Mutex};
 
+use wz_capi_port::SessionDrive;
 #[cfg(feature = "push")]
 use wz_capi_port::SubscriberSink;
-use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
+#[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
+use wz_capi_port::WireKey;
+#[cfg(any(feature = "push", feature = "queryable"))]
 use wz_session_core::locality::Locality;
 #[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
-#[cfg(all(feature = "push", feature = "queryable"))]
+#[cfg(all(feature = "queryable", any(feature = "push", feature = "query")))]
 use super::sim::link_lends;
+#[cfg(all(feature = "push", feature = "queryable"))]
+use super::sim::links_lent;
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::CoopConfig;
@@ -143,6 +148,72 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
     });
 }
 
+/// A get's callback runs while its session holds the datagram the reply came in, for a reply and for
+/// the get's end alike, and a read it makes reads nothing: each reply is handed once, in order, and
+/// each end after its reply. Turned red by a take that gives a unit back that left a record
+/// (`LinkSession::take_input_now`), and by a read of a callback that takes input.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_get_is_called_for_while_its_datagram_is_held() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    type Told = Arc<Mutex<Vec<(&'static str, bool)>>>;
+    /// Told as the get lets its callback go: its end.
+    struct End(Told);
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push(("end", link_lends()));
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        let told = Told::default();
+        for _ in 0..2 {
+            let session = EngineHold::downgrade(&engine);
+            let end = End(told.clone());
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/g/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
+                        super::get::remote_get()
+                            .with_consolidation(
+                                wz_session_core::query_mode::ConsolidationMode::None,
+                            )
+                            .ask(),
+                    ),
+                ),
+                None,
+                ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                    end.0.lock().unwrap().push(("reply", link_lends()));
+                    if let Some(engine) = session.upgrade() {
+                        assert!(SessionDrive::read(&*engine, false).is_ok());
+                    }
+                }),
+            );
+            assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        }
+        sim.reads_until(&engine, "both gets' ends", || {
+            told.lock().unwrap().len() >= 4
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                ("reply", true),
+                ("end", true),
+                ("reply", true),
+                ("end", true)
+            ],
+            "each once, its datagram held, a get's end after its reply"
+        );
+    });
+}
+
 /// A peer's query is handed to each queryable it reaches by the read itself, one call at a time in
 /// the table's order with the session free, and its Final follows the replies. Turned red by a
 /// query the read does not hand itself (it counts none), one handed while the read holds the
@@ -181,11 +252,11 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                                     .reply_query(
                                         row,
                                         query.keyexpr,
-                                        &wz_session_core::query_sink::AnswerParts::keyed(
+                                        &(&wz_session_core::query_sink::AnswerParts::keyed(
                                             query.keyexpr,
                                             b"r",
-                                        )
-                                        .into(),
+                                        ))
+                                            .into(),
                                         wz_session_core::query_sink::ReplyFrom::default(),
                                     )
                                     .expect("the query has a route and its own key");
@@ -224,15 +295,75 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     });
 }
 
-/// A query's callback runs once its link's receive has returned, none of the receive's frames
-/// under it, and a read it makes reads nothing: every query of the peer is handed once, in order,
-/// by the read that was under way, and answered. The CONTROL is a sample's callback, which its
-/// link's lend is under. Turned red by a query handed by the walk that read it
-/// (`AskPlace::under_walk` in `Session::walk_read`), by a walk that goes on past a query it
-/// left (what the walk of its frame answers), and by a read of a callback that takes input.
+/// A peer's query reaches its queryable under its whole key whether the key came as a literal, as
+/// an id the peer declared, or as such an id with a suffix, the one form composed in a buffer of
+/// this engine's, and each is answered and ended, none of them by an owned projection. Turned red by
+/// a key composed for the callback in a room let go of before it runs, or by a composed form taken
+/// for a whole one, which is projected or handed to no queryable (`DirectSink::request`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
-fn a_query_is_called_for_once_the_receive_has_returned() {
+fn a_query_shows_its_whole_key_however_the_peer_named_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = seen.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/h/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, out| {
+                        into.lock().unwrap().push(query.keyexpr.to_owned());
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"r",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::DeclareKeyexpr(7, "demo/h/base"));
+        router.send(Command::Query(3, "demo/h/literal"));
+        router.send(Command::QueryById(4, 7, None));
+        router.send(Command::QueryById(5, 7, Some("/more")));
+        sim.reads_until(&engine, "each query's reply and Final", || {
+            router.seen(|s| s.answers.len()) >= 6
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["demo/h/literal", "demo/h/base", "demo/h/base/more"]
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final", "reply", "final", "reply", "final"]
+        );
+        assert_eq!(
+            engine.takes.projected_queries.load(Ordering::SeqCst),
+            0,
+            "each was handed where its frame lies"
+        );
+    });
+}
+
+/// A query's callback runs while its session holds the datagram the query came in, as a sample's
+/// does, and a read it makes reads nothing: every query of the peer is handed once, in order, by
+/// the read that was under way, and answered. Turned red by a take that gives a unit back that left
+/// a query (`LinkSession::take_input_now`), by a walk that goes on past a
+/// query it left (what the walk of its frame answers), and by a read of a callback that takes
+/// input.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_is_called_for_while_its_datagram_is_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -297,12 +428,12 @@ fn a_query_is_called_for_once_the_receive_has_returned() {
         assert_eq!(
             *lent.lock().unwrap(),
             [
-                ("query", false),
-                ("query", false),
-                ("query", false),
+                ("query", true),
+                ("query", true),
+                ("query", true),
                 ("sample", true)
             ],
-            "each query once, off the link's lend, before the sample behind it"
+            "each query once, its datagram held, before the sample behind it"
         );
         assert_eq!(
             router.seen(|s| s.answers.clone()),
@@ -394,32 +525,21 @@ fn a_links_room_for_a_query_is_written_by_its_first_query() {
     });
 }
 
-/// A query that ends its datagram has it taken once: its link passes over the datagram, which
-/// lies where it was lent until the query is handed, and no second lend of it finds nothing left.
-/// The CONTROL is the same world over links that do not leave the datagram there: each query is
-/// lent twice, and costs one receive more. Turned red by a take that keeps a datagram it read to
-/// its end (`SessionDatagramLink::leave_lent`, `InputTurn::ends_datagram`).
+/// A query that ends its datagram has it taken once: the session holds the datagram until the query
+/// is handed, and its link passes over it then. Three queries, each a datagram of its own, are
+/// three units of the session's end; the router's own end is handed the six of the replies and
+/// their finals. A sample after them is still delivered. Turned red by a take that keeps a datagram
+/// it read to its end (`InputTurn::ends_datagram`), which hands each query's twice.
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_that_ends_its_datagram_has_it_taken_once() {
-    each_seed(|seed| {
-        let (lent, received) = taken_of_three_queries(seed, false);
-        let (lent_again, received_again) = taken_of_three_queries(seed, true);
-        assert_eq!((lent, lent_again), (3 + 6, 6 + 6), "lends");
-        assert_eq!(received_again - received, 3, "receives");
-    });
+    each_seed(|seed| assert_eq!(taken_of_three_queries(seed), 3 + 6));
 }
 
-/// How many datagrams the links of the world lent and how often they were asked to receive for three
-/// queries, each a datagram of its own; the router's own end lends it the six of the replies and
-/// their finals. Over links that lend a datagram they passed over again
-/// (`lend_again`) or not. A sample after them is still delivered.
+/// How many datagrams the links of the world handed for three queries and what they answer.
 #[cfg(all(feature = "push", feature = "queryable"))]
-fn taken_of_three_queries(seed: u64, lend_again: bool) -> (usize, usize) {
+fn taken_of_three_queries(seed: u64) -> usize {
     let sim = Sim::new(seed);
-    if lend_again {
-        sim.links_lend_again();
-    }
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let samples = Arc::new(AtomicUsize::new(0));
@@ -460,19 +580,78 @@ fn taken_of_three_queries(seed: u64, lend_again: bool) -> (usize, usize) {
     sim.reads_until(&engine, "the router to see the declarations", || {
         router.seen(|s| s.declares) >= declares_before + 2
     });
-    let (lent, received) = (sim.lends(), sim.receives());
+    let lent = sim.lends();
     for id in 0..3 {
         router.send(Command::Query(id, "demo/a"));
     }
     sim.reads_until(&engine, "the answers", || {
         router.seen(|s| s.answers.len()) >= 6
     });
-    let taken = (sim.lends() - lent, sim.receives() - received);
+    let taken = sim.lends() - lent;
     router.send(Command::Push("demo/s", b"p"));
     sim.reads_until(&engine, "the sample", || {
         samples.load(Ordering::Relaxed) == 1
     });
     taken
+}
+
+/// The queries of one frame are each handed as the walk stops at them and read on from in the
+/// datagram the session holds, so the link hands that datagram once; the CONTROL is the same
+/// queries in datagrams of their own, each handed in one of its own. Turned red by a take that
+/// gives its unit back to the link at a query (`LinkSession::take_input_now`), whose link hands it
+/// again for each.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
+    const QUERIES: u8 = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        // How many datagrams the links had handed as each query was called for.
+        let handed: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let asked = handed.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |_, _| {
+                        asked.lock().unwrap().push(links_lent());
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        let queries = || handed.lock().unwrap().len();
+        router.send(Command::QueryBatch(1, QUERIES, "demo/a"));
+        sim.reads_until(&engine, "the queries of one frame", || {
+            queries() == usize::from(QUERIES)
+        });
+        for id in 0..QUERIES {
+            router.send(Command::Query(11 + u32::from(id), "demo/a"));
+            sim.turn();
+        }
+        sim.reads_until(&engine, "CONTROL: the queries sent apart", || {
+            queries() == 2 * usize::from(QUERIES)
+        });
+        let handed = handed.lock().unwrap();
+        let (framed, apart) = handed.split_at(usize::from(QUERIES));
+        assert!(
+            framed.windows(2).all(|pair| pair[0] == pair[1]),
+            "one datagram for the frame's queries: {framed:?}"
+        );
+        assert!(
+            apart.windows(2).all(|pair| pair[0] < pair[1]),
+            "CONTROL: a datagram each: {apart:?}"
+        );
+    });
 }
 
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a
@@ -2014,43 +2193,29 @@ fn a_keep_alive_asked_for_leaves_on_the_link_at_once() {
     });
 }
 
-/// A read that runs the bookkeeping for what the router declared on a key one of the session's
-/// write filters meets, the link up and its replay told whole, owes the link no turn of the
-/// replay, and holds no face's send place for one: a droppable publish on another thread would
-/// find that place held and be dropped. CONTROL: the look ran the bookkeeping, which nothing owed
-/// before the router declared. Turned red by a look that holds every face's send place for a
-/// replay turn that is not due (`replays` in `Session::look`).
+/// A read that runs the bookkeeping it is owed whatever the time (`Ledger::owe`), the link up and
+/// its replay told whole, owes the link no turn of the replay, and holds no face's send place for
+/// one: a droppable publish on another thread would find that place held and be dropped. CONTROL:
+/// the read ran the bookkeeping, which nothing owed before. Turned red by a look that holds every
+/// face's send place for a replay turn that is not due (`replays` in `Session::look`).
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         sim.reads_until(&engine, "the declarations to be told", || {
             engine.declarations_synced()
         });
-        engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/held",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares");
-        // What the filter's own declaration owes the session is served first.
         sim.rest(&engine);
         let holds = || engine.takes.replay_holds.load(Ordering::SeqCst);
         let (services, before) = (engine.services(), holds());
         sim.rest(&engine);
         assert_eq!(engine.services(), services, "CONTROL: nothing is owed yet");
-        router.send(Command::DeclareSubscriber(1, "demo/**"));
-        sim.reads_until(
-            &engine,
-            "CONTROL: the bookkeeping of the declaration",
-            || engine.services() > services,
-        );
+        engine.owe_bookkeeping();
+        sim.reads_until(&engine, "CONTROL: the bookkeeping owed", || {
+            engine.services() > services
+        });
         assert_eq!(
             holds() - before,
             0,
@@ -2148,7 +2313,7 @@ fn a_keep_alive_due_in_a_callback_leaves_after_the_run_and_one_unit() {
 /// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
 /// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
 /// no clock read between. The CONTROL is that every declaration was read. Turned red by a receive that
-/// does not ask its link to read on from a unit (`LinkSession::take_input`).
+/// does not ask its link to read on from a unit (`LinkSession::take_input_now`).
 #[test]
 #[cfg(feature = "push")]
 fn every_unit_is_read_on_from_whatever_it_called() {
@@ -2245,7 +2410,7 @@ pub(super) fn declares_backed_up(sim: &Sim, router: &super::sim::StandIn, first:
 /// than there are units. With the run over nothing is held: the test's own calls take the lock.
 /// Turned red by a Declare
 /// that lets go of its hold with no thread waiting, or a receive that does not tell its sink where
-/// a take begins (`LinkSession::take_input`).
+/// a take begins (`LinkSession::take_input_now`).
 #[test]
 #[cfg(all(
     feature = "push",
@@ -2900,7 +3065,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
             }));
             sim.rest(&engine);
             assert_eq!(
-                engine.read_took().ok(),
+                engine.read_took(false).ok(),
                 Some(ReadTook::NoDatagram),
                 "a link of datagrams, read for {idle_wait_ms} ms (seed {seed:#x})"
             );
@@ -2919,7 +3084,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
             let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
             sim.rest(&engine);
             assert_eq!(
-                engine.read_took().ok(),
+                engine.read_took(false).ok(),
                 Some(ReadTook::Nothing),
                 "CONTROL: a link of a stream (seed {seed:#x})"
             );
@@ -3194,31 +3359,21 @@ fn a_clients_read_looks_at_its_face_only_where_an_event_of_its_life_came() {
     });
 }
 
-/// A client's bookkeeping, owed by what the router declared on a key one of the session's write
-/// filters meets, is served by its read's own entry with no look at the face's life: the reads
-/// that come to it step the face, each with no look. CONTROL: the bookkeeping ran, which nothing
-/// owed before the router declared. Turned red by a client whose bookkeeping is a look's
-/// (`Session::look` asking the ledger), which looks at the face at every read the ledger is owed.
+/// A client's bookkeeping, owed whatever the time (`Ledger::owe`), is served by its read's own
+/// entry with no look at the face's life: the reads that come to it step the face, each with no
+/// look. CONTROL: the bookkeeping ran, which nothing owed before. Turned red by a client whose
+/// bookkeeping is a look's (`Session::look` asking the ledger), which looks at the face at every
+/// read the ledger is owed.
 #[cfg(not(any(feature = "listen", feature = "group")))]
 #[test]
 fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         sim.reads_until(&engine, "the declarations to be told", || {
             engine.declarations_synced()
         });
-        engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/books",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares");
         sim.rest(&engine);
         let _ = SessionDrive::read(&*engine, false);
         let looks = || {
@@ -3226,12 +3381,12 @@ fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
                 + engine.takes.walk_looks.load(Ordering::SeqCst)
         };
         let (services, before) = (engine.services(), looks());
-        router.send(Command::DeclareSubscriber(1, "demo/**"));
-        sim.reads_until(
-            &engine,
-            "CONTROL: the bookkeeping of the declaration",
-            || engine.services() > services,
-        );
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(engine.services(), services, "CONTROL: nothing is owed yet");
+        engine.owe_bookkeeping();
+        sim.reads_until(&engine, "CONTROL: the bookkeeping owed", || {
+            engine.services() > services
+        });
         assert_eq!(
             looks() - before,
             0,
@@ -3267,10 +3422,11 @@ fn each_of_a_clients_reads_waits_on_its_link() {
 /// The faces' table lies where the build's bound puts it: inline in the engine's place where the
 /// session has no place past the dial role's (neither `listen` nor `group`), its one row the
 /// dial role's, so a reach of that row is a constant offset of the engine; lent from the session's
-/// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
-/// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
+/// arena elsewhere, the dial role's row the first of the table, so the engine holds no face of its
+/// own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
 /// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
-/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row unmade).
+/// the engine beside the rows past it (`direct::with_dial_row` leaving the table's first row
+/// unmade).
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
     each_seed(|seed| {
@@ -3823,15 +3979,14 @@ fn a_token_alone_is_handed_with_room_to_be_lent_in() {
 }
 
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
-/// of that name off, the default) is dropped by the one dispatch with the session not taken, as a
-/// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
-/// Turned red by a dispatch that takes the session before it reads whether the face drops the
-/// record (`DirectSink::on_record`), or by a link that answers under the policy off. A build that
-/// routes keeps a client's Interest under the session (`DirectSink::keep_client_interest`), so this
-/// test has none of it.
-#[cfg(all(wz_initial_final, not(feature = "keeps-client-interests")))]
+/// of that name off, the default) is read and handed to nobody, and the declaration behind it is
+/// heard. The CONTROL is the count of the Interests passed, none in a build that counts its records.
+/// Turned red by a walk that hands one its
+/// link answers nothing of (`DirectSink::passes_interests`), or by a link that answers under the
+/// policy off.
+#[cfg(wz_initial_final)]
 #[test]
-fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
+fn an_interest_a_link_answers_none_of_is_handed_to_nobody() {
     use wz_session_core::driver_loop::RecordKind;
 
     const INTEREST: u64 = 41;
@@ -3846,17 +4001,24 @@ fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
             CatchAll::None,
         );
         let engine = sim.open(sim.config());
-        let interests =
-            || engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst);
-        let before = interests();
+        let hands = |kind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
+        let read = || {
+            (
+                engine.takes.interests_passed.load(Ordering::SeqCst),
+                hands(RecordKind::Interest),
+            )
+        };
+        let declares = hands(RecordKind::Declare);
         peer.send(Command::AskSubscribers(INTEREST, "demo/**"));
-        sim.reads_until(&engine, "the Interest to be handed", || {
-            interests() > before
+        sim.reads_until(&engine, "the Interest to be read", || read() != (0, 0));
+        peer.send(Command::DeclareSubscriber(9, "demo/behind"));
+        sim.reads_until(&engine, "the declaration behind it", || {
+            hands(RecordKind::Declare) > declares
         });
         assert_eq!(
-            engine.takes.record_holds[RecordKind::Interest as usize].load(Ordering::SeqCst),
-            0,
-            "an Interest the link drops took the session"
+            read(),
+            super::PASSED_AND_HANDED,
+            "an Interest passed was handed"
         );
     });
 }

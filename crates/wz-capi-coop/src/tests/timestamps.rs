@@ -101,7 +101,7 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
                 &sim,
                 &router,
                 &engine,
-                Command::AnswerStamped("demo/ts/**", b"r"),
+                Command::AnswerStamped("demo/ts/**", &[(0, b"r")]),
             );
             for (opts, want) in [
                 (remote_get(), shown),
@@ -132,6 +132,80 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
                     "opened under {opt_in:?}, the get sees the reply's timestamp when it is {want}"
                 );
             }
+        }
+    });
+}
+
+/// A get told to hide the timestamp still keeps the latest reply of a key by it: of three replies
+/// of one key, the newest between the others, the callback is handed the newest alone, with no
+/// timestamp. The CONTROL is the same get that consolidates nothing, handed all three. A build that
+/// shows every timestamp (`HIDES` false) refuses such a get by name and asks nobody. Turned red by
+/// a build that takes a choice it cannot keep, or by a reply whose timestamp is hidden before the get consolidates it: the first or the last to
+/// arrive is then the one kept, by the session's `consolidation-tie`.
+#[cfg(feature = "query")]
+#[test]
+fn a_latest_get_orders_by_the_timestamp_it_does_not_show() {
+    each_seed(|seed| {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::reply_sink::ReplyRef;
+        use wz_session_core::timestamp_visibility::HIDES;
+
+        use super::get::{remote_get, settle};
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::AnswerStamped("demo/ts/**", &[(15, b"mid"), (20, b"new"), (10, b"old")]),
+        );
+        for (mode, want) in [
+            (ConsolidationMode::None, &[&b"mid"[..], b"new", b"old"][..]),
+            (ConsolidationMode::Latest, &[&b"new"[..]][..]),
+        ] {
+            // Held by the callback, which is dropped when the get ends.
+            let seen = Arc::new(Mutex::new(Vec::<(Vec<u8>, bool)>::new()));
+            let into = seen.clone();
+            let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                into.lock()
+                    .unwrap()
+                    .push((reply.payload.to_vec(), reply.timestamp.is_some()));
+            });
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/ts/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
+                        remote_get()
+                            .with_expose_timestamp(false)
+                            .with_consolidation(mode)
+                            .ask(),
+                    ),
+                ),
+                None,
+                callback,
+            );
+            if !HIDES {
+                assert_eq!(
+                    issued,
+                    Err(wz_capi_port::Refusal::NotHonoured(
+                        wz_capi_port::StatementNotHonoured::HiddenTimestamp
+                    )),
+                    "under {mode:?}, a build that hides none refuses the get by name"
+                );
+                assert!(
+                    seen.lock().unwrap().is_empty(),
+                    "the refused get is handed no reply"
+                );
+                continue;
+            }
+            assert_eq!(issued, Ok(1), "one leg, to the router");
+            sim.reads_until(&engine, "the get to end", || Arc::strong_count(&seen) == 1);
+            let want: Vec<_> = want.iter().map(|value| (value.to_vec(), false)).collect();
+            assert_eq!(*seen.lock().unwrap(), want, "under {mode:?}");
         }
     });
 }
@@ -191,15 +265,40 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
             sim.reads_until(&engine, "the router to see the subscriber", || {
                 router.seen(|s| s.declares) >= 1
             });
-            router.send(Command::Push("demo/ts/a", b"v"));
-            sim.reads_until(&engine, "the sample", || !seen.lock().unwrap().is_empty());
-            let handed = seen.lock().unwrap()[0].clone();
+            router.send(Command::PushBatch("demo/ts/a", 3));
+            sim.reads_until(&engine, "the samples", || seen.lock().unwrap().len() == 3);
+            #[cfg(wz_push_runs)]
+            assert_eq!(
+                engine
+                    .takes
+                    .repeats
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "CONTROL: each Push after the first was known by its bytes"
+            );
+            let handed = seen.lock().unwrap().clone();
             if stamps {
                 let zid = wz_capi_port::SessionApi::zid(&*engine);
-                let stamp = handed.expect("a bare Put is stamped where the role stamps");
-                assert_eq!(stamp.zid_prefix(), &zid[..], "with the session's id");
+                let stamps: Vec<_> = handed
+                    .iter()
+                    .map(|stamp| {
+                        let stamp = stamp
+                            .as_ref()
+                            .expect("a bare Put is stamped where the role stamps");
+                        assert_eq!(stamp.zid_prefix(), &zid[..], "with the session's id");
+                        stamp.time
+                    })
+                    .collect();
+                assert!(
+                    stamps.is_sorted_by(|one, next| one < next),
+                    "each Put a time of its own: {stamps:?}"
+                );
             } else {
-                assert_eq!(handed, None, "CONTROL: a role that does not stamp");
+                assert_eq!(
+                    handed,
+                    [None, None, None],
+                    "CONTROL: a role that does not stamp"
+                );
             }
         }
     });

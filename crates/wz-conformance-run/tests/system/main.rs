@@ -5,6 +5,8 @@
 //! case over the sockets of an implementation and an upper tester. A test of a file is
 //! `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 #[path = "../case/mod.rs"]
 mod case;
 mod files;

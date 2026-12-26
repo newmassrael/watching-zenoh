@@ -102,8 +102,8 @@ Three facts of those tables decide the structure:
 1. Their length is a run-time value. The C library's tables are lent at the open, and their type
    bound bounds nothing: the direct faces' rows are `BoundedVec<DirectFace, { usize::MAX }, Lent>`.
    A type `Slot<N>` below `N` does not prove a read of them in bounds.
-2. Many are filled up to a length that moves (the rows past it hold no value), or made on use
-   (`OnceRows`, `wz_on_use`).
+2. Many are filled up to a length that moves (the rows past it hold no value), or made at their
+   first use (`BlockRows`).
 3. One row number reads several tables: a face's place reads the face table, the pump's rows and
    the room places, each lent with the session's one count of places.
 
@@ -138,8 +138,8 @@ Rust", 6.3; the `indexing` crate; GhostCell, Yanovski et al., ICFP 2021). None o
    bound once, read from a `[_; N]` with no test. None of the C library's hot tables is such a
    table today, so `Slot<N>` comes with its first one.
 
-A vacant row stays its row's own state (an `Option`). The tables made on use (`OnceRows`,
-`wz_on_use`) are lane D5's and are not moved here. An operation that reads a row once keeps its
+A vacant row stays its row's own state (an `Option`). The rows made at their first use
+(`BlockRows`) are not moved here. An operation that reads a row once keeps its
 one test, so the bytes this removes are the reads after the first; a class that cannot reach its
 floor of A2 under this structure is reported with its numbers, not met by a weaker semantics.
 
@@ -337,7 +337,7 @@ are counted to that lane.
 | D2 (one multicast transport) | the group slot's drop, the group engine's cells | D2's. D8 counts neither |
 | D3 (one call path) | `ext_listeners`, `EntityOrder`, `QueryMarshal`, the doors' drop (D8.2, D8.5) | D3 collapses the facade. A door object it removes needs no D8.5 |
 | D4 (declarations) | `session_tables` rows, the registry (D8.3, D8.4) | the row layout D8.4 makes `Copy` is the one D4's rows keep |
-| D5 (the open, the image) | the session structure's drop, the allocator path's panic sites, the tables made on use (`OnceRows`, `wz_on_use`) | D5's. D8 reads its tables through branded places where they are filled; a table D5's image gives a constant `N` takes `Slot<N>` |
+| D5 (the open, the image) | the session structure's drop, the allocator path's panic sites | D5's. D8 reads its tables through branded places where they are filled; a table D5's image gives a constant `N` takes `Slot<N>` |
 | D7 (language support) | `text_out`'s `fmt::Write` bodies, `heapless::Vec::get` | D7's. D8.7 touches only the slicing of texts |
 | SCE | the generated key walks' `proven::at` (2.1) | a change of SCE's generator, reviewed by an SCE session, then a pin move (5.1) |
 

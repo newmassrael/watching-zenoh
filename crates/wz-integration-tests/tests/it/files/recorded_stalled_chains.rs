@@ -36,8 +36,11 @@
 //! The wire is read twice: by the census, and by a walk of the ext chain that is not the census's
 //! (`wz_integration_tests::fragment_ext`), so the census does not vouch for itself.
 
+use std::path::PathBuf;
+
 use wz_capture::Dissection;
 use wz_codecs::wire_const::T_MID_FRAGMENT;
+use wz_codegen_build::data;
 use wz_integration_tests::fragment_ext::{
     chain_started_after_empty_batch, drop_reader_alive_on, ext_marked_batches, EXT_ID_DROP,
     EXT_ID_FIRST,
@@ -53,8 +56,8 @@ struct Wire {
 }
 
 impl Wire {
-    fn read(path: &'static str) -> Self {
-        let bytes = std::fs::read(wz_codegen_build::data(path)).expect("the capture is read");
+    fn read(capture: PathBuf) -> Self {
+        let bytes = std::fs::read(capture).expect("the capture is read");
         let dissection = Dissection::from_pcap(&bytes).expect("the capture dissects");
         Wire {
             segments: recorded_wire(&bytes),
@@ -95,7 +98,7 @@ impl Wire {
 /// direction at the empty batch and never sees the restart.
 #[test]
 fn a_chain_the_router_gave_up_reads_as_one_empty_batch_and_a_restart() {
-    let wire = Wire::read("captures/upstream/zenoh-1-10-2-chain-abandoned.pcap");
+    let wire = Wire::read(data("captures/upstream/zenoh-1-10-2-chain-abandoned.pcap"));
     assert_eq!(wire.empty_batches(), 1, "the sign of the abandon");
     assert_eq!(wire.marked(EXT_ID_FIRST), 2, "the chain and the one after");
     assert!(chain_started_after_empty_batch(
@@ -122,7 +125,7 @@ fn a_chain_the_router_gave_up_reads_as_one_empty_batch_and_a_restart() {
 /// buffers or the relay, which the two wires share.
 #[test]
 fn a_chain_the_router_waited_out_is_completed() {
-    let wire = Wire::read("captures/upstream/zenoh-1-10-2-chain-waited-out.pcap");
+    let wire = Wire::read(data("captures/upstream/zenoh-1-10-2-chain-waited-out.pcap"));
     assert_eq!(wire.empty_batches(), 0);
     assert_eq!(wire.marked(EXT_ID_FIRST), 1);
     assert_eq!(wire.marked(EXT_ID_DROP), 0);

@@ -23,9 +23,9 @@
  * The other end is a listener of the same process, opened as the default open runs it (its
  * read task, the system's clock), in the place another node would be.
  *
- * The step is the multi-threaded arm's function: a library that runs every session on a thread
- * of its own answers ZEXT_ERR_UNSUPPORTED, which fails the run. Built against the library
- * with the time-base capability, as the package profile host-peer-ext-admin has it.
+ * A library that runs every session on a thread of its own answers the step
+ * ZEXT_ERR_UNSUPPORTED, which fails the run. Built against the library with the multi-thread,
+ * session-step and time-base capabilities, as the package profile host-peer-ext-admin has them.
  *
  * A run that shows what this example shows prints the line below and exits 0
  * (example_common.h):
@@ -45,7 +45,7 @@
 #include "example_common.h"
 
 #if Z_FEATURE_MULTI_THREAD != 1
-#error "zext_session_step is the multi-threaded arm's: build against a library with multi-thread"
+#error "the other end of this example runs its read task: build against a library with multi-thread"
 #endif
 
 #define PERIOD_MS 20

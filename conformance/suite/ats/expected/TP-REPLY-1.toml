@@ -1,0 +1,31 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh-pico writes an attachment beside a Put alone: the one its user gives a reply that deletes is
+taken and left out of the Del. wz's library writes it.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/protocol/codec/message.c` @ `bool has_attachment = pshb->_is_put && _z_bytes_check(&pshb->_body._put._attachment);`',
+]
+
+[faults]
+NamesWhole = "pass"
+AnswersOtherId = "fail"
+LeavesAttachment = "fail"
+SendsNothing = "fail"
+GivesNothing = "inconc"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

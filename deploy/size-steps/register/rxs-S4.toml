@@ -1,12 +1,19 @@
-title = "a source's three parts are written by one body, and the api image's debt of the receive is repaid"
+title = "a source is the bytes the wire says it by, and the api image's debt of the receive is repaid"
 design = "docs/size/steps/rx-session.md"
 section = "2.23"
-status = "not-started"
+status = "branch"
+branch = "ml-rx-source-debt-1225"
+change = "I6fbd9f93de836588a998a909688902991a3b016f"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "multi-listen-1224"
+measured = ["nostd=-208", "pdef=-984", "api=-848", "ship=-668"]
+# Sizes against 74feb83c2f1, RAM 0. The four steps of the replacement together: nostd -320, pdef -984, api -32,
+# ship -216.
+# Not measured: a receive's instructions.
 # Owed over rxs-S1 to rxs-S3: api 816 and ship 452. Per body in api, over the three: QueryMarshal::write_at 103,
 # SampleParts::write_kept 128, call_get 122, send_on_advanced 113, lend_view of a Request 112, Record::write 85,
 # the writers of a Request and of a Response 101, answer_from_ring 54; and shared_head 125 and try_clone 120, which
 # rxs-B4-1 names.
+deletes = ["the sequence number of Layout::identity, which wrote a source part by part", "sample::read_source_info, which read one into its parts", "the three words of a source in a cache's record", "the copies of the zid in QueryMarshal::write_at and SampleParts::write_kept", "the moves of an answer by value into QueryAnswer"]
 after = ["rxs-S3"]

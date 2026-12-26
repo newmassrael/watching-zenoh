@@ -876,6 +876,17 @@ fn publisher_on_a_row(
     row: u8,
     opener: &super::sim::StandIn,
 ) -> (crate::EngineHold<IpEngine>, wz_capi_port::FilterId) {
+    publisher_on_a_row_under(sim, row, opener, sets_policy())
+}
+
+/// [`publisher_on_a_row`] of a session under `policy`, which honours a set.
+#[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
+fn publisher_on_a_row_under(
+    sim: &Sim,
+    row: u8,
+    opener: &super::sim::StandIn,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> (crate::EngineHold<IpEngine>, wz_capi_port::FilterId) {
     use super::sim::STAND_IN_AT;
     use wz_session_core::link_restriction::LinkSlot;
     let engine = sim.open_ip_under(
@@ -891,7 +902,7 @@ fn publisher_on_a_row(
                 format!("udp/{STAND_IN_AT}"),
                 format!("udp/{SECOND_AT}"),
             ]),
-        sets_policy(),
+        policy,
     );
     assert_eq!(engine.faces_up(), 2, "a face up to each endpoint");
     let slot = LinkSlot::dial(row.into())
@@ -1001,6 +1012,40 @@ fn the_bare_puts_of_a_publisher_on_a_set_are_kept_for_the_faces_of_its_set() {
         let mut set = vec![b"set".to_vec(); 4];
         set.push(every);
         assert_eq!(payloads(&second), set, "seed {seed:#x}");
+    });
+}
+
+/// The bare puts of a publisher limited to a set are kept under `on-use` once the set's own link was
+/// told their key, whatever the other link, which no put of it goes to, was told. The CONTROL is
+/// that other link, told no key expression. Turned red by a plan that asks a link the put does not
+/// reach (`Session::keep_plan`).
+#[cfg(all(
+    wz_prepared_puts,
+    feature = "link-sets",
+    feature = "listen",
+    feature = "keyexpr-declare-on-use"
+))]
+#[test]
+fn a_put_on_a_set_is_kept_past_a_link_outside_it_that_was_told_no_key() {
+    use wz_capi_port::FilteredPut;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::Held);
+        let second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::Held);
+        let mut policy = sets_policy();
+        policy
+            .select_key_wire_form(wz_session_core::policy::KeyWireForm::OnUse)
+            .expect("the test build's domain holds every value");
+        let (engine, filter) = publisher_on_a_row_under(&sim, 1, &first, policy);
+        for _ in 0..2 {
+            assert_eq!(bare_put(&engine, filter, b"set"), FilteredPut::Sent(Ok(0)));
+        }
+        assert!(engine.prepared_stands(filter), "kept once the key was told");
+        sim.reads_until(&engine, "the set's node to receive the puts", || {
+            payloads(&second).len() == 2
+        });
+        let keys_told = |node: &super::sim::StandIn| node.seen(|s| s.keyexprs.len());
+        assert_eq!((keys_told(&first), keys_told(&second)), (0, 1));
     });
 }
 
@@ -1479,6 +1524,7 @@ mod world {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(zid),
+                peer_slots: Some(crate::SessionPeerSlots(peers)),
                 ..config
             })
             .dial(endpoints)
@@ -1486,11 +1532,6 @@ mod world {
         let engine = sim
             .open_ip_keyed(at, config, sets_policy(), crate::OpenKeyIds::none())
             .expect("the session opens");
-        assert_eq!(
-            engine.name_peers(peers),
-            Ok(true),
-            "the table is the session's"
-        );
         let bound = crate::tests::listened(&engine);
         assert_eq!(bound.len(), ports, "each port of the list is bound");
         (sim.hand(engine), bound)
@@ -1579,43 +1620,52 @@ mod world {
         });
     }
 
-    /// A table whose slot the session numbers a link of its own by is refused, and a node named
-    /// twice: the slot of the one port, the same node by two rows. A slot past the ports is the
-    /// CONTROL, and so is the first connect row's of a session that dials none. Turned red by a judge that misses the session's own numbering.
+    /// An open whose table of peers gives a slot the session numbers a link of its own by is
+    /// refused, and one that names a node twice: the slot of the one port, the same node by two
+    /// rows. A slot past the ports is the CONTROL, and so is the first connect row's of a session
+    /// that dials none. Turned red by a judge that misses the session's own numbering, or by an open
+    /// that reads no table.
     #[test]
     fn a_table_naming_a_slot_of_the_session_or_a_node_twice_is_refused() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let config = client_config()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa2),
-                    ..config
-                })
-                .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
-            let engine = sim
-                .open_ip_keyed(
+            let refused = |peers: &'static [PeerSlotRow]| {
+                let config = client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa2),
+                        peer_slots: Some(crate::SessionPeerSlots(peers)),
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+                sim.open_ip_keyed(
                     SESSION_HOST,
                     config,
                     sets_policy(),
                     crate::OpenKeyIds::none(),
                 )
-                .expect("the session opens");
+                .err()
+            };
             assert_eq!(
-                engine.name_peers(named(0xc1, PORTS.start)),
-                Err(PeerSlotError::SlotTaken(PORTS.start))
+                refused(named(0xc1, PORTS.start)),
+                Some(crate::OpenError::PeerSlots(PeerSlotError::SlotTaken(
+                    PORTS.start
+                )))
             );
             let twice: &'static [PeerSlotRow] =
                 Box::leak(Box::new([named(0xc1, PEER_A)[0], named(0xc1, PEER_B)[0]]));
-            assert_eq!(engine.name_peers(twice), Err(PeerSlotError::ZidTwice));
             assert_eq!(
-                engine.name_peers(named(0xc1, PORTS.start + 1)),
-                Ok(true),
+                refused(twice),
+                Some(crate::OpenError::PeerSlots(PeerSlotError::ZidTwice))
+            );
+            assert_eq!(
+                refused(named(0xc1, PORTS.start + 1)),
+                None,
                 "CONTROL: past the port"
             );
             assert_eq!(
-                engine.name_peers(named(0xc1, super::DIALLED)),
-                Ok(true),
+                refused(named(0xc1, super::DIALLED)),
+                None,
                 "a session that dials no row numbers no connect row"
             );
         });
@@ -2165,6 +2215,249 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
             1,
             "each refused get let its callback go in the call"
         );
+    });
+}
+
+/// A liveliness token on a set is told to the dial role's face only when the set names slot 0, and so
+/// is it in the replay to the face that comes up again; its retraction is told only where the token
+/// was, and where it stands is read by the slot of each link its peer was told it on: none while no
+/// face is up, and none of a token the set keeps off every face. A session that tells itself its own
+/// tokens tells its subscriber each, whatever its set. The CONTROL is the token on every link, told,
+/// replayed and retracted on the face. Turned red by a declaration, a replay or a retraction told to
+/// a face its set does not admit (`write_owed`'s link), or a state that reads the face past the set
+/// (`Session::token_state_in`).
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
+    use wz_capi_port::TokenState;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_under(
+            sim.config().with(|config| crate::CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                #[cfg(feature = "liveliness-to-self")]
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+                ..config
+            }),
+            sets_policy(),
+        );
+        let own = std::sync::Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+        let into = own.clone();
+        engine
+            .declare_entity_on_link_set(
+                "demo/sets/**",
+                WireKey::literal(),
+                slots([AWAY]),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        into.lock().push(sample.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber on its set");
+        let token = |key: &str, links| {
+            let row = engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the session declares the token on its set")
+                .id;
+            let id = engine
+                .entity_id_of(row)
+                .expect("a declared token has an id");
+            (row, (u64::from(id), key.to_owned()))
+        };
+        let (away, _) = token("demo/sets/away", slots([AWAY]));
+        let (dialled_row, dialled) = token("demo/sets/dialled", slots([DIALLED]));
+        let (every_row, every) = token("demo/sets/every", LinkRestriction::Any);
+        let told = vec![dialled.clone(), every.clone()];
+        sim.reads_until(
+            &engine,
+            "the router to hold the token on every link",
+            || router.seen(|s| s.tokens.contains(&every)),
+        );
+        assert_eq!(
+            router.seen(|s| s.tokens.clone()),
+            told,
+            "the token on a port's slot is not told to the dial role's face"
+        );
+        let on_the_face = Some(TokenState {
+            told: 1 << DIALLED,
+            ..TokenState::default()
+        });
+        let state = |row| engine.token_state(row);
+        assert_eq!(state(dialled_row), on_the_face);
+        assert_eq!(state(every_row), on_the_face);
+        assert_eq!(state(away), Some(TokenState::default()), "told on no link");
+        let own_told: &[&str] = if cfg!(feature = "liveliness-to-self") {
+            &["demo/sets/away", "demo/sets/dialled", "demo/sets/every"]
+        } else {
+            &[]
+        };
+        assert_eq!(*own.lock(), own_told, "whatever the set of the token");
+
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        assert_eq!(
+            state(every_row),
+            Some(TokenState::default()),
+            "no face is up"
+        );
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the replay to tell the token on every link",
+            || router.seen(|s| s.tokens.contains(&every)),
+        );
+        assert_eq!(
+            router.seen(|s| s.tokens.clone()),
+            told,
+            "the replay to the face that came up again tells the tokens of its slot alone"
+        );
+
+        engine.undeclare_entity(away);
+        engine.undeclare_entity(every_row);
+        sim.reads_until(
+            &engine,
+            "the router to see the retraction of every link's",
+            || router.seen(|s| s.tokens == [dialled.clone()]),
+        );
+        assert_eq!(state(every_row), None, "a retracted token stands nowhere");
+        let own_gone: &[&str] = if cfg!(feature = "liveliness-to-self") {
+            &["demo/sets/away", "demo/sets/every"]
+        } else {
+            &[]
+        };
+        assert_eq!(own.lock()[own_told.len()..], *own_gone, "and its going");
+        #[cfg(all(feature = "listen", feature = "interest-answer"))]
+        assert_eq!(
+            router.seen(|s| s.undeclared_tokens.clone()),
+            [every.0],
+            "the token the face was never told of is not retracted on it"
+        );
+    });
+}
+
+/// A liveliness subscriber on a set asks the dial role's face for its tokens only when the set names
+/// slot 0, and so does its replay to the face that comes up again. The CONTROL is the subscriber on
+/// every link, which asks after the others and is asked for again. Turned red by an Interest told to
+/// a face its set does not admit (`write_owed`'s link), whose Interest the router is sent first.
+#[cfg(all(feature = "link-sets", feature = "liveliness"))]
+#[test]
+fn a_liveliness_subscriber_on_a_set_asks_the_faces_of_its_set_alone() {
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        sim.rest(&engine);
+        let before = router.seen(|s| s.interest_ids.clone());
+        for (key, links) in [
+            ("demo/live/away", slots([AWAY])),
+            ("demo/live/dialled", slots([DIALLED])),
+            ("demo/live/every", LinkRestriction::Any),
+        ] {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                    ),
+                )
+                .expect("the session declares the subscriber on its set");
+        }
+        sim.rest(&engine);
+        let asked = router.seen(|s| s.interest_ids.clone());
+        assert_eq!(
+            asked.len(),
+            before.len() + 2,
+            "the subscriber on a port's slot asks the dial role's face nothing"
+        );
+
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the replay to ask for every link's", || {
+            router.seen(|s| s.interest_ids.len() >= asked.len())
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interest_ids.clone()),
+            asked,
+            "the face that came up again is asked for the subscribers of its slot alone"
+        );
+    });
+}
+
+/// A liveliness get on a set asks the dial role's face only when the set names slot 0. The CONTROL
+/// is the get on slot 0 and the one on every link, each asked of the router. Turned red by a walk
+/// of the faces that reads no set (`FaceWires::up_wires_on`), or an order whose set is dropped.
+#[cfg(all(feature = "link-sets", feature = "liveliness-get"))]
+#[test]
+fn a_liveliness_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        sim.rest(&engine);
+        let before = router.seen(|s| s.interests);
+        let ask = |links: LinkRestriction| {
+            engine.issue_get(
+                &wz_capi_port::GetOrder {
+                    links,
+                    ..wz_capi_port::GetOrder::plain(
+                        "demo/sets/**",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::tokens(
+                            0,
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                        ),
+                    )
+                },
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                ),
+            )
+        };
+        assert_eq!(
+            ask(slots([AWAY])),
+            Ok(0),
+            "no face of a port's slot is asked"
+        );
+        assert_eq!(
+            ask(slots([DIALLED])),
+            Ok(1),
+            "CONTROL: the dial role's face"
+        );
+        assert_eq!(ask(LinkRestriction::Any), Ok(1), "CONTROL: every link");
+        sim.reads_until(&engine, "the router to be asked by the two gets", || {
+            router.seen(|s| s.interests >= before + 2)
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.interests), before + 2);
     });
 }
 

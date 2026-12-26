@@ -21,8 +21,7 @@ use crate::credential_identity::canonical_zid;
 /// rebuild it differently (one keeping the padded buffer, one the prefix) then
 /// disagree about whether two sources are the same.
 ///
-/// Stored as a sample's `SourceInfo` stores it — a 16-byte right-zero-padded buffer
-/// plus the effective length — so it is `Copy` and allocation-free, and
+/// Stored as a 16-byte right-zero-padded buffer plus the effective length, so it is `Copy` and allocation-free, and
 /// equality and hashing read only the meaningful prefix: a 4-byte zid and an
 /// 8-byte zid that happen to share a prefix are different identities, and two
 /// spellings of one zid, with its trailing zeros and without, are one
@@ -39,16 +38,29 @@ impl EntityGlobalId {
     /// zid is outside `1..=16` bytes, the range every zid on the wire has
     /// (zenoh-pico `_Z_ID_LENGTH`, and the `(zidlen - 1)` header nibble).
     pub fn new(zid: &[u8], eid: u32) -> Option<Self> {
-        if !(1..=16).contains(&zid.len()) {
-            return None;
-        }
+        (1..=16)
+            .contains(&zid.len())
+            .then(|| Self::of_zid(zid, eid))
+    }
+
+    /// The identity a source info names its source by, whose zid and entity id these are. Cannot be
+    /// refused: a source's zid is in the range [`Self::new`] checks.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn of_source(zid: &[u8], eid: u32) -> Self {
+        Self::of_zid(zid, eid)
+    }
+
+    /// The identity of entity `eid` of the session whose zid is `zid`, 1 to 16 bytes.
+    fn of_zid(zid: &[u8], eid: u32) -> Self {
         let mut padded = [0u8; 16];
-        padded.get_mut(..zid.len())?.copy_from_slice(zid);
-        Some(Self {
+        if let Some(into) = padded.get_mut(..zid.len()) {
+            into.copy_from_slice(zid);
+        }
+        Self {
             zid: padded,
             zid_len: zid.len() as u8,
             eid,
-        })
+        }
     }
 
     /// The identity of entity `eid` of the session whose zid is the first `len` bytes of `zid`,

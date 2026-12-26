@@ -835,8 +835,8 @@ impl<F: CellFlag> LentByteCells<F> {
 }
 
 /// `len` zero bytes on the heap, or `None` when the heap has no room for them: `vec![0; len]`
-/// with no path that ends the program. The one body a link's buffers, a group's and a kept
-/// publish's place are each taken by where they take their memory on use.
+/// with no path that ends the program. The one body a link's records, a group's datagram and a raw
+/// link's frame are each taken by.
 #[cfg(feature = "alloc")]
 pub fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
     let mut bytes = alloc::vec::Vec::new();
@@ -1714,37 +1714,6 @@ mod tests {
         drop(b);
     }
 
-    /// A table of the atomic form keeps one count of its buffers and its holders while two
-    /// threads claim and let go through handles of their own at once, as the faces of one session
-    /// stepped on two threads do: each thread holds one buffer at most, so every claim is served,
-    /// every buffer is the table's again at the end, and the count still refuses a claim past it.
-    /// Turned red by counts of one task's form under an atomic flag (`HeapCells`' counts as
-    /// `Cell<usize>`), which leaves the table not `Send`, or a claim that reads the count and adds
-    /// to it in two steps (`HeapByteCells::claim`).
-    #[cfg(all(feature = "alloc", target_has_atomic = "8"))]
-    #[test]
-    fn a_heap_table_of_the_atomic_form_keeps_its_count_across_two_threads() {
-        const ROUNDS: usize = 100_000;
-        let table: HeapByteCells<AtomicBool> =
-            HeapByteCells::try_new(4, 2).expect("the allocator has the count");
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                let handle = table.clone();
-                scope.spawn(move || {
-                    for _ in 0..ROUNDS {
-                        drop(handle.claim().expect("two threads, two buffers"));
-                    }
-                });
-            }
-        });
-        assert_eq!(table.in_use(), 0, "every buffer is the table's again");
-        let (a, b) = (table.claim(), table.claim());
-        assert!(a.is_some() && b.is_some(), "the count lends both");
-        assert!(table.claim().is_none(), "and refuses a third");
-        drop((a, b));
-        assert_eq!(table.in_use(), 0, "both given back");
-    }
-
     /// A claim kept past its own life is taken back by the address it starts at, once, and an
     /// address no cell starts at, or a cell not lent, is refused and changes nothing. Turned red
     /// by a release that frees the cell an address merely falls inside.
@@ -1892,61 +1861,112 @@ mod tests {
         sent::<ByteBuf<AtomicBool>>();
     }
 
-    /// Threads that claim, write, read back and drop at once never hold one cell together: each
-    /// fills its claim with its own byte and finds only that byte in it before it lets go, and
-    /// every cell is free when they are done. Turned red by a claim that takes a cell another
-    /// holds, or a drop that frees a cell before its holder's writes are done.
-    #[cfg(target_has_atomic = "8")]
-    #[test]
-    fn threads_that_claim_and_drop_at_once_never_share_a_cell() {
-        let mut memory = Memory::zeroed();
-        let table = memory.table::<AtomicBool>(8, 2);
-        std::thread::scope(|scope| {
-            for id in 1..=4u8 {
-                scope.spawn(move || {
-                    let mut taken = 0;
-                    while taken < 500 {
-                        let Some(mut claim) = table.claim() else {
-                            std::thread::yield_now();
-                            continue;
-                        };
+    /// Tables of the atomic form reached by two threads, in every schedule and every store each step
+    /// may read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::{check, scope, switch_point};
+
+        /// Two threads that claim, write, read back and drop at once never hold the one cell
+        /// together: each fills its claim with its own byte and finds only that byte in it before
+        /// it lets go, and the cell is free when they are done. The CONTROLs are that a claim was
+        /// refused in some schedule and served in another. Turned red by a claim that takes a cell
+        /// another holds, or a drop that frees a cell before its holder's writes are done.
+        #[test]
+        fn threads_that_claim_and_drop_at_once_never_share_a_cell() {
+            let claims = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&claims);
+            check(move || {
+                let mut memory = Memory::zeroed();
+                let table = memory.table::<AtomicBool>(8, 1);
+                let claim_twice = |id: u8| {
+                    for _ in 0..2 {
+                        let claim = table.claim();
+                        counted[usize::from(claim.is_some())].fetch_add(1, Ordering::Relaxed);
+                        let Some(mut claim) = claim else { continue };
                         claim.as_mut_slice().fill(id);
-                        std::thread::yield_now();
+                        switch_point();
                         assert!(
                             claim.as_slice().iter().all(|byte| *byte == id),
                             "a cell held by two claims"
                         );
-                        taken += 1;
+                    }
+                };
+                scope(|threads| {
+                    threads.spawn(|| claim_twice(1));
+                    claim_twice(2);
+                });
+                assert_eq!(table.in_use(), 0);
+                assert!(table.claim().is_some(), "the cell is the table's again");
+            });
+            assert!(
+                claims.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: {claims:?}"
+            );
+        }
+
+        /// A claim dropped on another thread gives its cell back to the table: a claim made beside
+        /// the drop is refused or takes that cell, and one made after it takes it. Turned red by a
+        /// claim that does not take the cell's flag, or a drop that does not clear it.
+        #[test]
+        fn a_table_takes_back_a_cell_given_back_on_another_thread() {
+            check(|| {
+                let mut memory = Memory::zeroed();
+                let table = memory.table::<AtomicBool>(4, 2);
+                let a = table.claim().expect("first");
+                let b = table.claim().expect("second");
+                let (first, given_back) = (a.raw().0 as usize, b.raw().0 as usize);
+                assert_ne!(first, given_back, "two claims, two cells");
+                assert!(table.claim().is_none(), "a third claim is refused");
+                scope(|threads| {
+                    threads.spawn(move || drop(b));
+                    if let Some(beside) = table.claim() {
+                        assert_eq!(beside.raw().0 as usize, given_back);
                     }
                 });
-            }
-        });
-        assert_eq!(table.in_use(), 0);
-    }
+                assert_eq!(table.in_use(), 1);
+                let again = table.claim().expect("the cell given back");
+                assert_eq!(again.raw().0 as usize, given_back);
+                assert_eq!(table.in_use(), 2);
+                drop((again, a));
+                assert_eq!(table.in_use(), 0);
+            });
+        }
 
-    /// A table of atomic flags lends each cell to one claim, and a claim dropped on another
-    /// thread gives its cell back to the table's next claim. Turned red by a claim that does not
-    /// take the cell's flag (a second claim of the same cell) or a drop that does not clear it.
-    #[cfg(target_has_atomic = "8")]
-    #[test]
-    fn an_atomic_table_takes_back_a_cell_given_back_on_another_thread() {
-        let mut memory = Memory::zeroed();
-        let table = memory.table::<AtomicBool>(4, 2);
-        let a = table.claim().expect("first");
-        let b = table.claim().expect("second");
-        assert_ne!(a.raw().0, b.raw().0, "two claims, two cells");
-        assert!(table.claim().is_none(), "a third claim is refused");
-        std::thread::scope(|scope| {
-            scope.spawn(move || drop(b));
-        });
-        assert_eq!(table.in_use(), 1);
-        let again = table
-            .claim()
-            .expect("the cell given back on the other thread");
-        assert_eq!(table.in_use(), 2);
-        drop(again);
-        drop(a);
-        assert_eq!(table.in_use(), 0);
+        /// A table of the heap keeps one count of its buffers and its holders while two threads
+        /// claim and let go through handles of their own at once, as the faces of one session
+        /// stepped on two threads do: each thread holds one buffer at most, so every claim is
+        /// served, every buffer is the table's again at the end, and the count still refuses a claim
+        /// past it. Turned red by a claim that reads the count and adds to it in two steps
+        /// (`HeapByteCells::claim`).
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn a_heap_table_keeps_its_count_across_two_threads() {
+            check(|| {
+                let table: HeapByteCells<AtomicBool> =
+                    HeapByteCells::try_new(4, 2).expect("the allocator has the count");
+                let handle = table.clone();
+                let claim_twice = |handle: HeapByteCells<AtomicBool>| {
+                    for _ in 0..2 {
+                        drop(handle.claim().expect("two threads, two buffers"));
+                    }
+                };
+                scope(|threads| {
+                    threads.spawn(move || claim_twice(handle));
+                    claim_twice(table.clone());
+                });
+                assert_eq!(table.in_use(), 0, "every buffer is the table's again");
+                let (a, b) = (table.claim(), table.claim());
+                assert!(a.is_some() && b.is_some(), "the count lends both");
+                assert!(table.claim().is_none(), "and refuses a third");
+                drop((a, b));
+                assert_eq!(table.in_use(), 0, "both given back");
+            });
+        }
     }
 
     #[test]
@@ -2020,5 +2040,72 @@ mod tests {
             LentByteCells::none(),
             "every table of none is the one record"
         );
+    }
+}
+
+/// Claims made and dropped by several threads at once, read by the interpreter alone (the `miri`
+/// lane), which runs its threads one at a time by a seeded order and tells a byte two of them reach
+/// with nothing between them, or memory given back while a thread still holds it: a fact of the
+/// memory the model checker, which sees the atomics and not the bytes, cannot see. Clippy compiles it
+/// too, so it is kept.
+#[cfg(all(test, target_has_atomic = "8"))]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    use core::ptr::NonNull;
+    use core::sync::atomic::AtomicBool;
+
+    use super::LentByteCells;
+
+    /// Zeroed memory for a lent table, aligned as an arena aligns one.
+    #[repr(C, align(16))]
+    struct Memory([u32; 32]);
+
+    /// Turned red by a claim that takes a cell another thread holds, or a drop that frees a cell
+    /// before its holder's writes are done.
+    #[test]
+    fn threads_that_claim_and_drop_at_once_race_on_no_byte() {
+        const CLAIMS: usize = 16;
+        let mut memory = Memory([0; 32]);
+        // SAFETY: zeroed and aligned, in the test's frame, which outlives the table and every claim
+        // of it; its 128 bytes hold a table of two cells of 8 bytes.
+        let table: LentByteCells<AtomicBool> =
+            unsafe { LentByteCells::over(NonNull::from(&mut memory.0).cast::<u8>(), 8, 2) };
+        std::thread::scope(|scope| {
+            for id in 1..=3u8 {
+                scope.spawn(move || {
+                    let mut taken = 0;
+                    while taken < CLAIMS {
+                        if let Some(mut claim) = table.claim() {
+                            claim.as_mut_slice().fill(id);
+                            assert!(claim.as_slice().iter().all(|byte| *byte == id));
+                            taken += 1;
+                        }
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+        assert_eq!(table.in_use(), 0);
+    }
+
+    /// Turned red by counts of one task's form under an atomic flag, or a count freed while a
+    /// thread's buffer still names it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_heap_table_let_go_of_by_two_threads_is_freed_once() {
+        const CLAIMS: usize = 16;
+        let table = super::HeapByteCells::<AtomicBool>::try_new(4, 2).expect("the count's room");
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let handle = table.clone();
+                scope.spawn(move || {
+                    for _ in 0..CLAIMS {
+                        let mut claim = handle.claim().expect("two threads, two buffers");
+                        assert!(claim.append(&[7; 4]), "the claimed room");
+                    }
+                });
+            }
+            drop(table);
+        });
     }
 }

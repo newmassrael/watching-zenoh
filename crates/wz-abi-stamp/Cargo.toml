@@ -25,5 +25,8 @@ description = "The ABI stamp an artifact carries as an ELF note: family, revisio
 name = "wz_abi_stamp"
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

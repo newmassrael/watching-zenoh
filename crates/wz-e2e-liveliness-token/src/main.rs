@@ -1,31 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Minimal liveliness-token-DECLARER facade-subset e2e consumer binary.
-//!
-//! Pins EXACTLY the liveliness-token declarer subset (see this crate's
-//! `Cargo.toml`) and proves the R283 inbound-Interest response
-//! interoperates with a foreign zenoh-pico `z_get_liveliness` querier:
-//! the acceptor declares ONE LivelinessToken, and when the querier's
-//! non-final liveliness Interest arrives the observer's declarer-side
-//! registry replies with an interest_id-tagged `Declare(DeclToken)` +
-//! `Declare(DeclFinal)` (R283), satisfying the one-shot CURRENT query.
-//!
-//! Determinism: the shared harness runs the setup closure (the
-//! `declare_token` below) BEFORE it enters the drive loop, so the token
-//! is registered in the observer's `local_tokens` registry before ANY
-//! inbound Interest is processed — exactly the ordering a one-shot
-//! CURRENT querier (no future subscription) needs. (wz-ap-demo declares
-//! in a background task gated on Established, which races the inbound
-//! Interest; this binary's synchronous-before-loop declare is why it is
-//! a dedicated declarer rather than a wz-ap-demo mode.)
-//!
-//! Symmetric sibling of `wz-e2e-liveliness` (the subscriber side).
+//! Declares one liveliness token, which the session answers a foreign zenoh-pico
+//! `z_get_liveliness` with. The declaration stands before the first message of the peer is read, so
+//! a peer that asks once is answered with it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
+use std::io;
 use std::process::ExitCode;
 
-use wz::runtime_tokio::session::LivelinessOptions;
-use wz_e2e_harness::{run_acceptor_e2e, run_main};
+use wz_e2e_harness::wz_capi_port::{ListenerAsk, WireKey};
+use wz_e2e_harness::{run, Endpoint};
 
 const BINARY: &str = "wz-e2e-liveliness-token";
 
@@ -36,24 +23,22 @@ fn main() -> ExitCode {
     };
     let CliArgs { listen, token_key } = args;
 
-    run_main(
+    run(
         BINARY,
-        run_acceptor_e2e(BINARY, listen, move |opened| {
-            // Declare the token. The harness runs this BEFORE the drive
-            // loop, so the token is registered in observer.local_tokens
-            // before any inbound Interest is processed — the deterministic
-            // R283 ordering. declare_token both emits the proactive
-            // Declare(DeclToken) and registers the token; the returned
-            // handle is held by the harness across the loop, and its Drop
-            // (UndeclToken) fires at teardown (the harness drops the hold
-            // before closing the writer channel).
-            let token = opened
-                .session
-                .declare_token(token_key.clone(), LivelinessOptions::default())
-                .map_err(|e| std::io::Error::other(format!("declare_token failed: {e:?}")))?;
+        Endpoint::Listen(listen),
+        move |engine| {
+            engine
+                .declare_entity_on_wire(
+                    &token_key,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .map_err(|e| io::Error::other(format!("the token was refused: {e:?}")))?;
             log::info!("{BINARY}: DECLARED TOKEN keyexpr='{token_key}'");
-            Ok(token)
-        }),
+            Ok(())
+        },
+        |_| Ok(()),
     )
 }
 

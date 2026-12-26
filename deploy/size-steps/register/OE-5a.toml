@@ -1,0 +1,24 @@
+title = "a frame of an open or a turn holds no value of a body that has returned"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.6"
+status = "branch"
+branch = "open-frames-1226"
+change = "I8a3c7929b6583ff558d44e8092c571a421efe1cb"
+families = ["open-close", "read-turn"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the stack of the two sessions, not for the images: a call for each body that lies apart.
+estimate = [-100, 300]
+measured = ["nostd=+64", "pdef=-80", "api=-48", "ship=+164"]
+deletes = [
+    "SessionLinks::open_listener_on",
+    "the two copies of a listener in TransportState::listen_row",
+]
+adds = [
+    "SessionLinks::listen_in",
+    "SessionLinks::listen_on_in",
+    "AppLinks::keep_port",
+    "either_links::listen_on_side",
+    "Session::end_at_look",
+    "Session::why_the_open_ended",
+]

@@ -21,6 +21,8 @@
 //! end shows the window sees what its own thread allocates. Host-test level.
 #![cfg(debug_assertions)]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

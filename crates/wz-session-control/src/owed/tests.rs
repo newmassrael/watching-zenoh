@@ -9,6 +9,7 @@ use std::vec::Vec;
 use super::*;
 use wz_session_core::bounded::{Static, ZeroEmpty};
 use wz_session_core::caps;
+use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
@@ -38,14 +39,21 @@ impl RowCallbacks for Kept {
     type LivelinessPresence = Absent;
     type FilterPresence = Present;
     type GetPresence = Absent;
-    type Told<K> = ToldRows<K, 1>;
+    type Told = ToldRows<1>;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = Unpublished;
 }
 
 type Tables = SessionTables<Kept, Static>;
 
-const LINK: FaceLink = FaceLink::UNNAMED;
+const FACE: ToldFace = ToldFace::of(FaceLink::UNNAMED);
+
+/// Mark the declaration `row` names owed to every face that came up, as the engine marks one none
+/// of their links took.
+fn owe(tables: &mut Tables, row: DeclaredRow) {
+    let up = tables.up_faces();
+    tables.owe(Owed::Declared(row), &up);
+}
 
 /// An empty value at zero bytes in memory of its own, never a value on a stack: tables that hold
 /// the build's whole bound of rows in themselves outgrow a test thread's.
@@ -76,12 +84,12 @@ fn tables() -> (Box<Tables>, DeclaredRow) {
     tables.forget_told(0);
     tables.forget_told(1);
     let key = tables.declare_keyexpr("demo/k").expect("a key");
-    tables.owe_declared(DeclaredRow::of(key.handle));
+    owe(&mut tables, DeclaredRow::of(key.handle));
     let sub = tables
         .declare_subscriber("demo/k/a", Locality::Any, KeyForm::default(), Quiet)
         .expect("a subscriber");
     let row = DeclaredRow::of(sub.handle);
-    tables.owe_declared(row);
+    owe(&mut tables, row);
     (tables, row)
 }
 
@@ -121,7 +129,7 @@ impl Link {
         &mut self,
         owed: Owed,
         change: &Change<&str, NamedKey<'_>>,
-        beside: Option<&Change<&str, NamedKey<'_>>>,
+        beside: Option<&KeyMessage<'_>>,
     ) -> Wrote {
         if beside.is_some() && !self.holds_two {
             return Wrote::Apart;
@@ -135,16 +143,17 @@ impl Link {
         }
         self.room -= 1;
         self.frames += 1;
-        let ahead = beside.filter(|key| matches!(key, Change::Keyexpr(..)));
-        let behind = beside.filter(|_| ahead.is_none());
-        for change in ahead.into_iter().chain([change]).chain(behind) {
-            self.written.push(match change {
-                Change::Keyexpr(..) => "keyexpr",
-                Change::Entity { .. } => "entity",
-                Change::EntityGone { .. } => "entity gone",
-                Change::KeyexprGone(_) => "keyexpr gone",
-                _ => "other",
-            });
+        self.written.push(match change {
+            Change::Keyexpr(..) => "keyexpr",
+            Change::Entity { .. } => "entity",
+            Change::EntityGone { .. } => "entity gone",
+            Change::KeyexprGone(_) => "keyexpr gone",
+            _ => "other",
+        });
+        match beside {
+            Some(KeyMessage::Retracted(_)) => self.written.push("keyexpr gone"),
+            Some(KeyMessage::Declared(..)) => self.written.push("keyexpr beside"),
+            None => {}
         }
         Wrote::Took
     }
@@ -154,7 +163,7 @@ fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> Writ
     write_owed(
         tables,
         at,
-        LINK,
+        FACE,
         Telling::AsMade,
         budget,
         None,
@@ -228,39 +237,31 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
 /// the one made on it in.
 const FRAMES_OF_A_PAIR: usize = if KEY_BESIDE { 1 } else { 2 };
 
-/// A key expression's declaration and the entity's made on it are handed the link as one, where the
-/// build's links send the two in one frame, the declaration ahead; the face is owed neither after.
-/// A link with no room for them leaves the face owed both, and a budget of one change takes the
-/// first alone. The CONTROL is a link that holds one message in a frame, sent the same two in two.
-/// Turned red by a pair settled in part, handed past the walk's budget, or handed to a link that
-/// answered it holds them apart and not one at a time after.
+/// A key expression's declaration owed and the entity's made on it are handed the link one after
+/// the other, the key's first, though its frame holds two; a budget of one change takes the first
+/// alone, and the face stays owed the second. The CONTROL is the face owed neither after. Turned
+/// red by a walk that hands a debt's declaration beside another.
 #[test]
-fn a_key_and_the_entity_on_it_are_handed_as_one() {
+fn a_debts_key_goes_in_a_frame_ahead_of_the_entity_on_it() {
     let (mut tables, _) = tables();
-    let mut apart = Link::with_room(8);
-    assert_eq!(
-        write(&mut tables, 1, usize::MAX, &mut apart),
-        WriteEnd::Done
-    );
-    assert_eq!(apart.written, ["keyexpr", "entity"], "CONTROL");
-    assert_eq!(apart.frames, 2, "CONTROL");
-
-    let mut link = Link::holding_two(0);
-    assert_eq!(
-        write(&mut tables, 0, usize::MAX, &mut link),
-        WriteEnd::NoRoom
-    );
-    assert!(link.written.is_empty() && tables.owes_face(0));
-    link.room = 8;
-    assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
-    assert_eq!(link.written, ["keyexpr", "entity"]);
-    assert_eq!(link.frames, FRAMES_OF_A_PAIR);
-    assert!(!tables.owes_face(0));
-
-    tables.forget_told(0);
     let mut link = Link::holding_two(8);
     assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Spent);
     assert_eq!(link.written, ["keyexpr"], "a budget of one");
+    assert!(tables.owes_face(0));
+    assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
+    assert_eq!(link.written, ["keyexpr", "entity"]);
+    assert_eq!(link.frames, 2);
+    assert!(!tables.owes_face(0), "CONTROL");
+}
+
+/// A key expression's message is held in its text and its id, not in the room of a whole change: a
+/// walk holds one of those. Turned red by a `KeyMessage` that holds a [`Change`].
+#[test]
+fn a_keys_message_takes_no_room_of_a_change() {
+    assert_eq!(
+        core::mem::size_of::<Option<KeyMessage<'_>>>(),
+        3 * core::mem::size_of::<usize>()
+    );
 }
 
 /// An entity's retraction and that of the key expression it let go of are handed the link as one,
@@ -273,7 +274,7 @@ fn a_key_and_the_entity_on_it_are_handed_as_one() {
 fn a_retraction_and_that_of_its_key_are_handed_as_one() {
     let (mut tables, stands_on) = tables();
     let own = tables.declare_keyexpr("other/own").expect("a key");
-    tables.owe_declared(DeclaredRow::of(own.handle));
+    owe(&mut tables, DeclaredRow::of(own.handle));
     let form = KeyForm::default().owning(Some(OwnDeclaration::held(own.handle)));
     let sub = tables
         .declare_subscriber("other/own", Locality::Any, form, Quiet)
@@ -282,7 +283,7 @@ fn a_retraction_and_that_of_its_key_are_handed_as_one() {
     let let_go = tables.let_go_of_keyexpr(own.handle, KeyGoes::AsRuled);
     assert!(let_go.is_none(), "the subscriber holds its key");
     let sub = DeclaredRow::of(sub.handle);
-    tables.owe_declared(sub);
+    owe(&mut tables, sub);
     let mut links = [Link::with_room(8), Link::holding_two(8)];
     for (at, link) in links.iter_mut().enumerate() {
         assert_eq!(write(&mut tables, at, usize::MAX, link), WriteEnd::Done);
@@ -313,7 +314,7 @@ fn write_first(tables: &mut Tables, at: usize, row: DeclaredRow, link: &mut Link
     write_owed(
         tables,
         at,
-        LINK,
+        FACE,
         Telling::Again,
         usize::MAX,
         Some(row),
@@ -328,7 +329,7 @@ fn second_subscriber(tables: &mut Tables) -> DeclaredRow {
         .declare_subscriber("other/k", Locality::Any, KeyForm::default(), Quiet)
         .expect("a subscriber");
     let second = DeclaredRow::of(second.handle);
-    tables.owe_declared(second);
+    owe(tables, second);
     second
 }
 
@@ -400,7 +401,7 @@ fn a_declaration_written_ahead_waits_for_room_behind_the_retractions() {
 fn a_declaration_that_went_is_written_nothing_ahead() {
     let (mut tables, _) = tables();
     let second = second_subscriber(&mut tables);
-    assert!(tables.owes_row(0, LINK, second), "CONTROL: owed");
+    assert!(tables.owes_row(0, FACE, second), "CONTROL: owed");
     let Some(Undone::Gone(gone)) = tables.undeclare(second, None, Going::Told, false) else {
         panic!("declared");
     };
@@ -423,19 +424,19 @@ fn a_declaration_that_went_is_written_nothing_ahead() {
 fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
     let (mut tables, _) = tables();
     let own = tables.declare_keyexpr("other/own").expect("a key");
-    tables.owe_declared(DeclaredRow::of(own.handle));
+    owe(&mut tables, DeclaredRow::of(own.handle));
     let form = KeyForm::default().owning(Some(OwnDeclaration::held(own.handle)));
     let sub = tables
         .declare_subscriber("other/own", Locality::Any, form, Quiet)
         .expect("a subscriber");
     let row = DeclaredRow::of(sub.handle);
-    tables.owe_declared(row);
+    owe(&mut tables, row);
     let mut made = Link::with_room(8);
     assert_eq!(
         write_owed(
             &mut tables,
             1,
-            LINK,
+            FACE,
             Telling::AsMade,
             usize::MAX,
             Some(row),

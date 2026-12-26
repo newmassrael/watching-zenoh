@@ -36,6 +36,7 @@ use wz_conformance_ut::tmp::tmp_req_publisher_declare_reliability::TmpReqPublish
 use wz_conformance_ut::tmp::tmp_req_publisher_delete::TmpReqPublisherDeletePayload;
 use wz_conformance_ut::tmp::tmp_req_publisher_put::TmpReqPublisherPutPayload;
 use wz_conformance_ut::tmp::tmp_req_query_reply::TmpReqQueryReplyPayload;
+use wz_conformance_ut::tmp::tmp_req_query_reply_sample_kind::TmpReqQueryReplySampleKind;
 use wz_conformance_ut::tmp::tmp_req_queryable_declare::TmpReqQueryableDeclarePayload;
 use wz_conformance_ut::tmp::tmp_req_session_delete::TmpReqSessionDeletePayload;
 use wz_conformance_ut::tmp::tmp_req_session_open::TmpReqSessionOpenPayload;
@@ -58,6 +59,7 @@ use zenoh::query::{ConsolidationMode, Query, QueryTarget, Queryable, Reply};
 use zenoh::sample::{Locality, Sample, SampleKind};
 use zenoh::time::{Timestamp, TimestampId, NTP64};
 use zenoh::{Config, Session, Wait};
+use zenoh_ext::{AdvancedPublisher, AdvancedPublisherBuilderExt};
 
 /// The observations queued at once before the lower tester is told how many were lost.
 const QUEUE_CAPACITY: usize = 4096;
@@ -68,6 +70,7 @@ enum Entity {
     /// A key expression, and the session it was declared on, which undeclares it.
     Keyexpr(Session, KeyExpr<'static>),
     Publisher(Publisher<'static>),
+    Advanced(Box<AdvancedPublisher<'static>>),
     Subscriber(Subscriber<()>),
     Queryable(Queryable<()>),
     Query(Query),
@@ -86,11 +89,30 @@ fn session_of(entity: &Entity) -> &Session {
     }
 }
 
-fn publisher_of(entity: &Entity) -> &Publisher<'static> {
-    match entity {
-        Entity::Publisher(publisher) => publisher,
-        _ => unreachable!("{KIND}"),
-    }
+/// The timestamp a request states. Its two fields are there together or neither is: the executor asks
+/// for no half of one.
+fn timestamp_of(time: Option<u64>, id: &Option<Bytes>) -> Result<Option<Timestamp>, Failure> {
+    let (Some(time), Some(id)) = (time, id) else {
+        return Ok(None);
+    };
+    let id = TimestampId::try_from(id.as_slice()).map_err(|why| invalid("timestamp-id", why))?;
+    Ok(Some(Timestamp::new(NTP64(time), id)))
+}
+
+/// Sends `$publication`, a put or a delete of either of the API's publishers, which spell their
+/// options alike and have no trait of it, with the attachment and the timestamp of `$request`.
+macro_rules! publish {
+    ($publication:expr, $request:expr) => {{
+        let mut publication = $publication;
+        if let Some(attachment) = &$request.attachment {
+            publication = publication.attachment(payload_of(attachment));
+        }
+        let timestamp = timestamp_of($request.timestamp_time, &$request.timestamp_id)?;
+        if let Some(timestamp) = timestamp {
+            publication = publication.timestamp(timestamp);
+        }
+        publication.wait().map_err(failed)
+    }};
 }
 
 fn failed(why: impl Display) -> Failure {
@@ -213,6 +235,9 @@ fn observe(observer: &Observer<Entity>, observation: Option<Observation<Entity>>
     }
 }
 
+/// The longest message a session rejoins from fragments.
+const MAX_MESSAGE_SIZE: &str = "transport/link/rx/max_message_size";
+
 /// The configuration of a session of the request. Where it names an address the session keeps to
 /// it: a peer or a router that is not asked to listen opens no listener of its own, and neither end
 /// looks for others by multicast, so the test link carries the session under test alone.
@@ -237,6 +262,9 @@ fn config_of(request: &TmpReqSessionOpenPayload<Heap>) -> Result<Config, Failure
         set("connect/endpoints", endpoints(&request.connect_to))?;
         set("listen/endpoints", endpoints(&request.listen_on))?;
         set("scouting/multicast/enabled", "false".to_owned())?;
+    }
+    if let Some(most) = request.max_message_size {
+        set(MAX_MESSAGE_SIZE, most.to_string())?;
     }
     Ok(config)
 }
@@ -266,6 +294,7 @@ impl Adapter for ApiAdapter {
             Entity::Session(session) => session.close().wait(),
             Entity::Keyexpr(session, keyexpr) => session.undeclare(keyexpr).wait(),
             Entity::Publisher(publisher) => publisher.undeclare().wait(),
+            Entity::Advanced(publisher) => publisher.undeclare().wait(),
             Entity::Subscriber(subscriber) => subscriber.undeclare().wait(),
             Entity::Queryable(queryable) => queryable.undeclare().wait(),
             Entity::Token(token) => token.undeclare().wait(),
@@ -299,6 +328,13 @@ impl Adapter for ApiAdapter {
     fn session_zid(&mut self, session: &mut Entity) -> Result<Bytes, Failure> {
         let zid = session_of(session).zid().to_le_bytes();
         Bytes::from_slice(&zid).map_err(|_| Failure::new(TmpResult::ResourcesExhausted))
+    }
+
+    fn timestamp_new(&mut self, session: &mut Entity) -> Result<(u64, Bytes), Failure> {
+        let made = session_of(session).new_timestamp();
+        let id = Bytes::from_slice(&made.get_id().to_le_bytes())
+            .map_err(|_| Failure::new(TmpResult::ResourcesExhausted))?;
+        Ok((made.get_time().as_u64(), id))
     }
 
     fn keyexpr_declare(
@@ -346,14 +382,19 @@ impl Adapter for ApiAdapter {
                 TmpReqPublisherDeclareReliability::BestEffort => Reliability::BestEffort,
             });
         }
+        if request.advanced == Some(true) {
+            let declared = declared.advanced().wait().map_err(failed)?;
+            return Ok(Entity::Advanced(Box::new(declared)));
+        }
         declared.wait().map(Entity::Publisher).map_err(failed)
     }
 
     fn publisher_undeclare(&mut self, publisher: Entity) -> Result<(), Kept<Entity>> {
-        let Entity::Publisher(publisher) = publisher else {
-            unreachable!("{KIND}");
-        };
-        publisher.undeclare().wait().map_err(over)
+        match publisher {
+            Entity::Publisher(publisher) => publisher.undeclare().wait().map_err(over),
+            Entity::Advanced(publisher) => publisher.undeclare().wait().map_err(over),
+            _ => unreachable!("{KIND}"),
+        }
     }
 
     fn publisher_put(
@@ -361,20 +402,21 @@ impl Adapter for ApiAdapter {
         publisher: &mut Entity,
         request: &TmpReqPublisherPutPayload<Heap>,
     ) -> Result<(), Failure> {
-        let mut put = publisher_of(publisher).put(payload_of(&request.payload));
-        if let Some(encoding) = &request.encoding {
-            put = put.encoding(encoding.as_str());
+        let payload = payload_of(&request.payload);
+        // The default encoding is the absence of one, as the protocol states it.
+        let encoding = match &request.encoding {
+            Some(encoding) => Encoding::from(encoding.as_str()),
+            None => Encoding::default(),
+        };
+        match publisher {
+            Entity::Publisher(publisher) => {
+                publish!(publisher.put(payload).encoding(encoding), request)
+            }
+            Entity::Advanced(publisher) => {
+                publish!(publisher.put(payload).encoding(encoding), request)
+            }
+            _ => unreachable!("{KIND}"),
         }
-        if let Some(attachment) = &request.attachment {
-            put = put.attachment(payload_of(attachment));
-        }
-        // The two are there together or neither is: the executor asks for no half of a timestamp.
-        if let (Some(time), Some(id)) = (request.timestamp_time, &request.timestamp_id) {
-            let id = TimestampId::try_from(id.as_slice());
-            let id = id.map_err(|why| invalid("timestamp-id", why))?;
-            put = put.timestamp(Timestamp::new(NTP64(time), id));
-        }
-        put.wait().map_err(failed)
     }
 
     fn publisher_delete(
@@ -382,11 +424,11 @@ impl Adapter for ApiAdapter {
         publisher: &mut Entity,
         request: &TmpReqPublisherDeletePayload<Heap>,
     ) -> Result<(), Failure> {
-        let mut delete = publisher_of(publisher).delete();
-        if let Some(attachment) = &request.attachment {
-            delete = delete.attachment(payload_of(attachment));
+        match publisher {
+            Entity::Publisher(publisher) => publish!(publisher.delete(), request),
+            Entity::Advanced(publisher) => publish!(publisher.delete(), request),
+            _ => unreachable!("{KIND}"),
         }
-        delete.wait().map_err(failed)
     }
 
     fn session_put(
@@ -495,7 +537,13 @@ impl Adapter for ApiAdapter {
             Some(keyexpr) => key_of(keyexpr)?,
             None => query.key_expr().clone().into_owned(),
         };
-        query.reply(key, payload).wait().map_err(failed)
+        let attachment = request.attachment.as_ref().map(payload_of);
+        if request.sample_kind == Some(TmpReqQueryReplySampleKind::Delete) {
+            let reply = query.reply_del(key).attachment(attachment);
+            return reply.wait().map_err(failed);
+        }
+        let reply = query.reply(key, payload).attachment(attachment);
+        reply.wait().map_err(failed)
     }
 
     /// The last reference to a query, dropped, sends its final reply.
@@ -599,6 +647,7 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: connect_to.map(text),
             listen_on: None,
+            max_message_size: None,
         }
     }
 
@@ -622,9 +671,24 @@ mod tests {
     fn a_session_that_names_none_has_the_default_configuration() {
         let config = config_of(&asked_open(None)).expect("a configuration");
         let default = Config::default();
-        for key in ["connect/endpoints", "listen/endpoints", "scouting"] {
+        for key in [
+            "connect/endpoints",
+            "listen/endpoints",
+            "scouting",
+            MAX_MESSAGE_SIZE,
+        ] {
             assert_eq!(read(&config, key), read(&default, key), "{key}");
         }
+    }
+
+    #[test]
+    fn a_session_takes_the_largest_message_it_is_told() {
+        let config = config_of(&TmpReqSessionOpenPayload {
+            max_message_size: Some(2000),
+            ..asked_open(None)
+        })
+        .expect("a configuration");
+        assert_eq!(read(&config, MAX_MESSAGE_SIZE), "2000");
     }
 
     #[test]

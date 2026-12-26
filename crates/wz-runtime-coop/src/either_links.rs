@@ -21,6 +21,8 @@
 //! the links of both (`JoinedWaits`), the one body of every session's waits.
 
 use alloc::sync::Arc;
+use core::mem::MaybeUninit;
+use core::ptr::{addr_of_mut, NonNull};
 use core::task::Waker;
 
 use wz_session_core::group_locator::GroupLocator;
@@ -40,6 +42,9 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
 /// or, with `link-settings`, both, each link opened over the one its endpoint states.
+// Laid out as the tag and the side after it ([`Tagged`]), so a side is written where the links are
+// kept ([`EitherLinks::make_in`]) and never moved there with its tag.
+#[repr(u8)]
 pub enum EitherLinks<A, B> {
     /// The first stack.
     Left(A),
@@ -47,7 +52,7 @@ pub enum EitherLinks<A, B> {
     Right(B),
     /// Both stacks, the first the system's sockets and the second the program's transport
     /// (`link-settings`): a link opens over the one its endpoint states
-    /// (`SessionLinks::begin_dial_on`, `SessionLinks::open_listener_on`,
+    /// (`SessionLinks::begin_dial_on`, `SessionLinks::listen_on_in`,
     /// `SessionLinks::open_group_on`), and one stated for neither over the config's, the
     /// program's transport, which the session is handed.
     #[cfg(feature = "link-settings")]
@@ -95,6 +100,66 @@ impl<A, B> EitherLinks<A, B> {
             #[cfg(feature = "link-settings")]
             Self::Both(both) => {
                 LinksShape::of::<_, N>(&both.system).beside(LinksShape::of::<_, N>(&both.program))
+            }
+        }
+    }
+}
+
+/// A side of [`EitherLinks`] as its `repr(u8)` lays it out: the variant's tag, its place in the
+/// enum's list, then the variant's value.
+#[repr(C)]
+struct Tagged<T> {
+    tag: u8,
+    side: T,
+}
+
+/// What makes each stack of [`EitherLinks`] a session's links are to be, each handed the place it
+/// writes its stack whole at ([`EitherLinks::make_in`]).
+pub enum EitherMaking<F, G> {
+    /// [`EitherLinks::Left`].
+    Left(F),
+    /// [`EitherLinks::Right`].
+    Right(G),
+    /// [`EitherLinks::Both`].
+    #[cfg(feature = "link-settings")]
+    Both(F, G),
+}
+
+impl<A, B> EitherLinks<A, B> {
+    /// The links of `making` made at `place`, each stack written where it stays: neither is a value
+    /// of the caller's frame on its way there.
+    ///
+    /// # Safety
+    /// Each maker writes a whole stack at the place it is handed, valid for its writes and aligned
+    /// for it.
+    #[inline(always)]
+    pub unsafe fn make_in(
+        place: &mut MaybeUninit<Self>,
+        making: EitherMaking<impl FnOnce(NonNull<A>), impl FnOnce(NonNull<B>)>,
+    ) {
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is the links' place, and a side's tag and value lie in it as [`Tagged`] lays
+        // them out (the enum's `repr(u8)`); each is written once, the value whole by the caller's
+        // contract.
+        unsafe {
+            match making {
+                EitherMaking::Left(system) => {
+                    let at = at.cast::<Tagged<A>>();
+                    system(NonNull::new_unchecked(addr_of_mut!((*at).side)));
+                    addr_of_mut!((*at).tag).write(0);
+                }
+                EitherMaking::Right(program) => {
+                    let at = at.cast::<Tagged<B>>();
+                    program(NonNull::new_unchecked(addr_of_mut!((*at).side)));
+                    addr_of_mut!((*at).tag).write(1);
+                }
+                #[cfg(feature = "link-settings")]
+                EitherMaking::Both(system, program) => {
+                    let at = at.cast::<Tagged<BothStacks<A, B>>>();
+                    system(NonNull::new_unchecked(addr_of_mut!((*at).side.system)));
+                    program(NonNull::new_unchecked(addr_of_mut!((*at).side.program)));
+                    addr_of_mut!((*at).tag).write(2);
+                }
             }
         }
     }
@@ -545,6 +610,17 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn calls_program_here(&self, alone: bool) -> bool {
+        match &self.0 {
+            Sides::System(system) => system.calls_program_here(alone),
+            Sides::Program(program) => program.calls_program_here(alone),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                system.calls_program_here(alone) || program.waits.calls_program_here(alone)
+            }
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
@@ -638,8 +714,17 @@ where
         on_side!(EitherListener, self, listener => listener.local())
     }
 
+    // Each stack's in a frame of its own, for the stack: a link one takes off its port is not made
+    // over the room the other makes its links in.
     fn accept_in(&self, place: &mut dyn BodyPlace<P>) -> Taken {
-        on_side!(EitherListener, self, listener => listener.accept_in(place))
+        #[inline(never)]
+        fn off<P: LinkBody<N>, N: CountKind>(
+            listener: &impl LinkListener<P, N>,
+            place: &mut dyn BodyPlace<P>,
+        ) -> Taken {
+            listener.accept_in(place)
+        }
+        on_side!(EitherListener, self, listener => off(listener, place))
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -717,6 +802,27 @@ where
         Err(links) => {
             links.begin_initiator_for(to, peer, |dial| keep.keep(EitherDial::Right(dial)), place)
         }
+    }
+}
+
+/// Listen on `at` for `endpoint` over the stack `on` names, the first of two or the second, its
+/// listener handed to `keep` as the side it is on: the one body of every port two stacks open, as
+/// [`begin_on_side`] is of every dial.
+#[cfg(feature = "alloc")]
+fn listen_on_side<N, A, B>(
+    on: Result<&A, &B>,
+    at: Locator,
+    endpoint: &str,
+    keep: impl FnOnce(EitherListener<A::Listener, B::Listener>) -> Result<(), LinkOpenError>,
+) -> Result<(), LinkOpenError>
+where
+    N: CountKind,
+    A: SessionLinks<N>,
+    B: SessionLinks<N, Body = A::Body>,
+{
+    match on {
+        Ok(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Left(port))),
+        Err(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Right(port))),
     }
 }
 
@@ -1017,7 +1123,7 @@ where
 
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         match self {
             Self::Left(links) => links.lend_ports(ports),
             Self::Right(links) => links.lend_ports(ports),
@@ -1108,19 +1214,22 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError> {
-        match self {
-            Self::Left(links) => links
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Left),
-            Self::Right(links) => links
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+    }
+
+    fn listen_in(
+        &self,
+        at: Locator,
+        endpoint: &str,
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        let on = match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both
-                .program
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
-        }
+            Self::Both(both) => Err(&both.program),
+        };
+        listen_on_side(on, at, endpoint, keep)
     }
 
     fn open_group(
@@ -1235,23 +1344,20 @@ where
     }
 
     #[cfg(feature = "link-settings")]
-    fn open_listener_on(
+    fn listen_on_in(
         &self,
         at: Locator,
         endpoint: &str,
         carrier: LinkCarrier,
-    ) -> Result<Self::Listener, LinkOpenError> {
-        match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
-                .program
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
-            Self::Both(both) => both
-                .system
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Left),
-            _ => self.open_listener_for(at, endpoint),
-        }
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        let on = match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => Err(&both.program),
+            Self::Both(both) => Ok(&both.system),
+        };
+        listen_on_side(on, at, endpoint, keep)
     }
 
     #[cfg(feature = "link-settings")]
@@ -1303,7 +1409,7 @@ mod tests {
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc};
     use crate::session_drive::{
-        AfterUnit, Dialled, HeapBody, HeldDial, OnUnit, OpenedLink, SessionDatagramLink,
+        AfterUnit, Dialled, HeapBody, HeldDial, HeldUnit, OpenedLink, SessionDatagramLink,
     };
 
     const AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 7447);
@@ -1313,15 +1419,18 @@ mod tests {
     /// A link that sends through, lends its tag as the one datagram it reads, and holds input
     /// exactly when the first stack opened it, so a test reads which stack's link it was handed
     /// through any handle on it.
-    struct Held(u8);
+    struct Held([u8; 1]);
     impl SessionDatagramLink for Held {
         fn service(&self) {}
-        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-            f(&[self.0]);
-            true
+        fn next_unit(&self) -> Option<HeldUnit> {
+            // SAFETY: the tag is the link's, never written.
+            Some(unsafe { HeldUnit::at(&self.0, 0) })
+        }
+        fn unit_over(&self, _unit: HeldUnit, _after: AfterUnit) -> bool {
+            self.holds_input()
         }
         fn holds_input(&self) -> bool {
-            self.0 == LEFT
+            self.0 == [LEFT]
         }
     }
     impl BoxedLinkDriver for Held {
@@ -1335,7 +1444,7 @@ mod tests {
     /// A link tagged `tag` as a stack opens it: held by its sink, its one owner, read behind the
     /// table of the session's link.
     fn made(tag: u8) -> OpenedLink<OwnedHeapLink> {
-        let whole = CellRc::try_boxed(Held(tag)).expect("the heap has room");
+        let whole = CellRc::try_boxed(Held([tag])).expect("the heap has room");
         let Ok(opened) = crate::ip_link::owned_behind_tables(whole) else {
             panic!("a link made just now has one handle");
         };
@@ -1653,7 +1762,7 @@ mod tests {
             place: &mut dyn BodyPlace<HeapBody>,
         ) -> Result<(), LinkOpenError> {
             First::dials(to)?;
-            HeapBody::write(place, Held(LEFT))
+            HeapBody::write(place, Held([LEFT]))
         }
         fn begin_initiator_in(
             &self,
@@ -1690,7 +1799,7 @@ mod tests {
             if !core::mem::replace(&mut self.0, false) {
                 return None;
             }
-            Some(HeapBody::write(place, Held(LEFT)))
+            Some(HeapBody::write(place, Held([LEFT])))
         }
     }
 
@@ -1730,7 +1839,7 @@ mod tests {
             _port: u16,
             place: &mut dyn BodyPlace<HeapBody>,
         ) -> Result<(), LinkOpenError> {
-            HeapBody::write(place, Held(RIGHT))
+            HeapBody::write(place, Held([RIGHT]))
         }
         fn open_initiator_in(
             &self,
@@ -1755,7 +1864,7 @@ mod tests {
             if !self.1.replace(false) {
                 return Taken::Nothing;
             }
-            Taken::written(HeapBody::write(place, Held(RIGHT)))
+            Taken::written(HeapBody::write(place, Held([RIGHT])))
         }
         fn links_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(7))
@@ -1772,6 +1881,45 @@ mod tests {
         EitherLinks::Right(Second)
     }
 
+    /// Links made where they are kept are the ones of the side they were made for, each stack whole
+    /// in its place and reached by a match as a value of the enum is, whatever the two stacks'
+    /// lengths and alignments. Turned red by a tag that names another side, or by a stack written
+    /// where the enum does not read it.
+    #[test]
+    fn links_made_in_their_place_are_the_side_they_were_made_for() {
+        type Uneven = EitherLinks<[u64; 3], [u8; 5]>;
+        const SYSTEM: [u64; 3] = [1, u64::MAX, 3];
+        const PROGRAM: [u8; 5] = [9, 8, 7, 6, 5];
+        // SAFETY: each is handed the place of its stack, valid for the write.
+        let system = |at: NonNull<[u64; 3]>| unsafe { at.as_ptr().write(SYSTEM) };
+        // SAFETY: as above.
+        let program = |at: NonNull<[u8; 5]>| unsafe { at.as_ptr().write(PROGRAM) };
+        let made = |making| {
+            let mut place = MaybeUninit::<Uneven>::uninit();
+            // SAFETY: each maker writes its stack whole, so the links are whole after.
+            unsafe {
+                Uneven::make_in(&mut place, making);
+                place.assume_init()
+            }
+        };
+        assert!(matches!(
+            made(EitherMaking::Left(system)),
+            EitherLinks::Left(SYSTEM)
+        ));
+        assert!(matches!(
+            made(EitherMaking::Right(program)),
+            EitherLinks::Right(PROGRAM)
+        ));
+        #[cfg(feature = "link-settings")]
+        assert!(matches!(
+            made(EitherMaking::Both(system, program)),
+            EitherLinks::Both(BothStacks {
+                system: SYSTEM,
+                program: PROGRAM
+            })
+        ));
+    }
+
     /// Either of two stacks hands on the very link its own opened, the type the stack's session
     /// would read: the receive of one the first dialled lends the first's datagram, and of one the
     /// second took the second's. Turned red by an either whose link reads the other stack's, or
@@ -1785,14 +1933,6 @@ mod tests {
                     tag = Some(*only);
                 }
             }));
-            let mut thin = None;
-            assert!(opened
-                .pump()
-                .lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
-                    thin = bytes.first().copied();
-                    AfterUnit::Passed
-                })));
-            assert_eq!(thin, tag, "both entries of the link lend the one datagram");
             tag
         }
         let dialled = left()
@@ -3074,15 +3214,30 @@ mod tests {
             let links = both();
             let at = Locator::tcp(AT);
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::Program),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::Program,
+                    keep
+                )),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::Config),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::Config,
+                    keep
+                )),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::System),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::System,
+                    keep
+                )),
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(

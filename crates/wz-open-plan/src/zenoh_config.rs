@@ -2492,7 +2492,7 @@ impl ZenohNodeConfig {
     /// endpoint. The dictionary is written ascending by id, which the reader does not depend on.
     #[cfg(feature = "shared-key-ids")]
     fn key_ids_member(&self) -> Option<String> {
-        let dictionary = self.key_ids.ids.as_deref().filter(|ids| !ids.is_empty());
+        let dictionary = self.key_ids.ids.as_ref().filter(|ids| !ids.is_empty());
         let links = &self.key_ids.links;
         if dictionary.is_none() && links.is_empty() {
             return None;
@@ -15779,9 +15779,7 @@ mod wz_member_tests {
         ))
         .expect("the member reads");
         let expected = KeyIdsAtOpen {
-            ids: Some(std::sync::Arc::new(
-                KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
-            )),
+            ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
             links: vec![("tcp/192.0.2.7:7447".to_owned(), form)],
         };
         assert_eq!(read.config.key_ids, expected);

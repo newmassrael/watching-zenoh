@@ -46,5 +46,8 @@ default = []
 # variant JoinFailed shape + stack/static allocation only.
 alloc = []
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

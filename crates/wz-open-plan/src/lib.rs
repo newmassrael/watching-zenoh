@@ -35,6 +35,9 @@
 //! The tokio runtime re-exports these modules at the paths it has always had
 //! (docs/design/tokio-engine-exit.md, step T1a).
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod accept_bounds;
 pub mod auth_statement;
 pub mod configured_zid;

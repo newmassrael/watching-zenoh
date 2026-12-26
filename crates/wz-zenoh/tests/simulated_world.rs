@@ -23,6 +23,8 @@
 
 #![cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
 
+use wz_test_panics as _;
+
 mod from_outside {
     use std::sync::{Arc, Mutex};
 

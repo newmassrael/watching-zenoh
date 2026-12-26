@@ -69,6 +69,9 @@
 //! [`put`]: zenoh::Session::put
 //! [`delete`]: zenoh::Session::delete
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::net::SocketAddr;
 

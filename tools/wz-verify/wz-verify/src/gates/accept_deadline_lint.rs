@@ -158,8 +158,7 @@ fn scan(corpus: &Corpus) -> Result<Scan, String> {
     let mut files = test_sources::under(corpus, "crates/**/tests")?;
     files.extend(
         corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{HARNESS}**/*.rs")])
             .map(|file| file.path())
             .filter(|path| path.starts_with(HARNESS) && path.ends_with(".rs"))
             .map(str::to_string),

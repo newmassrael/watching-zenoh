@@ -20,6 +20,9 @@
 // A test executable links `std` whatever the build, so a test may read the environment.
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 // The node's HLC reads the wall clock and keeps its standing under a lock: `std`'s, or without it

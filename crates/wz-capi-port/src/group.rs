@@ -503,10 +503,15 @@ mod tests {
         };
         let policy = SessionPolicy::defaults();
         let zid = wz_session_core::session_zid::SessionZid::from_array([0x5a, 0x5b, 0x5c]);
+        // A window no snapshot of the build's holds, so the queue handed in is the one read back.
+        let tx_queue = TxQueueConf {
+            no_progress_us: Some(321),
+            ..TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD)
+        };
         let params = profile.params(
             WhatAmI::Router,
             zid,
-            TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
+            tx_queue,
             LinkRxConf::default(),
             policy,
             SessionLimits::BUILD,
@@ -530,6 +535,7 @@ mod tests {
             policy.group_join_rule(),
             "the snapshot's rule"
         );
+        assert_eq!(params.tx_queue, tx_queue);
         assert_eq!(params.link_rx, LinkRxConf::default());
         assert_eq!(params.policy, policy);
     }

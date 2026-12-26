@@ -54,7 +54,7 @@ was and waits, drops or cuts the message as it does any.
 
 | step | what | saves | receive after |
 |---|---|---|---|
-| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its body's header (`RepeatedPush`), the row it reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with one's bytes at that count is that row's, whatever its body says | 1,600 | 1,050 |
+| R1 | a link's reader keeps the bytes of one Push it read, up to its body's header (`RepeatedPush`), the row its key reached, and the count of the rows' moves (`Session::rows_moves`); a record that begins with those bytes at that count is that row's, whatever its body says, and one whose key alone is another has its key told and its rows found, and nothing else read | 1,600 | 1,050 |
 | R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
 The two are one piece of code (`engine/push/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
@@ -70,29 +70,36 @@ the session's end, the rows' moves, a link that joined and a let-go deferred, ea
 its next Push, and the next run asks what it stands on again. A let-go owed as a run begins makes
 it a run of one. The room the link owes
 answers in is asked by the walk, before the first of them and after the last, as no Push takes it. A
-Push a run keeps is pinned and called by the one body every Push's hand goes through
-(`Session::pin_and_call`).
+record a key of several rows hears, or none, and each one a judge or the node's clock has a say in, is handed
+by the walk every sample is (`Session::call_pinned`), a run of none.
 Built where the build names `push-runs`
 and a step hands a link's records with nothing of the session held: a read task's beside the
 program's calls, whose faces each keep a send place of their own or share the session's send lock,
-and every step of a build of one thread, whose links each keep one Push where the others keep four. A read team's build is one:
-it hands every Push with nothing of the session held, over the left-right lists of the rows
+and every step of a build of one thread. A read team's build is one (`read-team` names `push-runs`):
+it finds the rows of a Push it knows with nothing of the session held, over the left-right lists of the rows
 (`PublishedRows`), so the count its runs stand on is of the changes written to those lists, and a
 run's call is begun in a list the read holds in place of the session.
 
 Kept is a Put or a Del that says nothing but its key, its QoS, its time, its encoding, its source, its attachment
-and its payload, on a key its peer names, that reached exactly one subscriber. What tells a repeat is the bytes
+and its payload, on a key its peer names. It is learnt from its bytes alone, whoever hears it. What tells a repeat is the bytes
 up to its body's header alone. Its body is its own to say, so a publisher that changes its encoding, nodes that
 take turns on one key, and a put after a deletion all repeat one kept Push, and nothing of a body is kept. The first
 record of a run has its body read whole; each one behind it is compared, in the frame, with the record before it up
 to the end of the header and an encoding right behind it, and only where they differ are those two read again. The
 time, the source, the attachment and the payload are read of each record. One with any other extension is read whole, as is one whose
-source the read of a whole Push may refuse. A link that keeps none asks nothing of a record; nothing is kept while an interceptor, a sample's judge or the
-node's clock has a say in each sample. What a Push kept stands on, and what forgets it:
+source the read of a whole Push may refuse. A link that keeps none asks nothing of a record; nothing is kept while an interceptor has a say
+in each record, nor on a path whose samples a task of its own hands on.
+
+The key is told apart from the Push: a record that says all else the same names its key by its bytes, and that
+key is read as any is. It is read with the session held, for an id names what the peer's tables say it does, but in a read team's
+build for a key said whole, whose rows the lists tell, and for an id told before: such a read keeps the keys of the last
+ids told (`KeptNames`), so keys that take turns are each told once. A key told by its id is read off the peer's row of it, and where
+the plan there names one row the call is begun on that row in the same hold, with no walk (`SessionTables::begin_alone`). A key told is read no more while its Pushes repeat. What the
+kept bytes and the key told stand on, and what forgets them:
 
 | stands on | moves as | forgotten by |
 |---|---|---|
-| the key its id names | the peer declares or undeclares it | each record of the link that is no Push |
+| the key its id names | the peer declares or undeclares it | each record of the link that is no Push, which leaves the kept bytes and forgets the key |
 | the face, its link and class | the link comes up or goes | each event of the link |
 | the peer naming its keys over one link | a second link joins the face | the face's count of the links that joined, read before each run, a join cutting the run in flight; none is handed as a run while one stands joined |
 | the row the key reaches | a subscriber's row is written, or about to go | the tables' count, told with the session held; in a read team's build, the lists' |
@@ -102,13 +109,11 @@ node's clock has a say in each sample. What a Push kept stands on, and what forg
 The runs stand beside the plans below, neither in the other's place: a run answers a Push by the
 bytes up to its body's header and reads no record, and a plan answers one whose key a run does not know.
 
-A frame whose records hit none of the Pushes kept learns at most as many of them as are kept and
-reads the rest through.
+A frame whose record says more than its key anew is read there and kept in the other's place.
 
 ### 3.1 The delivery plan of a key a peer declared
 
-Where the build carries the receive key plans (`rx-key-plans`, off by default), past the four
-Pushes a reader keeps, a Push on a key its peer declared and names by its id alone is handed to the
+Where the build carries the receive key plans (`rx-key-plans`, off by default), a Push on a key its peer declared and names by its id alone is handed to the
 rows its key's delivery plan names, with no row matched: the session's tables are
 split into a control plane, which writes the rows, and a data plane, which reads what the rows
 compiled to for the key (RFC 3746, the ForCES framework: the RIB decides and the FIB it compiles

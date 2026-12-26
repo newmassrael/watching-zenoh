@@ -43,6 +43,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ffi::CStr;
 
 use wz_app_schema::e2e_values::{check_fits, part_names};
 use wz_app_schema::layout_table::Order;
@@ -91,6 +92,23 @@ pub enum BuildError {
         /// The most bytes the profile allows, when it bounds them.
         max_bytes: Option<usize>,
     },
+}
+
+impl BuildError {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::Values(_) => c"the header values are not those the profile asks for",
+            Self::PayloadTooLong { .. } => {
+                c"the body is longer than the profile's length field can state"
+            }
+            Self::PayloadShorterThanOffset { .. } => {
+                c"the body is shorter than the bytes the profile places before the header"
+            }
+            Self::FrameSize { .. } => c"the frame's size is outside the profile's frame bounds",
+        }
+    }
 }
 
 wz_session_core::nested_pieces!(BuildError);

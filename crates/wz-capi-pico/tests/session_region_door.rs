@@ -25,6 +25,8 @@
 //! (`streams`), at a locator of its own: the arena is the subject, and no socket of the host is
 //! opened.
 
+use wz_test_panics as _;
+
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]
@@ -90,7 +92,7 @@ unsafe fn open_over(
 
 /// Open a session of `world` with `endpoint` of `streams` under `key`, its arena in the build's
 /// memory.
-#[cfg(all(feature = "queryable", not(feature = "tables-on-use")))]
+#[cfg(feature = "queryable")]
 unsafe fn open_plain(world: &World, streams: &Arc<Streams>, key: u8, endpoint: &CStr) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -161,8 +163,8 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
 }
 
 /// A queryable declared on a session in a region, where a session takes the memory of its tables at
-/// its open: a build that takes it on use lays the session's state alone in the region.
-#[cfg(all(feature = "queryable", not(feature = "tables-on-use")))]
+/// its open.
+#[cfg(feature = "queryable")]
 mod queryables {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;

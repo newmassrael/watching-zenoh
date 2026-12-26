@@ -108,7 +108,7 @@ wz-packet-fixtures = { path = "../wz-packet-fixtures" }
 # `cargo test` and `cargo doc` reported `could not find dissect in
 # wz_session_core`. A feature the LIB target needs must be declared on the
 # LIB's own dependency edge.
-wz-session-core = { path = "../wz-session-core", features = ["dissect"] }
+wz-session-core = { path = "../wz-session-core", features = ["dissect", "reassembly"] }
 
 [dev-dependencies]
 # R311y498 — the §5.27 api-compat-c layout gate dlopens wz's OWN cdylib to read
@@ -325,6 +325,7 @@ sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime" }
 # The conformance suite's upper tester of zenoh's C API, on upstream's own libraries and on wz's
 # (tests/system/files/conformance_upper_tester_on_{pico,zenoh_c}.rs). Test-only crates.
 wz-conformance-suite = { path = "../wz-conformance-suite" }
+wz-conformance-run = { path = "../wz-conformance-run" }
 wz-conformance-ut = { path = "../wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../wz-conformance-ut-c" }
 # The buffers, the reader and the auth segment those SHM interop witnesses publish and read
@@ -356,9 +357,10 @@ base64 = "0.22"
 # the shared `wz_host_test_support::refusing_port`, which this crate already
 # depends on, and this crate's two copies of it delegate there. What
 # still reaches socket2 directly is the socket-OPTIONS interop test (client
-# sockets it sets options on before connect) and the join-QoS witness (a raw
-# UDP socket); those are why the dependency stays.
-socket2 = "0.6"
+# sockets it sets options on before connect), the join-QoS witness (a raw
+# UDP socket) and the segment size of a loopback link, which `all` reads
+# (tests/system/files/conformance_cases_netns.rs); those are why the dependency stays.
+socket2 = { version = "0.6", features = ["all"] }
 # R297b — property-based fuzz layer on top of R297's handcrafted
 # Layer 3 keyexpr-intersect fixture. The generator constructs
 # canonical zenoh keyexprs over a bounded alphabet [a,b,c] with
@@ -387,6 +389,7 @@ sha3 = { version = "0.10", default-features = false }
 # in the test, which is a second copy of a wire shape this workspace already
 # keeps in one place.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

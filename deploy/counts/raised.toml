@@ -1,2 +1,8 @@
 # The counts the last landing that raised one was allowed to raise (scripts/lib/held_counts.py), and
 # why. The landing writes this file whole from deploy/counts/pending/; a row on main is spent.
+
+[[raise]]
+slug = "declared-kind-fold-1225"
+count = "ssot_type_twin_gate/places of red items"
+by = 4
+why = "the router's copy of the kind of an entity is gone and the four places left, all on main, take the name without it"

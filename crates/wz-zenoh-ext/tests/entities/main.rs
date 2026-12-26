@@ -24,6 +24,8 @@
 
 #![cfg(all(feature = "unstable", not(feature = "engine-tokio")))]
 
+use wz_test_panics as _;
+
 mod advanced_publisher;
 mod advanced_subscriber;
 mod group;

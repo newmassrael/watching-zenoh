@@ -696,7 +696,7 @@ type HeldColumn<P> = <P as Storage>::VecColumn<HeldReply<P>, { caps::MAX_PENDING
 
 /// The rows of a [`HeldReplies`] where its set lends them ([`HeldLend`]): the hold's table in the
 /// block the set lays out, as each table of the set has its rows there
-/// (`crate::session_tables::SessionRows`). The rows are `MaybeUninit`, made and dropped by the hold.
+/// (`crate::session_tables::SessionTableRows`). The rows are `MaybeUninit`, made and dropped by the hold.
 #[repr(transparent)]
 pub struct HeldRows<P: Storage>(VecRows<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>);
 
@@ -710,16 +710,6 @@ impl<P: Storage> Default for HeldReplies<P> {
             rows: VecColumn::empty(),
             refused: 0,
         }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl HeldReplies<crate::bounded::OnUse> {
-    /// Hold a hold that holds nothing to at most `rows` rows, under the build's bound, their memory
-    /// taken at the first reply it holds: what an open writes over a hold where it lies, whose zero
-    /// bytes are a hold of the build's bound.
-    pub fn count_to(&mut self, rows: usize) {
-        self.rows.count_to(rows);
     }
 }
 

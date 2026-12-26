@@ -81,7 +81,9 @@ mod observer {
             endpoints(connect)
         ))
         .expect("a configuration zenoh reads");
-        up_zenoh::open(config).wait().expect("an upstream node opens")
+        up_zenoh::open(config)
+            .wait()
+            .expect("an upstream node opens")
     }
 
     /// Whether the router has a link to a peer.
@@ -169,10 +171,16 @@ macro_rules! peer_cases {
                     publisher.put("v").wait().expect("a put");
                     client.received.load(Ordering::SeqCst) > 0
                 });
-                out.push(format!("the client behind the router received a sample: {delivered}"));
+                out.push(format!(
+                    "the client behind the router received a sample: {delivered}"
+                ));
                 out.push(format!(
                     "the publisher matches a subscriber: {}",
-                    wait_for(|| publisher.matching_status().wait().map(|s| s.matching()).unwrap_or(false))
+                    wait_for(|| publisher
+                        .matching_status()
+                        .wait()
+                        .map(|s| s.matching())
+                        .unwrap_or(false))
                 ));
                 out
             }
@@ -180,8 +188,13 @@ macro_rules! peer_cases {
             /// Both orders.
             pub fn orders() -> Vec<String> {
                 let mut out = vec![];
-                for (label, publisher_first) in [("publisher first", true), ("router first", false)] {
-                    out.extend(order(publisher_first).into_iter().map(|l| format!("{label}: {l}")));
+                for (label, publisher_first) in [("publisher first", true), ("router first", false)]
+                {
+                    out.extend(
+                        order(publisher_first)
+                            .into_iter()
+                            .map(|l| format!("{label}: {l}")),
+                    );
                 }
                 out
             }
@@ -203,7 +216,11 @@ fn compare(group: &str, up: &[String], wz: &[String]) {
         .filter(|(u, w)| u != w && !KNOWN_DIFFERENCES.iter().any(|(k, _)| u.starts_with(k)))
         .map(|(u, w)| format!("upstream: {u}\n        wz: {w}"))
         .collect();
-    assert_eq!(up.len(), wz.len(), "{group}: upstream says {up:#?}, wz says {wz:#?}");
+    assert_eq!(
+        up.len(),
+        wz.len(),
+        "{group}: upstream says {up:#?}, wz says {wz:#?}"
+    );
     assert!(unexpected.is_empty(), "{group}\n{}", unexpected.join("\n"));
     if std::env::var_os("WZ_SESSION_TRANSCRIPT").is_some() {
         for line in up {
@@ -221,12 +238,14 @@ fn a_peer_that_declared_a_publisher_before_a_router_dials_it_reaches_a_client_be
     // a comparison of two nothings.
     for order in ["publisher first", "router first"] {
         assert!(
-            u.iter().any(|l| l == &format!("{order}: the router holds a link to the peer: true")),
+            u.iter()
+                .any(|l| l == &format!("{order}: the router holds a link to the peer: true")),
             "{u:#?}"
         );
         assert!(
             u.iter()
-                .any(|l| l == &format!("{order}: the client behind the router received a sample: true")),
+                .any(|l| l
+                    == &format!("{order}: the client behind the router received a sample: true")),
             "{u:#?}"
         );
     }
@@ -235,8 +254,13 @@ fn a_peer_that_declared_a_publisher_before_a_router_dials_it_reaches_a_client_be
 
 #[test]
 fn the_comparison_sees_a_peer_that_delivers_nothing() {
-    let u = vec!["publisher first: the client behind the router received a sample: true".to_owned()];
-    let w = vec!["publisher first: the client behind the router received a sample: false".to_owned()];
+    let u =
+        vec!["publisher first: the client behind the router received a sample: true".to_owned()];
+    let w =
+        vec!["publisher first: the client behind the router received a sample: false".to_owned()];
     let caught = std::panic::catch_unwind(|| compare("control", &u, &w));
-    assert!(caught.is_err(), "a peer that delivers nothing must be a difference");
+    assert!(
+        caught.is_err(),
+        "a peer that delivers nothing must be a difference"
+    );
 }

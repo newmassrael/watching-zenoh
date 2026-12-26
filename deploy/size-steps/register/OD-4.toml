@@ -1,0 +1,21 @@
+title = "a document's words read whole, its keys kept as text"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.9"
+status = "branch"
+branch = "open-document-pass-1226"
+change = "I957d746ee7d806f25801cbfa5588e13b5704d77e"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 1,400 instructions of a session's prepare in the plain cell in one thread, 240 in several,
+# and 9,000 of the first session's under a profile whose document states a dictionary, estimated of
+# the bodies the design names. The four images are judged at 43bfbb73cb8 on bbc5d011eff, each
+# section of the same size.
+estimate = [-600, 400]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = [
+    "BARE_NAME and is_in_bare_name, a name read a letter at a time",
+    "Lists and lists_below, a lexer kept for each list a document may state",
+    "a key's value kept for all three modes while the document is read",
+]
+adds = ["run_len", "Lexer::digits", "IdOrder", "KeyAsText"]

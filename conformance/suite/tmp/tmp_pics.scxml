@@ -26,9 +26,11 @@
     <data id="T_DGRAM_LINK" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="T_COMPRESSION" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="T_PATCH" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
+    <data id="T_QOS" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="N_QUERY" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="N_QUERYABLE" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="N_TOKEN" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
+    <data id="N_INTEREST" sce:type="optional&lt;bool&gt;" sce:direction="in"/>
     <data id="T_VERSION" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
     <data id="T_FSN_RES" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
     <data id="T_RID_RES" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>

@@ -35,12 +35,13 @@
 //! 5. `fs::read`, `fs::read_to_string`, `fs::read_dir`, `fs::metadata` or `File::open` of a
 //!    relative literal, a read of the test's working directory, which is its package's.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use wz_corpus::{strip, Literals};
+use wz_corpus::{strip, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5): the
 /// sources, and every path of the tree a declaration may name.
@@ -403,6 +404,75 @@ fn run(
     0
 }
 
+/// What each path of `corpus` names.
+fn kind_in(corpus: &Corpus) -> impl Fn(&str) -> Kind + '_ {
+    let gitlinks = corpus.gitlinks();
+    move |path: &str| {
+        if gitlinks.keys().any(|g| {
+            path == g.as_str()
+                || path
+                    .strip_prefix(g.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        }) {
+            Kind::Submodule
+        } else if corpus.file(path).is_some() {
+            Kind::File
+        } else if !corpus.under(path).is_empty() {
+            Kind::Dir
+        } else {
+            Kind::Absent
+        }
+    }
+}
+
+/// The paths `moved` took out of `corpus`, and the directories it left with no file, each as
+/// a declaration names it: a string literal.
+fn taken_out(corpus: &Corpus, moved: &Moved) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for path in &moved.paths {
+        if corpus.file(path).is_some() {
+            continue;
+        }
+        out.insert(format!("\"{path}\""));
+        let mut dir = path.as_str();
+        while let Some((above, _)) = dir.rsplit_once('/') {
+            if !corpus.under(above).is_empty() {
+                break;
+            }
+            out.insert(format!("\"{above}\""));
+            dir = above;
+        }
+    }
+    out
+}
+
+/// What the moved sources hold past the rule, and the sources that name what the change took
+/// out: a file no source moved with is named by one that did not move.
+fn changed(corpus: &Corpus, moved: &Moved) -> Result<Vec<Found>, String> {
+    let gone = taken_out(corpus, moved);
+    let sources: Vec<_> = SCOPE
+        .iter()
+        .flat_map(|dir| corpus.rust_sources(dir))
+        .filter(|file| in_scope(file.path()))
+        .filter(|file| !gone.is_empty() || moved.paths.contains(file.path()))
+        .collect();
+    let kind_of = kind_in(corpus);
+    let read = corpus.par_map(&sources, |file| {
+        file.text().map(|text| {
+            let own = moved.paths.contains(file.path());
+            (own || gone.iter().any(|name| text.contains(name.as_str()))).then_some(text)
+        })
+    });
+    let mut out = Vec::new();
+    for (file, text) in sources.iter().zip(read) {
+        let rel = file.path();
+        if let Some(text) = text.map_err(|e| format!("{rel}: {e}"))? {
+            out.extend(findings_in(rel, text, &kind_of).0);
+        }
+    }
+    Ok(out.into_iter().map(Found::at_line).collect())
+}
+
 fn check(cx: &Context) -> Report {
     let corpus = match cx.corpus() {
         Ok(corpus) => corpus,
@@ -424,23 +494,7 @@ fn check(cx: &Context) -> Report {
             Err(e) => return Report::refused(format!("runtime-read-gate: {e}")),
         }
     }
-    let gitlinks = corpus.gitlinks();
-    let kind_of = |path: &str| {
-        if gitlinks.keys().any(|g| {
-            path == g.as_str()
-                || path
-                    .strip_prefix(g.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-        }) {
-            Kind::Submodule
-        } else if corpus.file(path).is_some() {
-            Kind::File
-        } else if !corpus.under(path).is_empty() {
-            Kind::Dir
-        } else {
-            Kind::Absent
-        }
-    };
+    let kind_of = kind_in(corpus);
     let mut report = Report::default();
     let code = run(&files, &kind_of, POPULATION_FLOOR, &mut report);
     report.code = code;
@@ -681,6 +735,17 @@ impl Gate for RuntimeReadGate {
             }
         }
     }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let read = |path: &String| {
+            in_scope(path) && SCOPE.iter().any(|dir| path.starts_with(&format!("{dir}/")))
+        };
+        let asked = moved
+            .paths
+            .iter()
+            .any(|path| read(path) || tree.file(path).is_none());
+        asked.then(|| changed(tree, moved))
+    }
 }
 
 #[cfg(test)]
@@ -752,5 +817,36 @@ mod tests {
             report.stderr,
             "usage: wz-verify runtime_read_gate [--selftest]\n"
         );
+    }
+
+    #[test]
+    fn runtime_read_gate_answers_a_change_for_the_sources_it_moves_and_the_paths_it_takes_out() {
+        let bad = r#"fn f() { let p = std::env::var("CARGO_MANIFEST_DIR"); }"#;
+        let names = r#"fn f() { wz_codegen_build::data("docs/a.md"); wz_codegen_build::data_dir("docs/d"); }"#;
+        let tree = Corpus::in_memory([
+            ("crates/a/src/lib.rs", bad),
+            ("crates/b/src/lib.rs", bad),
+            ("crates/c/src/lib.rs", names),
+            ("docs/b.md", ""),
+        ]);
+        let said = |paths: &[&str]| -> Vec<String> {
+            GATE.change(&tree, &Moved::of(paths))
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .map(|found| found.key)
+                .collect()
+        };
+        // Red if a source that did not move is answered for.
+        assert_eq!(
+            said(&["crates/a/src/lib.rs"]),
+            ["crates/a/src/lib.rs: a checkout path made from the CARGO_MANIFEST_DIR the run is handed"]
+        );
+        // Red if a declaration of a source that did not move, of a file the change took out or of
+        // a directory it left empty, is not asked again.
+        assert_eq!(said(&["docs/a.md"]).len(), 2);
+        assert_eq!(said(&["docs/d/one.txt"]).len(), 2);
+        assert_eq!(said(&["docs/other.md"]), [""; 0]);
+        assert!(GATE.change(&tree, &Moved::of(&["docs/b.md"])).is_none());
     }
 }

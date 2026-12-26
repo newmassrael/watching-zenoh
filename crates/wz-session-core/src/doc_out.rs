@@ -170,6 +170,33 @@ pub trait DocOut: Default {
     }
 }
 
+/// The lowercase hex of `bytes`, two digits each, high digit first, onto the end
+/// of `out`: the one body every document and text of this workspace that shows
+/// bytes in hex writes them by.
+pub fn hex_onto(bytes: &[u8], out: &mut String) {
+    out.reserve(bytes.len().saturating_mul(2));
+    hex_runs(bytes, |digits| {
+        // Hex digits are ASCII, so this never misses.
+        out.push_str(core::str::from_utf8(digits).unwrap_or_default());
+    });
+}
+
+/// The hex digits of `bytes`, a run of them at a time: a writer that appended
+/// them singly would ask for room once a digit.
+fn hex_runs(bytes: &[u8], mut put: impl FnMut(&[u8])) {
+    const RUN: usize = 64;
+    let digit = |nibble: u8| nibble.wrapping_add(if nibble < 10 { b'0' } else { b'a' - 10 });
+    for run in bytes.chunks(RUN) {
+        let mut digits = [0u8; RUN * 2];
+        for (pair, &b) in digits.as_chunks_mut().0.iter_mut().zip(run) {
+            *pair = [digit(b >> 4), digit(b & 0x0f)];
+        }
+        put(digits
+            .get(..run.len().saturating_mul(2))
+            .unwrap_or_default());
+    }
+}
+
 /// THE JSON ENCODING: compact RFC 8259 text, with no whitespace, written into a
 /// `String`.
 #[derive(Debug, Default)]
@@ -290,14 +317,8 @@ impl DocOut for JsonOut {
 
     fn hex(&mut self, bytes: &[u8]) {
         self.separate();
-        self.out
-            .reserve(bytes.len().saturating_mul(2).saturating_add(2));
         self.out.push('"');
-        for &b in bytes {
-            let [high, low] = cbor::hex_pair(b);
-            self.out.push(char::from(high));
-            self.out.push(char::from(low));
-        }
+        hex_onto(bytes, &mut self.out);
         self.out.push('"');
         self.after_value = true;
     }
@@ -485,9 +506,7 @@ impl DocOut for CborOut {
             &mut self.out,
         );
         self.out.reserve(bytes.len().saturating_mul(2));
-        for &b in bytes {
-            self.out.extend_from_slice(&cbor::hex_pair(b));
-        }
+        hex_runs(bytes, |digits| self.out.extend_from_slice(digits));
     }
 
     fn uint(&mut self, v: u64) {
@@ -917,15 +936,6 @@ pub mod cbor {
     pub const FLOAT_SINGLE: u8 = MAJOR_SIMPLE | 26;
     #[allow(missing_docs)]
     pub const FLOAT_DOUBLE: u8 = MAJOR_SIMPLE | 27;
-
-    pub(crate) const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-    /// The two lowercase hex digits of `b`, high first.
-    pub(crate) fn hex_pair(b: u8) -> [u8; 2] {
-        // Both nibbles are below 16, so neither read misses.
-        let digit = |nibble: u8| HEX_DIGITS.get(usize::from(nibble)).copied().unwrap_or(b'0');
-        [digit(b >> 4), digit(b & 0x0f)]
-    }
 
     /// A head: `major` with argument `n`, in the fewest bytes (RFC 8949 §3).
     pub fn head(major: u8, n: u64, out: &mut Vec<u8>) {
@@ -1437,6 +1447,36 @@ pub mod cbor {
             while let Some(b'0'..=b'9') = self.peek() {
                 self.advance(1);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::{hex_onto, CborOut, DocOut, JsonOut};
+
+    /// The digits are written a run at a time, so every byte is written, and
+    /// lengths on either side of a run and of two.
+    #[test]
+    fn hex_is_two_lowercase_digits_a_byte_at_every_length() {
+        let bytes: Vec<u8> = (0..=u8::MAX).collect();
+        for length in [0, 1, 63, 64, 65, 127, 128, 129, 256] {
+            let shown = &bytes[bytes.len() - length..];
+            let want: String = shown.iter().map(|b| format!("{b:02x}")).collect();
+            let mut out = String::from("0x");
+            hex_onto(shown, &mut out);
+            assert_eq!(out, format!("0x{want}"));
+            let mut json = JsonOut::default();
+            json.hex(shown);
+            assert_eq!(json.finish(), format!("\"{want}\""));
+            let (mut hex, mut text) = (CborOut::default(), CborOut::default());
+            hex.hex(shown);
+            text.text(&want);
+            assert_eq!(hex.finish(), text.finish());
         }
     }
 }

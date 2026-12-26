@@ -379,6 +379,8 @@ import profile_input  # noqa: E402  the profile a library is built from, registe
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
+# lane-digest: builds in . crates/wz-msvc-asan-probe -- the library its programs link, and the sanitizer's probe
+# lane-digest: names crates/wz-fuzz -- the toolchain it pins is read of its file
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -1863,14 +1865,13 @@ MACHINE_CANNOT_CARRY = {
 }
 
 
-def machine_gives() -> str:
-    """What this machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
+def machine_gives(room: int | None, cpus: int, load: float | None) -> str:
+    """What a machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
     the runs that carried it and those that did not can be compared: the receive buffer a socket has when its
-    program asks for none, the CPUs of this run, and how many threads wanted one over the last minute."""
-    room = socket_memory()["rmem_default"]
-    load = f", {os.getloadavg()[0]:.1f} runnable on average over the last minute" if hasattr(os, "getloadavg") else ""
-    return (f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, "
-            f"{wz_jobs.cpus()} CPU(s){load}")
+    program asks for none (`room`, which a network namespace of its own may not show), the CPUs of the run, and
+    how many threads wanted one over the last minute, where the host counts them."""
+    waiting = "" if load is None else f", {load:.1f} runnable on average over the last minute"
+    return f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, {cpus} CPU(s){waiting}"
 
 
 HOST_CANNOT_CARRY = {
@@ -5544,7 +5545,9 @@ class Runner:
             return self.opening(Paired(sc, uncarried), opened)
         elif self.control:
             if cause:
-                say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {machine_gives()}")
+                gives = machine_gives(socket_memory()["rmem_default"], wz_jobs.cpus(),
+                                      os.getloadavg()[0] if hasattr(os, "getloadavg") else None)
+                say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {gives}")
             why, control_measured, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             if not why and cause:
                 return self.carried_once(sc, cause, opened)
@@ -7399,16 +7402,51 @@ def parts_selftest(expect, refused) -> None:
            {n for _, n in played} == {str(len(played))}
            and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
            and f"_runci_legs_at_once {len(played)} " in lane, played)
-    # Red when the night builds a router another job has built, or looks for that job's cache entry under
-    # other paths or another key than it was saved with, or a part is left to provide a router of its own.
-    flows = {name: (WORKFLOWS / name).read_text(encoding="utf-8") for name in ("ci.yml", "nightly.yml")}
-    night = flows["nightly.yml"][flows["nightly.yml"].index("\n  pico-upstream-linux:\n"):]
+    # Red when the night builds a router another job has built, or a job looks for the entry the interop job
+    # saves under other paths or another key than it was saved with, or saves one it built under other paths than
+    # it looked for it by, or a part is left to provide a router of its own.
+    flows = {name: (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8") for name in ("ci", "nightly")}
+    night = flows["nightly"][flows["nightly"].index("\n  pico-upstream-linux:\n"):]
     night = night[:night.index("--layer Zpu")]
-    entry = re.compile(r"uses: actions/cache/restore@v4\n        with:\n(?: +#.*\n)*          path: \|\n"
-                       r"((?: {12}target/\S+\n)+)(?: +#.*\n)*          key: (zenohd-\S+-src-.*)\n")
-    saved, read = entry.findall(flows["ci.yml"]), entry.findall(night)
-    expect("the night's lane restores the router the interop job saved, by its paths and its key",
-           len(saved) == 1 and read == saved, (saved, read))
+    # What a cache step is given: its paths, and its key.
+    given = r"        with:\n(?: +#.*\n)*          path: \|\n((?: {12}target/\S+\n)+)(?: +#.*\n)*          key: "
+    restore = r"uses: actions/cache/restore@v4\n" + given + r"(.+)\n"
+    made = re.compile(r"        id: (\S+)\n(?: +#.*\n)*        " + restore)
+    save = re.compile(r"uses: actions/cache/save@v4\n" + given
+                      + r"\$\{\{ steps\.(\S+)\.outputs\.cache-primary-key \}\}\n")
+
+    def routers(text: str) -> list[tuple[str, str]]:
+        """The router's entries `text` restores, by the router's own path or by its key."""
+        return [(paths, key) for paths, key in re.findall(restore, text)
+                if "            target/zenohd\n" in paths or re.match(r"zenohd-\S+-src-", key)]
+
+    def unlike(text: str) -> list[tuple[str, str]]:
+        """The router's entries a job of `text` saves under the key of its restore and under other paths."""
+        out = []
+        for job in re.split(r"\n(?=  [a-z0-9-]+:\n)", text):
+            took = {step: (paths, key) for step, paths, key in made.findall(job) if (paths, key) in routers(job)}
+            out += [(paths, step) for paths, step in save.findall(job) if step in took and took[step][0] != paths]
+        return out
+
+    def misread(ci: str, nightly: str) -> list[tuple[str, str]]:
+        """The router's entries a job of either workflow restores that are not of the paths and the key the
+        interop job saves its own by, every one where it saves none, and those one saves `unlike` its restore."""
+        interop = ci[ci.index("\n  interop:\n") + 1:]
+        interop = interop[:re.search(r"\n  [a-z0-9-]+:\n", interop).start()]
+        saved = [(paths, key) for step, paths, key in made.findall(interop)
+                 if routers(interop) == [(paths, key)] and (paths, step) in save.findall(interop)]
+        return [read for read in routers(ci) + routers(nightly) if [read] != saved] + unlike(ci) + unlike(nightly)
+
+    found = misread(**flows)
+    expect("the night's lane, as every job that restores the router the interop job saved, looks for it by its "
+           "paths and its key", len(routers(night)) == 1 and not found, found)
+    # Each path and each key with a part of it taken out, the interop job's own save among them.
+    parts = [(flow, part.span()) for flow, text in flows.items()
+             for part in re.finditer(r" {12}target/zenohd-build/zenoh-src\n|(?<=[0-9])-src(?=-ubuntu)", text)]
+    passed = [part for part in parts
+              if not misread(**(flows | {part[0]: flows[part[0]][:part[1][0]] + flows[part[0]][part[1][1]:]}))]
+    expect("a job that looks for the router by other paths or another key than it was saved with is told",
+           len(parts) > 2 and not passed, passed)
     expect("where no entry is restored the night's lane has the channel the router's release names to build it with",
            "upstream_release_distance.py --toolchain eclipse-zenoh/zenoh" in night
            and 'rustup toolchain install "$channel"' in night)
@@ -8673,10 +8711,11 @@ def selftest() -> int:
            MACHINE_CANNOT_CARRY == {"tests/z_perf_tx": _perf_end(), "tests/z_perf_rx": _perf_end()}
            and all(_perf_end_site(name) in _perf_end() for name in PERF_END_SITES)
            and not any(sc_id in MACHINE_CANNOT_CARRY for _, sc_id in HOST_CANNOT_CARRY), sorted(MACHINE_CANNOT_CARRY))
+    # Red if what a host does not keep is told as a number, or one it keeps is not told.
+    told = (machine_gives(212992, 8, 3.14), machine_gives(None, 2, None))
     expect("what a machine gives the perf pair is said with numbers where the host keeps them",
-           re.fullmatch(r"a socket's default receive buffer is (\d+|unread) bytes?, [1-9]\d* CPU\(s\)"
-                        r"(, \d+\.\d runnable on average over the last minute)?", machine_gives()) is not None
-           and (not sys.platform.startswith("linux") or "unread" not in machine_gives()), machine_gives())
+           told == ("a socket's default receive buffer is 212992 bytes, 8 CPU(s), 3.1 runnable on average over the last minute",
+                    "a socket's default receive buffer is unread, 2 CPU(s)"), told)
     if (PICO / "CMakeLists.txt").is_file():
         shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
                    if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
@@ -9642,6 +9681,24 @@ def selftest() -> int:
                                           encoding="utf-8", errors="replace")
                     if done.returncode != 0:
                         unread.append(f"{path}: {done.stdout[:1500]}")
+                macros = pwp.PICO_TREE / "include" / pwp.GENERIC_MACROS_HEADER
+                uses = pathlib.Path(tmp) / "uses.c"
+                uses.write_text(pwp.generic_uses_program(macros.read_text(encoding="utf-8")), encoding="utf-8")
+                as_they_are = pathlib.Path(tmp) / "unchanged"
+                shutil.copytree(real, as_they_are)
+                shutil.copyfile(macros, as_they_are / pwp.GENERIC_MACROS_HEADER)
+
+                def refuses(compiler: list[str], include: pathlib.Path) -> str:
+                    done = subprocess.run([*compiler, "-D_GNU_SOURCE", "-DZENOH_LINUX", "-Wall", "-Werror", "-fsyntax-only",
+                                           "-I", str(include), str(uses)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          encoding="utf-8", errors="replace")
+                    return done.stdout[:1500] if done.returncode != 0 else ""
+
+                in_c, in_cpp = ["cc", "-std=c11"], ["c++", "-std=c++17", "-x", "c++"]
+                # Red when the headers are staged without the arms zenoh-pico's C macros lack.
+                expect("a program of the staged headers hands every generic macro in C each type it takes in C++",
+                       refuses(in_c, real) == "" and refuses(in_cpp, real) == "", refuses(in_c, real))
+                expect("CONTROL: zenoh-pico's own header refuses that program in C", refuses(in_c, as_they_are) != "")
                 # Red when a pin's header declares the two calls otherwise than the unit that stands at them.
                 expect("zenoh-pico's own headers declare the calls the units stand at as the units do, in C and C++",
                        not unread, unread)

@@ -2,10 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! What a session's close hands the peer of each of its links, through the exported `z_*`
-//! symbols: a session whose `close-tells-peers` policy is on writes a Close on every link before
-//! the link is let go, as zenoh's close tells every link; one at off, zenoh-pico's and the value a
-//! session opens at, writes nothing, as zenoh-pico's close writes nothing on its transport. Only a
-//! build with the capability of the same name admits on, so one build opens a session of each. The sessions are sessions of the simulated world (`crate::world`) over streams of
+//! symbols: a session writes a Close on every link before the link is let go, as zenoh's close
+//! tells every link; one that states `close-tells-peers` off writes nothing, as zenoh-pico's close
+//! writes nothing on its transport. The sessions are sessions of the simulated world (`crate::world`) over streams of
 //! the program's transport (`crate::streams`), whose program records what the closing session's
 //! transport is handed, so the outcome is the same on every host.
 
@@ -139,44 +138,27 @@ unsafe fn close_is_told(listener_config: &mut z_owned_config_t, tells: bool) {
     world.close(second);
 }
 
-/// A session that states nothing of the policy opens at zenoh-pico's `off` in every build, the
-/// capability's too, and its close tells no link. Turned red by a close that tells the peers
-/// wherever the build carries the capability (`pico_link_policy` in `src/session.rs`), and by one
-/// that leaves a link held.
+/// A session that states nothing of the policy tells each link its close, in every build. Turned red
+/// by a queue that tells nothing unless asked (`TxQueueConf::pico_of_snapshot`), and by a close that
+/// leaves a link held.
 #[test]
-fn a_session_that_states_nothing_closes_telling_no_link() {
+fn a_session_that_states_nothing_tells_each_link_its_close() {
     let _program = crate::programs::admit();
     // SAFETY: a fresh config, which the open consumes.
-    unsafe { close_is_told(&mut config(), false) };
+    unsafe { close_is_told(&mut config(), true) };
 }
 
-/// In a build with the capability, a session that states the policy `on` tells each link its
-/// close, while one of the same build at `off` tells none: the value is the session's. Turned red
-/// by a policy the API layer refuses, or a close that reads the build and not the session's value
-/// (`pico_link_policy` in `src/session.rs`).
-#[cfg(all(feature = "config-policy", feature = "close-tells-peers"))]
+/// A session that states the policy `off` closes telling no link, as zenoh-pico's, while one of the
+/// same build at `on` tells each: the value is the session's. Turned red by a policy the API layer
+/// refuses, or a close that reads the build and not the session's value (`pico_link_policy` in
+/// `src/session.rs`).
+#[cfg(feature = "config-policy")]
 #[test]
 fn each_session_of_one_build_tells_its_close_as_its_own_policy_says() {
     let _program = crate::programs::admit();
     // SAFETY: fresh configs, which the opens consume.
     unsafe {
-        close_is_told(&mut config_stating(c"on", Z_OK), true);
         close_is_told(&mut config_stating(c"off", Z_OK), false);
+        close_is_told(&mut config_stating(c"on", Z_OK), true);
     }
-}
-
-/// In a build without the capability the policy's domain is `off` alone: a statement of `on` is
-/// refused and the config is left as it was, so the session opens telling no link. Turned red by a
-/// domain that admits `on` where the build carries no code for it.
-#[cfg(all(feature = "config-policy", not(feature = "close-tells-peers")))]
-#[test]
-fn a_build_without_the_capability_refuses_a_session_that_tells_its_close() {
-    let _program = crate::programs::admit();
-    // SAFETY: a fresh config, which the open consumes.
-    unsafe {
-        close_is_told(
-            &mut config_stating(c"on", wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE),
-            false,
-        )
-    };
 }

@@ -27,6 +27,9 @@
 //! build compiles `csrc/wz_tls.c` against the Mbed TLS the platform carries.
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The two forms of `wz-runtime-coop`'s task pool are this crate's two selectors, and they are
 // exclusive: the slot form replaces the heap forms of the session and does not add to them. A
 // build with both is no configuration of this crate, so it is refused here by name, as the heap

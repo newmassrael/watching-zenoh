@@ -14,6 +14,8 @@
 //! tests here hold [`ALONE`] for the same reason.
 #![cfg(all(feature = "os-host", feature = "peer"))]
 
+use wz_test_panics as _;
+
 use std::ffi::{c_void, CStr, CString};
 use std::io::Write as _;
 use std::ptr::{null, null_mut};
@@ -84,7 +86,8 @@ unsafe fn open(
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", format!("{mode:?}")),
     ];
-    entries.extend(listen.map(|at| ("listen/endpoints", format!("[{at:?}]"))));
+    // The one that dials listens nowhere, a peer's default being a port of every address.
+    entries.push(("listen/endpoints", format!("{:?}", listen.as_slice())));
     entries.extend(connect.map(|at| ("connect/endpoints", format!("[{at:?}]"))));
     entries.extend_from_slice(given);
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -196,19 +199,20 @@ impl Links {
         close(hearing);
     }
 
-    /// The puts of a client over the link it dialled to a peer that listens at `at`.
+    /// The puts of a peer over the link it dialled to another that listens at `at`. Neither is south
+    /// of the other, so neither becomes a node, whose router takes blocks for what it hands on.
     unsafe fn dialled(
         &mut self,
         hold: bool,
         name: &str,
         at: &str,
         hub: &Entries,
-        client: &Entries,
+        dialler: &Entries,
     ) {
         if hold || self.0.wide() {
             let hub = open("peer", Some(at), None, hub);
-            let client = open("client", None, Some(&reached(&hub, at)), client);
-            self.read(hold, name, hub, client);
+            let dialler = open("peer", None, Some(&reached(&hub, at)), dialler);
+            self.read(hold, name, hub, dialler);
         }
     }
 
@@ -301,7 +305,7 @@ fn read(wide: bool) {
             ("transport/link/tls/listen_certificate", cert.clone()),
             ("transport/link/tls/listen_private_key", key),
         ];
-        let client = [("transport/link/tls/root_ca_certificate", cert)];
+        let dialler = [("transport/link/tls/root_ca_certificate", cert)];
         // A build with neither link reads none.
         let secured: &[(&str, &str)] = &[
             #[cfg(feature = "transport_tls")]
@@ -310,7 +314,7 @@ fn read(wide: bool) {
             ("link-quic", "quic/localhost:0"),
         ];
         for (name, at) in secured {
-            links.dialled(false, name, at, &hub, &client);
+            links.dialled(false, name, at, &hub, &dialler);
         }
         #[cfg(feature = "multicast-transport")]
         links.group();

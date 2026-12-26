@@ -83,16 +83,18 @@
 use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_host_test_support::localhost_cert_key_pem;
+use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_publishing_zpub,
     spawn_subscribed_zsub, spawn_zenohd_on_ephemeral_tcp, spawn_zenohd_tcp_quic,
     spawn_zenohd_tcp_tls, spawn_zenohd_tcp_udp, spawn_zenohd_tcp_unixsock, spawn_zenohd_tcp_ws,
     wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
+
+use super::router_events::{until_alive, until_queryable, until_said};
 
 /// The absolute filesystem path for a leg's zenohd `unixsock-stream/` listener,
 /// keyed on the test's reserved (unique) `tcp_port` so concurrent-file legs never
@@ -447,59 +449,17 @@ fn wz_queryable_replies_via_zenohd_to_pico_zget() {
         Duration::from_secs(10),
     );
 
-    // ── pico z_get: queries demo/zenohd through zenohd. z_get is a one-shot that
-    //    blocks until the query's final notification, so a SINGLE query arriving
-    //    before wz's DeclQueryable has propagated to zenohd returns final-only
-    //    (no reply) and exits. Unlike leg 3's z_pub (which repeats Puts for ~30s),
-    //    a query fires once — so retry the whole one-shot until a reply lands.
-    //    Robustness for the foreign one-shot + the declaration-propagation window,
-    //    NOT a wz workaround: the wz reply side is deterministic once the query
-    //    reaches it (the queryable handler drains + replies + emits the Final on
-    //    the drive iteration that dispatches the Query).
+    // ── pico z_get: queries demo/zenohd through zenohd, once. A query arriving
+    //    before wz's DeclQueryable has reached zenohd gets the final alone, so the
+    //    router is asked first.
     let mut zget_captured = String::new();
-    let mut zget_received = false;
     if declared.is_ok() {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = tempfile::tempfile().expect("tempfile for z_get stdout");
-            let out_writer = out.try_clone().expect("dup z_get stdout handle");
-            let mut out_reader = out;
-            let mut zget = ChildGuard::wrap(
-                "z_get client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&z_get)
-                    .args(["-k", queryable_key, "-e", &endpoint, "-m", "client"])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_get via stdbuf"),
-            );
-            // z_get prints ">> Received <kind> ('<keyexpr>': '<value>')" per reply
-            // AND ">> Received query final notification" on the terminating final.
-            // Both contain the bare ">> Received" substring, and the final ALWAYS
-            // lands (even on a zero-reply query that missed the route), so the
-            // break MUST also require the actual reply value — otherwise the
-            // retry budget is dead (it would always break on attempt 1's final
-            // and fall through to the reply-value assert). R311pb — mirror leg 6's
-            // `received.is_ok() && contains(reply_value)` so the retry actually
-            // covers the route-propagation window.
-            let received =
-                wait_for_substring(&mut out_reader, ">> Received", Duration::from_secs(8));
-            let _ = zget.child_mut().kill();
-            let _ = zget.child_mut().wait();
-            zget_captured = read_captured(&mut out_reader);
-            if received.is_ok() && zget_captured.contains(reply_value) {
-                zget_received = true;
-                break;
-            }
-            eprintln!(
-                "z_get attempt {attempt}/{ATTEMPTS} got no reply (route not yet propagated / \
-                 transient open); retrying"
-            );
-        }
+        until_queryable(
+            &endpoint,
+            queryable_key,
+            &mut [&mut zenohd, &mut demo_child],
+        );
+        zget_captured = pico_get(&z_get, queryable_key, &endpoint);
     }
 
     // Confirm wz's queryable actually fired — proves the query reached wz through
@@ -530,14 +490,12 @@ fn wz_queryable_replies_via_zenohd_to_pico_zget() {
         "wz did not log 'QUERYABLE FIRED' — zenohd did not route the z_get query to wz's routed \
          queryable.\n--- captured wz-ap-demo stderr ---\n{demo_captured}"
     );
-    assert!(
-        zget_received,
-        "pico z_get did not receive a reply within the retry budget — wz's queryable reply did \
-         not route back through zenohd.\n--- captured z_get stdout ---\n{zget_captured}"
-    );
+    // z_get prints ">> Received query final notification" for the final too, so the reply is told
+    // by its value.
     assert!(
         zget_captured.contains(reply_value),
-        "z_get received a reply but the wz reply value '{reply_value}' is missing.\n{zget_captured}"
+        "pico z_get ended without the wz reply value '{reply_value}' — wz's queryable reply did \
+         not route back through zenohd.\n--- captured z_get stdout ---\n{zget_captured}"
     );
     assert!(
         zget_captured.contains(queryable_key),
@@ -602,48 +560,25 @@ fn wz_liveliness_token_visible_via_zenohd_to_pico_zget_liveliness() {
         Duration::from_secs(10),
     );
 
-    // ── pico z_get_liveliness: a one-shot liveliness query (like leg 4's z_get,
-    //    it blocks until the query final). A single query arriving before wz's
-    //    DeclToken has propagated to zenohd's liveliness subsystem returns no
-    //    Alive token, so retry the whole one-shot until the token is observed —
-    //    robustness for the foreign one-shot + the declaration-propagation
-    //    window. The wz side is deterministic once the token is tracked.
+    // ── pico z_get_liveliness: a one-shot liveliness query, which ends at its final.
+    //    One arriving before wz's DeclToken has reached zenohd's liveliness subsystem
+    //    is told of no token; the router is asked first.
     let mut zgl_captured = String::new();
-    let mut zgl_alive = false;
     if declared.is_ok() {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = tempfile::tempfile().expect("tempfile for z_get_liveliness stdout");
-            let out_writer = out.try_clone().expect("dup z_get_liveliness stdout handle");
-            let mut out_reader = out;
-            let mut zgl = ChildGuard::wrap(
-                "z_get_liveliness client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&z_get_liveliness)
-                    .args(["-k", query_pattern, "-e", &endpoint, "-m", "client"])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_get_liveliness via stdbuf"),
-            );
-            // z_get_liveliness prints ">> Alive token ('<keyexpr>')" per live token.
-            let alive =
-                wait_for_substring(&mut out_reader, ">> Alive token", Duration::from_secs(8));
-            let _ = zgl.child_mut().kill();
-            let _ = zgl.child_mut().wait();
-            zgl_captured = read_captured(&mut out_reader);
-            if alive.is_ok() {
-                zgl_alive = true;
-                break;
-            }
-            eprintln!(
-                "z_get_liveliness attempt {attempt}/{ATTEMPTS} saw no Alive token (token not \
-                 yet propagated / transient open); retrying"
-            );
-        }
+        until_alive(
+            &endpoint,
+            token_keyexpr,
+            &mut [&mut zenohd, &mut demo_child],
+        );
+        let asked = Command::new(&z_get_liveliness)
+            .args(["-k", query_pattern, "-e", &endpoint, "-m", "client"])
+            .output_bounded()
+            .expect("run z_get_liveliness");
+        zgl_captured = format!(
+            "{}{}",
+            String::from_utf8_lossy(&asked.stdout),
+            String::from_utf8_lossy(&asked.stderr)
+        );
     }
 
     let _ = demo_child.child_mut().kill();
@@ -661,9 +596,10 @@ fn wz_liveliness_token_visible_via_zenohd_to_pico_zget_liveliness() {
     eprintln!("--- captured wz-ap-demo stderr ---\n{demo_captured}");
     eprintln!("--- captured z_get_liveliness stdout ---\n{zgl_captured}");
 
+    // It prints ">> Alive token ('<keyexpr>')" for each live token.
     assert!(
-        zgl_alive,
-        "pico z_get_liveliness saw no Alive token within the retry budget — wz's liveliness \
+        zgl_captured.contains(">> Alive token"),
+        "pico z_get_liveliness saw no Alive token — wz's liveliness \
          token was not tracked / routed by zenohd.\n--- captured z_get_liveliness stdout ---\n\
          {zgl_captured}"
     );
@@ -674,55 +610,71 @@ fn wz_liveliness_token_visible_via_zenohd_to_pico_zget_liveliness() {
     );
 }
 
-/// Spawn a zenoh-pico `z_queryable` against zenohd and return it once it has
-/// opened a session and created its queryable (stdout "Creating Queryable").
-/// Like [`spawn_publishing_zpub`], the pico one-shot occasionally fails its
-/// session open under full-run-ci load and does NOT self-retry, so the
-/// orchestrator retries the spawn. The queryable then PERSISTS (it loops
-/// answering inbound queries with the `-v` payload), so once it has propagated
-/// to zenohd, wz's Query reaches it.
+/// What a zenoh-pico `z_get` on `key` says up to its query's final notification.
+///
+/// The line is waited for and not the process's end: `z_get.c` signals its condition variable
+/// without holding the mutex, so a final that comes before its main thread waits leaves it waiting
+/// for good.
+fn pico_get(z_get: &Path, key: &str, endpoint: &str) -> String {
+    let mut out = tempfile::tempfile().expect("tempfile for z_get stdout");
+    let child = ChildGuard::wrap(
+        "z_get client (zenoh-pico)",
+        Command::new("stdbuf")
+            .args(["-oL", "-eL"])
+            .arg(z_get)
+            .args(["-k", key, "-e", endpoint, "-m", "client"])
+            .stderr(Stdio::from(out.try_clone().expect("dup stderr handle")))
+            .stdout(Stdio::from(out.try_clone().expect("dup stdout handle")))
+            .spawn()
+            .expect("spawn z_get via stdbuf"),
+    );
+    until_said(&child, &mut out, ">> Received query final notification")
+}
+
+/// What wz as the requester says up to the end of its one query on `key` at `to`
+/// (`<address>:<port>`): the reply it was handed, if it was handed one, and the final.
+fn wz_query(demo: &Path, to: &str, key: &str) -> String {
+    let mut out = tempfile::tempfile().expect("tempfile for wz-ap-demo stderr");
+    let child = ChildGuard::wrap(
+        "wz-ap-demo (--connect --query --on-query-reply-log)",
+        Command::new(demo)
+            .arg("--connect")
+            .arg(to)
+            .arg("--query")
+            .arg(key)
+            .arg("--on-query-reply-log")
+            .arg("--on-query-final-log")
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(out.try_clone().expect("dup stderr handle")))
+            .spawn()
+            .expect("spawn wz-ap-demo --query"),
+    );
+    until_said(&child, &mut out, "FINAL RECEIVED")
+}
+
+/// Spawn a zenoh-pico `z_queryable` against the router at `endpoint` and return it once it said it
+/// declared. It then persists, answering each query with the `-v` payload.
 fn spawn_ready_z_queryable(
     z_queryable: &Path,
     key: &str,
     value: &str,
     endpoint: &str,
 ) -> ChildGuard {
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_queryable stdout");
-        let out_writer = out.try_clone().expect("dup z_queryable stdout handle");
-        let mut out_reader = out;
-        let mut child = ChildGuard::wrap(
-            "z_queryable client (zenoh-pico)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(z_queryable)
-                .args(["-k", key, "-v", value, "-e", endpoint, "-m", "client"])
-                .stderr(Stdio::from(
-                    out_writer.try_clone().expect("dup stderr handle"),
-                ))
-                .stdout(Stdio::from(out_writer))
-                .spawn()
-                .expect("spawn z_queryable via stdbuf"),
-        );
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let cap = read_captured(&mut out_reader);
-            if cap.contains("Creating Queryable") {
-                return child; // session open + queryable declared
-            }
-            if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                break; // transient open failure / timeout -> respawn
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.child_mut().kill();
-        let _ = child.child_mut().wait();
-        eprintln!(
-            "z_queryable open attempt {attempt}/{ATTEMPTS} did not create queryable; retrying"
-        );
-    }
-    panic!("pico z_queryable failed to open a session to zenohd after {ATTEMPTS} attempts");
+    let mut out = tempfile::tempfile().expect("tempfile for z_queryable stdout");
+    let child = ChildGuard::wrap(
+        "z_queryable client (zenoh-pico)",
+        Command::new("stdbuf")
+            .args(["-oL", "-eL"])
+            .arg(z_queryable)
+            .args(["-k", key, "-v", value, "-e", endpoint, "-m", "client"])
+            .stderr(Stdio::from(out.try_clone().expect("dup stderr handle")))
+            .stdout(Stdio::from(out.try_clone().expect("dup stdout handle")))
+            .spawn()
+            .expect("spawn z_queryable via stdbuf"),
+    );
+    until_said(&child, &mut out, "Press CTRL-C to quit...");
+    child
 }
 
 /// wz AS THE REQUESTER: wz sends a `Query`, zenohd routes it to a zenoh-pico
@@ -752,57 +704,19 @@ fn wz_query_routed_to_pico_queryable_via_zenohd() {
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
     // ── pico z_queryable: a queryable on demo/zenohd, ready (declared on zenohd)
-    //    before wz queries, and PERSISTING across wz attempts (it loops).
+    //    before wz queries, and it PERSISTS (it loops).
     let mut z_queryable_child =
         spawn_ready_z_queryable(&z_queryable, query_key, reply_value, &endpoint);
 
-    // ── wz-ap-demo --query: a one-shot Query emitted once at Established. A
-    //    single Query arriving before the pico queryable has propagated to
-    //    zenohd returns final-only (no reply), so retry the whole demo until the
-    //    reply lands — robustness for the propagation window (the wz outbound
-    //    Query + inbound reply-consume side is deterministic once a reply routes
-    //    back). The pico queryable persists across these wz restarts.
-    let mut wz_captured = String::new();
-    let mut wz_got_reply = false;
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let demo_stderr = tempfile::tempfile().expect("tempfile for wz-ap-demo stderr");
-        let demo_stderr_writer = demo_stderr
-            .try_clone()
-            .expect("dup wz-ap-demo stderr handle");
-        let mut demo_stderr_reader = demo_stderr;
-        let mut demo_child = ChildGuard::wrap(
-            "wz-ap-demo (--connect zenohd --query --on-query-reply-log)",
-            Command::new(&demo)
-                .arg("--connect")
-                .arg(format!("127.0.0.1:{port}"))
-                .arg("--query")
-                .arg(query_key)
-                .arg("--on-query-reply-log")
-                .env("RUST_LOG", "info")
-                .stdout(Stdio::null())
-                .stderr(Stdio::from(demo_stderr_writer))
-                .spawn()
-                .expect("spawn wz-ap-demo --connect zenohd --query"),
-        );
-        // wz logs "REPLY RECEIVED rid=.. keyexpr=.. body=Put payload=\"<value>\"".
-        let received = wait_for_substring(
-            &mut demo_stderr_reader,
-            "REPLY RECEIVED",
-            Duration::from_secs(8),
-        );
-        let _ = demo_child.child_mut().kill();
-        let _ = demo_child.child_mut().wait();
-        wz_captured = read_captured(&mut demo_stderr_reader);
-        if received.is_ok() && wz_captured.contains(reply_value) {
-            wz_got_reply = true;
-            break;
-        }
-        eprintln!(
-            "wz --query attempt {attempt}/{ATTEMPTS} got no reply carrying '{reply_value}' \
-             (queryable not yet propagated / transient); retrying"
-        );
-    }
+    // ── wz-ap-demo --query: a one-shot Query emitted once at Established. One
+    //    arriving before the pico queryable's declaration has reached zenohd gets
+    //    the final alone, so the router is asked first.
+    until_queryable(
+        &endpoint,
+        query_key,
+        &mut [&mut zenohd, &mut z_queryable_child],
+    );
+    let wz_captured = wz_query(&demo, &format!("127.0.0.1:{port}"), query_key);
 
     let _ = z_queryable_child.child_mut().kill();
     let _ = z_queryable_child.child_mut().wait();
@@ -812,9 +726,9 @@ fn wz_query_routed_to_pico_queryable_via_zenohd() {
     eprintln!("--- captured wz-ap-demo stderr ---\n{wz_captured}");
 
     assert!(
-        wz_got_reply,
-        "wz did not log 'REPLY RECEIVED' carrying the pico reply value '{reply_value}' within \
-         the retry budget — zenohd did not route wz's Query to the pico z_queryable, or the \
+        wz_captured.contains("REPLY RECEIVED") && wz_captured.contains(reply_value),
+        "wz did not log 'REPLY RECEIVED' carrying the pico reply value '{reply_value}' \
+         — zenohd did not route wz's Query to the pico z_queryable, or the \
          reply did not route back.\n--- captured wz-ap-demo stderr ---\n{wz_captured}"
     );
     assert!(
@@ -824,53 +738,31 @@ fn wz_query_routed_to_pico_queryable_via_zenohd() {
 }
 
 /// Spawn a zenoh-pico `z_liveliness` (long-lived liveliness-token declarer)
-/// against zenohd, retrying the open like `spawn_subscribed_zsub` /
-/// [`spawn_publishing_zpub`] until the token is declared (stdout
-/// "Declaring liveliness token"). z_liveliness does the same non-self-retrying
-/// `z_open` as z_sub / z_pub (R311pf open-transient class), so the same
-/// foreign-one-shot open-retry applies — leg 7's prior single unguarded spawn
-/// was inconsistent with every other pico-spawning leg in this file. Returns the
-/// declaring child (its token is held for the child's lifetime) + its stdout
-/// reader.
+/// against zenohd and return it once it said it declared, its token held for its
+/// lifetime, with its stdout reader.
 fn spawn_declaring_z_liveliness(
     z_liveliness: &Path,
     token_keyexpr: &str,
     endpoint: &str,
 ) -> (ChildGuard, File) {
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_liveliness stdout");
-        let out_writer = out.try_clone().expect("dup z_liveliness stdout handle");
-        let mut out_reader = out;
-        let mut child = ChildGuard::wrap(
-            "z_liveliness client (zenoh-pico)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(z_liveliness)
-                .args(["-k", token_keyexpr, "-e", endpoint, "-m", "client"])
-                .stderr(Stdio::from(
-                    out_writer.try_clone().expect("dup stderr handle"),
-                ))
-                .stdout(Stdio::from(out_writer))
-                .spawn()
-                .expect("spawn z_liveliness via stdbuf"),
-        );
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let cap = read_captured(&mut out_reader);
-            if cap.contains("Declaring liveliness token") {
-                return (child, out_reader); // session open + token declared
-            }
-            if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                break; // transient open failure / timeout -> respawn
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.child_mut().kill();
-        let _ = child.child_mut().wait();
-        eprintln!("z_liveliness open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-    }
-    panic!("pico z_liveliness failed to open a session to zenohd after {ATTEMPTS} attempts");
+    let mut out = tempfile::tempfile().expect("tempfile for z_liveliness stdout");
+    let child = ChildGuard::wrap(
+        "z_liveliness client (zenoh-pico)",
+        Command::new("stdbuf")
+            .args(["-oL", "-eL"])
+            .arg(z_liveliness)
+            .args(["-k", token_keyexpr, "-e", endpoint, "-m", "client"])
+            .stderr(Stdio::from(out.try_clone().expect("dup stderr handle")))
+            .stdout(Stdio::from(out.try_clone().expect("dup stdout handle")))
+            .spawn()
+            .expect("spawn z_liveliness via stdbuf"),
+    );
+    until_said(
+        &child,
+        &mut out,
+        "Press CTRL-C to undeclare liveliness token",
+    );
+    (child, out)
 }
 
 /// leg 7 (R311pd) — the INVERSE of leg 5
@@ -897,10 +789,7 @@ fn spawn_declaring_z_liveliness(
 /// That removes the ordering race a `history = false` subscriber had — if pico's
 /// token Declare reached zenohd before wz's Interest registered, a future-only
 /// subscriber would miss it; with history the observer is order-independent of
-/// which side won the race. `z_liveliness`'s open is retried like every other
-/// foreign one-shot in this file (`spawn_declaring_z_liveliness`, the R311pf
-/// open-transient robustness) since it does the same non-self-retrying `z_open`
-/// as z_sub / z_pub. The witness is on the WZ side (its single-writer env_logger
+/// which side won the race. The witness is on the WZ side (its single-writer env_logger
 /// stderr), so this leg is immune to the foreign-stdout block-buffering that
 /// `spawn_zenohd` works around for the foreign CLIs.
 // wz-proves: declare-interest wz->zenohd partial
@@ -957,9 +846,7 @@ fn pico_liveliness_token_visible_via_zenohd_to_wz_subscriber() {
     );
 
     // ── pico z_liveliness: declares a liveliness TOKEN and HOLDS it (long-lived,
-    //    unlike leg 5's one-shot). The open is retried until the token is declared
-    //    (foreign one-shot open-transient robustness, like every other pico leg).
-    //    zenohd tracks the token and routes the PUT sample to wz's history
+    //    unlike leg 5's one-shot). zenohd tracks the token and routes the PUT sample to wz's history
     //    subscriber.
     let (mut z_child, mut z_stdout_reader) =
         spawn_declaring_z_liveliness(&z_liveliness, token_keyexpr, &endpoint);
@@ -1667,42 +1554,16 @@ fn wz_client_query_through_a_wz_peer_reaches_a_pico_queryable_on_zenohd() {
         Duration::from_secs(10),
     );
 
-    // The client's one-shot query is emitted at Established; retry the client
-    // across the window in which the peer's face to zenohd is still coming up.
+    // The client's one-shot query is emitted at Established. The peer sends it to its gateway, and
+    // the gateway routes it once it knows the queryable.
     let mut wz_captured = String::new();
-    let mut wz_got_reply = false;
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let client_stderr = tempfile::tempfile().expect("tempfile for wz client stderr");
-        let client_stderr_writer = client_stderr.try_clone().expect("dup wz client stderr");
-        let mut client_stderr_reader = client_stderr;
-        let mut client_child = ChildGuard::wrap(
-            "wz-ap-demo (--connect wz peer --query --on-query-reply-log)",
-            Command::new(&demo)
-                .arg("--connect")
-                .arg(format!("127.0.0.1:{peer_port}"))
-                .arg("--query")
-                .arg(query_key)
-                .arg("--on-query-reply-log")
-                .env("RUST_LOG", "info")
-                .stdout(Stdio::null())
-                .stderr(Stdio::from(client_stderr_writer))
-                .spawn()
-                .expect("spawn wz-ap-demo --connect wz peer --query"),
+    if peer_up.is_ok() {
+        until_queryable(
+            &endpoint,
+            query_key,
+            &mut [&mut zenohd, &mut z_queryable_child],
         );
-        let received = wait_for_substring(
-            &mut client_stderr_reader,
-            "REPLY RECEIVED",
-            Duration::from_secs(8),
-        );
-        let _ = client_child.child_mut().kill();
-        let _ = client_child.child_mut().wait();
-        wz_captured = read_captured(&mut client_stderr_reader);
-        if received.is_ok() && wz_captured.contains(reply_value) {
-            wz_got_reply = true;
-            break;
-        }
-        eprintln!("wz client query attempt {attempt}/{ATTEMPTS} got no pico reply; retrying");
+        wz_captured = wz_query(&demo, &format!("127.0.0.1:{peer_port}"), query_key);
     }
 
     let _ = peer_child.child_mut().kill();
@@ -1718,7 +1579,7 @@ fn wz_client_query_through_a_wz_peer_reaches_a_pico_queryable_on_zenohd() {
         "the wz peer never brought up its face to zenohd as a Router.\n{peer_captured}"
     );
     assert!(
-        wz_got_reply,
+        wz_captured.contains("REPLY RECEIVED") && wz_captured.contains(reply_value),
         "the wz client got no reply carrying '{reply_value}' — the wz peer did not route \
          its client's query to the zenohd gateway, or the reply did not come back.\n\
          --- wz client stderr ---\n{wz_captured}\n--- wz peer stderr ---\n{peer_captured}"

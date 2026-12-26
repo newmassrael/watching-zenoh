@@ -58,7 +58,7 @@ use std::time::Duration;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
     run_query_until_answered, spawn_on_ephemeral_port, spawn_publishing_zpub,
-    spawn_subscribed_zsub, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary,
+    spawn_subscribed_zsub, wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary,
     QueryAttempts,
 };
 
@@ -83,7 +83,7 @@ fn spawn_wz_router() -> (
     std::fs::File,
     String,
 ) {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["routing-routes"]);
     // R311y840 — every fixture in this file spawns THIS binary and every one of
     // them can be misled by a stale copy: the demo prints the same feature
     // banner whether or not it carries the change under test, so a router built

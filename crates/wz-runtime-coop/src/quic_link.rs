@@ -88,12 +88,16 @@ pub trait QuicOpen {
     ) -> Result<Self::Connection, LinkOpenError>;
 
     /// Listen on `at` for connections that carry their frames as `carriage` says, offering its
-    /// protocols. [`LinkOpenError::AddressInUse`] when another socket holds the address;
+    /// protocols, for `endpoint`, the text the session listens on, empty for a port no text names:
+    /// the material the endpoint states of its own is its listener's, and where it places the socket
+    /// and marks its packets ([`crate::socket_place`]) the listener does.
+    /// [`LinkOpenError::AddressInUse`] when another socket holds the address;
     /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
     fn listen(
         &self,
         at: SocketAddr,
         carriage: QuicCarriage,
+        endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError>;
 
     /// Have each connection [`Self::dial`] makes from now on wake `waker` whenever a call other
@@ -488,7 +492,7 @@ where
     }
 
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         self.links.lend_ports(ports)
     }
 
@@ -532,32 +536,30 @@ where
         }
     }
 
-    // The stack beside is handed the text its stream may be sized by; a QUIC endpoint's buffers
-    // are refused by its reader.
-    #[cfg(feature = "stream-socket-buffers")]
+    // The host's QUIC stack and the stack beside are each handed the text that states their
+    // socket's options and, for a QUIC listener, the material of its own.
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError> {
-        if at.as_quic().is_some() {
-            return self.open_listener(at);
-        }
-        self.links
-            .open_listener_for(at, endpoint)
-            .map(ListenerBeside::Stack)
-    }
-
-    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_quic() else {
-            return self.links.open_listener(at).map(ListenerBeside::Stack);
+            return self
+                .links
+                .open_listener_for(at, endpoint)
+                .map(ListenerBeside::Stack);
         };
         Ok(ListenerBeside::Own(QuicListener {
-            listener: self.opener.listen(at.at, at.carriage)?,
+            listener: self.opener.listen(at.at, at.carriage, endpoint)?,
             carriage: at.carriage,
             shape: self.shape,
             placing: PhantomData,
         }))
+    }
+
+    // A port no endpoint's text names.
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        self.open_listener_for(at, "")
     }
 
     fn open_group(

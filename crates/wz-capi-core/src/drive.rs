@@ -1125,12 +1125,6 @@ pub struct SessionState {
     shutdown: Arc<Notify>,
     stop: Arc<AtomicBool>,
     driver: StdMutex<Option<JoinHandle<()>>>,
-    /// R2957 — per-session state that belongs to ONE C ABI and not to this
-    /// ABI-neutral core: zenoh-c's session owns a shared-memory provider
-    /// (upstream's `Runtime::get_shm_provider`), and zenoh-pico has no shared
-    /// memory at all. Set once, by the shim, right after the open; see
-    /// [`Self::set_abi_extension`].
-    abi_extension: wz_platform::os::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// Whether the session's drive is being run: pico's background executor. See
     /// [`ReadGate`].
     read_gate: Arc<ReadGate>,
@@ -1157,18 +1151,6 @@ impl SessionState {
     /// Whether the read task is running (pico `zp_read_task_is_running`).
     pub fn read_task_is_running(&self) -> bool {
         self.read_gate.is_running()
-    }
-
-    /// Attach this ABI's per-session state. Once: a second call is refused and
-    /// returns the value it was handed, so a shim cannot silently replace
-    /// state a live handle already reads.
-    pub fn set_abi_extension<E: std::any::Any + Send + Sync>(&self, ext: E) -> Result<(), E> {
-        self.abi_extension.set_with(ext, |ext| Box::new(ext))
-    }
-
-    /// This ABI's per-session state, if the shim attached one of type `E`.
-    pub fn abi_extension<E: std::any::Any>(&self) -> Option<&E> {
-        self.abi_extension.get()?.downcast_ref::<E>()
     }
 
     /// What the session applies itself above its links, which every ABI that publishes through
@@ -4710,20 +4692,6 @@ impl OpenStance {
         self.shm_clients = Some(crate::faces::ShmReader::Clients(storage));
         Ok(self)
     }
-
-    /// This stance for a session whose shared-memory reader is the host's own: `make` builds the
-    /// resolver of each session. The offer lists the default protocols (POSIX alone), so the
-    /// resolver must read POSIX chunks; a host that reads others supplies a client storage
-    /// ([`Self::with_shm_clients`]) instead.
-    pub fn with_shm_resolver(
-        mut self,
-        make: Arc<
-            dyn Fn() -> Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync> + Send + Sync,
-        >,
-    ) -> Self {
-        self.shm_clients = Some(crate::faces::ShmReader::Host(make));
-        self
-    }
 }
 
 /// The threads that each drive one face.
@@ -5208,7 +5176,6 @@ pub fn open_blocking(
                 shutdown,
                 stop,
                 driver: StdMutex::new(Some(handle)),
-                abi_extension: wz_platform::os::OnceLock::new(),
                 read_gate,
                 session_defaults,
             })
@@ -5236,7 +5203,7 @@ pub(crate) use router_node::{open_router_blocking, refused_ask as router_refused
 #[cfg(feature = "router-node")]
 pub use router_node::{
     FinalHandler, KeyHandler, LivelinessHandler, LocalLiveliness, MatchHandler, NodeRole,
-    PeriodicJob, ReplyHandler, ReplyIngress, RouterHeld, RouterQueryHolder, RouterState,
+    PeriodicJob, ReplyHandler, ReplyIngress, RouterQueryHolder, RouterState,
 };
 
 #[cfg(test)]

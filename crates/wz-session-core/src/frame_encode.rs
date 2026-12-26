@@ -1295,9 +1295,9 @@ pub fn write_stop_fragment(
 /// zero-length read and rewinds the header away with it.
 ///
 /// M is set because the chain did NOT complete; a receiver that ignores the
-/// marker (a patch-0 peer) then treats this as one more continuation
-/// fragment and stays in the same state it was already in, rather than being
-/// told a truncated chain ended cleanly.
+/// marker (a patch-0 peer) is not told a truncated chain ended cleanly. Its
+/// number, one past the fragment that did not leave, empties what such a peer
+/// staged (`crate::send_place`).
 #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
 pub fn build_fragment_drop_wire(sn: u64, reliable: bool, ext_qos: Option<Priority>) -> Vec<u8> {
     build_fragment_wire(sn, &[], reliable, true, false, true, ext_qos)
@@ -1669,15 +1669,11 @@ mod tests {
             packed_id: u32::MAX,
             schema: Some(b"application/x-schema".repeat(3)),
         };
+        let source = SourceInfo::of_padded(&[0xCD; 16], u32::MAX, u32::MAX);
         let everything = PushMetadata {
             timestamp: Some(&stamp),
             encoding: Some(encoded.view()),
-            source_info: Some(SourceInfo {
-                zid: [0xCD; 16],
-                zid_len: 16,
-                eid: u32::MAX,
-                sn: u32::MAX,
-            }),
+            source_info: Some(&source),
             attachment: Some(&[7; 300]),
             qos: Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block)),
             #[cfg(feature = "pubsub-ts-stack")]

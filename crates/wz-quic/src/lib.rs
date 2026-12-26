@@ -14,6 +14,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The tests alone link `std`: they fill the trait over ring and meet other ends' packets.
 #[cfg(test)]
 extern crate std;

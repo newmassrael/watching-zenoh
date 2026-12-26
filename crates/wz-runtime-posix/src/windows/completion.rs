@@ -438,8 +438,8 @@ pub(crate) fn dequeues() -> usize {
 }
 
 /// Make room for `more` dequeues of this thread to be told of with nothing of the heap, for a
-/// test that counts what the thread allocates.
-#[cfg(test)]
+/// test that counts what the thread allocates. A test of the heap profile's waits calls it.
+#[cfg(all(test, not(feature = "session-slot")))]
 pub(crate) fn keep_room_for_dequeues(more: usize) {
     DEQUEUES.with(|dequeues| dequeues.borrow_mut().reserve(more));
     ARMED.with(|armed| armed.borrow_mut().reserve(more));
@@ -459,8 +459,8 @@ pub(crate) fn armed_since(before: usize) -> std::vec::Vec<u64> {
 }
 
 /// The milliseconds each dequeue of this thread after its first `before` was asked to wait, in
-/// their order.
-#[cfg(test)]
+/// their order. The heap profile's waits are what dequeues.
+#[cfg(all(test, not(feature = "session-slot")))]
 pub(crate) fn asked_since(before: usize) -> std::vec::Vec<u32> {
     DEQUEUES.with(|dequeues| dequeues.borrow().get(before..).unwrap_or_default().to_vec())
 }
@@ -482,13 +482,14 @@ const ALLOWED: u8 = 1;
 const REFUSED: u8 = 2;
 
 /// Whether this host moves a socket from one port to another ([`CompletionPort::take_over`]),
-/// asked once a process: a read team whose threads own faces is made only where it does.
-#[cfg(feature = "owner-ports")]
+/// asked once a process: a read team whose threads own faces is made only where it does. The heap
+/// profile's, as the owners' ports are.
+#[cfg(all(feature = "owner-ports", not(feature = "session-slot")))]
 static MOVES: AtomicU8 = AtomicU8::new(UNASKED);
 
 /// Whether this host moves a socket between ports, asked of a datagram socket of its own once a
 /// process.
-#[cfg(feature = "owner-ports")]
+#[cfg(all(feature = "owner-ports", not(feature = "session-slot")))]
 pub(crate) fn moves_sockets() -> bool {
     match MOVES.load(Ordering::Relaxed) {
         ALLOWED => true,
@@ -503,7 +504,7 @@ pub(crate) fn moves_sockets() -> bool {
 
 /// Associate a datagram socket made for the purpose with one port, move it to a second and close
 /// it: whether the system made the move.
-#[cfg(feature = "owner-ports")]
+#[cfg(all(feature = "owner-ports", not(feature = "session-slot")))]
 fn a_socket_moves() -> bool {
     let (Ok(first), Ok(second)) = (CompletionPort::new(), CompletionPort::new()) else {
         return false;
@@ -977,7 +978,7 @@ mod tests {
     /// The probe answers what a move of the host's own makes, and is asked once: its answer is
     /// kept. This host moves sockets (the read team's sets are made here). Turned red by a probe
     /// that keeps no answer, or a host whose system refuses the move.
-    #[cfg(feature = "owner-ports")]
+    #[cfg(all(feature = "owner-ports", not(feature = "session-slot")))]
     #[test]
     fn the_probe_answers_once_a_process() {
         let moves = moves_sockets();

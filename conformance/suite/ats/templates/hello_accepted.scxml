@@ -15,7 +15,7 @@
   <sce:record-match>
     <sce:union-match field="pdu" variant="hello_reply">
       <sce:record-match>
-        <sce:specific field="tmp_version" value="3"/>
+        <sce:specific field="tmp_version" value="5"/>
         <sce:any-value field="implementation"/>
         <sce:any-value-or-none field="abi"/>
         <sce:any-value-or-none field="statement_digest"/>

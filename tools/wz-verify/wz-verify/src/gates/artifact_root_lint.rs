@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -212,21 +212,109 @@ fn path_keys_in(rel: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the lint reads a file of this path.
+fn read_here(rel: &str) -> bool {
+    (rel.starts_with("scripts/") || rel.starts_with("crates/"))
+        && !rel.starts_with("crates/target")
+        && (rel.ends_with(".sh")
+            || rel.ends_with(".py")
+            || rel.ends_with(".rs")
+            || rel == CARGO_SHIM)
+}
+
 /// The files the lint reads, in the corpus's order.
 fn population(corpus: &Corpus) -> Vec<String> {
     corpus
-        .entries()
-        .iter()
-        .filter(|(rel, entry)| {
-            entry.is_blob()
-                && (rel.starts_with("scripts/") || rel.starts_with("crates/"))
-                && !rel.starts_with("crates/target")
-                && (rel.ends_with(".sh")
-                    || rel.ends_with(".py")
-                    || rel.ends_with(".rs")
-                    || *rel == CARGO_SHIM)
-        })
+        .entries_in(&[
+            "scripts/**",
+            "crates/**/*.sh",
+            "crates/**/*.py",
+            "crates/**/*.rs",
+        ])
+        .filter(|(rel, entry)| entry.is_blob() && read_here(rel))
         .map(|(rel, _)| rel.clone())
+        .collect()
+}
+
+/// What the lint finds in some files.
+#[derive(Default)]
+struct Judged {
+    /// The product paths named past the artifact root.
+    violations: Vec<String>,
+    /// The build roots keyed by the checkout's path.
+    keyed: Vec<String>,
+    /// The exemptions that excuse nothing.
+    stale: Vec<String>,
+}
+
+/// What the lint finds in `files`, each read by `read`, and of the exemptions those that name a
+/// file `asked` holds of.
+fn judge(
+    files: &[String],
+    read: impl Fn(&str) -> Option<String>,
+    exempt: &[Exemption],
+    asked: impl Fn(&str) -> bool,
+) -> Judged {
+    let mut judged = Judged::default();
+    let mut used = std::collections::BTreeSet::new();
+    for rel in files {
+        let Some(text) = read(rel) else {
+            continue;
+        };
+        for finding in findings_in(rel, &text) {
+            match excuse(exempt, rel, &finding) {
+                Some(i) => {
+                    used.insert(i);
+                }
+                None => judged.violations.push(finding),
+            }
+        }
+        for finding in path_keys_in(rel, &text) {
+            match excuse(exempt, rel, &finding) {
+                Some(i) => {
+                    used.insert(i);
+                }
+                None => judged.keyed.push(finding),
+            }
+        }
+    }
+    judged.stale = exempt
+        .iter()
+        .enumerate()
+        .filter(|(i, (file, ..))| asked(file) && !used.contains(i))
+        .map(|(_, (file, part, _))| match part {
+            None => file.to_string(),
+            Some(part) => format!("{file} ({})", py_str(part)),
+        })
+        .collect();
+    judged
+}
+
+/// The text of a file of `corpus`, as Python reads one.
+fn text_of(corpus: &Corpus, rel: &str) -> Option<String> {
+    corpus.file(rel)?.text().ok().map(py::universal_newlines)
+}
+
+/// The path of this file, whose exemptions every file is held to.
+const OWN: &str = "tools/wz-verify/wz-verify/src/gates/artifact_root_lint.rs";
+
+/// What the lint finds in the moved files, and of the exemptions that name one: every file where
+/// the exemptions moved.
+fn changed(corpus: &Corpus, moved: &Moved, exempt: &[Exemption]) -> Vec<Found> {
+    let all = moved.paths.contains(OWN);
+    let asked = |rel: &str| all || moved.paths.contains(rel);
+    let mut files = population(corpus);
+    files.retain(|rel| asked(rel));
+    let judged = judge(&files, |rel| text_of(corpus, rel), exempt, asked);
+    let past =
+        |f| format!("{f}: a product path past the artifact root (scripts/lib/artifact-root.sh)");
+    let keyed =
+        |f| format!("{f}: a build root keyed by the checkout's path (scripts/lib/tree_root.py)");
+    let stale = |f| format!("the exemption of {f} excuses nothing; remove it");
+    (judged.violations.into_iter().map(past))
+        .chain(judged.keyed.into_iter().map(keyed))
+        .chain(judged.stale.into_iter().map(stale))
+        .map(Found::at_line)
         .collect()
 }
 
@@ -247,39 +335,11 @@ fn run(
         ));
         return 1;
     }
-    let mut violations = Vec::new();
-    let mut keyed = Vec::new();
-    let mut used = std::collections::BTreeSet::new();
-    for rel in files {
-        let Some(text) = read(rel) else {
-            continue;
-        };
-        for finding in findings_in(rel, &text) {
-            match excuse(exempt, rel, &finding) {
-                Some(i) => {
-                    used.insert(i);
-                }
-                None => violations.push(finding),
-            }
-        }
-        for finding in path_keys_in(rel, &text) {
-            match excuse(exempt, rel, &finding) {
-                Some(i) => {
-                    used.insert(i);
-                }
-                None => keyed.push(finding),
-            }
-        }
-    }
-    let stale: Vec<String> = exempt
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !used.contains(i))
-        .map(|(_, (file, part, _))| match part {
-            None => file.to_string(),
-            Some(part) => format!("{file} ({})", py_str(part)),
-        })
-        .collect();
+    let Judged {
+        violations,
+        keyed,
+        stale,
+    } = judge(files, read, exempt, |_| true);
     if !violations.is_empty() || !keyed.is_empty() || !stale.is_empty() {
         for v in violations.iter().chain(&keyed) {
             report.out(format!("  artifact-root-lint: {v}"));
@@ -323,10 +383,7 @@ fn check(cx: &Context) -> Report {
         Err(e) => return Report::refused(e.to_string()),
     };
     let files = population(corpus);
-    let read = |rel: &str| {
-        let file = corpus.file(rel)?;
-        file.text().ok().map(py::universal_newlines)
-    };
+    let read = |rel: &str| text_of(corpus, rel);
     let mut report = Report::default();
     report.code = run(&files, read, POPULATION_FLOOR, EXEMPT, &mut report);
     report
@@ -557,6 +614,11 @@ impl Gate for ArtifactRootLint {
         selftest()
     }
 
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved.paths.iter().any(|rel| rel == OWN || read_here(rel));
+        asked.then(|| Ok(changed(tree, moved, EXEMPT)))
+    }
+
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         match argv {
             [one] if one == "--selftest" => selftest(),
@@ -579,6 +641,43 @@ mod tests {
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
         assert_eq!(super::GATE.name(), "artifact_root_lint");
+    }
+
+    #[test]
+    fn artifact_root_lint_answers_a_change_for_its_files_and_the_exemptions_that_name_them() {
+        let past = "fn p() {\n    dir.join(\"target/release\");\n}\n";
+        let tree = Corpus::in_memory([
+            ("crates/a/src/lib.rs", past),
+            ("crates/b/src/lib.rs", past),
+            ("scripts/ok.sh", "true\n"),
+        ]);
+        let exempt: [Exemption; 2] = [
+            ("crates/b/src/lib.rs", None, "a fixture"),
+            ("scripts/ok.sh", Some("target"), "gone"),
+        ];
+        let said = |paths: &[&str]| -> Vec<String> {
+            changed(&tree, &Moved::of(paths), &exempt)
+                .into_iter()
+                .map(|found| found.key)
+                .collect()
+        };
+        // Red if a file that did not move is answered for, or a line is part of the key.
+        assert_eq!(
+            said(&["crates/a/src/lib.rs"]),
+            ["crates/a/src/lib.rs: dir.join(\"target/release\");: a product path past the artifact root (scripts/lib/artifact-root.sh)"]
+        );
+        assert_eq!(said(&["crates/b/src/lib.rs"]), [""; 0]);
+        // Red if an exemption outlives what it excused.
+        assert_eq!(
+            said(&["scripts/ok.sh"]),
+            ["the exemption of scripts/ok.sh ('target') excuses nothing; remove it"]
+        );
+        // The exemptions themselves moved: every file is asked.
+        assert_eq!(said(&[OWN]).len(), 2);
+        assert!(GATE.change(&tree, &Moved::of(&["docs/a.md"])).is_none());
+        assert!(GATE
+            .change(&tree, &Moved::of(&["crates/c/src/lib.rs"]))
+            .is_some());
     }
 
     #[test]

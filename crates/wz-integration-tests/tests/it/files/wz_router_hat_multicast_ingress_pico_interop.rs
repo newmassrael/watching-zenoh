@@ -15,7 +15,7 @@
 //! Topology (three separate processes; the wz subscriber is a UNICAST client that
 //! never joins the multicast group):
 //!
-//!   pico `z_pub -m peer`  --UDP mcast 224.0.0.225:7452-->  wz `--router-hat`  --TCP-->  wz `--connect --key`
+//!   pico `z_pub -m peer`  --UDP mcast 224.0.0.247:7463-->  wz `--router-hat`  --TCP-->  wz `--connect --key`
 //!
 //! The wz subscriber dials the router over TCP as a `WhatAmI::Client` and declares
 //! a subscription; pico is a UDP multicast peer that never connects to the router's
@@ -65,8 +65,7 @@
 //! join), so this is opt-in like the sibling multicast interop lanes (Layer M,
 //! `WZ_RUN_LAYER_M=1` / `--layer M`), never a required gate. pico's multicast peer
 //! needs an explicit `#iface=<dev>`; the test asks the kernel which interface it routes
-//! the group through, which is the interface the router's group join selects, so both
-//! meet on the same link. z_pub's stdout is line-buffered via `stdbuf -oL`.
+//! the group through and tells the router and pico that one, so both meet on the same link. z_pub's stdout is line-buffered via `stdbuf -oL`.
 //!
 //! Requires: wz-ap-demo built with `--features router-multicast-faces` (the ingress
 //! join is `#[cfg]`'d on it, `runner.rs`) AND the zenoh-pico CLI (`z_pub`). run-ci's
@@ -88,11 +87,9 @@ use wz_integration_tests::common::{
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
 const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
-// The demo's default data-plane router multicast group + port, HARDCODED in
-// run_router_hat under `#[cfg(feature="router-multicast-faces")]` (both the egress
-// and the ingress join). The pico locator must match it exactly.
-const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
-const PORT: u16 = 7452;
+// This test's own group, which the router is told by `--multicast-locator` and pico joins.
+const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 247);
+const PORT: u16 = 7463;
 // Distinctive key: pico z_pub publishes this LITERAL keyexpr; the wz subscriber
 // subscribes to it exactly (the router delivers on keyexpr intersection). No other
 // publisher uses it, so a SUBSCRIBER FIRED on this key pins pico's Put.
@@ -135,7 +132,12 @@ fn wz_router_hat_multicast_ingress_from_pico_zpub() {
     let router_stderr = tempfile::tempfile().expect("tempfile for router stderr");
     let (mut r_guard, mut r_reader, port) = spawn_on_ephemeral_port(
         &demo,
-        &["--router-hat", "127.0.0.1:0"],
+        &[
+            "--router-hat",
+            "127.0.0.1:0",
+            "--multicast-locator",
+            &locator,
+        ],
         "router-hat: listening on 127.0.0.1:",
         "router-hat",
         router_stderr,

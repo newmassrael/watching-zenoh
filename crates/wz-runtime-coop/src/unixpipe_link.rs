@@ -842,7 +842,7 @@ where
     }
 
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(&mut self, ports: crate::udp_link::LentPorts<N::Flag>) -> Result<(), usize> {
         self.links.lend_ports(ports)
     }
 
@@ -887,8 +887,8 @@ where
         }
     }
 
-    // The stack beside is handed the text its stream may be sized by; a FIFO's states none.
-    #[cfg(feature = "stream-socket-buffers")]
+    // The stack beside is handed the text that states its socket's options; a FIFO's states none.
+    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
     fn open_listener_for(
         &self,
         at: Locator,

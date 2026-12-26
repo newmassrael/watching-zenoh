@@ -63,10 +63,18 @@ under the same rule.
   file with `os.replace`, so a process already running an oracle keeps the
   inode it opened, and it writes the key file last, so an interrupted copy is
   not taken for a current one.
+* One copy is written into a place of a tree at a time, under a lock beside it
+  (`written_alone`), and who waited for it takes what it wrote. The lanes of one
+  checkout ask side by side, each in a sandbox whose process ids begin anew, so
+  no name a process makes of itself keeps two of them apart.
 * A tree's copy is enough where the store holds no product: a hosted job's cache
   restores `target/zenohd*` and not the store, and an oracle restored at this
   key that answers with the pin is what a build would make again. The key is
   written last, so a copy that has it is whole.
+* A product is removed by no one while a copy of it is made. A copy holds the lock of its product
+  (`Layout.in_use`) shared, from the reading of its key to the last file; replacing or pruning the
+  product holds it alone, and judges again once it has it. So every slot of a machine may keep one
+  store.
 * The population is `ensure_zenohd_at_pin.resolve`'s, which is itself asserted
   equal to `oracle_pin_gate.population`: one set of oracles in all three.
 
@@ -157,10 +165,12 @@ def _msvcrt_lock(handle, msvcrt, pause) -> bool:
 
 
 @contextlib.contextmanager
-def locked(path: pathlib.Path, said: str, log, wait):
+def locked(path: pathlib.Path, said: str, log, wait, shared: bool = False):
     """Holds the lock of `path` with what the host has, flock or Windows' lock of a byte, and yields
     the open file. `log` is given `said` once when another process holds it, and `wait` lets the
-    seconds between two tries pass where the host's own waiting call gives up."""
+    seconds between two tries pass where the host's own waiting call gives up. `shared` holds it beside
+    others that do; Windows' has no such form, and one waits there for another."""
+    kind = None if fcntl is None else fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+", encoding="utf-8") as handle:
         if fcntl is None:
@@ -179,10 +189,10 @@ def locked(path: pathlib.Path, said: str, log, wait):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             return
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, kind | fcntl.LOCK_NB)
         except BlockingIOError:
             log(said)
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            fcntl.flock(handle, kind)
         try:
             yield handle
         finally:
@@ -276,6 +286,10 @@ class Layout:
     def product(self, oracle: str) -> pathlib.Path:
         return self.products / f"{pathlib.PurePosixPath(oracle).name}-{self.recipe(oracle)}"
 
+    def in_use(self, product: pathlib.Path) -> pathlib.Path:
+        """The lock of `product`, beside the products and not in it, so it outlives a replacement."""
+        return self.base / "in-use" / f"{product.name}.lock"
+
     def key(self, oracle: str) -> str:
         return f"{self.version} {pathlib.PurePosixPath(oracle).name} {self.recipe(oracle)}\n"
 
@@ -317,7 +331,7 @@ def _same_file(a: pathlib.Path, b: pathlib.Path) -> bool:
 
 
 def _replace_file(src: pathlib.Path, dest_dir: pathlib.Path, name: str) -> None:
-    tmp = dest_dir / f".{name}.materializing.{os.getpid()}"
+    tmp = dest_dir / f".{name}.materializing"
     shutil.copy2(src, tmp)
     os.replace(tmp, dest_dir / name)
 
@@ -350,55 +364,100 @@ def drop_left_build(layout: Layout, oracle: str) -> None:
             drop_build(layout, oracle)
 
 
-def materialize_oracle(root: pathlib.Path, layout: Layout, oracle: str) -> str:
+def tree_lock(place: pathlib.Path) -> pathlib.Path:
+    """The lock of `place`, a directory of a tree the store fills."""
+    return place.with_name(f".{place.name}.lock")
+
+
+def written_alone(place: pathlib.Path, log):
+    """Holds `place` for the one process that writes it."""
+    return locked(tree_lock(place), f"oracle-store: {place} is being written; waiting for it", log, time.sleep)
+
+
+def _say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def copying(layout: Layout, product: pathlib.Path, log):
+    """Holds `product` for a copy of it, beside other copies: nothing of it is removed meanwhile."""
+    return locked(layout.in_use(product), f"oracle-store: {product.name} is being replaced; waiting for it", log,
+                  time.sleep, shared=True)
+
+
+def removing(layout: Layout, product: pathlib.Path, log):
+    """Holds `product` alone, to replace or remove it once no copy of it is made."""
+    return locked(layout.in_use(product), f"oracle-store: {product.name} is being copied; waiting for it", log,
+                  time.sleep)
+
+
+def materialize_oracle(root: pathlib.Path, layout: Layout, oracle: str, log=_say, put=_replace_file) -> str:
     """Make `root/oracle` the store's product. Returns CURRENT, COPIED, KEPT (the store holds none and
-    the tree's own copy, whole at this key, answers at the pin) or ABSENT."""
+    the tree's own copy, whole at this key, answers at the pin) or ABSENT. `put` writes one file."""
     product = layout.product(oracle)
     key = layout.key(oracle)
-    target = root / oracle
-    if _read(product / KEY_FILE) != key:
-        # The binary is asked, and not the key alone: a cache keeps what it was given under any name.
-        kept = _read(target / KEY_FILE) == key and g.inspect(root, oracle, layout.version).verdict == g.MATCH
-        return "KEPT" if kept else "ABSENT"
-    drop_left_build(layout, oracle)
-    wanted = _files(product)
-    if (
-        _read(target / KEY_FILE) == key
-        and target.is_dir()
-        and _files(target) == wanted
-        and all(_same_file(product / n, target / n) for n in wanted)
-    ):
-        os.utime(product / KEY_FILE)
-        return "CURRENT"
+    # Asked before the lock, which is a file of the store: one that holds nothing is not written.
+    if _read(product / KEY_FILE) == key:
+        drop_left_build(layout, oracle)
+        with copying(layout, product, log):
+            if _read(product / KEY_FILE) == key:
+                return _copied(product, key, root / oracle, log, put)
+    # The binary is asked, and not the key alone: a cache keeps what it was given under any name.
+    kept = _read(root / oracle / KEY_FILE) == key and g.inspect(root, oracle, layout.version).verdict == g.MATCH
+    return "KEPT" if kept else "ABSENT"
+
+
+def _is_copy(product: pathlib.Path, key: str, target: pathlib.Path) -> bool:
+    """Whether `target` is a whole copy of `product`, made at `key`."""
+    if _read(target / KEY_FILE) != key:
+        return False
+    try:
+        return _files(target) == (wanted := _files(product)) and all(_same_file(product / n, target / n) for n in wanted)
+    except FileNotFoundError:  # another process writes it
+        return False
+
+
+def _copied(product: pathlib.Path, key: str, target: pathlib.Path, log, put) -> str:
+    """Make `target` the `product` its caller holds. Returns CURRENT or COPIED."""
+    said = "CURRENT"
+    # Asked before the lock too: a tree that holds the copy may be one nothing writes.
+    if not _is_copy(product, key, target):
+        with written_alone(target, log):
+            if not _is_copy(product, key, target):
+                _copy(product, key, target, put)
+                said = "COPIED"
+    os.utime(product / KEY_FILE)
+    return said
+
+
+def _copy(product: pathlib.Path, key: str, target: pathlib.Path, put) -> None:
+    """Write `product` over `target`, both held by the caller."""
     target.mkdir(parents=True, exist_ok=True)
     # The old key goes first: a copy that stops halfway must not read as current.
     (target / KEY_FILE).unlink(missing_ok=True)
+    wanted = _files(product)
     for name in wanted:
-        _replace_file(product / name, target, name)
+        put(product / name, target, name)
     for stale in set(_files(target)) - set(wanted):
         (target / stale).unlink()
     _write_key(target, key)
-    os.utime(product / KEY_FILE)
-    return "COPIED"
 
 
-def materialize_source(root: pathlib.Path, layout: Layout) -> str:
+def materialize_source(root: pathlib.Path, layout: Layout, log=_say) -> str:
     """Make `root/SOURCE_VIEW` the store's clone. Returns CURRENT, COPIED or ABSENT."""
     if _read(layout.source / KEY_FILE) != layout.source_key():
         return "ABSENT"
     view = root / SOURCE_VIEW
     if _read(view / KEY_FILE) == layout.source_key():
         return "CURRENT"
-    view.parent.mkdir(parents=True, exist_ok=True)
-    staging = pathlib.Path(tempfile.mkdtemp(prefix=".zenoh-src.", dir=view.parent))
-    tree = staging / "tree"
-    shutil.copytree(layout.source, tree, symlinks=True)
-    retired = view.parent / f".zenoh-src.retired.{os.getpid()}"
-    if view.exists():
-        os.replace(view, retired)
-    os.replace(tree, view)
-    shutil.rmtree(retired, ignore_errors=True)
-    shutil.rmtree(staging, ignore_errors=True)
+    with written_alone(view, log):
+        if _read(view / KEY_FILE) == layout.source_key():
+            return "CURRENT"
+        staging = pathlib.Path(tempfile.mkdtemp(prefix=".zenoh-src.", dir=view.parent))
+        shutil.copytree(layout.source, staging / "tree", symlinks=True)
+        if view.exists():
+            os.replace(view, staging / "retired")
+        os.replace(staging / "tree", view)
+        shutil.rmtree(staging, ignore_errors=True)
     return "COPIED"
 
 
@@ -407,7 +466,7 @@ def seal_source(layout: Layout) -> None:
     _write_key(layout.source, layout.source_key())
 
 
-def publish(layout: Layout, oracle: str, staging: pathlib.Path) -> str:
+def publish(layout: Layout, oracle: str, staging: pathlib.Path, log=_say) -> str:
     """Move a complete staging directory into the store, if it answers at the pin.
 
     Returns "" on success, else the reason it was refused. Called under the
@@ -418,46 +477,52 @@ def publish(layout: Layout, oracle: str, staging: pathlib.Path) -> str:
         return f"{finding.verdict}: {finding.detail}"
     _write_key(staging, layout.key(oracle))
     product = layout.product(oracle)
-    if product.exists():
-        retired = layout.products / f".retired.{product.name}.{os.getpid()}"
-        os.replace(product, retired)
-        shutil.rmtree(retired, ignore_errors=True)
-    os.replace(staging, product)
+    with removing(layout, product, log):
+        if product.exists():
+            retired = layout.products / f".retired.{product.name}.{os.getpid()}"
+            os.replace(product, retired)
+            shutil.rmtree(retired, ignore_errors=True)
+        os.replace(staging, product)
     drop_build(layout, oracle)
-    prune(layout, oracle)
+    prune(layout, oracle, log=log)
     return ""
 
 
-def adopt(layout: Layout, oracle: str, files: list[str], toolchain: str) -> str | None:
+def adopt(layout: Layout, oracle: str, files: list[str], toolchain: str, log=_say) -> str | None:
     """Give the store's product of a former key the key of today, when it is what today's recipe makes:
     the recipe is the one those keys' products were made by, the files are its `files`, and the router says
     this version and this toolchain, which the former keys did not name. Returns the former key, or None
     when there is nothing to take or the store has the product. The files are linked, so a checkout of an
-    older commit keeps its product and nothing is held twice. It needs no lock: the product appears whole,
-    by a rename, or another caller's did."""
+    older commit keeps its product and nothing is held twice. The former product is held while it is read,
+    and today's appears whole, by a rename, or another caller's did."""
     name = pathlib.PurePosixPath(oracle).name
     product = layout.product(oracle)
     if product.exists() or FORMER_RECIPES.get(name) != layout.recipe(oracle):
         return None
     for digest in FORMERLY:
         former = layout.products / f"{name}-{digest}"
-        if (
-            _read(former / KEY_FILE) != f"{layout.version} {name} {digest}\n"
-            or _files(former) != files
-            or g.inspect(layout.products, former.name, layout.version).verdict != g.MATCH
-            or built_with(former / "zenohd") != toolchain
-        ):
+        former_key = f"{layout.version} {name} {digest}\n"
+        if _read(former / KEY_FILE) != former_key:
             continue
-        staging = staging_dir(layout, oracle)
-        try:
-            for file in _files(former):
-                os.link(former / file, staging / file)
-            _write_key(staging, layout.key(oracle))
-            os.replace(staging, product)
-        except OSError:
-            shutil.rmtree(staging, ignore_errors=True)
-            return None
-        return digest
+        with copying(layout, former, log):
+            if (
+                _read(former / KEY_FILE) != former_key
+                or _files(former) != files
+                or g.inspect(layout.products, former.name, layout.version).verdict != g.MATCH
+                or built_with(former / "zenohd") != toolchain
+            ):
+                continue
+            staging = staging_dir(layout, oracle)
+            try:
+                for file in files:
+                    os.link(former / file, staging / file)
+                _write_key(staging, layout.key(oracle))
+                with removing(layout, product, log):
+                    os.replace(staging, product)
+            except OSError:
+                shutil.rmtree(staging, ignore_errors=True)
+                return None
+            return digest
     return None
 
 
@@ -468,7 +533,7 @@ def built_with(binary: pathlib.Path) -> str | None:
     return found.group(1) if found else None
 
 
-def prune(layout: Layout, oracle: str, now: float | None = None) -> list[str]:
+def prune(layout: Layout, oracle: str, now: float | None = None, log=_say) -> list[str]:
     """Remove the products of other recipes nobody materialized lately, and dead staging."""
     now = time.time() if now is None else now
     name = pathlib.PurePosixPath(oracle).name
@@ -478,21 +543,32 @@ def prune(layout: Layout, oracle: str, now: float | None = None) -> list[str]:
     current = layout.product(oracle).name
     for entry in layout.products.iterdir():
         if entry.name.startswith(".staging."):
-            if now - entry.stat().st_mtime > ORPHAN_STAGING_SECONDS:
-                shutil.rmtree(entry, ignore_errors=True)
-                removed.append(entry.name)
+            # Another caller's is renamed into place, or removed, at any time.
+            with contextlib.suppress(FileNotFoundError):
+                if now - entry.stat().st_mtime > ORPHAN_STAGING_SECONDS:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    removed.append(entry.name)
             continue
         if entry.name == current or not entry.name.startswith(f"{name}-"):
             continue
         # `<name>-<16 hex>` only: `zenohd-` also prefixes `zenohd-shm-<recipe>`.
         if len(entry.name) != len(current):
             continue
-        stamp = entry / KEY_FILE
-        last = stamp.stat().st_mtime if stamp.exists() else entry.stat().st_mtime
-        if now - last > STALE_PRODUCT_DAYS * 86400:
-            shutil.rmtree(entry, ignore_errors=True)
-            removed.append(entry.name)
+        if not _unasked(entry, now):
+            continue
+        with removing(layout, entry, log):
+            # A copy waited for says that a checkout still wants it.
+            if _unasked(entry, now):
+                shutil.rmtree(entry, ignore_errors=True)
+                removed.append(entry.name)
     return removed
+
+
+def _unasked(product: pathlib.Path, now: float) -> bool:
+    """Whether no checkout has materialized `product` lately."""
+    stamp = product / KEY_FILE
+    last = stamp.stat().st_mtime if stamp.exists() else product.stat().st_mtime
+    return now - last > STALE_PRODUCT_DAYS * 86400
 
 
 def staging_dir(layout: Layout, oracle: str) -> pathlib.Path:
@@ -543,6 +619,104 @@ def adopt_cases(expect, base: pathlib.Path, names: list[str]) -> None:
     changed.recipes = {**today, "zenohd": "0" * 16}
     expect(adopt(changed, "target/zenohd", files, toolchain) is None,
            "a former product was taken for a recipe that is not its own")
+
+
+def in_use_cases(expect, base: pathlib.Path) -> None:
+    """Who waits for whom between a copy of a product and what replaces or removes it. A wait is told to
+    `log` before it begins, so a case answers it there: it stops the caller, or ends what is waited for."""
+    target = "target/zenohd"
+    layout = Layout(base / "in-use", "9.9.9", {"zenohd": "0123456789abcdef"})
+    other = Layout(base / "in-use", "9.9.9", {"zenohd": "fedcba9876543210"})
+    product = layout.product(target)
+
+    class Waited(Exception):
+        pass
+
+    def stop(line: str) -> None:
+        raise Waited(line)
+
+    def waits(what) -> bool:
+        try:
+            what()
+        except Waited:
+            return True
+        return False
+
+    def staged(at: Layout) -> pathlib.Path:
+        made = staging_dir(at, target)
+        (made / "zenohd").write_text('#!/bin/sh\necho "zenohd v9.9.9 built with rustc 1.97.1"\n')
+        (made / "zenohd").chmod(0o755)
+        (made / "plugin.so").write_text("so")
+        return made
+
+    def ends(holder, first=lambda: None):
+        """A `log` that ends `holder` once `first` is done, so the wait it is told of is over."""
+        holder.__enter__()
+
+        def log(line: str) -> None:
+            first()
+            holder.__exit__(None, None, None)
+
+        return log
+
+    expect(publish(layout, target, staged(layout), log=stop) == "", "a product no one copies was waited for")
+
+    # Red if a copy is made without the lock, or gives it back before its last file.
+    held: list[bool] = []
+
+    def put(src: pathlib.Path, dest_dir: pathlib.Path, name: str) -> None:
+        held.append(lock_held(layout.in_use(product)))
+        _replace_file(src, dest_dir, name)
+
+    expect(materialize_oracle(base / "one", layout, target, log=stop, put=put) == "COPIED" and held == [True, True],
+           f"a file was copied while its product could be removed: {held}")
+    expect(not lock_held(layout.in_use(product)), "a copy kept its product's lock after it")
+
+    # Red if two processes write one place at once, or if the one that waited writes again what the other wrote: a lane's
+    # copy was removed as left over by another's, both of process id 333 in their sandboxes.
+    place = base / "beside" / target
+
+    def alone(src: pathlib.Path, dest_dir: pathlib.Path, name: str) -> None:
+        held.append(lock_held(tree_lock(place)))
+        _replace_file(src, dest_dir, name)
+
+    held.clear()
+    expect(materialize_oracle(base / "beside", layout, target, log=stop, put=alone) == "COPIED" and held == [True, True],
+           f"a file was written while another process could write it: {held}")
+    (place / KEY_FILE).unlink()
+    held.clear()
+    other_wrote = ends(written_alone(place, stop), lambda: _write_key(place, layout.key(target)))
+    expect(materialize_oracle(base / "beside", layout, target, log=other_wrote, put=alone) == "CURRENT" and held == [],
+           f"what another process wrote meanwhile was written again: {held}")
+    expect(materialize_oracle(base / "beside", layout, target, log=stop) == "CURRENT", "a current copy was waited for")
+
+    # Red if two copies wait for each other, or if what removes a product does not wait for a copy of it.
+    again = staged(layout)
+    with copying(layout, product, stop):
+        expect(not waits(lambda: materialize_oracle(base / "two", layout, target, log=stop)),
+               "a copy waited for another copy")
+        expect(waits(lambda: publish(layout, target, again, log=stop)) and (product / "zenohd").is_file(),
+               "a product was replaced while a copy of it was made")
+    expect(publish(layout, target, again, log=stop) == "", "a product was not replaced once its copy was made")
+
+    # Red if a copy reads a product that is being replaced, or takes one that was removed as it waited.
+    with removing(layout, product, stop):
+        expect(waits(lambda: materialize_oracle(base / "three", layout, target, log=stop))
+               and not (base / "three" / target).exists(), "a product was copied while it was replaced")
+    gone = ends(removing(layout, product, stop), lambda: shutil.rmtree(product))
+    expect(materialize_oracle(base / "three", layout, target, log=gone) == "ABSENT",
+           "a product removed while its copy waited was not found absent")
+
+    # Red if an old product a copy just took is pruned, or one that nobody asks for is not.
+    publish(other, target, staged(other), log=stop)
+    old = other.product(target)
+    past = time.time() - (STALE_PRODUCT_DAYS + 1) * 86400
+    os.utime(old / KEY_FILE, (past, past))
+    asked = ends(copying(other, old, stop), lambda: os.utime(old / KEY_FILE))
+    expect(prune(layout, target, log=asked) == [] and old.is_dir(), "a product a copy just took was pruned")
+    os.utime(old / KEY_FILE, (past, past))
+    expect(prune(layout, target, log=stop) == [old.name] and not old.exists(),
+           "a product nobody asks for was kept")
 
 
 def selftest() -> int:
@@ -711,6 +885,8 @@ def selftest() -> int:
             "prune removed the current product or a sibling oracle's",
         )
 
+        in_use_cases(expect, base)
+
         adopt_cases(expect, base, [pathlib.PurePosixPath(o).name for o in layout_of_tree({})[1]])
 
         # The source view: absent until sealed, copied once, then current.
@@ -725,6 +901,18 @@ def selftest() -> int:
         expect(
             materialize_source(root, layout) == "CURRENT", "a current source view was copied again"
         )
+        # Red if the one that waited for the view copies the clone again over what was copied meanwhile.
+        view_key = root / SOURCE_VIEW / KEY_FILE
+        view_key.unlink()
+        holder = written_alone(root / SOURCE_VIEW, failures.append)
+        holder.__enter__()
+
+        def copied_meanwhile(_line: str) -> None:
+            view_key.write_text(layout.source_key(), encoding="utf-8")
+            holder.__exit__(None, None, None)
+
+        expect(materialize_source(root, layout, log=copied_meanwhile) == "CURRENT",
+               "a source view copied meanwhile was copied again")
 
         # Red if `materialize`, which every run of the local CI makes, copied the clone again: the
         # readers of the source read the store's. Red too if an asked-for copy were not made.

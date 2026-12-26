@@ -352,31 +352,40 @@ impl PlannedOpen {
             }));
         }
         #[cfg(feature = "router")]
-        let node = match plan.node_role(plan.role) {
-            Some(_) => {
-                if let Some(ask) = uncarried_on_node(&plan) {
-                    return Err(PlanNotOpened::NotOnNode(ask));
-                }
-                // Every node opened here keeps a graph of the routers (a router to its north, a peer
-                // or a client in each subregion of the south it keeps apart), and upstream refuses a
-                // router weighed twice where it makes one.
-                let link_weights =
-                    wz_routing_graph::link_weights_from_config(&plan.link_weights)
-                        .map_err(|_| PlanNotOpened::Refused(OpenRefusal::RepeatedLinkWeight))?;
-                Some(crate::NodeAsk {
-                    south: plan.gateway_south,
-                    timestamping: plan.timestamping,
-                    drop_future_timestamp: plan.drop_future_timestamp,
-                    runtime_limits: plan.runtime_limits,
-                    interest_timeout: plan.interest_timeout,
-                    link_weights,
-                })
+        let (node, node_at_south) = {
+            let is_node = plan.node_role(plan.role).is_some();
+            if let Some(ask) = is_node.then(|| uncarried_on_node(&plan)).flatten() {
+                return Err(PlanNotOpened::NotOnNode(ask));
             }
-            None => None,
+            // Every node opened here keeps a graph of the routers (a router to its north, a peer
+            // or a client in each subregion of the south it keeps apart), and upstream refuses a
+            // router weighed twice where it makes one. A peer that is no node yet opened with such
+            // weights before, and stays what it was.
+            let link_weights = match wz_routing_graph::link_weights_from_config(&plan.link_weights)
+            {
+                Ok(link_weights) => (is_node || becomes_node(&plan)).then_some(link_weights),
+                Err(_) if is_node => {
+                    return Err(PlanNotOpened::Refused(OpenRefusal::RepeatedLinkWeight))
+                }
+                Err(_) => None,
+            };
+            let ask = link_weights.map(|link_weights| crate::NodeAsk {
+                south: plan.gateway_south,
+                timestamping: plan.timestamping,
+                drop_future_timestamp: plan.drop_future_timestamp,
+                runtime_limits: plan.runtime_limits,
+                interest_timeout: plan.interest_timeout,
+                link_weights,
+            });
+            if is_node {
+                (ask, None)
+            } else {
+                (None, ask)
+            }
         };
         // A plan read for a build without the router opens no node: it carries none.
         #[cfg(not(feature = "router"))]
-        let node = None;
+        let (node, node_at_south) = (None, None);
         #[cfg(feature = "interceptors")]
         let traffic_policy = traffic_policy_of(&plan.policy).map_err(PlanNotOpened::Refused)?;
         // A plan read for a build without the interceptors that stated a policy was refused.
@@ -442,10 +451,7 @@ impl PlannedOpen {
             keep_alive: plan.keep_alive,
             sn_resolution: plan.sn_resolution,
             link_rx: plan.link_rx,
-            tx_queue: plan
-                .tx_queue
-                .over(choices.tx_queue)
-                .spoken_in(choices.wire_dialect),
+            tx_queue: plan.tx_queue.over(choices.tx_queue),
             timeouts: SessionTimeouts {
                 accepting_inactivity_ms: plan.accept.timeout_ms,
                 ..SessionTimeouts::from_build()
@@ -497,6 +503,7 @@ impl PlannedOpen {
             #[cfg(not(feature = "gossip"))]
             gossip: None,
             node,
+            node_at_south,
             // The unicast transport the document's links offer: the QoS transport unless it turns
             // it off, as upstream's transport manager reads `transport/unicast/qos/enabled` and
             // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
@@ -567,6 +574,8 @@ impl PlannedOpen {
             scout_answer: None,
             // A document states no judge of received samples: the ABI that judges names one.
             sample_judge: None,
+            // Nor a table of peers: the ABI whose program names them hands it.
+            peer_slots: None,
             #[cfg(feature = "transport-stats")]
             stats,
             // A plan read for a build without it that stated filters was refused by the key.
@@ -593,6 +602,27 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
         return Some("more than one multicast group");
     }
     None
+}
+
+/// Whether the session `plan` opens as no node becomes one with its first link to a remote south of
+/// it (`CoopConfig::node_at_south`): a peer's, which upstream routes for its clients by its role
+/// alone. Not one whose links do what a node's leave to its router (its namespace,
+/// `CoopConfig::link_namespace`; its traffic policy, `CoopConfig::link_traffic_policy`), as
+/// those links stand by then, nor one that joins a group, whose members were told by then what the
+/// session declared, nor one of a policy whose value the router does not do
+/// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
+/// would answer.
+#[cfg(feature = "router")]
+fn becomes_node(plan: &OpenPlan) -> bool {
+    #[cfg(feature = "interceptors")]
+    if !plan.policy.interceptor_config().is_inert() {
+        return false;
+    }
+    plan.role == WhatAmI::Peer
+        && plan.carries.router_node
+        && plan.groups.is_empty()
+        && plan.namespace.is_none()
+        && plan.session_policy.kept_from_node().is_none()
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -763,20 +793,33 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
 /// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_peer_connector(endpoint.clone()).await`).
 /// A client's open waits for its one link whatever its endpoints state.
 pub(crate) fn dialled_behind(plan: &OpenPlan, endpoint: &str) -> bool {
-    plan.role != WhatAmI::Client
-        && endpoint_policy(plan.dial.policy, endpoint)
-            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
-            == PhaseArm::RetryInBackground
+    dial_arm(plan, endpoint) == Some(PhaseArm::RetryInBackground)
 }
 
-/// Whether the engine's open of `plan` returns with its dials under way, since an endpoint is
-/// connected behind it ([`dialled_behind`]): what the open waits for after that is each endpoint
-/// tried once and its start window (`crate::start_window`). None beside such a one fails the open,
-/// the endpoints of a plan being dialled under one failure policy (`EndpointsPhase::of`).
-fn dials_behind(plan: &OpenPlan) -> bool {
+/// How the open of `plan` treats `endpoint`: `None` for a client's, whose one link is the engine's
+/// open to wait for.
+fn dial_arm(plan: &OpenPlan, endpoint: &str) -> Option<PhaseArm> {
+    (plan.role != WhatAmI::Client).then(|| {
+        endpoint_policy(plan.dial.policy, endpoint)
+            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
+    })
+}
+
+/// Whether the engine's open of `plan` returns with its dials under way: an endpoint is connected
+/// behind it ([`dialled_behind`]), or endpoints that may fail are tried once under a bound of the
+/// connect phase, past which zenoh's open fails and the engine's goes on without them. What the
+/// open waits for after that is each endpoint tried once and its start window
+/// (`crate::start_window`). None beside such a one fails the open, the endpoints of a plan being
+/// dialled under one failure policy (`EndpointsPhase::of`).
+pub(crate) fn dials_behind(plan: &OpenPlan) -> bool {
+    let bounded = plan.dial.policy.budget.deadline().is_some();
     plan.connect
         .iter()
-        .any(|endpoint| dialled_behind(plan, endpoint))
+        .any(|endpoint| match dial_arm(plan, endpoint) {
+            Some(PhaseArm::RetryInBackground) => true,
+            Some(PhaseArm::OnceThenSkip) => bounded,
+            Some(PhaseArm::OnceThenFail | PhaseArm::RetryThenFail) | None => false,
+        })
 }
 
 /// `plan` with the endpoints its open tries once before those it connects behind it
@@ -917,7 +960,7 @@ mod tests {
             reply_keys: ReplyKeyDialect::Zenoh,
             wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
-            liveliness_to_self: Some(crate::LivelinessToSelf),
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             #[cfg(not(feature = "liveliness-to-self"))]
             liveliness_to_self: None,
             clock_moves: None,
@@ -1042,6 +1085,66 @@ mod tests {
         );
         let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
         assert!(client.config.node.is_none(), "CONTROL: a client is no node");
+    }
+
+    /// A peer's plan opens no node and hands the session the one it becomes with its first link to a
+    /// remote south of it, as the document states it; a router's, which is a node from its open, and
+    /// a client's, which is none, hand it none. Nor does a peer's whose links do for themselves what
+    /// a node's leave to its router, or that states a value the router does not do: one whose
+    /// entities name their links, or that answers no peer's Interest, which no peer does in a build
+    /// without the answer. Turned red by a factory that leaves `CoopConfig::node_at_south` unset for
+    /// a peer, or by a rule that reads its role alone (`becomes_node`).
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_peers_plan_hands_it_the_node_it_becomes() {
+        let becomes = |mode: &str, extra: &str| {
+            let config = opened(&alone(mode, extra), Some(mode), &[]).config;
+            (config.node.is_some(), config.node_at_south)
+        };
+        let (node, at_south) = becomes("peer", "");
+        assert!(!node, "a peer among peers is no node");
+        let of = |state: &dyn Fn(&mut wz_session_core::policy::SessionPolicy) -> bool| {
+            let mut stating =
+                plan(&alone("peer", ""), Some("peer"), &[]).expect("a document this engine reads");
+            state(&mut stating.session_policy).then(|| {
+                let open = PlannedOpen::of(stating, choices()).expect("the peer opens");
+                open.config.node_at_south.is_some()
+            })
+        };
+        assert_ne!(
+            of(&|policy| {
+                let off = wz_session_core::policy::InterestAnswer::Off;
+                policy.select_interest_answer(off).is_ok()
+            }),
+            Some(true),
+            "a peer that answers no Interest"
+        );
+        assert_ne!(
+            of(&|policy| {
+                let on = wz_session_core::policy::EntityLinkRestriction::On;
+                policy.select_entity_link_restriction(on).is_ok()
+            }),
+            Some(true),
+            "a peer whose entities name their links"
+        );
+        if !wz_session_core::policy::SessionPolicy::of_original(Original::ZenohC).interest_answer()
+        {
+            assert!(at_south.is_none(), "no session of this build answers one");
+            return;
+        }
+        let at_south = at_south.expect("and becomes one");
+        assert_eq!(
+            at_south.south,
+            wz_session_core::region_partition::SouthPartition::Auto
+        );
+        assert!(matches!(becomes("router", ""), (true, None)));
+        let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert!(client.config.node_at_south.is_none());
+        #[cfg(feature = "routing-namespace")]
+        assert!(matches!(
+            becomes("peer", r#"namespace: "apart""#),
+            (false, None)
+        ));
     }
 
     /// `body`, the rows of `routing/router/linkstate/transport_weights`, as a document's member.
@@ -1417,9 +1520,11 @@ mod tests {
     /// An IP endpoint's `#` config is read by the open and the engine is handed the text before
     /// it with the stream buffers its own reader reads, the keys the open acts on taken; the
     /// CONTROL is the same endpoint without a config. A key upstream's link acts on and this
-    /// engine's links do not refuses the open by its name, whichever endpoint states it. Turned red
-    /// by a key the open reads handed to the engine, whose reader refuses it, a buffer kept from
-    /// it, or a key the links would drop let through.
+    /// engine's links do not refuses the open by its name, whichever endpoint states it: the close
+    /// of a link at its peer's expiry in a build that closes none there, and how a QUIC link sizes
+    /// its datagrams in one without the link. Turned red by a key the open reads handed to the
+    /// engine, whose reader refuses it, a buffer kept from it, a key the links would drop let
+    /// through, or one they act on refused.
     #[test]
     fn an_endpoints_config_is_read_by_the_open_and_a_key_its_links_drop_refuses_it() {
         let client = r#"{ mode: "client" }"#;
@@ -1436,19 +1541,40 @@ mod tests {
             PlannedOpen::of(plan, choices()).err()
         };
         assert_eq!(
-            refused(&["tcp/127.0.0.1:7447#iface=lo"]),
-            Some(PlanNotOpened::EndpointKey("iface"))
+            refused(&["quic/127.0.0.1:7447#initial_mtu=1300"]),
+            dropped_unless(cfg!(feature = "quic"), "initial_mtu")
         );
-        assert_eq!(
-            refused(&["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448#dscp=4"]),
-            Some(PlanNotOpened::EndpointKey("dscp"))
-        );
+        for connect in [
+            &["quic/127.0.0.1:7447#close_link_on_expiration=true"][..],
+            &[
+                "tcp/127.0.0.1:7447",
+                "quic/127.0.0.1:7448#close_link_on_expiration=true",
+            ],
+        ] {
+            assert_eq!(
+                refused(connect),
+                dropped_unless(QUIC_CLOSES_AT_EXPIRY, "close_link_on_expiration")
+            );
+        }
+    }
+
+    /// Whether the build's QUIC links close at their peer's expiry (`crate::endpoint_tails`).
+    const QUIC_CLOSES_AT_EXPIRY: bool = cfg!(all(
+        feature = "quic",
+        feature = "link-expiry",
+        not(feature = "tls-mbedtls")
+    ));
+
+    /// The refusal of an endpoint's `key` by a build whose links drop it: none where `acted_on`.
+    fn dropped_unless(acted_on: bool, key: &'static str) -> Option<PlanNotOpened> {
+        (!acted_on).then_some(PlanNotOpened::EndpointKey(key))
     }
 
     /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
     /// before it with the buffers its reader reads (the CONTROL is a config of keys the engine acts
-    /// on), and a key its links drop refuses the open. Turned red by a key the open reads handed to
-    /// the engine, or a listen endpoint's keys left unread.
+    /// on), and a key its links drop refuses the open, where one its links read is handed to them.
+    /// Turned red by a key the open reads handed to the engine, or a listen endpoint's keys left
+    /// unread.
     #[cfg(feature = "listen")]
     #[test]
     fn a_listen_endpoints_config_is_read_as_a_dialled_ones() {
@@ -1471,9 +1597,16 @@ mod tests {
             Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")]),
             "CONTROL"
         );
+        let sized = "quic/127.0.0.1:0#initial_mtu=1300";
         assert_eq!(
-            listened("tcp/127.0.0.1:0#bind=127.0.0.1:0"),
-            Err(PlanNotOpened::EndpointKey("bind"))
+            listened(sized),
+            dropped_unless(cfg!(feature = "quic"), "initial_mtu")
+                .map_or_else(|| Ok(vec![String::from(sized)]), Err)
+        );
+        assert_eq!(
+            listened("quic/127.0.0.1:0#close_link_on_expiration=true"),
+            dropped_unless(QUIC_CLOSES_AT_EXPIRY, "close_link_on_expiration")
+                .map_or_else(|| Ok(vec![String::from("quic/127.0.0.1:0")]), Err)
         );
     }
 
@@ -1536,18 +1669,15 @@ mod tests {
         }
     }
 
-    /// The ABI's wire dialect reaches the config with the queue built in it: a session opened in
-    /// zenoh-pico's dialect says nothing at a link's end, one in zenoh's tells it with a Close
-    /// (the CONTROL). Turned red by a factory that leaves the queue as the ABI made it whatever its
-    /// dialect (`TxQueueConf::spoken_in`).
+    /// The ABI's wire dialect reaches the config and moves nothing of its queue, zenoh's the
+    /// CONTROL. Turned red by a factory that drops the dialect, or decides the queue by it.
     #[test]
-    fn the_abis_dialect_reaches_the_config_with_its_queue_built_in_it() {
-        let told = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
-        assert_eq!(told.config.wire_dialect, WireDialect::Zenoh);
-        assert!(told.config.tx_queue.tells_its_end, "CONTROL: zenoh's tells");
+    fn the_abis_dialect_reaches_the_config_and_leaves_its_queue() {
+        let zenohs = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(zenohs.config.wire_dialect, WireDialect::Zenoh);
         let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
             .expect("a document this engine reads");
-        let untold = PlannedOpen::of(
+        let picos = PlannedOpen::of(
             plan,
             CoopChoices {
                 wire_dialect: WireDialect::Pico,
@@ -1555,8 +1685,8 @@ mod tests {
             },
         )
         .expect("a plan this engine opens");
-        assert_eq!(untold.config.wire_dialect, WireDialect::Pico);
-        assert!(!untold.config.tx_queue.tells_its_end, "pico's says nothing");
+        assert_eq!(picos.config.wire_dialect, WireDialect::Pico);
+        assert_eq!(picos.config.tx_queue, zenohs.config.tx_queue);
     }
 
     /// A peer whose endpoints may fail and are dialled again opens before any of them answers;
@@ -1599,8 +1729,9 @@ mod tests {
     }
 
     /// The open of a peer connects behind it the endpoints that are dialled again, beside one tried
-    /// once, which it tries first and waits for itself whichever is stated first; the material an
-    /// endpoint states stays its own. The CONTROLs are a list all of which is tried once, which the
+    /// once, which it tries first and waits for itself whichever is stated first, and it waits so
+    /// for a list tried once under a bound of its phase; the material an endpoint states stays its
+    /// own. The CONTROLs are a list all of which is tried once, which the
     /// engine's open waits for, and a client's, dialled in the order stated. Turned red by an open
     /// that waits for each endpoint because one is tried once (`dials_behind`), by an order that
     /// keeps the one behind first or takes a row's material to another (`tried_once_first`), or by a
@@ -1620,6 +1751,7 @@ mod tests {
                     tls: Default::default(),
                     unread: Default::default(),
                     handshake_timeout_ms: Some(row as u64),
+                    switch_unread: None,
                 })
                 .collect();
             let plan = tried_once_first(plan);
@@ -1654,6 +1786,25 @@ mod tests {
             opened_as(peer, "peer", &[ONCE]),
             (vec![ONCE.to_owned()], (vec![], vec![]), OpenRetry::Endless),
             "CONTROL: the engine's open waits"
+        );
+        let bounded = r#"{ mode: "peer", connect: { timeout_ms: 500 } }"#;
+        assert_eq!(
+            opened_as(bounded, "peer", &[ONCE]),
+            (vec![ONCE.to_owned()], (vec![0], vec![]), OpenRetry::Behind),
+            "a phase whose end fails the open, which the engine's open does not"
+        );
+        assert_eq!(
+            opened_as(
+                r#"{ mode: "peer", connect: { timeout_ms: 500, exit_on_failure: true } }"#,
+                "peer",
+                &[ONCE]
+            ),
+            (
+                vec![ONCE.to_owned()],
+                (vec![], vec![]),
+                OpenRetry::For { ms: 500 }
+            ),
+            "CONTROL: an endpoint the engine's open fails without"
         );
         let client = r#"{ mode: "client", connect: { timeout_ms: -1 } }"#;
         let (texts, rows, _) = opened_as(client, "client", &[AGAIN, ONCE]);
@@ -3026,6 +3177,25 @@ mod tests {
             plan(
                 r#"{ mode: "client",
                      access_control: { enabled: true, default_permission: "deny" } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
+        );
+    }
+
+    /// A build without `interceptors` refuses a document that states a size limit, with the code
+    /// it refuses an access control with. Turned red by a build that states the size limits in
+    /// what it carries without carrying them.
+    #[cfg(not(feature = "interceptors"))]
+    #[test]
+    fn a_build_without_the_interceptors_refuses_a_document_that_states_a_size_limit() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     low_pass_filter: [ { messages: ["put"], key_exprs: ["a/**"],
+                                          size_limit: 4 } ] }"#,
                 Some("client"),
                 ROUTER,
             )

@@ -4,7 +4,7 @@
 //! `census-shard-plan`: which census members a hosted Layer C1cn shard examines, which test legs
 //! a Layer C1bnl shard runs and which cases a Layer C1cs shard builds, dealt by measured cost.
 //!
-//! `scripts/run-ci.sh` and `scripts/lib/nondefault-tests-gate.sh` run this gate as
+//! `scripts/run-ci.sh` and `scripts/lib/nondefault-tests-census.sh` run this gate as
 //! `scripts/wz-verify.sh census_shard_plan`, in place of its script. The script stays for the
 //! modules that import it (`capability_cost_gate`, `capacity_text_gate`, `inline_copies_gate`,
 //! `no_panic_gate`, `nondefault_legs`, `size_ledger_gate`), until they are ported.
@@ -13,7 +13,7 @@
 //! cost and what the weights may decide. It computes a plan from a table and the member list on
 //! stdin and runs nothing; with no argument it refuses, as the script does, so its check is its
 //! selftest, the run `scripts/run-ci.sh` makes of it over the tree. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
-//! `nondefault-tests-gate.sh` lists them) in place of whole members: a unit weighs the sum of its
+//! `nondefault-tests-census.sh` lists them) in place of whole members: a unit weighs the sum of its
 //! keys' rows, and a key with no row takes the largest row of its kind (a population, a leg) in
 //! its crate, else in any crate, else its crate's row over the crate's number of keys.
 //!
@@ -731,7 +731,7 @@ impl Gate for CensusShardPlan {
         CLI
     }
 
-    /// The census's deal, as `nondefault-tests-gate.sh` pipes it the units it listed, whole and
+    /// The census's deal, as `nondefault-tests-census.sh` pipes it the units it listed, whole and
     /// narrowed to some members, over the weights it wrote (the measured times before the
     /// committed table's rows).
     #[cfg(test)]
@@ -755,6 +755,7 @@ impl Gate for CensusShardPlan {
                     .map(|arg| arg.to_string())
                     .collect(),
                 stdin: units.to_vec(),
+                unmeasured: None,
             })
             .collect()
     }

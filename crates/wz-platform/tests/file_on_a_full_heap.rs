@@ -8,6 +8,8 @@
 // The door is a host's: an image's build has no files.
 #![cfg(any(feature = "std", feature = "os-sys"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};

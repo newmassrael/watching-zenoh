@@ -259,6 +259,7 @@ mod tests {
             StatementNotHonoured::AdmissionRetry,
             StatementNotHonoured::AtomicTx,
             StatementNotHonoured::TargetPeer,
+            StatementNotHonoured::StampedPut,
         ] {
             assert_eq!(
                 publish_refusal(FanoutError::NotHonoured(statement)),

@@ -47,41 +47,67 @@ impl core::fmt::Display for Json5Error {
     }
 }
 
-/// A bit for each value of a byte, by the word of its high three bits: set where a bare member name
-/// is written in it, an ASCII letter or digit, `_` or `$`. A name is read a byte at a time, and one
-/// look-up takes the place of a test for each of the ranges.
-static BARE_NAME: [u32; 8] = {
-    const fn word(high: u8) -> u32 {
-        let mut bits = 0u32;
-        let mut low = 0u8;
-        while low < 32 {
-            let byte = high.wrapping_mul(32).wrapping_add(low);
-            if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' {
-                bits |= 1u32.wrapping_shl(low as u32);
-            }
-            low = low.wrapping_add(1);
-        }
-        bits
-    }
-    [
-        word(0),
-        word(1),
-        word(2),
-        word(3),
-        word(4),
-        word(5),
-        word(6),
-        word(7),
-    ]
-};
+/// The bytes a scan of the text looks at together.
+const WORD: usize = size_of::<usize>();
 
-/// Whether a bare member name may hold `byte` ([`BARE_NAME`]).
+/// `byte` in every byte of a word.
+const fn in_each(byte: u8) -> usize {
+    usize::from_ne_bytes([byte; WORD])
+}
+
+/// The high bit of every byte of a word.
+const HIGHS: usize = in_each(0x80);
+
+/// How many bytes `text` begins with before the first one `stops` names, or all of them, read a
+/// word at a time: `stops` answers a word with the high bit of the first byte it stops at, the
+/// lowest being the first of the text, and with no lower bit.
 #[inline]
-fn is_in_bare_name(byte: u8) -> bool {
-    // The shift is by the byte's low five bits, which is what a shift of a word keeps of it.
-    BARE_NAME
-        .get(usize::from(byte >> 5))
-        .is_some_and(|word| word.wrapping_shr(u32::from(byte)) & 1 != 0)
+fn run_len(text: &[u8], stops: impl Fn(usize) -> usize) -> usize {
+    let mut rest = text;
+    let last = loop {
+        let Some((word, after)) = rest.split_first_chunk::<WORD>() else {
+            // The bytes left, and zeros past them: a stop met past the end is the end.
+            let mut word = [0; WORD];
+            for (slot, byte) in word.iter_mut().zip(rest) {
+                *slot = *byte;
+            }
+            break stops(usize::from_le_bytes(word));
+        };
+        let met = stops(usize::from_le_bytes(*word));
+        if met != 0 {
+            break met;
+        }
+        rest = after;
+    };
+    // No bit at all counts as many as a word has, which is past the bytes left.
+    let within = (last.trailing_zeros() >> 3) as usize;
+    let before = text.len().saturating_sub(rest.len());
+    before.saturating_add(within.min(rest.len()))
+}
+
+/// The high bit of each byte of `word` that a bare member name is not written in: one that is no
+/// ASCII letter or digit, `_` or `$`.
+#[inline]
+fn outside_bare_name(word: usize) -> usize {
+    // The low seven bits of each byte, so no sum below carries out of the byte it is made in.
+    let low = word & in_each(0x7f);
+    let at_least = |bytes: usize, least: u8| -> usize {
+        bytes.wrapping_add(in_each(0x80_u8.wrapping_sub(least)))
+    };
+    // A letter of either case as the small one; nothing else becomes one by it.
+    let small = low | in_each(0x20);
+    let letter = at_least(small, b'a') & !at_least(small, b'{');
+    let digit = at_least(low, b'0') & !at_least(low, b':');
+    let other_than = |mark: u8| at_least(low ^ in_each(mark), 1);
+    let no_mark = other_than(b'_') & other_than(b'$');
+    ((!letter & !digit & no_mark) | word) & HIGHS
+}
+
+/// The high bit of the first byte of `word` that is `byte`, and none below it.
+#[inline]
+fn first_of(word: usize, byte: u8) -> usize {
+    let zeros = word ^ in_each(byte);
+    zeros.wrapping_sub(in_each(0x01)) & !zeros & HIGHS
 }
 
 /// One of the three JSON5 keywords a value may be.
@@ -139,6 +165,11 @@ impl<'a> Json5Str<'a> {
         }
         self.decode_into(room).ok()?;
         Some(room.as_str())
+    }
+
+    /// Where the raw text begins, in bytes of the document.
+    pub fn at(&self) -> usize {
+        self.at
     }
 
     /// Whether this came from a bare identifier rather than a quoted string.
@@ -279,6 +310,24 @@ impl<'a> Lexer<'a> {
             .unwrap_or_default()
     }
 
+    /// The text not read yet.
+    pub fn ahead(&self) -> &'a str {
+        self.rest
+    }
+
+    /// Move past `value` where the text ahead begins with it, and say whether it did: a value a
+    /// reader has read before and kept the text of is stepped over by its bytes. Nothing is read
+    /// where it does not.
+    pub fn passes(&mut self, value: &str) -> bool {
+        match self.rest.strip_prefix(value) {
+            Some(rest) => {
+                self.rest = rest;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Whether the whole input has been consumed.
     pub fn at_end(&self) -> bool {
         self.rest.is_empty()
@@ -319,15 +368,22 @@ impl<'a> Lexer<'a> {
         self.take(n);
     }
 
-    /// Consume one byte, which the caller has just peeked.
+    /// Consume one byte, which the caller has just peeked and which is a character of its own; a
+    /// byte of a longer one is not consumed. Taken as the character it is, not cut out as a byte:
+    /// where the caller has matched the byte, no test of where a character ends is left to make.
+    #[inline]
     pub fn bump(&mut self) {
-        self.advance(1);
+        if self.peek().is_some_and(|byte| byte.is_ascii()) {
+            let mut ahead = self.rest.chars();
+            ahead.next();
+            self.rest = ahead.as_str();
+        }
     }
 
     /// Consume `byte` or fail naming `expected`.
     pub fn consume(&mut self, byte: u8, expected: &'static str) -> Result<(), Json5Error> {
         if self.peek() == Some(byte) {
-            self.advance(1);
+            self.bump();
             Ok(())
         } else {
             Err(self.err(expected))
@@ -346,9 +402,8 @@ impl<'a> Lexer<'a> {
     #[inline(never)]
     pub fn skip_trivia(&mut self) -> Result<(), Json5Error> {
         loop {
-            let bytes = self.rest.as_bytes();
-            let ahead = past(bytes, |byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
-            self.advance(bytes.len().saturating_sub(ahead.len()));
+            self.skip_space();
+            let ahead = self.rest.as_bytes();
             let after = match ahead {
                 [b'/', b'/', line @ ..] => past(line, |byte| *byte != b'\n'),
                 [b'/', b'*', body @ ..] => {
@@ -367,12 +422,22 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Past the whitespace ahead.
+    #[inline]
+    fn skip_space(&mut self) {
+        while let Some(b' ' | b'\t' | b'\r' | b'\n') = self.peek() {
+            self.bump();
+        }
+    }
+
     /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
-    /// token: what a walk asks for between two tokens, most of which touch.
+    /// token: what a walk asks for between two tokens. Most of them touch or lie a space apart,
+    /// so the call is made for a comment alone.
     #[inline]
     pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
+        self.skip_space();
         match self.peek() {
-            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
+            Some(b'/') => self.skip_trivia(),
             _ => Ok(()),
         }
     }
@@ -422,7 +487,7 @@ impl<'a> Lexer<'a> {
         self.next_token()?;
         match self.peek() {
             Some(b'}') => {
-                self.advance(1);
+                self.bump();
                 return Ok(None);
             }
             None => return Err(self.err("} closing an object")),
@@ -444,10 +509,7 @@ impl<'a> Lexer<'a> {
             return self.string();
         }
         let bytes = self.rest.as_bytes();
-        let len = bytes
-            .iter()
-            .position(|&byte| !is_in_bare_name(byte))
-            .unwrap_or(bytes.len());
+        let len = run_len(bytes, outside_bare_name);
         if len == 0 || bytes.first().is_some_and(u8::is_ascii_digit) {
             return Err(self.err("a member name"));
         }
@@ -466,7 +528,7 @@ impl<'a> Lexer<'a> {
         let Some(quote @ (b'"' | b'\'')) = self.peek() else {
             return Err(self.err("a quoted string"));
         };
-        self.advance(1);
+        self.bump();
         let at = self.pos();
         let body = self.rest;
         let run = self.run_to(quote);
@@ -493,11 +555,9 @@ impl<'a> Lexer<'a> {
     /// and so no part of another character.
     #[inline]
     fn run_to(&self, stop: u8) -> usize {
-        let bytes = self.rest.as_bytes();
-        bytes
-            .iter()
-            .position(|&c| c == b'\\' || c == stop)
-            .unwrap_or(bytes.len())
+        run_len(self.rest.as_bytes(), |word| {
+            first_of(word, b'\\') | first_of(word, stop)
+        })
     }
 
     /// The one implementation of a string body with an escape in it, or with no
@@ -620,6 +680,27 @@ impl<'a> Lexer<'a> {
             Ok(len) => Ok(self.take(len)),
             Err(lacks) => Err(self.err(lacks)),
         }
+    }
+
+    /// The whole number next where it is written in decimal digits alone and a `u64` holds it, read
+    /// in the pass that finds its end. Nothing is consumed of one written any other way, which
+    /// [`Self::number`] reads.
+    #[cfg(feature = "alloc")]
+    pub(crate) fn digits(&mut self) -> Option<u64> {
+        let text = self.rest.as_bytes();
+        let mut value = 0u64;
+        let mut rest = text;
+        while let [digit @ b'0'..=b'9', after @ ..] = rest {
+            value = value
+                .checked_mul(10)?
+                .checked_add(u64::from(digit.wrapping_sub(b'0')))?;
+            rest = after;
+        }
+        if rest.len() == text.len() || matches!(rest, [b'.' | b'e' | b'E' | b'x' | b'X', ..]) {
+            return None;
+        }
+        self.advance(text.len().saturating_sub(rest.len()));
+        Some(value)
     }
 
     /// Skip one whole value of any shape, checking it as it goes. For a reader
@@ -746,6 +827,22 @@ mod tests {
         assert_eq!(start.since(&lex), "", "a place further than this one");
     }
 
+    /// One byte is consumed where it is a character of its own, whatever follows it, and none
+    /// where it begins a longer one or nothing is left. Turned red by a character of several bytes
+    /// taken for the byte it begins with.
+    #[test]
+    fn a_byte_is_consumed_where_it_is_a_character_of_its_own() {
+        for (doc, past) in [("{}", 1), ("}\u{e9}", 1), ("\u{e9}}", 0), ("}", 1), ("", 0)] {
+            let mut lex = Lexer::new(doc);
+            lex.bump();
+            assert_eq!(lex.pos(), past, "{doc}");
+        }
+        let mut lex = Lexer::new("\u{e9}");
+        assert!(lex.consume(b'e', "an e").is_err());
+        assert_eq!(lex.consume(0xc3, "its first byte"), Ok(()));
+        assert_eq!(lex.pos(), 0);
+    }
+
     /// What lies between two tokens is passed over whole, blanks and both forms of comment, a
     /// comment's characters of several bytes among them; a comment nothing closes is refused where
     /// it opens, and a slash that opens none is left. Turned red by a comment that ends at a star or
@@ -766,6 +863,9 @@ mod tests {
             lex.skip_trivia().unwrap();
             assert_eq!(lex.pos(), doc.len() - rest.len(), "{doc}");
             assert_eq!(lex.at_end(), rest.is_empty(), "{doc}");
+            let mut between = Lexer::new(doc);
+            between.next_token().unwrap();
+            assert_eq!(between.pos(), lex.pos(), "{doc}: between two tokens");
         }
         for (doc, offset) in [("/*", 0), (" /* \u{e9}", 1), ("1/*/", 1), ("//\n/* *", 3)] {
             let mut lex = Lexer::new(doc);
@@ -814,6 +914,48 @@ mod tests {
             let mut lex = Lexer::new(doc);
             let refused = lex.number().unwrap_err();
             assert_eq!((refused.offset, refused.expected), (0, lacks), "{doc}");
+            assert_eq!(lex.pos(), 0, "{doc}");
+        }
+    }
+
+    /// A number of decimal digits alone is read in one pass to the value its text has, and one of
+    /// any other form, one past a `u64` and no number are left where they are. Turned red by the
+    /// digits before a fraction, an exponent or an `x` taken for the whole number.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn digits_are_read_whole_or_not_at_all() {
+        for (doc, value) in [
+            ("0", 0),
+            ("1,", 1),
+            ("007}", 7),
+            ("65535 ", 65_535),
+            ("18446744073709551615]", u64::MAX),
+        ] {
+            let mut lex = Lexer::new(doc);
+            assert_eq!(lex.digits(), Some(value), "{doc}");
+            let mut twin = Lexer::new(doc);
+            let text = twin.number().unwrap();
+            assert_eq!(crate::json5::number_as_u64(text), Some(value), "{doc}");
+            assert_eq!(lex.pos(), twin.pos(), "{doc}");
+        }
+        for doc in [
+            "",
+            "-1",
+            "+1",
+            ".5",
+            "1.5",
+            "1.",
+            "1e3",
+            "2E3",
+            "0x1f",
+            "0X1F",
+            "5x",
+            "a",
+            "18446744073709551616",
+            "\u{e9}",
+        ] {
+            let mut lex = Lexer::new(doc);
+            assert_eq!(lex.digits(), None, "{doc}");
             assert_eq!(lex.pos(), 0, "{doc}");
         }
     }
@@ -915,13 +1057,49 @@ mod tests {
     }
 
     /// The set of the bytes a bare name holds is the ASCII letters and digits, `_` and `$`, asked for
-    /// every value of a byte. Turned red by a bit of a word set for a neighbour, or by a byte past
-    /// ASCII taken for the one its low bits spell.
+    /// every value of a byte at every place of a word, among bytes at either end of each range.
+    /// Turned red by a byte answered for its neighbour, or by a byte past ASCII taken for the one
+    /// its low bits spell.
     #[test]
     fn a_bare_name_holds_the_identifier_bytes_and_no_other() {
+        let is_own = |byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$');
         for byte in 0..=u8::MAX {
-            let own = matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$');
-            assert_eq!(is_in_bare_name(byte), own, "{byte:#04x}");
+            for beside in [
+                0x00, b'$', b'0', b'9', b'A', b'Z', b'a', b'z', 0x7f, 0x80, 0xff,
+            ] {
+                for at in 0..WORD {
+                    let mut word = [beside; WORD];
+                    word[at] = byte;
+                    let outside = outside_bare_name(usize::from_le_bytes(word)).to_le_bytes();
+                    for (held, answer) in word.into_iter().zip(outside) {
+                        let expected = if is_own(held) { 0 } else { 0x80 };
+                        assert_eq!(answer, expected, "{held:#04x} of {word:x?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A run ends at the first byte that stops it, wherever that lies in a word or past the last
+    /// whole one, and at the end of a text that has none, whatever follows the first. Turned red by
+    /// the zeros past a short text read as part of it, or by a later stop taken for the first.
+    #[test]
+    fn a_run_ends_at_the_first_byte_that_stops_it() {
+        let stops = |word| first_of(word, b'\\') | first_of(word, b'"');
+        for other in [b'a', 0x00, 0x01, b'!', b'#', 0x5d, 0x80, 0xa2, 0xff] {
+            for len in 0..=(3 * WORD) {
+                let text = std::vec![other; len];
+                assert_eq!(run_len(&text, stops), len, "{other:#04x} {len}");
+                for at in 0..len {
+                    for stop in *b"\\\"" {
+                        let mut text = text.clone();
+                        text[at] = stop;
+                        assert_eq!(run_len(&text, stops), at, "{other:#04x} {len} {at}");
+                        text[len - 1] = b'"';
+                        assert_eq!(run_len(&text, stops), at, "{other:#04x} {len} {at}");
+                    }
+                }
+            }
         }
     }
 

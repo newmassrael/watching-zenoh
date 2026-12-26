@@ -17,6 +17,9 @@
 //!   `wzut_serve`, which the C program calls, and [`serve::listen_and_serve`] for a program whose
 //!   adapter is of a Rust API (`conformance/ut-zenoh`).
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod adapter;
 pub mod frame;
 pub mod observer;

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The command `seq` that replies `payload` on `keyexpr` to the query `query` (QUERY-REPLY,
+  asp.toml).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_query_reply"
+       sce:type="record:TmpLower">
+  <sce:import kind="codec" src="../../tmp/tmp_lower.scxml" as="TmpLower"/>
+  <datamodel>
+    <data id="seq" sce:type="uint64" sce:direction="in"/>
+    <data id="query" sce:type="uint64" sce:direction="in"/>
+    <data id="keyexpr" sce:type="string[1024]" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="command">
+      <sce:record-match>
+        <sce:specific field="sequence_number" param="seq"/>
+        <sce:union-match field="request" variant="QUERY_REPLY">
+          <sce:record-match>
+            <sce:specific field="query" param="query"/>
+            <sce:specific field="keyexpr" param="keyexpr"/>
+            <sce:specific field="payload" param="payload"/>
+            <sce:omit field="is_error"/>
+            <sce:omit field="sample_kind"/>
+            <sce:omit field="attachment"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

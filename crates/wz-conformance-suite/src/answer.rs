@@ -107,6 +107,35 @@ pub struct CataloguePolicy {
     /// Every value it can take: its choices, or `off` and `on` for a bool.
     pub values: Vec<String>,
     pub default: String,
+    /// Its value in each original's own build that has one other than `default`.
+    pub original_defaults: BTreeMap<String, String>,
+    /// The capability whose code it turns on: a build without it runs the first of `values`.
+    pub capability: Option<String>,
+}
+
+/// The original each answered ABI stands in for, whose policy values its build opens at.
+const ORIGINALS: &[(&str, &str)] = &[
+    ("pico", "zenoh-pico"),
+    ("c", "zenoh-c"),
+    (RUST_API, "zenoh"),
+];
+
+impl CataloguePolicy {
+    /// The value a build of `abi` that states none runs it at, where `capabilities` says what the
+    /// build has: the rule a build's own statement is made by (`crates/wz-conformance-build`).
+    fn unstated(&self, abi: &str, capabilities: &BTreeMap<String, bool>) -> String {
+        if let (Some(capability), Some(first)) = (&self.capability, self.values.first()) {
+            if capabilities.get(capability) == Some(&false) {
+                return first.clone();
+            }
+        }
+        ORIGINALS
+            .iter()
+            .find(|(of, _)| *of == abi)
+            .and_then(|(_, original)| self.original_defaults.get(*original))
+            .unwrap_or(&self.default)
+            .clone()
+    }
 }
 
 /// A protocol fact of the declaration: what a session of an ABI states that no switch moves.
@@ -152,10 +181,15 @@ pub fn facts_canonical(facts: &BTreeMap<String, CatalogueFact>) -> String {
 
 /// `sha256:` and the lowercase hex SHA-256 of [`facts_canonical`].
 pub fn facts_digest(facts: &BTreeMap<String, CatalogueFact>) -> String {
+    sha256(&facts_canonical(facts))
+}
+
+/// `sha256:` and the lowercase hex SHA-256 of `text`.
+pub(crate) fn sha256(text: &str) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
 
-    let hash = Sha256::digest(facts_canonical(facts).as_bytes());
+    let hash = Sha256::digest(text.as_bytes());
     let mut out = String::from("sha256:");
     for byte in hash {
         let _ = write!(out, "{byte:02x}");
@@ -261,7 +295,19 @@ impl Catalogue {
                 }
             };
             let default = text(row, "policy", "default")?.to_string();
-            policies.insert(id.to_string(), CataloguePolicy { values, default });
+            let original_defaults = match row.get("original_default") {
+                None => BTreeMap::new(),
+                Some(own) => own.clone().try_into().map_err(|e| {
+                    format!("policy {id}: `original_default` is no value for each original: {e}")
+                })?,
+            };
+            let policy = CataloguePolicy {
+                values,
+                default,
+                original_defaults,
+                capability: optional_text(row, "capability"),
+            };
+            policies.insert(id.to_string(), policy);
         }
         let mut facts = BTreeMap::new();
         let fact_rows = match table.get("protocol_fact") {
@@ -331,22 +377,24 @@ pub struct Statement {
 
 impl Statement {
     /// The statement of a build of `abi` that states nothing: each capability the ABI exports at
-    /// its default, each limit and policy at its default, and the ABI's protocol facts.
+    /// its default, each limit at its default, each policy at the value such a build runs it at,
+    /// and the ABI's protocol facts.
     pub fn defaults(catalogue: &Catalogue, abi: &str) -> Statement {
+        let capabilities: BTreeMap<String, bool> = catalogue
+            .capabilities
+            .iter()
+            .filter(|(_, cap)| cap.abis.iter().any(|a| a == abi))
+            .map(|(id, cap)| (id.clone(), cap.default_on))
+            .collect();
         Statement {
             abi: abi.to_string(),
-            capabilities: catalogue
-                .capabilities
-                .iter()
-                .filter(|(_, cap)| cap.abis.iter().any(|a| a == abi))
-                .map(|(id, cap)| (id.clone(), cap.default_on))
-                .collect(),
             limits: catalogue.limits.clone(),
             policies: catalogue
                 .policies
                 .iter()
-                .map(|(id, pol)| (id.clone(), pol.default.clone()))
+                .map(|(id, policy)| (id.clone(), policy.unstated(abi, &capabilities)))
                 .collect(),
+            capabilities,
             facts: catalogue
                 .facts
                 .iter()
@@ -356,7 +404,8 @@ impl Statement {
     }
 
     /// What a build of wz's crate of zenoh's Rust API with `features` states: each feature of the
-    /// crate with whether the build has it, itself or by another, and each policy at its default.
+    /// crate with whether the build has it, itself or by another, and each policy at the value
+    /// upstream's build of the crate runs.
     ///
     /// Refused: a feature the crate has not, and a build that does not run the cooperative engine,
     /// which the Rust API's rows answer for (the tokio engine is the one of a build with both).
@@ -492,7 +541,12 @@ pub fn answer(
                     row.item
                 )
             })?;
-            PicsAnswer::Value(mapped.clone())
+            worded(item.answer, mapped).ok_or_else(|| {
+                format!(
+                    "{}: {policy} = {value} is no answer the item takes",
+                    row.item
+                )
+            })?
         } else if let Some(fact) = &row.fact {
             let value = statement
                 .facts
@@ -554,6 +608,32 @@ pub fn answer_cited(
     Ok(out)
 }
 
+/// The value each PIXIT item has where nothing is configured, by the answers cited of upstream's
+/// libraries.
+///
+/// Refused: a cited answer file that does not read, and two that take another value for one item.
+pub fn configured_by_default() -> Result<BTreeMap<String, String>, String> {
+    defaults_of(&CitedAnswers::committed()?)
+}
+
+fn defaults_of(cited: &[(&'static str, CitedAnswers)]) -> Result<BTreeMap<String, String>, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (file, answers) in cited {
+        for row in &answers.answers {
+            let (Some(pixit), Some(default)) = (&row.pixit, &row.default) else {
+                continue;
+            };
+            let first = out.entry(pixit.clone()).or_insert_with(|| default.clone());
+            if first != default {
+                return Err(format!(
+                    "{file}: {pixit} is {default} by default, and {first} in another file"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `pics` with each configured answer replaced by the value one test environment's PIXIT states
 /// for it (`pixit`, by PIXIT item id).
 ///
@@ -598,6 +678,21 @@ mod tests {
     use super::*;
     use crate::{CitedAnswers, Suite};
 
+    #[test]
+    fn the_unconfigured_values_are_those_every_cited_file_agrees_on() {
+        let defaults = configured_by_default().unwrap();
+        assert_eq!(defaults["X-IUT-LEASE"], "10000");
+        assert_eq!(defaults["X-IUT-BATCH-MCAST"], "8192");
+        let mut cited = CitedAnswers::committed().unwrap();
+        let (file, last) = cited.last_mut().unwrap();
+        let lease = last.answers.iter_mut().find(|row| row.item == "T-LEASE");
+        let lease = lease.unwrap();
+        assert_eq!(lease.pixit.as_deref(), Some("X-IUT-LEASE"), "{file}");
+        lease.default = Some("1".into());
+        let why = format!("{file}: X-IUT-LEASE is 1 by default, and 10000 in another file");
+        assert_eq!(defaults_of(&cited), Err(why));
+    }
+
     fn committed() -> (PicsProforma, AnswerFile, Catalogue) {
         (
             Suite::committed().unwrap().pics,
@@ -617,6 +712,9 @@ mod tests {
         let sn = &catalogue.policies["sn-resolution"];
         assert_eq!(sn.default, "bits-32");
         assert!(sn.values.iter().any(|v| v == "bits-8"));
+        let interest = &catalogue.policies["interest-answer"];
+        assert_eq!(interest.capability.as_deref(), Some("interest-answer"));
+        assert_eq!(interest.original_defaults["zenoh-c"], "on");
         assert_eq!(
             catalogue.policies["targeted-query"].values,
             ["off".to_string(), "on".to_string()]
@@ -762,6 +860,53 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_nobody_states_is_the_original_s_and_folds_without_its_capability() {
+        let catalogue = Catalogue::committed().unwrap();
+        let of = |policy: &str, abi, capabilities: &[(&str, bool)]| {
+            let has = capabilities.iter().map(|(id, on)| (id.to_string(), *on));
+            catalogue.policies[policy].unstated(abi, &has.collect())
+        };
+        let built = [("interest-answer", true)];
+        assert_eq!(of("interest-answer", "c", &built), "on");
+        assert_eq!(of("interest-answer", RUST_API, &[]), "on");
+        assert_eq!(of("interest-answer", "pico", &built), "off");
+        let without = [("interest-answer", false)];
+        assert_eq!(of("interest-answer", "c", &without), "off");
+        assert_eq!(of("sn-resolution", "c", &[]), "bits-32");
+    }
+
+    /// zenoh-pico answers no Interest, and wz's pico library has the policy that answers off,
+    /// whatever capability its build has.
+    #[test]
+    fn a_support_item_is_answered_by_the_policy_that_decides_it() {
+        let (pics, answers, catalogue) = committed();
+        let mut pico = Statement::defaults(&catalogue, "pico");
+        let interest = |statement: &Statement| {
+            answer(&pics, &answers, statement).map(|pics| pics["N-INTEREST"].clone())
+        };
+        assert_eq!(interest(&pico), Ok(PicsAnswer::Support(false)));
+        let state = |statement: &mut Statement, value: &str| {
+            let policy = statement.policies.get_mut("interest-answer").unwrap();
+            *policy = value.to_string();
+        };
+        state(&mut pico, "on");
+        assert_eq!(interest(&pico), Ok(PicsAnswer::Support(true)));
+        state(&mut pico, "ajar");
+        let why = "N-INTEREST: the map names no answer for interest-answer = ajar";
+        assert_eq!(interest(&pico), Err(why.to_string()));
+
+        let mut worded = answers.clone();
+        for row in &mut worded.answers {
+            if row.item == "N-INTEREST" && row.abi == "c" {
+                row.map.insert("on".into(), "maybe".into());
+            }
+        }
+        let c = Statement::defaults(&catalogue, "c");
+        let why = "N-INTEREST: interest-answer = on is no answer the item takes";
+        assert_eq!(answer(&pics, &worded, &c), Err(why.to_string()));
+    }
+
+    #[test]
     fn a_default_pico_build_answers_from_its_statement() {
         let (pics, answers, catalogue) = committed();
         let pico = answer(&pics, &answers, &Statement::defaults(&catalogue, "pico")).unwrap();
@@ -819,15 +964,38 @@ mod tests {
         assert_eq!(rust, answer_cited(&pics, upstream).unwrap());
     }
 
+    /// zenoh-c opens the sessions of the crate, built with the features its default build has too, so
+    /// it answers as the crate does, and wz's C library, a drop-in for it, answers alike.
     #[test]
-    fn the_upper_tester_s_build_of_the_rust_api_has_no_datagram_link() {
+    fn a_zenoh_c_build_answers_as_upstream_s_does() {
         let (pics, answers, catalogue) = committed();
-        let statement = Statement::of_rust_upper_tester(&catalogue).unwrap();
-        let rust = answer(&pics, &answers, &statement).unwrap();
-        assert_eq!(rust["T-DGRAM-LINK"], PicsAnswer::Support(false));
-        assert_eq!(rust["T-MCAST"], PicsAnswer::Support(false));
-        assert_eq!(rust["T-STREAM-LINK"], PicsAnswer::Support(true));
+        let cited = CitedAnswers::committed().unwrap();
+        let upstream = |name| {
+            let of = cited.iter().find(|(_, cited)| cited.implementation == name);
+            answer_cited(&pics, &of.expect("upstream's answers").1).unwrap()
+        };
+        let wz = answer(&pics, &answers, &Statement::defaults(&catalogue, "c")).unwrap();
+        assert_eq!(wz, upstream("zenoh-c"));
+        assert_eq!(upstream("zenoh-c"), upstream("zenoh"));
+    }
+
+    #[test]
+    fn the_upper_tester_s_build_of_the_rust_api_has_the_links_of_the_configurations() {
+        let (pics, answers, catalogue) = committed();
+        let of = |statement| answer(&pics, &answers, &statement).unwrap();
+        let links = ["T-DGRAM-LINK", "T-MCAST", "T-STREAM-LINK"];
+        let rust = of(Statement::of_rust_upper_tester(&catalogue).unwrap());
+        assert_eq!(
+            links.map(|item| &rust[item]),
+            [&PicsAnswer::Support(true); 3]
+        );
         assert_eq!(rust["T-ROLE-ROUTER"], PicsAnswer::Support(true));
+        let streams = ["engine-coop", "transport_tcp"];
+        let streams = of(Statement::of_rust_build(&catalogue, &streams).unwrap());
+        assert_eq!(
+            links.map(|item| &streams[item]),
+            [false, false, true].map(PicsAnswer::Support).each_ref()
+        );
     }
 
     #[test]

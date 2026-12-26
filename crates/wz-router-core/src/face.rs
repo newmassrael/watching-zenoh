@@ -96,7 +96,7 @@ impl From<u64> for FaceId {
 #[cfg(any(feature = "routing-peer", feature = "interceptors"))]
 /// A face's remote peer zid, as its INIT carried it, as the routing [`Zid`](wz_routing_graph::Zid), or `None` if the
 /// handshake did not surface one OR surfaced a non-conformant one — the SINGLE
-/// session(`Vec<u8>`) -> routing(`Zid`) boundary every flood / forward path and
+/// session(bytes) -> routing(`Zid`) boundary every flood / forward path and
 /// every §5.16 subject read goes through. The peer zid is captured verbatim from
 /// the peer's INIT body (`FaceIo::peer_zid`), so it is UNTRUSTED
 /// wire data: validate it with the same `Zid::try_from` the linkstate ingest
@@ -109,8 +109,8 @@ impl From<u64> for FaceId {
 /// load-bearing: open-debt item 655 records that a peer chooses its own zid
 /// bytes, so an interceptor that skipped an unattributable face would let the
 /// peer choose to be unfiltered. The policy takes the `Option` and answers.
-pub fn zid_of_wire(wire: Option<alloc::vec::Vec<u8>>) -> Option<wz_routing_graph::Zid> {
-    wire.and_then(|bytes| wz_routing_graph::Zid::try_from(bytes).ok())
+pub fn zid_of_wire(wire: Option<impl AsRef<[u8]>>) -> Option<wz_routing_graph::Zid> {
+    wire.and_then(|bytes| wz_routing_graph::Zid::try_from(bytes.as_ref()).ok())
 }
 
 #[cfg(test)]
@@ -173,7 +173,11 @@ mod tests {
     #[test]
     fn a_peer_zid_is_a_routing_identity_only_when_it_is_conformant() {
         use alloc::vec;
-        assert_eq!(zid_of_wire(None), None, "a handshake that named no zid");
+        assert_eq!(
+            zid_of_wire(None::<vec::Vec<u8>>),
+            None,
+            "a handshake that named no zid"
+        );
         assert_eq!(zid_of_wire(Some(vec![])), None, "an empty zid");
         assert_eq!(zid_of_wire(Some(vec![0; 16])), None, "an all-zero zid");
         assert_eq!(

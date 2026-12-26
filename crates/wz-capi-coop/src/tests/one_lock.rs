@@ -149,6 +149,90 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
     });
 }
 
+/// A put that may be dropped, made by a publisher's write filter while another thread sends on the
+/// session's one face, is dropped behind that send and answers by its session's
+/// `send-without-link`: under `accept` it comes to wait for the session to read the key the
+/// session's own subscriber is handed it on, and is answered as sent; the CONTROL is `refuse`, under
+/// which it ends without waiting, told its drop, and the subscriber is handed nothing. As the
+/// send-lock form's (`Session::dropped_answer`). Turned red by a filter's put answered as its drop
+/// before its session's rule is asked.
+#[cfg(all(
+    feature = "local-subscriber",
+    feature = "listen",
+    wz_held_waits,
+    not(wz_in_place)
+))]
+#[test]
+fn a_filters_put_dropped_in_the_one_lock_form_is_answered_by_its_policy() {
+    use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_session_core::policy::SendWithoutLink;
+    use wz_session_core::qos::CongestionControl;
+
+    for without_link in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let mut policy = super::delivering_locally(&config);
+            policy
+                .select_send_without_link(without_link)
+                .expect("the test build's domain holds every value");
+            let engine = sim.open_under(config, policy);
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "own/dropped",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Any,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let got = Arc::new(AtomicUsize::new(0));
+            let into = got.clone();
+            subscribe(
+                &engine,
+                "own/**",
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+            sim.rest(&engine);
+
+            let (session, heard): (&SimEngine, _) = (&engine, &got);
+            let (waits, told) = mpsc::channel();
+            let ends = waits.clone();
+            let (waited, answer) = std::thread::scope(|scope| {
+                let (waited, putting) = session.with_session_sending(0, || {
+                    at_the_next_wait(session, move || {
+                        let _ = waits.send(true);
+                    });
+                    let putting = scope.spawn(move || {
+                        let options =
+                            PublishOptions::put().with_congestion_control(CongestionControl::Drop);
+                        let write = FilteredWrite::Options(&options);
+                        let answer = session.publish_filtered(filter, b"dropped", write);
+                        let _ = ends.send(false);
+                        answer
+                    });
+                    let waited = told.recv().expect("the put waits or ends");
+                    assert_eq!(heard.load(Ordering::SeqCst), 0, "none while it is held");
+                    (waited, putting)
+                });
+                (waited, putting.join().expect("the put returns"))
+            });
+            let expected = match without_link {
+                SendWithoutLink::Refuse => {
+                    (false, FilteredPut::Sent(Err(FanoutError::HeldConduit)), 0)
+                }
+                _ => (true, FilteredPut::Sent(Ok(1)), 1),
+            };
+            assert_eq!((waited, answer, heard.load(Ordering::SeqCst)), expected);
+        });
+    }
+}
+
 /// The read keeps the Final of a Request it refused in its face's mark, with no lock and no wait,
 /// and sends what the face is owed, beside the program's calls, with the session taken before the
 /// face's send place: while this thread holds the session's lock, the keep ends and the send comes

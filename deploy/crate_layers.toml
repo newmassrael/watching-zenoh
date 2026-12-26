@@ -214,7 +214,6 @@ members = [
   "wz-session-wire-fixtures",
   "wz-integration-tests",
   "wz-host-interop-tests",
-  "wz-runtime-tokio-multicast-tests",
   "wz-mcu-session-acceptor",
   "wz-mcu-multicast-e2e",
   "wz-e2e-harness",
@@ -299,10 +298,6 @@ on = ["wz-e2e-harness"]
 [[peer]]
 crate = "wz-e2e-declare-observer"
 on = ["wz-e2e-harness"]
-
-[[peer]]
-crate = "wz-e2e-harness"
-on = ["wz-runtime-tokio-test-support"]
 
 [[peer]]
 crate = "wz-e2e-liveliness"

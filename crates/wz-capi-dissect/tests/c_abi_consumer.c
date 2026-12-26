@@ -1989,8 +1989,8 @@ static int check_follow_door(void) {
         rc = wz_dissect_live_field_values_since(h, "demo/**=protobuf", "", "1", 0, &doc);
         CHECK(rc == WZ_DISSECT_OK && doc != NULL, "field_values_since rc=%d", rc);
         CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":8},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":8},")) ==
+                      "{\"document\":{\"name\":\"field_values\",\"revision\":10},",
+                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":10},")) ==
                   0,
               "the values document opens with its revision: %s", doc);
         wz_dissect_string_free(doc);
@@ -2019,8 +2019,8 @@ static int check_follow_door(void) {
         CHECK(rc == WZ_DISSECT_OK && doc != NULL,
               "field_values_since_window rc=%d", rc);
         CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":8},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":8},")) ==
+                      "{\"document\":{\"name\":\"field_values\",\"revision\":10},",
+                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":10},")) ==
                   0,
               "the windowed door writes the same document: %s", doc);
         wz_dissect_string_free(doc);
@@ -2056,7 +2056,7 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_field_values_asked(h, "demo/**=protobuf", "", ask, 2, 16,
                                                     0, 3, &doc);
             CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
-                      strstr(doc, "\"name\":\"field_values\",\"revision\":8}") != NULL,
+                      strstr(doc, "\"name\":\"field_values\",\"revision\":10}") != NULL,
                   "field_values_asked rc=%d", rc);
             wz_dissect_string_free(doc);
         }
@@ -5222,8 +5222,10 @@ int main(void) {
      * `stream_bytes` and `plaintext_bytes`, what went with them that is not a
      * message. Keys arrive; nothing retires.
      * 9: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
-     * nothing retires. */
-    revisioned[4].revision = 9;
+     * nothing retires.
+     * 10: `body_bytes` counts what a message leaves when its body goes, and a
+     * declaration. A value moves under a stationary key; nothing retires. */
+    revisioned[4].revision = 10;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;

@@ -243,7 +243,7 @@ impl Measure {
 /// Package name -> the directory of the workspace member that is it.
 fn package_dirs(tree: &Corpus) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for (path, entry) in tree.entries() {
+    for (path, entry) in tree.entries_in(&[format!("{MEMBERS}/*/Cargo.toml")]) {
         let parts: Vec<&str> = path.split('/').collect();
         if !entry.is_blob() || parts.len() != 3 || parts[0] != MEMBERS || parts[2] != "Cargo.toml" {
             continue;

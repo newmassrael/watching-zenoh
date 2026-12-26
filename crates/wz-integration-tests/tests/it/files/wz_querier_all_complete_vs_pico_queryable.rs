@@ -81,8 +81,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
-    zenoh_pico_cli_binary, ChildGuard, PortReservation, Z_SUB_INIT_TIMEOUT,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring,
+    wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard, PortReservation, Z_SUB_INIT_TIMEOUT,
 };
 
 /// wz's querier keyexpr — a literal on both queriers.
@@ -113,7 +113,7 @@ fn a_pico_incomplete_queryable_is_refused_by_an_all_complete_wz_querier() {
     // them silently — and the two silence legs would then pass for the wrong
     // reason. Layer C0's binary-freshness gate is what surfaced that: this
     // fixture was in its "spawns the demo without the guard" count.
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let z_queryable = zenoh_pico_cli_binary("z_queryable");
     let port_res = PortReservation::pick();
@@ -255,7 +255,7 @@ fn a_complete_session_local_queryable_does_satisfy_the_all_complete_querier() {
     // them silently — and the two silence legs would then pass for the wrong
     // reason. Layer C0's binary-freshness gate is what surfaced that: this
     // fixture was in its "spawns the demo without the guard" count.
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let port_res = PortReservation::pick();
@@ -364,7 +364,7 @@ fn an_incomplete_session_local_queryable_does_not_satisfy_the_all_complete_queri
     // them silently — and the two silence legs would then pass for the wrong
     // reason. Layer C0's binary-freshness gate is what surfaced that: this
     // fixture was in its "spawns the demo without the guard" count.
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let port_res = PortReservation::pick();

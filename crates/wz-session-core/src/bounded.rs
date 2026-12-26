@@ -42,11 +42,9 @@
 //! - [`Region`] -- a struct the build lays out, every table and row of it empty as the
 //!   allocator's zeroed bytes ([`ZeroEmpty`]), each table lent its rows by its set's handle for
 //!   each operation ([`SetHandle`]); a [`BoundedVec`] of it holds no row ([`NoRows`]).
-//! - `OnUse` (needs `alloc`) -- [`Region`]'s shape,
-//!   each table's rows taken from the allocator at its first value, all of its count at once, and
-//!   never moved after (`FirstUse`); a key is an allocation of its own
-//!   counted against the session's key budget (`HeapKey`). A table never
-//!   used takes nothing.
+//! - `OnUse` (needs `alloc`) -- a sequence of a stated count, its rows taken from the allocator at
+//!   its first value, all of its count at once, and never moved after (`FirstUse`). A sequence
+//!   never used takes nothing. No session's tables are of it.
 //!
 //! A container names its policy as its last parameter and defaults it to
 //! [`Profile`], the policy this build's features choose (`alloc` on and
@@ -249,8 +247,7 @@ pub trait Storage: 'static {
     /// refuses that policy's tables, `heap-tables-refused`); on the lent and the region policies
     /// the count of slots made and the span they lie in, each its metadata and its row
     /// ([`SpanSlots`](crate::slot_map::SpanSlots)), whose rows the table's set lends it for each
-    /// operation ([`Self::Lend`]). The on-use policy's rows' column is taken a page at a time
-    /// (`on_use::PagedRows`).
+    /// operation ([`Self::Lend`]).
     type SlotColumns<C: crate::slot_map::SlotCell, const N: usize>: crate::slot_map::SlotColumns<
         C,
         Lend = Self::Lend<crate::slot_map::CellRows<C, N>>,
@@ -260,8 +257,8 @@ pub trait Storage: 'static {
     /// How the rows of this policy's slot maps lie: each past its slot's metadata
     /// ([`InSlot`](crate::slot_map::InSlot): the lent and the region policies'), one place they
     /// follow one another from ([`Flat`](crate::slot_map::Flat)), or pages listed by their places
-    /// (`slot_map::Paged`: the on-use policy's, and the growable policy's chunks). One for
-    /// every table of the policy, so a lend of any of them is read by the bodies of that layout.
+    /// (`slot_map::Paged`: the growable policy's chunks). One for every table of the policy, so a
+    /// lend of any of them is read by the bodies of that layout.
     type Layout: crate::slot_map::RowLayout;
 
     /// The column of a list of at most `N` rows of `T` that a set of tables holds
@@ -471,6 +468,9 @@ unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
 // tells the model's run alone.
 #[cfg(all(feature = "model", any(unix, windows)))]
 unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicBool {}
+// SAFETY: as the flag's: the core's word in a wrapper of its layout, whose zero is valid.
+#[cfg(all(feature = "model", any(unix, windows)))]
+unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicU32 {}
 
 macro_rules! zero_empty_atomics {
     ($($width:literal $ty:ident),* $(,)?) => {
@@ -845,13 +845,6 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// How many more pushes are guaranteed to succeed.
     fn free_slots(&self) -> usize;
 
-    /// The place of the sequence as a column of the on-use policy (`FirstUse`), where the
-    /// policy's sequence is one, so a body compiled once for every row type can grow it by its
-    /// rows' size. `None` for a sequence that grows by its own type.
-    fn as_first_use(&mut self) -> Option<NonNull<u8>> {
-        None
-    }
-
     /// Remove and return the last element, if any.
     fn pop(&mut self) -> Option<T>;
 
@@ -1016,7 +1009,14 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
-    fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+    #[inline]
+    fn key(&self, text: &str) -> Result<K, KeyUnkept> {
+        self.key_beside(text, None)
+    }
+
+    /// [`Self::key`] for a caller that holds `beside`, a key of these the text may be: where the
+    /// policy's keys are shared ones and it is, the key is that one, with no search of them.
+    fn key_beside(&self, text: &str, beside: Option<&K>) -> Result<K, KeyUnkept>;
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.
@@ -1095,7 +1095,7 @@ impl KeyMaker<String> for InlineKeys {
         Ok(held)
     }
 
-    fn key(&self, text: &str) -> Result<String, KeyUnkept> {
+    fn key_beside(&self, text: &str, _: Option<&String>) -> Result<String, KeyUnkept> {
         Ok(String::from(text))
     }
 
@@ -1124,9 +1124,13 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
         Ok(held)
     }
 
-    fn key(&self, text: &str) -> Result<heapless::String<N>, KeyUnkept> {
+    fn key_beside(
+        &self,
+        text: &str,
+        _: Option<&heapless::String<N>>,
+    ) -> Result<heapless::String<N>, KeyUnkept> {
         let mut held = heapless::String::new();
-        held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
+        push_text(&mut held, text).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)
     }
 
@@ -1397,12 +1401,6 @@ impl Storage for Region {
 pub struct SetHandle(Option<NonNull<u8>>);
 
 impl SetHandle {
-    /// The handle to the memory that starts at `base`, for columns laid from it apart from any
-    /// set's description.
-    pub(crate) const fn over(base: NonNull<u8>) -> Self {
-        Self(Some(base))
-    }
-
     /// The first byte of the memory the set's rows lie in, or none for a set lent nothing.
     pub fn get(self) -> Option<NonNull<u8>> {
         self.0
@@ -1419,25 +1417,15 @@ unsafe impl Sync for SetHandle {}
 // SAFETY: an `Option` of a `NonNull`, whose null is `None`: a set lent nothing.
 unsafe impl ZeroEmpty for SetHandle {}
 
-/// The policy of storage taken on use: [`Region`]'s shape, its memory taken from the allocator by
-/// each table at its first value rather than reserved when the session opens. A table is made with
-/// its count and no memory ([`BoundedVec::counted`]); its first value takes all its count's rows in
-/// one allocation ([`FirstUse`](crate::on_use::FirstUse)), which never grows nor moves; a slot map's
-/// rows are taken a page at a time instead, as a row first reaches each page
-/// ([`PagedRows`](crate::on_use::PagedRows)), and no page moves either. So a row stays where it was
-/// put as on the lent policy, and a value past the count, or one the allocator refuses, is handed
-/// back as one past [`Static`]'s `N` is. A row keeps its key as an allocation of
-/// its own ([`HeapKey`](crate::on_use::HeapKey)), counted against the session's key budget
-/// ([`KeyBudget`](crate::on_use::KeyBudget)), so a key past the budget is refused as one past the
-/// key arena is. A table never used takes nothing.
+/// The policy of a sequence whose memory is taken from the allocator at its first value: made with
+/// its count and no memory ([`BoundedVec::counted`]), it takes all its count's rows in
+/// one allocation ([`FirstUse`](crate::on_use::FirstUse)), which never grows nor moves. So a row
+/// stays where it was put, and a value past the count, or one the allocator refuses, is handed
+/// back as one past [`Static`]'s `N` is. A sequence never used takes nothing.
 ///
-/// What a peer writes by its own choice is counted as every other table is and takes its rows at
-/// its first value: a table of its ids ([`CountedIdMap`](crate::id_map::CountedIdMap)) and a
-/// sequence of its rows, its interests and its repeats
-/// ([`CountedSeq`](crate::row_pool::CountedSeq)), each NEW row a row of its kind of the session's
-/// budget too, so the session's peers hold what they write to the session's bounds together as a
-/// lent session's pools hold them. A key composed while a peer's message is delivered is composed
-/// in the session's one row, as on [`Region`].
+/// Its holders are sequences of their own beside a session's tables: the queries a session of the
+/// host runtime owes their Finals, and the reassembly chains of a table that grows with its peers.
+/// A session's tables take their memory at the open ([`Lent`]).
 #[cfg(feature = "alloc")]
 pub struct OnUse;
 
@@ -1450,22 +1438,22 @@ impl Storage for OnUse {
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
     type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
-        crate::slot_map::OwnSlots<C, N, OnUse, crate::on_use::PagedRows<C, N>>;
-    type Layout = crate::slot_map::Paged;
+        crate::slot_map::OwnSlots<C, N, OnUse>;
+    type Layout = crate::slot_map::Flat;
     type VecColumn<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;
     fn lend_field<R, S>(_: (), _: usize) {}
     type Text<const N: usize> = PlacedText<N>;
-    type Key = crate::on_use::HeapKey;
-    type KeyLen = crate::caps::KeyLen;
-    type Keys = crate::on_use::BudgetKeys;
+    type Key = String;
+    type KeyLen = u32;
+    type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
     type OwnHandle = crate::session_tables::Absent;
     type PlanPresence = KeyPlans;
     type Offset = u32;
-    type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
-    type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;
+    type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type Pooled<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Aliases =
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
@@ -2199,18 +2187,11 @@ impl<T, const N: usize> BoundedVec<T, N, Static> {
 #[cfg(feature = "alloc")]
 impl<T, const N: usize> BoundedVec<T, N, OnUse> {
     /// A table of at most `rows` values, held to the build's `N`, that takes no memory until its
-    /// first value and then all of its rows at once: what a session's open makes each of its tables
-    /// with, from the limits it resolved. `Default` makes one of `N`.
+    /// first value and then all of its rows at once. `Default` makes one of `N`.
     pub const fn counted(rows: usize) -> Self {
         Self {
             inner: crate::on_use::FirstUse::counted(rows),
         }
-    }
-
-    /// Hold a table that has taken no rows to at most `rows` values, as [`Self::counted`] makes
-    /// one: what an open writes over a table where it lies, whose zero bytes are a table of `N`.
-    pub fn count_to(&mut self, rows: usize) {
-        self.inner.count_to(rows);
     }
 
     /// Whether the table took its rows.
@@ -2290,12 +2271,6 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         P: SeqsGrow,
     {
         P::grow(&mut self.inner).make_room()
-    }
-
-    /// The place of the policy's sequence as a column of the on-use policy, where it is one
-    /// ([`SeqBacking::as_first_use`]).
-    pub(crate) fn as_first_use(&mut self) -> Option<NonNull<u8>> {
-        self.inner.as_first_use()
     }
 
     /// Append `value`. On `Heap` this returns `Err(CapacityFull(value))` only when the heap
@@ -3101,22 +3076,6 @@ impl<T, const N: usize> SetVec<T, N, Static> {
             column: BoundedVec::new_static(),
             rows: (),
         }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<T, const N: usize> SetVec<T, N, OnUse> {
-    /// A list of at most `rows` values, as [`BoundedVec::counted`] makes one.
-    pub const fn counted(rows: usize) -> Self {
-        Self {
-            column: BoundedVec::counted(rows),
-            rows: (),
-        }
-    }
-
-    /// Whether the list took its rows.
-    pub fn holds_rows(&self) -> bool {
-        self.column.holds_rows()
     }
 }
 
@@ -5209,8 +5168,9 @@ impl Laid {
         }
     }
 
-    /// The first byte of the table at `at`, `bytes` long.
-    fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
+    /// The first byte of the table at `at`, `bytes` long, or of a place the plan laid out there
+    /// with no table over it, whose bytes are its reader's to make of what it keeps there.
+    pub fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
         #[cfg(debug_assertions)]
         {
             let room = if at.is_body() {
@@ -5759,8 +5719,11 @@ impl<const N: usize> BoundedString<N, Profile> {
 impl<const N: usize, P: Storage> BoundedString<N, P> {
     /// The declared logical byte capacity `N`. Advisory on `Heap`; the hard
     /// byte limit `push_str` / `push` enforce on [`Static`].
+    pub const CAPACITY: usize = N;
+
+    /// [`Self::CAPACITY`], of a string at hand.
     pub const fn capacity(&self) -> usize {
-        N
+        Self::CAPACITY
     }
 
     /// Append a string slice. `Ok(())` always on `Heap`;

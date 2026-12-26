@@ -53,6 +53,9 @@ pub(crate) enum Side {
 pub(crate) struct Checked<'a> {
     /// The text of the endpoint's row, which the open hands the engine as it is.
     pub(crate) row: RowText<'a>,
+    /// Whether its scheme is `tcp/`, which the program's transport carries in every build.
+    #[cfg(feature = "app-transport")]
+    pub(crate) tcp: bool,
     /// The `tout` it states, which only a read the program makes itself waits by ([`ReadWait`]).
     #[cfg(not(feature = "multi-thread"))]
     pub(crate) timeout_ms: Option<u32>,
@@ -162,6 +165,8 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
     }
     Ok(Checked {
         row,
+        #[cfg(feature = "app-transport")]
+        tcp: view.scheme == Scheme::Tcp,
         #[cfg(not(feature = "multi-thread"))]
         timeout_ms,
     })

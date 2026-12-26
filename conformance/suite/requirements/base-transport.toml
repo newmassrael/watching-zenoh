@@ -590,6 +590,63 @@ sources = [
 ]
 
 [[requirement]]
+id = "B-CLOSE-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A node that closes a transport of its own accord sends a Close of reason generic on each of its
+links, and nothing after it.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/close.rs` @ `2) at any time to arbitrarily close the transport with the corresponding zenoh node.`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = tu.close(close::reason::GENERIC).await;`',
+]
+issue = '''
+The definition gives the message and when it is sent, not the reason of a close no error causes,
+which is the pinned implementation's. That one leaves S clear and closes link by link, which ends a
+session of one link as S set does. zenoh-pico ends the link with no Close when its user closes the
+session: nothing calls the function that would send it
+(`vendor/zenoh-pico/src/transport/transport.c` @ `z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }`).
+'''
+
+[[requirement]]
+id = "B-CLOSE-4"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+What a node took to send on a link before it was asked to close, and did not drop by the
+message's congestion control, it sends before its Close, and before it ends the link.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `p.push_transport_message(msg, Priority::Background);`',
+    '`io/zenoh-transport/src/unicast/universal/link.rs` @ `// Drain the transmission pipeline and write remaining bytes on the wire`',
+]
+issue = '''
+The definition does not order a Close after the data before it. The rule is the pinned
+implementation's, which queues the Close behind every priority and writes the queue out before it
+ends the link; zenoh-pico writes each message before the call that sends it returns.
+'''
+
+[[requirement]]
+id = "B-CLOSE-5"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A node that reads a Close ends the link it came on, and with S set every link of the session. A
+session whose last link has ended is closed. The reason changes nothing of this.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/close.rs` @ `If S==1 close the whole session, close only the link otherwise`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`',
+]
+
+[[requirement]]
 id = "B-KA-1"
 strength = "MUST"
 kind = "dynamic"
@@ -615,6 +672,24 @@ A node sends a KeepAlive on a link when it has sent nothing else for a quarter o
 sources = [
     '`commons/zenoh-protocol/src/transport/keepalive.rs` @ `SHOULD be set to one fourth of`',
 ]
+
+[[requirement]]
+id = "B-KA-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A node that has more than one link sends, on each of them and in each lease it stated, a KeepAlive
+or another message: what it sends on one link does not stand for a KeepAlive on another.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/keepalive.rs` @ `/// data has been transmitted on the same link during the last keep alive interval.`',
+]
+issue = '''
+The definition asks for the KeepAlive with a SHOULD. The rule is a MUST here because a peer that
+receives nothing on a link for the lease closes it (B-LEASE-1).
+'''
 
 [[requirement]]
 id = "B-LEASE-1"
@@ -699,15 +774,20 @@ aspect = "procedure"
 binds = "sender"
 text = '''
 A channel is one reliability and one priority. On each channel the sequence number of a Frame or
-a Fragment is one more than that of the one before it on the same channel, modulo two to the
-power of the agreed resolution.
+a Fragment is one more than that of the one before it on the same channel, and 0 after the
+largest. The agreed resolution gives the largest: 2^7 - 1 for 8 bits, 2^14 - 1 for 16 bits,
+2^28 - 1 for 32 bits and 2^63 - 1 for 64 bits.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `/// Sequence Number Generator`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U8: TransportSn = (u8::MAX >> 1) as TransportSn; // 1 byte max when encoded`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U16: TransportSn = (u16::MAX >> 2) as TransportSn; // 2 bytes max when encoded`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U32: TransportSn = (u32::MAX >> 4) as TransportSn; // 4 bytes max when encoded`',
+    '`io/zenoh-transport/src/common/seq_num.rs` @ `const RES_U64: TransportSn = (u64::MAX >> 1) as TransportSn; // 9 bytes max when encoded`',
 ]
 issue = '''
-The definition gives the field and its resolution, not the increment; the rule here is the
-pinned implementation's sequence number generator.
+The definition gives the field and its resolution, not the increment nor how many of the
+resolution's numbers are used; both rules here are the pinned implementation's.
 '''
 
 [[requirement]]
@@ -717,17 +797,36 @@ kind = "dynamic"
 aspect = "procedure"
 binds = "receiver"
 text = '''
-A receiver discards a Frame whose sequence number does not come after the last one it accepted
-on the same channel, where b comes after a when (b - a) modulo the resolution is not zero and is
-less than half the resolution.
+A receiver discards a Frame or a Fragment whose sequence number does not come after the last one
+it accepted on the same channel, where b comes after a when (b - a) is not zero and is less than
+half of how many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `let gap = value.wrapping_sub(self.value) & self.mask;`',
     '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `let precedes = guard.sn.roll(sn)?;`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`',
 ]
 issue = '''
 The definition states no receiver rule for sequence numbers; the half-window rule is the pinned
 implementation's.
+'''
+
+[[requirement]]
+id = "B-SN-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+Each session has channels of its own: no sequence number and no Fragment of one session counts in
+another, whether the two stand at once or one after the other.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `priority_rx.push(TransportPriorityRx::make(`',
+]
+issue = '''
+The definition gives a session its channels and does not say that no two share them; the pinned
+implementation makes the channels with the session.
 '''
 
 [[requirement]]
@@ -767,14 +866,24 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "both"
-applies = "T-PATCH"
 text = '''
-The first and drop markers of a Fragment are used only on a session whose two sides both stated
-a patch of 1 or more in their Init or Join.
+On a session whose two sides both stated a patch of 1 or more in their Init or Join, the first
+Fragment of a message, and no other, has the first marker. A receiver begins a message there alone,
+and drops what it has of one at the drop marker. On any other session it takes no account of either
+marker.
 '''
 sources = [
     '`commons/zenoh-protocol/src/transport/init.rs` @ `/// if >= 1, then fragmentation first/drop markers`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if self.config.patch.has_fragmentation_markers() {`',
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.ext_first = None;`',
 ]
+issue = '''
+The definition says that the markers come with the patch 1, and not whether a sender may use them
+where none was agreed. The pinned implementation marks what it sends on every session
+(`io/zenoh-transport/src/common/pipeline.rs` @ `ext_first: Some(fragment::ext::First::new()),`),
+and as both extensions have M = 0 a receiver without the patch reads past them. So no rule holds
+a sender to leave them out.
+'''
 
 [[requirement]]
 id = "B-FRAG-4"
@@ -790,6 +899,24 @@ message.
 sources = [
     '`commons/zenoh-protocol/src/transport/fragment.rs` @ `/// - M: More           If M==1 then other fragments will follow`',
 ]
+
+[[requirement]]
+id = "B-FRAG-5"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A receiver that misses a Fragment of a message drops the message, the Fragments of it that still
+come included, and the session goes on.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if let Err(e) = guard.defrag.push(sn, payload) {`',
+    '`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`',
+]
+issue = '''
+The definition says nothing of a missing Fragment; the rule here is the pinned implementation's.
+'''
 
 # ---------------------------------------------------------------------------------------------
 # Join (multicast)

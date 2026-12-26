@@ -20,6 +20,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The heap forms of the admin space link the allocator the core's `alloc` links; a build without
 // `alloc` (the slot profile's fixed admin space, the MCU's config write) links none, and a
 // `String` named by code that build compiles is refused by the compiler.

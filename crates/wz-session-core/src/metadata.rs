@@ -38,7 +38,7 @@ pub struct PushMetadata<'a> {
     /// on its way to the wire.
     pub encoding: Option<EncodingRef<'a>>,
     /// Body-level source identification (ext_id=0x01 ENC_ZBUF).
-    pub source_info: Option<SourceInfo>,
+    pub source_info: Option<&'a SourceInfo>,
     /// Body-level attachment blob (ext_id=0x03 ENC_ZBUF), borrowed from what the publish was
     /// handed: the encoder writes it where it lies.
     pub attachment: Option<&'a [u8]>,

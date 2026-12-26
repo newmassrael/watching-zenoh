@@ -1,33 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The open's lend: the session's image taken, its tables made and written where the engine keeps
-//! them ([`lend_session`]), and what it hands back until the open gives it up (`let_go`): where
-//! the session's block holds its tables nothing refuses after the lend, and where they take their
-//! memory on use the hand back is a hold that lets go of the parts on a refusal. The lend has one body for each form of the session's tables, each in a module
-//! of its own: where the build lays the session's block out (`region`), every table is lent from
-//! the block's arena as the plan laid it out; where the tables take their memory on use
-//! (`on_use`), each is counted and takes its rows at its first row. What both make the same way
-//! is made here, and what the open asks of the hold in either form is asked by one name.
+//! The open's reserve and its lend: the session's image taken with everything else the open may be
+//! refused for ([`reserve_session`]), then its tables made and written where the engine keeps them
+//! ([`lend_session`]), of which nothing refuses, and what it hands back until the open gives it up
+//! (`let_go`). Every table is lent from the block's arena as the plan laid it out
+//! (`region`).
 
 use super::*;
-use crate::arena::RegionPlan;
+use crate::arena::OpenRows;
 
-#[cfg(not(wz_on_use))]
 mod region;
-#[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::image_block_layout;
-#[cfg(not(wz_on_use))]
-pub(in crate::engine) use region::lend_session;
+pub(in crate::engine) use region::{lend_session, reserve_session};
 
 mod ahead;
-
-#[cfg(wz_on_use)]
-mod on_use;
-#[cfg(wz_on_use)]
-pub(in crate::engine) use on_use::image_block_layout;
-#[cfg(wz_on_use)]
-pub(in crate::engine) use on_use::lend_session;
 
 /// What the open lent that the engine's place does not keep as it was lent ([`lend_session`]): the
 /// Router of the dial role's link where its row lies inline in the engine's place, and the rows of the
@@ -48,66 +35,59 @@ pub(in crate::engine) struct LentBeside {
 }
 
 /// A place the open reserves for one value and fills once nothing after it refuses: a span of the
-/// session's arena where it holds the tables, an allocation of its own where they take their
-/// memory on use.
-#[cfg(not(wz_on_use))]
+/// session's arena.
 pub(in crate::engine) type VacantOf<T> = wz_session_core::placed::Vacant<T>;
-/// See the form of a build that lays the session's block out.
-#[cfg(wz_on_use)]
-pub(in crate::engine) type VacantOf<T> = crate::engine::state_places::OwnVacant<T>;
 
 /// The owner of a value written in its place ([`VacantOf`]).
-#[cfg(not(wz_on_use))]
 pub(in crate::engine) type PlacedOf<T> = wz_session_core::placed::Placed<T>;
-/// See the form of a build that lays the session's block out.
-#[cfg(wz_on_use)]
-pub(in crate::engine) type PlacedOf<T> = crate::engine::state_places::OwnPlaced<T>;
 
-/// What the open fills or keeps once nothing after it refuses, made by the lend before any part is
-/// written where the engine keeps it ([`lend_session`]): where the session's block holds its tables,
-/// placed in the lend's one pass of the arena and refused with it; where the tables take their
-/// memory on use, taken of the allocator before the first part is written. So nothing the open
-/// makes of the memory refuses after the lend.
+/// What the open fills or keeps, made by the lend before any part is written where the engine keeps
+/// it ([`lend_session`]), in the arena the reserve took.
 pub(in crate::engine) struct OpenPlaces<C: ClockSource + Clone + 'static> {
-    /// The session's link admission, written in its place over its rows, of the arena where it
-    /// holds the tables and of the heap where they take their memory on use.
+    /// The session's link admission, written in its place over its rows, both of the arena.
     #[cfg(feature = "link-admission")]
     pub(in crate::engine) admission: PlacedOf<Admission<C>>,
-    /// The place of the cell of the session's entropy source (`ArenaPlan::lay_entropy`), of the
-    /// bytes `entropy_cell_bytes` gives for the source of the links.
-    #[cfg(not(wz_on_use))]
-    pub(in crate::engine) entropy_at: core::ptr::NonNull<u8>,
-    /// The session's runtime, its task and timer tables made once for the session's life: in the
-    /// arena's span where the arena holds it, of the allocator where the tables take their memory
-    /// on use.
+    /// The session's runtime, its task and timer tables made once for the session's life in the
+    /// arena's span.
     pub(in crate::engine) runtime: CoopRuntime<C>,
     /// The runtime's local set.
     pub(in crate::engine) local: CoopLocalSet<C>,
 }
 
-/// What the open asks of its lend beside where it lends from ([`lend_session`]): the config, the
-/// texts of its endpoints, the session's policy where the lend reads it, what the groups' rows are
-/// made of beside their endpoints, and the runtime's tables over the session's clock.
-pub(in crate::engine) struct LendAsks<'a, C> {
+/// What the open asks of its reserve beside where it reserves ([`reserve_session`]): what the
+/// refusals past the config's are judged by, and what the session's waits are taken for.
+pub(in crate::engine) struct ReserveAsks<'a, C> {
     /// The config the session opens with, read where the build carries what reads it.
-    #[cfg(any(
-        feature = "app-transport",
-        feature = "lookup-walk",
-        feature = "queryable"
-    ))]
+    #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
     pub(in crate::engine) config: &'a CoopConfig,
     /// The session limits the tables are held to.
     pub(in crate::engine) limits: &'a SessionLimits,
-    /// What those limits count of the session's own declarations, as the plan was laid out by it.
-    pub(in crate::engine) counts: crate::arena::LentCounts<'a>,
-    /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
-    /// the session joins, each read into its row.
+    /// The texts of the endpoints, counted against the rows the plan laid out for them.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// What judging the texts found before the open's frame was entered, answered where the rows
     /// are counted.
     pub(in crate::engine) judged: crate::open_source::JudgedTexts,
+    /// The policy that says whether the buffers that grow are Routers'.
+    #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
+    pub(in crate::engine) policy: &'a SessionPolicy,
+    /// The clock the links are made over.
+    pub(in crate::engine) clock: &'a C,
+    /// The handles the session's links may hold at once, which the stack's waits keep for.
+    pub(in crate::engine) handles: usize,
+    /// The block the config was read into, which the session lies in where it is the one the
+    /// reserve asks.
+    pub(in crate::engine) ahead: Option<crate::open_ahead::AheadRef<'a>>,
+}
+
+/// What the open was lent that the session's tables are made of, kept with what was reserved
+/// ([`region::OpenReserved::keep`]): the texts of its endpoints, the session's policy where the chain
+/// buffers read it, and what the groups' rows are made of beside their endpoints.
+pub(in crate::engine) struct KeepAsks<'a> {
+    /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
+    /// the session joins, each read into its row.
+    pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// The policy the faces' and the dial role's Routers are made under.
-    #[cfg(feature = "reassembly-router")]
+    #[cfg(all(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
     pub(in crate::engine) policy: &'a SessionPolicy,
     /// The keys the groups' members hash under.
     #[cfg(feature = "group")]
@@ -115,29 +95,19 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The statements of the links, each group's read beside its endpoint.
     #[cfg(all(feature = "group", feature = "link-settings"))]
     pub(in crate::engine) statements: &'a wz_session_core::link_settings::LinkStatements,
-    /// The task and timer tables the session's runtime is made with.
-    pub(in crate::engine) tables: RuntimeTables,
-    /// The clock the runtime runs over.
-    pub(in crate::engine) clock: &'a C,
-    /// The handles the session's links may hold at once, which the stack's waits keep for.
-    pub(in crate::engine) handles: usize,
-    /// The block the config was read into, which the session lies in where it is the one the lend
-    /// asks.
-    #[cfg(not(wz_on_use))]
-    pub(in crate::engine) ahead: Option<crate::open_ahead::AheadRef<'a>>,
 }
 
-/// What the open's lend hands back ([`lend_session`]), the open's last refusal behind it: the
-/// engine's place, its parts the lend wrote there now the open's to finish, what was lent beside
-/// it, what the open fills or keeps, and the parts made in place once the parts they are made over
-/// were written.
+/// What the lend hands back to the build ([`lend_session`]), every refusal of the open behind it:
+/// what was lent beside the engine's place, what the build fills or keeps, and the parts made in
+/// place once the parts they are made over were written.
 pub(in crate::engine) struct Lent<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
-    /// The engine's place: written in part, the open writes the rest around the parts in place.
-    pub(in crate::engine) claim: SharedClaim<Session<L, C, Abi>>,
+    /// The engine it was lent for: a build of one face and none of the tables below names it in no
+    /// other field.
+    pub(in crate::engine) of: core::marker::PhantomData<fn() -> (L, Abi)>,
     /// What was lent beside the engine's place.
     pub(in crate::engine) beside: LentBeside,
     /// What the open fills or keeps.
@@ -146,9 +116,6 @@ pub(in crate::engine) struct Lent<
     /// its own over the session's chain buffers.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(in crate::engine) faces: direct::FaceSlots<L, C, Abi>,
-    /// The rows of the groups the config states, each made where it lies: their one owner.
-    #[cfg(feature = "group")]
-    pub(in crate::engine) groups: group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>,
     /// The rows of the ports the config lists, one for each port, none made.
     #[cfg(feature = "listen")]
     pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,
@@ -160,21 +127,14 @@ pub(in crate::engine) struct Lent<
     #[cfg(wz_engine_tables)]
     pub(in crate::engine) engine_rows: table_rows::EngineTableRows<Abi>,
     /// The room of the waits the session's read makes at once, which its reader holds for the
-    /// session's life (`direct::ReaderOwn`): over rows of the arena where it holds the tables,
-    /// which the image gives back with them, and over `wait_rows` where they take their memory on
-    /// use.
+    /// session's life (`direct::ReaderOwn`): over rows of the arena, which the image gives back
+    /// with it.
     pub(in crate::engine) room: WaitRows,
-    /// The block of the heap the room's rows lie in, taken before the image where the tables take
-    /// their memory on use, held by the reader beside the room and given back when it goes.
-    #[cfg(wz_on_use)]
-    pub(in crate::engine) wait_rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
     /// The faces' plane, no watcher yet: the plane holds its watchers itself and each face's place
     /// its changes, so a program that watches after the open is told its faces with nothing
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
-    /// The faces' rooms, written in their place with the session's waits ([`session_rooms`]).
-    pub(in crate::engine) rooms: PlacedOf<LinkRooms<L::Waits>>,
 }
 
 /// Lend `links` the one wake their waits park on, at `place` (`SessionLinks::lend_wake`): before
@@ -183,7 +143,7 @@ pub(in crate::engine) struct Lent<
 ///
 /// # Safety
 /// As `SessionLinks::lend_wake`'s, for `place`.
-#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[cfg(feature = "app-transport")]
 #[inline(always)]
 pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
     links: &mut L,
@@ -227,56 +187,15 @@ pub(in crate::engine) fn session_rooms<L: CoopLinks>(
     Ok(rooms)
 }
 
-/// The rows of the session's link admission where the tables take their memory on use, a row of
-/// the heap for each link the plan holds buffers for, `links`: a link the session takes after its
-/// open is admitted in place. Reserved before the image is taken, as they read nothing of it: a
-/// heap that refuses the rows refuses the open there.
-#[cfg(all(feature = "link-admission", wz_on_use))]
-fn admission_rows(links: usize) -> Result<LinkBookRows<AdmissionPolicy>, ArenaRefused> {
-    LinkBookRows::try_reserved(wz_session_core::limit_binding::Quota::at_most(links)).ok_or_else(
-        || {
-            heap_refused(
-                links.saturating_mul(wz_session_core::link_admission::LinkBook::row_bytes()),
-            )
-        },
-    )
-}
-
-/// The place of each face's claim for `face_sets` sets, the plan's, of the heap before the image
-/// is taken, where the tables take their memory on use.
-#[cfg(all(wz_leaders, wz_on_use))]
-fn claim_room<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    face_sets: usize,
-) -> Result<direct::ClaimRoom<L, C, Abi>, ArenaRefused> {
-    direct::ClaimRoom::<L, C, Abi>::reserved(face_sets)
-        .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(face_sets)))
-}
-
-/// How much of the session's state is written at the engine's place: the parts the open's lend
-/// wrote, an open refused after the lend and before its engine was finished, or the whole state.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::engine) enum Written {
-    /// The parts `lend_session` writes, where the tables take their memory on use: the one form
-    /// that takes memory after it has written them.
-    #[cfg(wz_on_use)]
-    Lent,
-    /// Every part: the state of a session the open finished.
-    Whole,
-}
-
 /// Let go of the session's state at `core`, each part once and where it lies, in the order the
 /// state declares its parts: the engine's half, the faces, the application's tables and what the
 /// faces that went owe, the watches and the delivery, the keys after every table that keeps one
-/// there, the planes, and the held parts last, the arena last of them. One body for the session's
-/// drop (`Written::Whole`) and, where the tables take their memory on use, for an open refused
-/// after its lend (`Written::Lent`), which lets go
-/// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
-/// the state's cell drops none of it. The session's hold of its time base goes after every part
-/// but the arena.
+/// there, the planes, and the held parts last, the arena last of them: the state's cell drops none
+/// of it. The session's hold of its time base goes after every part but the arena.
 ///
 /// # Safety
-/// `core` is the place of the session's state, the parts `written` names whole there and dropped
-/// by nothing else, and nothing reads the state after.
+/// `core` is the place of the session's state, every part of it whole there and dropped by nothing
+/// else, and nothing reads the state after.
 #[inline(never)]
 pub(in crate::engine) unsafe fn let_go_state<
     L: CoopLinks + 'static,
@@ -284,7 +203,6 @@ pub(in crate::engine) unsafe fn let_go_state<
     Abi: EngineCallbacks,
 >(
     core: *mut EngineState<L, C, Abi>,
-    written: Written,
 ) {
     // Every part of the state named, no rest: a part the state gains fails the build here until
     // this body lets it go.
@@ -313,92 +231,58 @@ pub(in crate::engine) unsafe fn let_go_state<
                     _state: _,
                     #[cfg(feature = "time-base")]
                         time: _,
-                    #[cfg(not(wz_on_use))]
-                        arena: _,
+                    arena: _,
                 },
         } = state;
     };
-    let whole = written == Written::Whole;
     // The session's hold of its time base, the watch of the word that its clock moved on, is let
     // go of where it lies after every other part but the arena, each of which may hold a copy of
     // the clock (`TimeBaseClock::of`). Its watch of the session's wake stops first:
     // the stop returns once the time base holds no clone of that waker, so the wake, a field of
-    // the engine's half, closes its handles with no word of the program's left to wake them. The lend writes no watch: an open refused after its lend lets
-    // go of the parts it wrote while the opener holds the config's hold.
+    // the engine's half, closes its handles with no word of the program's left to wake them.
     #[cfg(feature = "time-base")]
-    if whole {
-        // SAFETY: the caller's, for the held parts, which `Written::Whole` names whole.
+    {
+        // SAFETY: the caller's.
         let moves = unsafe { (*core).holds.time.as_ref() };
         if let Some(moves) = moves {
             moves.stop();
         }
     }
-    // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
+    // SAFETY: the caller's.
     unsafe {
-        if whole {
-            drop_part(addr_of_mut!((*core).engine));
-        } else {
-            // The links the lend made at their place first, as the engine's drop lets them go
-            // before the parts beside them.
-            drop_part(LinkSupervisor::links_at(addr_of_mut!(
-                (*core).engine.transport.links
-            )));
-            drop_part(addr_of_mut!((*core).engine.face_chains));
-            drop_part(addr_of_mut!((*core).engine.transport.endpoints));
-            #[cfg(feature = "lookup-walk")]
-            drop_part(addr_of_mut!((*core).engine.lookup));
-        }
+        drop_part(addr_of_mut!((*core).engine));
         drop_part(addr_of_mut!((*core).faces));
         drop_part(addr_of_mut!((*core).app));
         drop_part(addr_of_mut!((*core).departed));
-        if whole {
-            drop_part(addr_of_mut!((*core).watchers));
-        }
+        drop_part(addr_of_mut!((*core).watchers));
         drop_part(addr_of_mut!((*core).decl_watches));
         drop_part(addr_of_mut!((*core).delivery));
-        if whole {
-            drop_part(addr_of_mut!((*core).entities));
-        }
+        drop_part(addr_of_mut!((*core).entities));
         drop_part(addr_of_mut!((*core).keys));
-        if whole {
-            drop_part(addr_of_mut!((*core).key_ids));
-            drop_part(addr_of_mut!((*core).local_requests));
-            drop_part(addr_of_mut!((*core).matching));
-            drop_part(addr_of_mut!((*core).replay_pacing));
-        }
-        // The lend writes the queryables' plane where the build holds one.
-        #[cfg(feature = "queryable")]
+        drop_part(addr_of_mut!((*core).key_ids));
+        drop_part(addr_of_mut!((*core).local_requests));
+        drop_part(addr_of_mut!((*core).matching));
+        drop_part(addr_of_mut!((*core).replay_pacing));
         drop_part(addr_of_mut!((*core).plane));
-        #[cfg(not(feature = "queryable"))]
-        if whole {
-            drop_part(addr_of_mut!((*core).plane));
-        }
         drop_part(addr_of_mut!((*core).gets));
         drop_part(addr_of_mut!((*core).holds.places));
         #[cfg(feature = "link-admission")]
-        if whole {
-            drop_part(addr_of_mut!((*core).holds._admission));
-        }
+        drop_part(addr_of_mut!((*core).holds._admission));
         drop_part(addr_of_mut!((*core).holds._state));
         #[cfg(feature = "time-base")]
-        if whole {
-            drop_part(addr_of_mut!((*core).holds.time));
-        }
-        #[cfg(not(wz_on_use))]
+        drop_part(addr_of_mut!((*core).holds.time));
         drop_part(addr_of_mut!((*core).holds.arena));
     }
 }
 
 /// The links an open made at their place in the engine's transport ([`LinksAt`]), where the
-/// session's tables are the arena's: let go of where they lie if the lend is refused after it made
-/// them, as nothing else holds them until the engine is written whole, and handed to the engine
-/// once nothing refuses ([`Self::held`]).
-#[cfg(not(wz_on_use))]
+/// session's tables are the arena's: let go of where they lie if the reserve is refused after it made
+/// them, as nothing else holds them until then, and handed to the engine once nothing refuses
+/// ([`Self::held`]).
 pub(in crate::engine) struct LinksMade<L> {
     at: NonNull<L>,
 }
 
-#[cfg(not(wz_on_use))]
 impl<L> LinksMade<L> {
     /// Make the links of `links` at `at`, over `clock`.
     ///
@@ -425,14 +309,13 @@ impl<L> LinksMade<L> {
         unsafe { self.at.as_mut() }
     }
 
-    /// The links handed to the engine, which holds them from here: nothing of the lend lets them go.
+    /// The links handed to the engine, which holds them from here: nothing of the open lets them go.
     #[inline(always)]
     pub(in crate::engine) fn held(self) {
         core::mem::forget(self);
     }
 }
 
-#[cfg(not(wz_on_use))]
 impl<L> Drop for LinksMade<L> {
     #[inline(always)]
     fn drop(&mut self) {
@@ -446,7 +329,6 @@ impl<L> Drop for LinksMade<L> {
 ///
 /// # Safety
 /// `at` holds whole links, dropped by nothing else, and read by nothing after.
-#[cfg(not(wz_on_use))]
 #[cold]
 #[inline(never)]
 unsafe fn let_go_links<L>(at: *mut L) {
@@ -455,9 +337,9 @@ unsafe fn let_go_links<L>(at: *mut L) {
 }
 
 /// Drop the part of the engine's place at `part`, whatever form the build gave it. The parts' types
-/// are chosen by the build (a table lent from the arena is a handle that is `Copy`, the same table
-/// taken of the allocator owns what it holds), so the hold's drop names each part once, in its
-/// order, and each part's own type decides whether dropping it gives anything back.
+/// are chosen by the build (a table lent from the arena is a handle that is `Copy`), so the state's
+/// drop names each part once, in its order, and each part's own type decides whether dropping it
+/// gives anything back.
 ///
 /// # Safety
 ///
@@ -471,7 +353,7 @@ unsafe fn drop_part<T: ?Sized>(part: *mut T) {
 
 /// The lookup of a session that looks its node up over `room`, the room the open admitted
 /// (`crate::look_up::admit`); none for a session that does not.
-#[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+#[cfg(feature = "lookup-walk")]
 fn admitted_lookup(
     config: &CoopConfig,
     room: Option<crate::look_up::LookupRoom>,
@@ -482,28 +364,8 @@ fn admitted_lookup(
     made
 }
 
-/// The lookup of a session that looks its node up (`CoopConfig::look_ask`), each look's place
-/// taken of `room`, the allocator's; none for a session that does not. No room, or too short a
-/// one, is no memory for a look, and the open is refused before anything is written.
-#[cfg(all(feature = "lookup-walk", wz_on_use))]
-fn look_up(
-    config: &CoopConfig,
-    room: Option<crate::look_up::LookupRoom>,
-) -> Result<Option<crate::look_up::Lookup>, ArenaRefused> {
-    match config.look_ask() {
-        Some(ask) => room
-            .and_then(|room| crate::look_up::Lookup::new(ask.port, room))
-            .map(Some)
-            .ok_or(ArenaRefused::NoMemory {
-                bytes: crate::look_up::lookup_place(ask.port).size(),
-            }),
-        None => Ok(None),
-    }
-}
-
-/// The parts of the session's state the open makes the same way in either form, each over the
-/// places of the state (`StatePlaces`): the queryables' plane, the delivery a
-/// dispatch names and the program's declaration watches.
+/// The parts of the session's state the open makes over the places of the state (`StatePlaces`):
+/// the queryables' plane, the delivery a dispatch names and the program's declaration watches.
 struct StateParts<Abi: EngineCallbacks> {
     #[cfg(feature = "queryable")]
     plane: Placed<QueryPlane<Abi>>,
@@ -522,14 +384,13 @@ struct StateParts<Abi: EngineCallbacks> {
 
 /// The state's parts of [`StateParts`], made in their fields of the places at `places`: the
 /// queryables' plane over the Finals and the answers `tables` holds, each Final owed in the ABI's
-/// dialect, and the watches with the rows `config`'s limits count. Refused, having written
-/// nothing that outlives the refusal, when the watches' rows are past the address space.
+/// dialect, and the watches with the rows `limits` count, as the reserve judged them ([`watch_rows`]).
 ///
 /// # Safety
 /// `places` are the places of the session's state, placed by the open, whose fields of the plane
 /// and the watches nothing else reaches: each is written once, here; the state neither moves nor
 /// goes back before the owners made here, which the session's state holds and drops before it.
-// Inlined into the lend, its one caller in either form, so the open is one body.
+// Inlined into the lend, its one caller, so the open is one body.
 #[inline(always)]
 unsafe fn state_parts<
     #[cfg(any(
@@ -552,7 +413,7 @@ unsafe fn state_parts<
     ))]
     places: NonNull<StatePlaces<Rec, Abi>>,
     #[cfg(feature = "queryable")] tables: PlacedTables,
-) -> Result<StateParts<Abi>, ArenaRefused> {
+) -> StateParts<Abi> {
     // The queries the session's queryables are asked wait for their callbacks here, and the
     // Finals of them are held here, in rows the plan counts.
     #[cfg(feature = "queryable")]
@@ -574,49 +435,46 @@ unsafe fn state_parts<
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    let decl_watches = {
-        let rows = DeclWatches::<Abi::DeclWatch>::rows(limits).map_err(ArenaRefused::Lend)?;
+    let watches = watch_rows::<Abi>(limits);
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    debug_assert!(watches.is_ok(), "the reserve judged the watches");
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    let decl_watches =
         // SAFETY: the caller's contract, for the watches' field: the watches are held by their
         // owner in the session's state, and reached by the engine and the observers by handles
         // they read only while that state stands (`DeclWatches`).
-        unsafe { StatePlaces::decl_watches(places, rows, limits.max_keyexpr_bytes()) }
-    };
+        unsafe {
+            StatePlaces::decl_watches(
+                places,
+                watches.unwrap_or_default(),
+                limits.max_keyexpr_bytes(),
+            )
+        };
     #[cfg(not(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )))]
     let decl_watches = NoDeclWatches;
-    Ok(StateParts {
+    StateParts {
         #[cfg(feature = "queryable")]
         plane,
         delivery,
         decl_watches,
-    })
+    }
 }
 
-#[cfg(all(test, feature = "link-admission", wz_on_use))]
-mod tests {
-    use super::*;
-    use wz_session_core::link_admission::LinkBook;
-
-    /// Where the tables take their memory on use, the link admission's rows are the heap's, one
-    /// for each of the plan's links, and a heap that refuses them refuses the open as memory, by
-    /// the bytes of the rows. Turned red by rows of another count, or a refusal of other bytes or
-    /// of another kind.
-    #[test]
-    fn the_admissions_rows_are_the_plans_links_and_their_refusal_is_memory() {
-        let order = wz_session_core::policy::SessionPolicy::defaults().link_tie_order();
-        let book = LinkBook::over(&[0x01], order, admission_rows(4).expect("four rows"));
-        assert_eq!(
-            book.rows(),
-            wz_session_core::limit_binding::Quota::at_most(4)
-        );
-        let past = usize::MAX / LinkBook::row_bytes();
-        assert_eq!(
-            admission_rows(past).err(),
-            Some(ArenaRefused::NoMemory {
-                bytes: past * LinkBook::row_bytes()
-            })
-        );
-    }
+/// The watches of the peers' declarations `limits` admits, at most the build's: refused where they
+/// are past it, before the open takes anything.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+fn watch_rows<Abi: EngineCallbacks>(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+    DeclWatches::<Abi::DeclWatch>::rows(limits).map_err(ArenaRefused::Lend)
 }

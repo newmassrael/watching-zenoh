@@ -93,8 +93,7 @@ fn scripts_by_name(corpus: &Corpus) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let globbed = |dir: &str, suffix: Option<&str>| -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = corpus
-            .entries()
-            .iter()
+            .entries_in(&[format!("{dir}*")])
             .filter(|(_, entry)| entry.is_blob())
             .filter_map(|(path, _)| {
                 let name = path.strip_prefix(dir)?;
@@ -333,8 +332,7 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
     }
     let mut hook_text = String::new();
     let mut hooks: Vec<&String> = corpus
-        .entries()
-        .iter()
+        .entries_in(&[".githooks/*"])
         .filter(|(path, entry)| {
             entry.is_blob()
                 && path

@@ -36,6 +36,8 @@ use super::get::{ask, remote_get};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
+#[cfg(wz_owners)]
+use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
@@ -694,7 +696,9 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
             ),
         )
         .expect("the engine has queryables in this build");
-    until("the client's face", || listener.faces_up() == 1);
+    until("the client's queryable heard", || {
+        listener.peers_answering("demo/left/x") == 1
+    });
     let mut opts = remote_get();
     opts.timeout_ms = 300;
     let told: Vec<_> = (0..GETS)
@@ -1962,7 +1966,10 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     let stop = AtomicBool::new(false);
     let churning = AtomicBool::new(true);
     let hands = || listener.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst);
-    let aparts = || listener.takes.pushes_without_the_session();
+    let aparts = || {
+        listener.takes.repeats.load(Ordering::SeqCst)
+            - listener.takes.keys_named.load(Ordering::SeqCst)
+    };
     let (mut pushes, mut apart) = (0, 0);
     std::thread::scope(|scope| {
         for _ in 0..readers {
@@ -2049,7 +2056,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
 
 /// Two program threads read a listener's two client links at once while a subscriber on the key
 /// the clients put on is declared and undeclared over and over, each Push handed with nothing of
-/// the session held (`pinned`'s `hand_push_apart`) over the rows its tables tell
+/// the session held (`Session::name_repeat`) over the rows its tables tell
 /// (`published`): every put is heard once and in each peer's order by the steady subscriber, and
 /// no churned subscriber's call begins after its undeclaration returned. The session's lock is not
 /// handed from Push to Push: a link's Pushes after the first that keeps what they are read by are
@@ -2386,7 +2393,7 @@ fn two_peers_puts_heard_a_second() {
 /// Where the faces go to the pool's owners (`owners`), the puts two peers flood a listener with
 /// take the session's lock at most once a put, for its dispatch where the face's turn hands the
 /// Push to its subscribers under the session's lock (zenoh-pico takes its session's mutex to hand a
-/// sample on, upstream reads its tables) and not apart from it (`pinned`'s `hand_push_apart`),
+/// sample on, upstream reads its tables) and not apart from it (`repeats`),
 /// and at no site of the read's own once a put: the reader's seat
 /// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
 /// its wait is its own set's, gathered by no read of the session's, and the takes through `live`
@@ -3118,7 +3125,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     assert!(SessionDrive::read_task_is_running(&*listener));
 }
 
-/// A callback that marks its wait (`Session::blocking_in_callback`) leaves the other face its
+/// A callback that marks its wait (`mark_wait_in_callback`) leaves the other face its
 /// owner holds to another owner at once, one not in a turn, in a pool two owners wide holding
 /// three faces: two of them are one owner's, which a put on each in turn finds by the thread its
 /// callback ran on; the first of the two waits in its callback for the second's, which runs on the
@@ -3137,7 +3144,7 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     });
     in_pool(&listener, pool_of(2));
     assert!(
-        !listener.blocking_in_callback().holds(),
+        matches!(listener.mark_wait_in_callback(), CallbackWait::NoOwner),
         "CONTROL: the test's thread is no owner"
     );
     // The engine outlives every callback: the close joins the owners' turns before it goes.
@@ -3174,8 +3181,8 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
                     let engine = unsafe { &*(at as *const Engine) };
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
-                    let blocked = engine.blocking_in_callback();
-                    if blocked.holds() {
+                    let blocked = engine.mark_wait_in_callback();
+                    if matches!(blocked, CallbackWait::Marked(_)) {
                         marks.fetch_add(1, Ordering::SeqCst);
                     }
                     let bound = Instant::now() + BOUND;
@@ -3244,13 +3251,13 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     );
 }
 
-/// A callback that marks its wait in a pool one owner wide leaves its owner's other face waiting:
-/// no owner is made for the wait, as the pool's width stands from the open, and the second face's
-/// callback runs on the same owner once the first returned. The first callback is held at a gate
-/// the test opens once the second put is sent. CONTROL: both puts heard, the mark held the owner,
-/// and one owner ran before the wait. Turned red by an owner made past the
-/// width for a blocked one (`OwnerPool::block_here`, `OwnerPool::choose`): two run, the second
-/// callback runs while the first waits, on a thread of its own.
+/// A callback in a pool one owner wide is refused its mark, told that none may wait, since its wait
+/// leaves its owner's other face waiting: no owner is made for it, as the pool's width stands from
+/// the open, and the second face's callback runs on the same owner once the first returned. The
+/// first callback blocks unmarked at a gate the test opens once the second put is sent. CONTROL:
+/// both puts heard, and one owner ran before the wait. Turned red by a mark given to the only owner
+/// (`OwnerPool::block_here`), or by an owner made past the width (`OwnerPool::choose`): two run,
+/// the second callback runs while the first waits, on a thread of its own.
 #[cfg(wz_owners)]
 #[test]
 fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_its_end() {
@@ -3290,8 +3297,9 @@ fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_it
                     words.lock().unwrap().push(wz_platform::os::current_word());
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
-                    let blocked = engine.blocking_in_callback();
-                    if blocked.holds() {
+                    let blocked = engine.mark_wait_in_callback();
+                    let none = CallbackWaitRefused::Owners { waits: 0 };
+                    if matches!(blocked, CallbackWait::Refused(refused) if refused == none) {
                         marks.fetch_add(1, Ordering::SeqCst);
                         let _ = gate.lock().unwrap().recv_timeout(STALL);
                     }
@@ -3311,7 +3319,7 @@ fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_it
     });
     assert_eq!(pool.owners_now(), 1, "CONTROL: one owner before the wait");
     put(&peers[0]);
-    until("the first callback marked its wait", || {
+    until("the first callback refused its mark", || {
         marked.load(Ordering::SeqCst) == 1
     });
     put(&peers[1]);
@@ -3329,7 +3337,7 @@ fn a_callback_that_marks_its_wait_in_a_pool_one_wide_leaves_its_other_face_to_it
     drop(peers);
     assert!(
         marked.load(Ordering::SeqCst) >= 1,
-        "CONTROL: the callback's mark held its owner"
+        "the callback was refused its mark"
     );
     assert_eq!(most.load(Ordering::SeqCst), 1, "one callback ran at a time");
     let ran = ran_on.lock().unwrap().clone();
@@ -3738,14 +3746,16 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
 /// (`GetSend::told` from the request's write), by a write that waits for the held place before it
-/// goes to the free one's peer (`Session::own_after_take`), or by a gone face's place left owed in the get's row,
-/// which keeps the get standing until its deadline.
+/// goes to the free one's peer (`Session::request_pass`), or by a gone face's place left owed in the get's
+/// row, which keeps the get standing until its deadline.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (mut peers, asked) = answering_peers(&endpoint);
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/back/x") == 2
+    });
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
         // The first client's link was taken into the first row.
@@ -3821,7 +3831,7 @@ fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 
 /// A get's request goes to the face whose place comes free first while another's stays held,
 /// though both were held at its first pass and the free one comes later in the table. CONTROL:
 /// the first pass found both places held. Turned red by a pass after the first that waits for each
-/// held place in the order of the table (`Session::own_after_take` waiting while two are held),
+/// held place in the order of the table (`Session::request_pass` waiting while two are held),
 /// which waits on the first while the second is free.
 #[cfg(all(
     wz_request_after_take,
@@ -3833,7 +3843,9 @@ fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 
 fn a_gets_request_goes_to_the_place_that_comes_free_first_while_another_stays_held() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (_peers, asked) = answering_peers(&endpoint);
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/back/x") == 2
+    });
     let total = || {
         asked
             .iter()
@@ -3893,7 +3905,7 @@ fn thread_cpu_us() -> u64 {
 /// A get's request that finds two places held for a second waits for them at a look's pace and
 /// spends far less of a CPU than the second on its tries: a tenth at most. CONTROL: it tried the
 /// places again while both were held. Turned red by a pass that tries the held places again with
-/// no pause between its tries (`Session::own_after_take` spinning alone).
+/// no pause between its tries (`Session::request_pass` spinning alone).
 #[cfg(all(
     unix,
     wz_request_after_take,
@@ -3906,7 +3918,9 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
     const HELD: Duration = Duration::from_secs(1);
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (_peers, asked) = answering_peers(&endpoint);
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/back/x") == 2
+    });
     let (spent_us, tries) = std::thread::scope(|scope| {
         let mut asking = None;
         let mut tries = 0;
@@ -3956,7 +3970,21 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
 fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let peer = client(&endpoint, 0xc1);
-    until("the face", || listener.faces_up() == 1);
+    peer.declare_entity_on_wire(
+        "demo/went/**",
+        WireKey::literal(),
+        None,
+        wz_capi_port::ListenerAsk::queryable(
+            Locality::Any,
+            false,
+            false,
+            crate::tests::answering(&peer.0, |_query, _out| {}),
+        ),
+    )
+    .expect("the engine has queryables in this build");
+    until("the peer's queryable heard", || {
+        listener.peers_answering("demo/went/x") == 1
+    });
     // The face at place 0 refuses the get's message at its write and keeps its link.
     listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     let (refused, leg) = ask(&*listener, "demo/went/x", &remote_get(), None);
@@ -4048,7 +4076,9 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
         )
         .expect("the engine has queryables in this build");
     }
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/kept/x") == 2
+    });
     // The link of the face at place 0 refuses the get's message at its write.
     listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     // A deadline past the wait's bound: a leg left owed would keep the get standing past it.
@@ -4116,7 +4146,9 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
         )
         .expect("the engine has queryables in this build");
     }
-    until("both faces", || listener.faces_up() == 2);
+    until("both peers' queryables heard", || {
+        listener.peers_answering("demo/report/x") == 2
+    });
     // The link of the face at place 0 refuses the get's message at its write.
     listener.takes.refuse_own_at.store(1, Ordering::SeqCst);
     let reported = super::get::Reported::with_room(4);

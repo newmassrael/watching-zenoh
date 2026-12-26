@@ -122,7 +122,7 @@ fn find_definitions(
 ) -> Result<Vec<(String, usize)>, wz_corpus::Error> {
     let pattern = fn_def_pattern(name);
     let mut hits = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{src_root}/**/*.rs")]) {
         let path = file.path();
         if !path.starts_with(&format!("{src_root}/")) || !path.ends_with(".rs") {
             continue;
@@ -229,12 +229,7 @@ fn findings(corpus: &Corpus) -> Result<(Vec<String>, Vec<String>), wz_corpus::Er
             segments[segments.len() - 1],
         );
         let src_root = format!("crates/{}/src", crate_snake.replace('_', "-"));
-        let src_prefix = format!("{src_root}/");
-        if !corpus
-            .files()
-            .iter()
-            .any(|f| f.path().starts_with(&src_prefix))
-        {
+        if !corpus.holds_under(&src_root) {
             problems.push(format!(
                 "{codec}: witness `{path_str}` names crate `{crate_snake}`, but {src_root} is not \
                  a directory"

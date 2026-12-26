@@ -1,0 +1,13 @@
+title = "a link's carrier is read without its whole statement"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-insert-once-1226"
+change = "I80b330a6ab9ce789fa813f0b1a7765177a544717"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# About 85 instructions of a second session's prepare, estimated of the one reading OC-3a leaves.
+estimate = [-20, 0]
+deletes = []
+adds = []

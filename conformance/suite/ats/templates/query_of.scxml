@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The indication of a query the queryable `queryable` received, on `selector`; the handle of the
+  query is `query`.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="query_of"
+       sce:type="record:TmpUpper">
+  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+  <datamodel>
+    <data id="queryable" sce:type="uint64" sce:direction="in"/>
+    <data id="query" sce:type="uint64" sce:direction="in"/>
+    <data id="selector" sce:type="string[255]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="indication">
+      <sce:record-match>
+        <sce:any-value field="at_ns"/>
+        <sce:union-match field="report" variant="QUERY">
+          <sce:record-match>
+            <sce:specific field="queryable" param="queryable"/>
+            <sce:specific field="query" param="query"/>
+            <sce:specific field="selector" param="selector"/>
+            <sce:any-value-or-none field="payload"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

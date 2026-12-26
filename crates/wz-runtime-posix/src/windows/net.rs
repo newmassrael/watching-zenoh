@@ -80,6 +80,23 @@ fn ignore_unreachable_reports(socket: ws::SOCKET) -> Result<(), i32> {
     }
 }
 
+/// Mark what `socket`, an IPv4 one where `ipv4` and an IPv6 one otherwise, sends with the traffic
+/// class `class`, as written (`IP_TOS`, a `DWORD`). An IPv6 socket is not marked here, as upstream
+/// leaves it unmarked on Windows: `Ok(false)`, and nothing is set.
+#[cfg(any(feature = "host-multicast", feature = "link-socket-place"))]
+pub(super) fn set_traffic_class(
+    socket: ws::SOCKET,
+    ipv4: bool,
+    class: u32,
+) -> Result<bool, WindowsNetError> {
+    if !ipv4 {
+        return Ok(false);
+    }
+    set_option(socket, ws::IPPROTO_IP, ws::IP_TOS, &class)
+        .map(|()| true)
+        .map_err(WindowsNetError::MulticastOption)
+}
+
 impl WindowsUdpSocket {
     /// A socket of `at`'s family bound to `at`, opened by Winsock's own calls: what every stack
     /// of these sockets binds through ([`DatagramSocket::bind`]), whose network is the host's.
@@ -257,12 +274,7 @@ impl WindowsUdpSocket {
     /// `Ok(false)`, and nothing is set.
     #[cfg(feature = "host-multicast")]
     pub(crate) fn set_traffic_class(&self, class: u32) -> Result<bool, WindowsNetError> {
-        match bound_at(self.socket) {
-            SocketAddr::V4(_) => set_option(self.socket, ws::IPPROTO_IP, ws::IP_TOS, &class)
-                .map(|()| true)
-                .map_err(WindowsNetError::MulticastOption),
-            SocketAddr::V6(_) => Ok(false),
-        }
+        set_traffic_class(self.socket, bound_at(self.socket).is_ipv4(), class)
     }
 
     /// Wait up to `timeout_us` microseconds for this socket to take another datagram.
@@ -429,6 +441,22 @@ impl DatagramSocket for WindowsUdpSocket {
         Self::bind(at)
     }
 
+    // Winsock binds no socket to a device, so the name is passed over, as zenoh passes it there.
+    #[cfg(feature = "link-socket-place")]
+    fn bind_to_device(&self, iface: &str) -> Result<(), WindowsNetError> {
+        wz_runtime_coop::socket_place::tell_unbound(iface);
+        Ok(())
+    }
+
+    #[cfg(feature = "link-socket-place")]
+    fn mark_packets(&self, class: u32) -> Option<Result<bool, WindowsNetError>> {
+        Some(set_traffic_class(
+            self.socket,
+            bound_at(self.socket).is_ipv4(),
+            class,
+        ))
+    }
+
     fn local(&self) -> SocketAddr {
         bound_at(self.socket)
     }
@@ -498,7 +526,7 @@ impl DatagramSocket for WindowsUdpSocket {
         crate::hold_for(timeout_us)
     }
 
-    #[cfg(feature = "multicast-send-hold")]
+    #[cfg(any(feature = "multicast-send-hold", feature = "room-promises"))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         crate::measured(|| {
             super::poll_writable(

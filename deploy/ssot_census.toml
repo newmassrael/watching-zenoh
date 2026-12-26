@@ -1676,20 +1676,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:KindRows"
-count = 2
-bytes = 178
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-port/src/abi_places.rs:110",
-  "crates/wz-session-core/src/on_use.rs:1197",
-]
-source = "crates/wz-session-core/src/on_use.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:LentBytes"
 count = 2
 bytes = 343
@@ -2721,6 +2707,7 @@ bytes = 3206
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capture/src/filter.rs:533",
   "crates/wz-session-core/src/driver_loop.rs:1063",
@@ -3013,6 +3000,7 @@ count = 2
 bytes = 585
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/engine/direct.rs:7350",
   "crates/wz-capture/src/fields_json.rs:3933",
@@ -5746,21 +5734,20 @@ register = []
 why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:DeclaredKind=GroupDeclaration=Plane=ResourceLabel=RetractedEntity"
-count = 5
-bytes = 1390
+key = "shape:DeclaredKind=GroupDeclaration=ResourceLabel=RetractedEntity"
+count = 4
+bytes = 1014
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-package-face/src/lib.rs:52",
-  "crates/wz-router-core/src/router_forward/declaration_ids.rs:35",
-  "crates/wz-session-core/src/declare_form.rs:28",
-  "crates/wz-session-core/src/declare_form.rs:119",
+  "crates/wz-session-core/src/declare_form.rs:32",
+  "crates/wz-session-core/src/declare_form.rs:133",
   "crates/wz-session-core/src/stats_registry.rs:176",
 ]
 source = "crates/wz-package-face/src/lib.rs"
 register = []
-why = "3 members, the same set, in 3 crates"
+why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:Edge=PicoBound=ResolvedBound=TimeBound"
@@ -7415,20 +7402,6 @@ register = []
 why = "3 field(s) copied by ze_closure_miss_loan"
 
 [[second_form]]
-key = "form:wz-capi-pico::session_counts::zext_session_counts_t~wz-capi-port::link_facts::SessionCounts"
-count = 2
-bytes = 1675
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico/src/session_counts.rs:24",
-  "crates/wz-capi-port/src/link_facts.rs:132",
-]
-source = "crates/wz-capi-port/src/link_facts.rs"
-register = []
-why = "9 field(s) copied by of"
-
-[[second_form]]
 key = "form:wz-capi-pico::session_groups::GroupOptions~wz-capi-pico::session_groups::zext_group_options_t"
 count = 2
 bytes = 456
@@ -8478,20 +8451,6 @@ sites = [
 source = "crates/wz-session-core/src/session_init_params.rs"
 register = []
 why = "3 field(s) copied by of"
-
-[[second_form]]
-key = "form:wz-session-core::key_arena::KeyCounts~wz-session-core::on_use::KeyBudget"
-count = 2
-bytes = 589
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-session-core/src/key_arena.rs:358",
-  "crates/wz-session-core/src/on_use.rs:1272",
-]
-source = "crates/wz-session-core/src/on_use.rs"
-register = []
-why = "4 field(s) copied by counts"
 
 [[second_form]]
 key = "form:wz-session-core::lent_push::BodyParts~wz-session-core::metadata::PushMetadata"
@@ -10366,20 +10325,6 @@ sites = [
   "crates/wz-tls-record/src/quic.rs:78",
 ]
 source = "crates/wz-quic/src/protect.rs"
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
-key = "const:SCOUT_CYCLE_MS=1000"
-count = 2
-bytes = 27
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-ap-demo/src/runner.rs:953",
-  "crates/wz-capi-core/src/scouting.rs:59",
-]
-source = "crates/wz-capi-core/src/scouting.rs"
 register = []
 why = "one name and one value in 2 files"
 

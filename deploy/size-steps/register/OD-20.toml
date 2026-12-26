@@ -1,0 +1,11 @@
+title = "a document is read by one loop over one table"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 129 of the 240 code lines a profile's document takes of a first prepare, estimated.
+estimate = [-3000, 0]
+deletes = ["read_policies', read_limits', read_gossip's, read_groups', read_link_sets' and read_e2e's loops", "read_more_rows and the tables of RowMember"]
+after = ["OD-10"]

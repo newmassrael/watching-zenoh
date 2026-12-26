@@ -1,0 +1,18 @@
+title = "a region laid out when the build is compiled keeps its numbers in 32 bits, and what its set shares once"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.13"
+status = "branch"
+branch = "ao-region-words-1225"
+change = "I295102228438dd2e0ae368037bd7ba97381ba801"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A diet: each of the four images is to be no larger and no RAM is taken. A region was 496 B and is
+# 240 in the form of several threads over a program's transport; the package's extended form holds 14.
+# The images' estimate is a region of theirs for each of the kinds they open.
+estimate = [-1000, 0]
+# Read of the branch with the on-use form's deletion under it, against main; PRESET_REGIONS alone is
+# 816 B of the pdef's and 864 of the api's.
+measured = ["nostd=+0", "pdef=-960", "api=-864"]
+deletes = ["`ArenaRegion` and the open of one region apart from a set (`Session::open_region`)", "the refusal in each region (`RegionPlan`)", "the links' shape, the lookup's place and the limits' mark in each region (`LaidFrom` of one)", "the second record of a program's links' rows (`ProgramLinks::links`), kept in the counts' own width"]
+after = ["AO-const-plan"]

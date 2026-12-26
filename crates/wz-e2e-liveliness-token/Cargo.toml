@@ -1,32 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# wz-e2e-liveliness-token — minimal single-purpose e2e consumer binary
-# that pins EXACTLY the liveliness-token-DECLARER subset and proves the
-# R283 inbound-Interest response interoperates end-to-end against a
-# foreign zenoh-pico z_get_liveliness querier.
+# wz-e2e-liveliness-token: declares a token a foreign zenoh-pico z_get_liveliness asks for, under
+# the liveliness-token facade subset, pinned below. Its source uses the token declaration alone,
+# with no cfg; wz-e2e-liveliness is the subscribing side.
 #
-# Symmetric sibling of wz-e2e-liveliness (the SUBSCRIBER side). Where
-# that binary observes a foreign declarer's token, this one IS the
-# declarer: it declares a LivelinessToken and answers a foreign
-# subscriber's / querier's inbound liveliness Interest with that token
-# (R283). Same single-purpose-crate rationale as the rest of the
-# wz-e2e-* family — its source uses ONLY the liveliness-token declare
-# surface, so it compiles under the declarer subset with ZERO cfg.
+# A binary of its own rather than wz-ap-demo --declare-token: z_get_liveliness asks once, for the
+# tokens that stand as its Interest is read. This binary declares before it reads any message, so
+# the token stands whenever the Interest comes.
 #
-# Why a DEDICATED declarer binary rather than reusing wz-ap-demo
-# --declare-token for the R283 e2e: wz-ap-demo declares its token in a
-# background task gated on Established, which races a foreign querier's
-# inbound Interest. A one-shot CURRENT querier (z_get_liveliness, no
-# future subscription) only learns the token via the R283 reply, so if
-# the Interest is processed before the background declare registers the
-# token the query resolves empty. This binary declares its token
-# SYNCHRONOUSLY right after the session reaches Established and BEFORE it
-# enters the drive loop, so the token is always registered before any
-# inbound Interest is processed — a deterministic R283 proof.
-#
-# Layer E2 (scripts/run-ci.sh) builds this under its pinned subset and
-# drives the liveliness query/response round-trip against z_get_liveliness.
+# Layer E2 (scripts/run-ci.sh) builds it by itself and runs the round trip against
+# z_get_liveliness.
 
 [package]
 name = "wz-e2e-liveliness-token"
@@ -37,28 +21,15 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "Minimal liveliness-token-declarer facade-subset e2e consumer — proves the R283 interest-response interoperates with zenoh-pico z_get_liveliness on the wire."
+description = "Minimal liveliness-token-declarer facade-subset e2e consumer, proving the answer to a liveliness Interest interoperates with zenoh-pico z_get_liveliness on the wire."
 
 [[bin]]
 name = "wz-e2e-liveliness-token"
 path = "src/main.rs"
 
 [dependencies]
-# The smallest coherent facade subset that DECLARES a liveliness token
-# AND answers an inbound liveliness Interest (R283), default-features off
-# so no other plane leaks in.
-#
-# Composition: the shared handshake core + `liveliness-token`. The
-# R311fg-era `transport-batching` pin is gone (R311kl): the INIT
-# batch_size negotiation is core transport now, so the foreign
-# handshake no longer needs the feature. The declarer needs NO
-# `declare-interest` (that is the SUBSCRIBER's outbound-Interest feature);
-# it RECEIVES the inbound Interest (always-decoded, ungated) and REPLIES
-# via `codec-declare`, which `liveliness-token` transitively pulls
-# (liveliness-token -> declare-token -> codec-declare). No pubsub /
-# query / subscriber planes — this binary only declares + responds.
 wz = { path = "../wz", default-features = false, features = [
-    "runtime-tokio",
+    "runtime-coop-host",
     "transport-unicast",
     "transport-link-tcp",
     "transport-keepalive",
@@ -73,13 +44,12 @@ wz = { path = "../wz", default-features = false, features = [
     "keyexpr-canon",
     "liveliness-token",
 ] }
-# The shared acceptor scaffolding (bind/accept/open/drive/teardown +
-# env_logger + tokio runtime). This binary carries only its CLI parsing
-# and the declare_token setup closure. The harness's setup-before-drive
-# ordering gives the deterministic R283 ordering this binary needs (the
-# token is registered before any inbound Interest is processed).
+# The session the binary runs on.
 wz-e2e-harness = { path = "../wz-e2e-harness" }
 log = "0.4"
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

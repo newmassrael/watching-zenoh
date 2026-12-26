@@ -155,7 +155,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   and each upstream defconfig resolves to its original's values
     --check-equivalence           the pinned kconfiglib and the copy Zephyr runs give the same
                                   configuration from the defaults and every registered profile
-    --check                       hold every derived file, caps.rs and the three manifests to it
+    --check                       hold every derived file, caps.rs and the manifests to it
     --selftest                    drive the reader, the derivations and the check on what can be wrong
 
 ## Presets (re-validated strictly; a registered profile is a versioned contract)
@@ -168,10 +168,10 @@ defaults in the order given, strictly. A symbol the tree does not have, a value 
 range refuses, an assignment its dependencies do not allow and a header of another catalogue
 are each an error, not a warning.
 
-## Why a declaration and not three manifests and a Rust row
+## Why a declaration and not two manifests and a Rust row
 
-wz-capi-core, wz-capi-pico and wz-capi-c each spell the same capability graph by hand in
-`[features]`. Three hand-kept copies drift: `peer-scouting` implies `scout`, and a manifest that
+wz-capi-pico and wz-capi-c each spell the same capability graph by hand in `[features]`. Hand-kept
+copies drift: `peer-scouting` implies `scout`, and a manifest that
 forgot it would build a listener that cannot answer a Scout and say nothing. The declaration is the one
 place the graph is written; `--check` is what makes the manifests follow it. The manifests are
 checked, not generated, on purpose: Cargo cannot include a fragment, and each carries, beside the
@@ -190,9 +190,11 @@ limit and binds the name the code uses to the generated value.
      restricted to the capabilities the crate has; it forwards nothing to `wz-capi-core`: each
      ABI's sessions run on the cooperative engine, which takes nothing from the core, and a line
      naming the core's engine is what `tokio_exit_ratchet.py` refuses.
-  3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
-     `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
-     is the base plus every capability that is on by default.
+  3. The model is the declaration and no crate's: an engine has a feature only for a capability
+     whose code it carries, and its feature of that name turns on what its own code needs. A crate
+     that opens an original's sessions straight on the engine, with no ABI crate between (the Rust
+     API), is held by no manifest of rule 2, so what it turns on of the engine is closed under the
+     declared `implies`, as far as the engine has a feature for it (`straight_engine_findings`).
   4. The default features of each ABI crate are its base plus every capability it has that is
      on by default. A capability is on by default unless declared `default = "off"`, which is
      for a switch the reference library itself leaves off (pico's local delivery, its admin
@@ -224,10 +226,7 @@ limit and binds the name the code uses to the generated value.
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
      it: the policy's generated domain reads it, and allows upstream's value alone without it. So
      does the feature of the same name of each engine crate (`CARRIER_ENGINES`), whose own tests
-     of the value could otherwise never select it and would pass on nothing. The core ABI's
-     capability features name the capability alone, as its engine runs most of them one way, but
-     one forwards it where the core's original runs the policy at a value other than upstream's:
-     a build of that original's preset states that value, and its build would refuse it.
+     of the value could otherwise never select it and would pass on nothing.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
  13. Each original that gives a policy its own value has the feature `original-<original>` in
@@ -293,14 +292,18 @@ Usage:
 
 from __future__ import annotations
 
+import collections
 import functools
 import hashlib
 import importlib
 import importlib.util
 import argparse
+import contextlib
+import io
 import json
 import os
 import pathlib
+import pickle
 import re
 import shutil
 import subprocess
@@ -309,8 +312,10 @@ import textwrap
 from collections.abc import Callable
 from typing import NamedTuple
 
-# The siblings this module imports where it needs them.
+# The siblings, most of them imported where they are needed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -383,8 +388,11 @@ CAPS_RS =ROOT / "crates" / "wz-session-core" / "src" / "caps.rs"
 # The configuration-aware derivation's own spelling of the vocabulary and of `[os] always`
 # (docs/target-build-contract.md T9), held to this declaration by `--check`.
 OPEN_FACILITIES_RS = ROOT / "crates" / "wz-session-core" / "src" / "facilities.rs"
+#: Where the headers of wz's own C doors live (`zext.h`, its `zext/` headers, `zext_spi.h` and
+#: `zext_testing.h`), a path from the root: the one name the tools read it by. A shell script finds
+#: it with `scripts/lib/zext-include.sh`.
+ZEXT_INCLUDE = "crates/wz-capi-port/include"
 MANIFESTS = {
-    "core": ROOT / "crates" / "wz-capi-core" / "Cargo.toml",
     "pico": ROOT / "crates" / "wz-capi-pico" / "Cargo.toml",
     "c": ROOT / "crates" / "wz-capi-c" / "Cargo.toml",
 }
@@ -421,239 +429,6 @@ COPYRIGHT = "SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael"
 # ---------------------------------------------------------------------------------------------
 
 
-# A key of a table header as the reader takes it: bare, or quoted with no escape in it.
-TOML_HEADER_KEY = r"[A-Za-z0-9_-]+|'[^'\n]*'|\"[^\"\\\n]*\""
-
-
-def _header_key(written: str) -> str:
-    """The key a header names: a quoted one without its quotes."""
-    return written[1:-1] if written[:1] in ("'", '"') else written
-
-
-_INLINE_KEY = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=\s*")
-_INLINE_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
-_INLINE_INTEGER = re.compile(r"-?[0-9]+(?![0-9A-Za-z_.:+-])")
-_INLINE_BOOLEAN = re.compile(r"(?:true|false)(?![A-Za-z0-9_-])")
-
-
-def _inline_value(text: str, at: int, number: int) -> tuple[object, int]:
-    """The value of `text` that starts at `at` past any blank, of the shapes an inline table holds
-    (`read_decl_toml`), and where it ends: a basic string, an integer, a boolean, an inline table
-    of bare keys, each once, to such values, or an array of such values, the last comma there or
-    not."""
-    at = len(text) - len(text[at:].lstrip())
-    if text.startswith("{", at):
-        table: dict = {}
-        at = len(text) - len(text[at + 1:].lstrip())
-        if text.startswith("}", at):
-            return table, at + 1
-        while True:
-            key = _INLINE_KEY.match(text, at)
-            if key is None:
-                raise ValueError(f"line {number}: an inline table's key is bare: {text[at:]!r}")
-            if key.group(1) in table:
-                raise ValueError(f"line {number}: key `{key.group(1)}` of an inline table is set twice")
-            table[key.group(1)], at = _inline_value(text, key.end(), number)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-                continue
-            if text.startswith("}", at):
-                return table, at + 1
-            raise ValueError(f"line {number}: an inline table's entries are parted by commas and it "
-                             f"closes on its line: {text[at:]!r}")
-    if text.startswith("[", at):
-        items: list = []
-        at += 1
-        while True:
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith("]", at):
-                return items, at + 1
-            item, at = _inline_value(text, at, number)
-            items.append(item)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-            elif not text.startswith("]", at):
-                raise ValueError(f"line {number}: an array's elements are parted by commas and it "
-                                 f"closes on its line: {text[at:]!r}")
-    for shape, read in ((_INLINE_STRING, json.loads), (_INLINE_INTEGER, int),
-                        (_INLINE_BOOLEAN, lambda word: word == "true")):
-        found = shape.match(text, at)
-        if found:
-            return read(found.group(0)), found.end()
-    raise ValueError(f"line {number}: not a string, an integer, a boolean, an inline table or an "
-                     f"array: {text[at:]!r}")
-
-
-def _inline_line(rest: str, number: int) -> object:
-    """The value `rest`, the whole of what follows a key's `=` on line `number`: an inline table
-    or an array of inline tables (`_inline_value`), nothing after it."""
-    value, end = _inline_value(rest, 0, number)
-    if rest[end:].strip():
-        raise ValueError(f"line {number}: something follows an inline value: {rest[end:].strip()!r}")
-    return value
-
-
-def read_decl_toml(text: str) -> dict:
-    """The declaration file's TOML, read without `tomllib`.
-
-    `tomllib` is stdlib from python 3.11 and the hosted floor is 3.10, so importing it died in
-    Layer C0 on the first hosted run of the reader this one grew from. The declaration uses one
-    small shape and this reads exactly that: `[table]` and `[[array of tables]]` headers, and
-    `[array.table]`, a table of the last element of an array of tables opened before it (a
-    profile's `[profile.policies]`), or of a table, which it defines when nothing has, as TOML
-    does (a cargo configuration's `[target.<triple>]`), and so on for a header of more keys, each
-    key before the last a table it defines when nothing has (a cargo configuration's
-    `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
-    escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
-    line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
-    integers (a limit's `range`), or an inline table of bare keys, each once, to strings, integers,
-    booleans, inline tables and arrays of them (a policy's `wire_codes`), or an array of such tables
-    (an action's `sources` in bx.toml), each on its line; an
-    array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
-    hold, the last comma there or not, whether its first string is on the line of its `[` or after it
-    (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
-    `[land.merge.<name>] paths`, which `merge_keeps_parents_gate.py` reads); a `'''`
-    literal string whose lines run to the closing `'''` (the newline right after the opening
-    delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
-    with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
-    expression of bx.toml, `kconfig_tool_prefix`); `#` comments on lines of their own. Anything else is refused by line
-    number rather than skipped, so the file cannot grow a shape this reader silently drops.
-    `--selftest` holds it to `tomllib` wherever the interpreter has one.
-
-    It is the repository's one reader of TOML for a script that runs on the floor interpreter:
-    a ledger round's descriptor (`round_descriptor.py`) and the cargo configuration files a size
-    case names (`capability_cost_gate.read_config_tables`) are read with it too.
-    """
-    root: dict = {}
-    table = root
-    lines = text.splitlines()
-    number = 0
-    while number < len(lines):
-        raw = lines[number]
-        number += 1
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        header = re.fullmatch(rf"\[\[({TOML_HEADER_KEY})\]\]|\[({TOML_HEADER_KEY})\]", line)
-        if header:
-            if header.group(1) is not None:
-                name = _header_key(header.group(1))
-                tables = root.setdefault(name, [])
-                if not isinstance(tables, list):
-                    raise ValueError(f"line {number}: `[[{name}]]` names a key set before it as "
-                                     "no array of tables")
-                table = {}
-                tables.append(table)
-            else:
-                name = _header_key(header.group(2))
-                table = root.setdefault(name, {})
-                if not isinstance(table, dict):
-                    raise ValueError(f"line {number}: `[{name}]` names a key set before it as "
-                                     "no table")
-            continue
-        sub = re.fullmatch(rf"\[((?:{TOML_HEADER_KEY})(?:\.(?:{TOML_HEADER_KEY}))+)\]", line)
-        if sub:
-            keys = [_header_key(key) for key in re.findall(TOML_HEADER_KEY, sub.group(1))]
-            owner = root
-            for depth, key in enumerate(keys[:-1]):
-                node = owner.setdefault(key, {})
-                if isinstance(node, list):
-                    node = node[-1] if node else None
-                if not isinstance(node, dict):
-                    raise ValueError(f"line {number}: `[{'.'.join(keys)}]` names a value at "
-                                     f"`{'.'.join(keys[:depth + 1])}`, not a table or an array of tables")
-                owner = node
-            child = keys[-1]
-            if child in owner:
-                raise ValueError(f"line {number}: `{child}` of `{'.'.join(keys[:-1])}` is set twice")
-            table = owner[child] = {}
-            continue
-        pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", line)
-        if not pair:
-            raise ValueError(f"line {number}: not a shape this reader knows: {line!r}")
-        key, rest = pair.group(1), pair.group(2)
-        if rest == "'''":
-            start = number
-            body: list[str] = []
-            while number < len(lines) and lines[number] != "'''":
-                body.append(lines[number])
-                number += 1
-            if number == len(lines):
-                raise ValueError(f"line {start}: a ''' string is never closed")
-            number += 1
-            value: object = "\n".join(body) + "\n"
-        elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
-            value = rest[3:-3]
-        elif rest.startswith("'''"):
-            raise ValueError(f"line {number}: a ''' string opens a line of its own")
-        elif re.fullmatch(r"'[^'\n]*'", rest):
-            value = rest[1:-1]
-        elif rest.startswith("{") or re.match(r"\[\s*\{", rest):
-            # An inline table on one line (a policy's `wire_codes`), or an array of them (bx.toml's
-            # `sources` of an action).
-            value = _inline_line(rest, number)
-        else:
-            try:
-                value = json.loads(rest)
-            except ValueError:
-                if not rest.startswith("["):
-                    raise ValueError(
-                        f"line {number}: value is not a one-line string, integer, boolean or array"
-                    ) from None
-                value, number = _string_array_lines(lines, number, rest[1:])
-            # `true` and `false` are spelled alike in TOML and JSON; a bool is an int to Python, so it
-            # is named first and on purpose.
-            if not (
-                isinstance(value, (bool, str, int))
-                or (isinstance(value, list) and all(isinstance(x, str) for x in value))
-                or (isinstance(value, list) and value
-                    and all(isinstance(x, int) and not isinstance(x, bool) for x in value))
-            ):
-                raise ValueError(f"line {number}: value is not a string, integer, boolean, string "
-                                 "array or integer array")
-        if key in table:
-            raise ValueError(f"line {number}: key `{key}` is set twice")
-        table[key] = value
-    return root
-
-
-_ARRAY_STRING = re.compile(r'\s*("(?:[^"\\\n]|\\.)*")\s*(,?)')
-
-
-def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list[str], int]:
-    """The strings of the array whose `[` opens on line `opened` (1-based), `first` being what
-    follows the `[` there, and the line of the `]` that closes it: strings parted by commas, as
-    many to a line as the lines hold, the last comma there or not."""
-    items: list[str] = []
-    parted = True
-    for number in range(opened, len(lines) + 1):
-        text = (first if number == opened else lines[number - 1]).strip()
-        at = 0
-        while at < len(text):
-            if text[at] == "]":
-                if text[at + 1:].strip():
-                    raise ValueError(f"line {number}: something follows the `]` that closes an array: "
-                                     f"{text[at + 1:].strip()!r}")
-                return items, number
-            m = _ARRAY_STRING.match(text, at)
-            if m is None:
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a "
-                                 f"string: {text[at:]!r}")
-            if not parted:
-                raise ValueError(f"line {number}: no comma parts this element from the one before it")
-            item = json.loads(m.group(1))
-            if not isinstance(item, str):
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a string")
-            items.append(item)
-            parted = m.group(2) == ","
-            at = m.end()
-            while at < len(text) and text[at].isspace():
-                at += 1
-    raise ValueError(f"line {opened}: an array that runs over lines is never closed")
-
-
 class DeclarationRefused(ValueError):
     """A declaration this reader's rules refuse, the findings in its words: what the declaration
     says, not a fault of the reader, so a reader of many commits can tell the two apart."""
@@ -665,13 +440,38 @@ class DeclarationRefused(ValueError):
 UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
 
 
+@functools.lru_cache(maxsize=4)
+def _decl_kept(text: str) -> bytes:
+    """`read_decl_toml(text)`, kept: resolving one build loads the declaration three times, and a gate
+    resolves a build an arm. As bytes, so each load is a reading of its own to change."""
+    return pickle.dumps(read_decl_toml(text), pickle.HIGHEST_PROTOCOL)
+
+
+#: The declarations this process found nothing wrong with, by their text: the ABIs whose lib.rs each was held to
+#: (`rider_findings`, the one rule that reads beside the declaration), and what those held.
+_JUDGED: collections.OrderedDict[str, tuple[list[str], dict[str, str]]] = collections.OrderedDict()
+JUDGED_KEPT = 4
+
+
 def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
     """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
-    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
-    data = read_decl_toml(path.read_text(encoding="utf-8"))
+    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set. A declaration that passed is
+    judged again only once its text or what it was held to is another."""
+    text = path.read_text(encoding="utf-8")
+    data = pickle.loads(_decl_kept(text))
     if validate is None:
         validate = not os.environ.get(UNJUDGED_ENV)
-    return decl_of(data) if validate else decl_shape(data)
+    if not validate:
+        return decl_shape(data)
+    held = _JUDGED.get(text)
+    if held is None or abi_lib_sources(held[0]) != held[1]:
+        decl = decl_of(data)
+        abis = sorted({abi for cap in data["capability"] if "rides_on_any" in cap for abi in cap["abis"]})
+        _JUDGED[text] = (abis, abi_lib_sources(abis))
+        if len(_JUDGED) > JUDGED_KEPT:
+            _JUDGED.popitem(last=False)
+        return decl
+    return decl_shape(data)
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
@@ -783,8 +583,8 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
 
 IMAGE_KEYS = {"id", "dir"}
 AXIS_KEYS = {"id", "image", "kconfig", "prompt", "default", "help"}
-OPTION_KEYS = {"id", "axis", "kconfig", "prompt", "requires", "implies", "upstream_on", "features",
-               "help", "basis"}
+OPTION_KEYS = {"id", "axis", "kconfig", "prompt", "requires", "implies", "upstream_on", "help",
+               "basis"}
 RULE_KEYS = {"image", "when", "features", "defaults"}
 
 
@@ -828,16 +628,6 @@ def validate_images(data: dict) -> list[str]:
             out.append(f"option {option.get('id')!r} names axis {option.get('axis')!r}, which is not declared")
             continue
         options[option["axis"]].append(option)
-        # `features`: the cargo features a build that chooses the option names: on the engine axis
-        # in the place of its ABI base's engine feature (`engine_features`), on any other global
-        # axis beside its list (`axis_option_features`).
-        named = option.get("features")
-        if named is not None and (not isinstance(named, list)
-                                  or not all(isinstance(f, str) and f for f in named)):
-            out.append(f"option {option.get('id')!r}: `features` is not an array of feature names")
-        if named is not None and not is_global(axes[option["axis"]]):
-            out.append(f"option {option.get('id')!r} of the image axis {option['axis']!r} names "
-                       f"features; only a global axis's option can")
         implied = option.get("implies")
         if implied is None:
             continue
@@ -1052,9 +842,10 @@ def abi_lib_sources(abis: list[str]) -> dict[str, str]:
     """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
     out = {}
     for abi in abis:
-        lib = MANIFESTS[abi].parent / "src" / "lib.rs"
-        if lib.is_file():
-            out[abi] = lib.read_text(encoding="utf-8")
+        if abi in MANIFESTS:
+            lib = MANIFESTS[abi].parent / "src" / "lib.rs"
+            if lib.is_file():
+                out[abi] = lib.read_text(encoding="utf-8")
     return out
 
 
@@ -3527,9 +3318,18 @@ def validate_limits(limits: list[dict]) -> list[str]:
 
 POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+# Who does what a policy says once a session's router speaks for it: one of the words, or the
+# values the router does as. `any` is the router in one way whatever the value.
+ON_NODE_KEY = "on_node"
+ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
+               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
+               ON_NODE_KEY}
+
+# The crates whose sources are the router: a policy one of them reads is the router's
+# (`router_policy_findings`).
+ROUTER_CRATES = ("wz-router-core", "wz-routing-graph", "wz-node-time")
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3560,6 +3360,76 @@ def policy_binding_problems(pid: str, pol: dict) -> list[str]:
     elif mutability is not None and "boundary" in pol:
         out.append(f"{where}: `boundary` is stated only by a 'quiescent' policy; its `mutability` "
                    f"is {mutability!r}")
+    return out
+
+
+def on_node_problems(pid: str, pol: dict) -> list[str]:
+    """Who does what a policy says once the session's router speaks for it (`on_node`): the
+    session, the router, the router in one way whatever the value, or the values the router does
+    as, some of the policy's and not all of them. Every policy states it: one that did
+    not would be a value a node was told and does not run."""
+    where = f"policy `{pid}`"
+    if ON_NODE_KEY not in pol:
+        return [f"{where}: it states no `{ON_NODE_KEY}`, who does what it says once the session's "
+                f"router speaks for it: one of {', '.join(ON_NODE_WORDS)}, or the values the "
+                "router does as"]
+    said = pol[ON_NODE_KEY]
+    if isinstance(said, str):
+        return [] if said in ON_NODE_WORDS else [
+            f"{where}: `{ON_NODE_KEY}` is {said!r}, one of {', '.join(ON_NODE_WORDS)} or a list"]
+    values = policy_values(pol)
+    if (not isinstance(said, list) or not said or len(set(map(str, said))) != len(said)
+            or any(v not in values for v in said)):
+        return [f"{where}: `{ON_NODE_KEY}` lists values of the policy, each once: {', '.join(values)}"]
+    if len(said) == len(values):
+        return [f"{where}: `{ON_NODE_KEY}` lists every value, which is `any`"]
+    return []
+
+
+def on_node_bits(pol: dict) -> int:
+    """The values of `pol` a session may run and become a node, a bit for each by its place."""
+    said = pol[ON_NODE_KEY]
+    values = policy_values(pol)
+    return sum(1 << at for at, value in enumerate(values) if isinstance(said, str) or value in said)
+
+
+def router_sources() -> dict[str, str]:
+    """What each source of the router (`ROUTER_CRATES`) but its tests says outside its comments."""
+    out: dict[str, str] = {}
+    for crate in ROUTER_CRATES:
+        for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+            rel = path.relative_to(ROOT)
+            if "tests" in path.stem or path.stem.startswith("test_") or "tests" in rel.parts:
+                continue
+            out[str(rel)] = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+    return out
+
+
+def policy_forms(text: str) -> dict[str, set[str]]:
+    """The accessors each form of the session core's `policy.rs` reads off a snapshot at once
+    (`ErrForm::of`), so what takes a form reads each of them."""
+    forms = re.finditer(r"impl (\w+) \{(?:(?!\nimpl )[\s\S])*?pub const fn of\(policy: &SessionPolicy\)"
+                        r" -> Self \{([\s\S]*?)\n    \}", text)
+    return {form[1]: set(re.findall(r"policy\.(\w+)\(\)", form[2])) for form in forms}
+
+
+def router_policy_findings(policies: list[dict], sources: dict[str, str],
+                           forms: dict[str, set[str]]) -> list[str]:
+    """Each policy's `on_node` against what the router's sources read: a policy that is the
+    router's is read there, by its accessor, by its type or in a form of several (`forms`), and one
+    that is not is read nowhere in it."""
+    out: list[str] = []
+    for pol in policies:
+        pid = pol["id"]
+        held_in = "".join(rf"|\b{form}::of\(" for form, read in forms.items() if snake(pid) in read)
+        reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b{held_in}")
+        readers = [name for name, text in sources.items() if reads.search(text)]
+        if pol[ON_NODE_KEY] == "router" and not readers:
+            out.append(f"policy `{pid}`: `{ON_NODE_KEY}` is 'router', and no source of "
+                       f"{', '.join(ROUTER_CRATES)} reads it")
+        elif pol[ON_NODE_KEY] != "router" and readers:
+            out.append(f"policy `{pid}`: {', '.join(readers)} reads it, so its `{ON_NODE_KEY}` is "
+                       f"'router', not {pol[ON_NODE_KEY]!r}")
     return out
 
 
@@ -3611,6 +3481,14 @@ CARRIER_FEATURE_PREFIX = "carries-"
 # one original's behaviour, and each other original's own build (its defconfig, its statement, the
 # session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
 ORIGINAL_DEFAULT_KEY = "original_default"
+# The cell of deploy/capi-pico-differential/cells.toml that judges zenoh-pico the defective side in
+# what a policy decides, as its key there. wz keeps the promise and never the defect (owner,
+# 2026-12-24), so the policy's `default` is what upstream runs, zenoh-pico's own value stays in
+# `ORIGINAL_DEFAULT_KEY`, and an ABI that stands in for zenoh-pico runs the `default`. This reader
+# holds the form; that the cell judges so, and names the policy and its default, is held where the
+# table is read (`capi_pico_differential.py --check`), so a row moves no build's inputs.
+DEFECT_KEY = "defect"
+_DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 
 
 # The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
@@ -3633,10 +3511,16 @@ def carrier_feature(pol: dict) -> str | None:
     return f"{CARRIER_FEATURE_PREFIX}{cid}" if cid is not None else None
 
 
-def original_policy_default(pol: dict, original: str) -> str:
+def original_own_value(pol: dict, original: str) -> str:
     """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
     policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
+
+
+def original_policy_default(pol: dict, original: str) -> str:
+    """The value a build that stands in for `original` gives `pol`: that original's own
+    (`original_own_value`), but where zenoh-pico's own is a defect (`DEFECT_KEY`) the `default`."""
+    return pol["default"] if DEFECT_KEY in pol and original == "zenoh-pico" else original_own_value(pol, original)
 
 
 def held_on_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
@@ -3940,6 +3824,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
         out += package_item_problems(pid, pol)
+        out += on_node_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -4048,13 +3933,22 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; a value of a carried
+    `pico_statement_findings`), and not the `default` where it is a defect (`DEFECT_KEY`); and zenoh's or zenoh-c's not the `default`; a value of a carried
     policy other than its first, which a build without the capability runs (`built_default`),
     only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
+    where = f"policy `{pid}`"
+    defect = pol.get(DEFECT_KEY)
+    if DEFECT_KEY in pol and (not isinstance(defect, str) or not _DEFECT_CELL.fullmatch(defect)):
+        return [f"{where}: `{DEFECT_KEY}` is {defect!r}, not the key of a cell that judges zenoh-pico "
+                "the defective side (deploy/capi-pico-differential)"]
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
-    where = f"policy `{pid}`"
+    first = "off" if pol.get("kind") == "bool" else (pol.get("choices") or [None])[0]
+    if DEFECT_KEY in pol and "capability" in pol and first != pol.get("default"):
+        return [f"{where}: a build without capability {pol['capability']!r} has its first value {first!r} alone, "
+                f"which is not the `default` that keeps the promise the cell of its `{DEFECT_KEY}` judges "
+                "broken: every build carries the code of a judged defect's cure, or the first value is the cure"]
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
@@ -4069,10 +3963,14 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
         elif value == pol.get("default") and original != "zenoh-pico":
             out.append(f"{where}: {original}'s value is its `default`; state it only where "
                        f"{original}'s own build differs")
-        elif value != pol.get("default") and original == "zenoh-pico":
+        elif value == pol.get("default") and DEFECT_KEY in pol and original == "zenoh-pico":
+            out.append(f"{where}: its `default` is zenoh-pico's own value {value!r}, which the cell of "
+                       f"its `{DEFECT_KEY}` judges a defect; the default is what upstream runs")
+        elif value != pol.get("default") and DEFECT_KEY not in pol and original == "zenoh-pico":
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
-                       "original that runs another states it here")
+                       "original that runs another states it here; where a cell judges zenoh-pico's "
+                       f"value a defect, the policy names it in `{DEFECT_KEY}`")
         elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
             out.append(f"{where}: {original}'s value is {value}, and capability "
@@ -4090,9 +3988,9 @@ _NOTE_ORIGINAL = re.compile(
 
 def note_original_value_problems(pid: str, pol: dict) -> list[str]:
     """What a policy's `upstream` note says an original runs, against the value its own build
-    gives the policy (`original_policy_default`). A sentence of the note that names one of the
+    gives the policy (`original_own_value`). A sentence of the note that names one of the
     policy's values in a code span says that each original it names outside its code spans runs
-    that value; a sentence that names a value other than the `default` names the original that
+    that value, a defect of zenoh-pico's too (`original_own_value`); a sentence that names a value other than the `default` names the original that
     runs it, and names one value, so the original it speaks of is plain. An original's behaviour
     is then stated where its defconfig, its statement and its ABI's sessions read it
     (`ORIGINAL_DEFAULT_KEY`), and not in prose alone."""
@@ -4125,7 +4023,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
                        "no original that runs it; a value other than the default is an original's "
                        f"own, named with it and stated in `[policy.{ORIGINAL_DEFAULT_KEY}]`")
         for original in originals:
-            own = original_policy_default(pol, original)
+            own = original_own_value(pol, original)
             if own != value:
                 out.append(f"{where}: its upstream note says {original} runs `{value}`, and "
                            f"{original}'s own value is `{own}`; state {original}'s own value in "
@@ -4280,7 +4178,7 @@ ZEXT_LIMIT_PREFIX = "ZEXT_LIMIT_"
 ZEXT_LIMIT_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(ZEXT_LIMIT_[A-Z0-9_]+)\b", re.M)
 ZEXT_LIMIT_TOKEN_RE = re.compile(r"\bZEXT_LIMIT_[A-Z0-9_]*[A-Z0-9]\b")
 
-#: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
+#: wz's test hooks, the doors of `crates/wz-capi-port/include/zext_testing.h` (rule H4 of
 #: docs/design/zext-conventions.md): every capability of a test door implies it, and no package has it.
 TEST_DOORS = "testing-doors"
 #: The feature a crate hands its test world or its test hooks to the tests above it by, in every
@@ -4684,44 +4582,12 @@ def engine_features(abi: str, base: list[str], feats: list[str], table: dict) ->
     return refuse_by_crate(coop_features(feats), table, [BASE_ENGINE_FEATURE], "cooperative")
 
 
-def axis_option_features(decl: dict, kconf) -> list[str]:
-    """The features the chosen option of each global axis names (its `features` key), in declared
-    order, each once: a form the configuration chooses that no capability states,
-    such as the moment a session's tables take their memory (`table-memory`). An option `kconf`
-    does not choose, or whose symbol it lacks (a tree generated before its axis), names none. They
-    are the cooperative engine's features of the pico ABI, which the caller adds only there."""
-    out: list[str] = []
-    for axis in global_axes(decl):
-        for option in decl["options"]:
-            if option["axis"] != axis["id"]:
-                continue
-            sym = kconf.syms.get(option["kconfig"])
-            if sym is None or sym.tri_value != 2:
-                continue
-            out += [f for f in option.get("features", []) if f not in out]
-    return out
-
-
-def default_axis_features(decl: dict) -> list[str]:
-    """The features the default option of each global axis names, in declared order: what a pico
-    build that names nothing has of the axes, as `axis_option_features` reads a configuration that
-    chooses nothing."""
-    out: list[str] = []
-    for axis in global_axes(decl):
-        for option in decl["options"]:
-            if option["axis"] == axis["id"] and option["id"] == axis["default"]:
-                out += [f for f in option.get("features", []) if f not in out]
-    return out
-
-
 def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     """The `--features` list of `abi` a resolved configuration gives: its capabilities on the
-    ABI's engine (`engine_features`). A pico build also names what the global axes' chosen options
-    do (`axis_option_features`)."""
+    ABI's engine (`engine_features`)."""
     table = manifest_features(MANIFESTS["pico"]) if abi == "pico" else {}
-    feats = engine_features(abi, decl["base"][abi],
-                            features_for(decl, abi, resolved_caps(decl, kconf)), table)
-    return _with_axis_features(decl, abi, kconf, feats)
+    return engine_features(abi, decl["base"][abi],
+                           features_for(decl, abi, resolved_caps(decl, kconf)), table)
 
 
 def configured_features(decl: dict, abi: str, kconf) -> list[str]:
@@ -4729,13 +4595,7 @@ def configured_features(decl: dict, abi: str, kconf) -> list[str]:
     declaration and `kconf` alone: what a configuration turns on, for a reader that judges that and
     not whether the crate compiles it, so it asks cargo for no manifest."""
     feats = features_for(decl, abi, resolved_caps(decl, kconf))
-    return _with_axis_features(decl, abi, kconf, coop_features(feats) if abi == "pico" else feats)
-
-
-def _with_axis_features(decl: dict, abi: str, kconf, feats: list[str]) -> list[str]:
-    if abi == "pico":
-        feats += [f for f in axis_option_features(decl, kconf) if f not in feats]
-    return feats
+    return coop_features(feats) if abi == "pico" else feats
 
 
 #: The engines of the zenoh-c ABI, by the names a lane and a statement use: the cooperative one
@@ -4980,17 +4840,18 @@ def host_graph() -> tuple[dict[str, set[str]], dict[str, str]]:
     return graph, roots
 
 
+@functools.cache
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
     """The workspace crates the manifest of `crate` (a directory of `crates/`) depends on in its
-    build graph (`build_dependencies`). Cargo is asked, as for the features (`workspace_packages`):
-    an entry that spans lines is one the manifests are full of, and a reader of single lines left
-    each of them out without a word."""
+    build graph (`build_dependencies`), one answer a process that no caller changes. Cargo is asked, as
+    for the features (`workspace_packages`): an entry that spans lines is one the manifests are full of,
+    and a reader of single lines left each of them out without a word."""
     crates = (ROOT / "crates").resolve()
     manifest = crates / crate / "Cargo.toml"
-    for package in workspace_packages():
-        if pathlib.Path(package["manifest_path"]).resolve() == manifest:
-            return build_dependencies(package, crates)
-    raise KeyError(f"{manifest} is not a package of the crates workspace")
+    package = _packages_by_manifest().get(manifest)
+    if package is None:
+        raise KeyError(f"{manifest} is not a package of the crates workspace")
+    return build_dependencies(package, crates)
 
 
 def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
@@ -5341,7 +5202,7 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
     """The features a bench's cargo build of wz-capi-pico names, without the default features, for
     zenoh-pico's preset on `engine` (`PICO_ENGINES`) and `asked` over it, `table` the crate's feature
     table: the capabilities the preset turns on (`kconf`, `pico_bench_configuration` when not given)
-    on the engine (`engine_features`) with the preset's forms (`axis_option_features`), as its library
+    on the engine (`engine_features`), as its library
     is built (`resolved_features`), then `asked`. `stdlib`, when given, is checked against the
     engine's (`engine_stdlib`). A list the crate refuses is refused by name (`refuse_by_crate`)."""
     asked = [f for f in asked if f]
@@ -5351,7 +5212,6 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
     abi = BASE_ABI[PICO_BENCH_ORIGINAL]
     named = engine_features(abi, decl["base"][abi], features_for(decl, abi, resolved_caps(decl, kconf)),
                             table)
-    named += [f for f in axis_option_features(decl, kconf) if f not in named]
     named += [f for f in asked if f not in named]
     return refuse_by_crate(named, table, [BASE_ENGINE_FEATURE], "cooperative")
 
@@ -5792,11 +5652,38 @@ def pico_arm_lib_features(decl: dict, text: str, channel: str | None) -> str:
     return ",".join(f"abi/{feature}" for feature in feats)
 
 
-def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_SOURCE
+#: The set of `LANE_FORMS_DERIVED` that holds a profile's features, and the profiles in it: those a
+#: lane builds the pico ABI crate itself in, by cargo and not by the packager.
+PROFILE_FORMS = "pico-profiles"
+LANE_PROFILES = ("host-peer-all",)
+
+
+def lane_profile_features(decl: dict, profile: str, standing: str, *, interpreter: bool | None = None,
+                          required: bool | None = None) -> str:
+    """The feature list of the pico ABI crate built in `profile`, resolved as an image's is
+    (`image_form_features`, which reads `interpreter` and `required`); `standing` is
+    `LANE_FORMS_DERIVED` as it stands, whose row stands where no interpreter is there to resolve
+    the profile and no job requires one."""
+    import pico_windows_package
+    import row_table
+
+    rows = row_table.parse(standing).rows if standing else ()
+    row = {r.key: r.value for r in rows}.get(f"forms {PROFILE_FORMS} {profile}")
+    held = {} if row is None else {profile: {"profile": profile, "features": row.split(",")}}
+    form = ImageForm(profile, pico_windows_package.CRATE, "", profile=profile)
+    return ",".join(image_form_features(decl, form, held, interpreter=interpreter, required=required) or ())
+
+
+def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_SOURCE,
+                       standing: str | None = None
                        ) -> dict[str, tuple[tuple[str, ...], str, dict[str, str]]]:
     """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
-    a set that would hold no form is not one."""
+    a set that would hold no form is not one. `standing` is the file as it stands, None to read it
+    (`lane_profile_features`)."""
     import z8_upstream_suite
+
+    if standing is None:
+        standing = LANE_FORMS_DERIVED.read_text(encoding="utf-8") if LANE_FORMS_DERIVED.is_file() else ""
 
     bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
     arms = pico_header_arms(arms_text)
@@ -5809,6 +5696,12 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "wz's pico C library of each header arm of zenoh-pico",
             {arm: pico_arm_lib_features(decl, pico_arm_header(arms, arm, source), arms.channel.get(arm))
              for arm in sorted(arms.options)}),
+        PROFILE_FORMS: (
+            ("# The pico ABI crate in each profile a lane builds it in by cargo, with the features",
+             "# configs/profiles/<profile>.conf resolves to. The lane holds the resolver's answer to the",
+             "# row."),
+            "the pico ABI crate in each profile a lane builds it in",
+            {profile: lane_profile_features(decl, profile, standing) for profile in LANE_PROFILES}),
         "wz-domain-bundles": (
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
@@ -5834,7 +5727,7 @@ def emit_lane_forms(decl: dict) -> str:
         "# GENERATED by scripts/lib/wz_config.py --write (--emit lane-forms). Do not edit:",
         "# `wz_config.py --check` fails when this file is stale. The forms of builds lanes make",
         "# that other files decide, read beside scripts/lib/lane_forms.toml, in its form: from",
-        "# deploy/wz-config.toml, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
+        "# deploy/wz-config.toml, configs/profiles, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
         "# scripts/lib/pico_header_arms.toml and the zenoh-pico submodule's CMake and config.h.in.",
     )
     rows = []
@@ -8284,11 +8177,10 @@ def built_default(pol: dict, carried: bool) -> str:
 
 
 def own_defaults(pol: dict) -> dict[str, str]:
-    """The originals whose own build gives `pol` a value other than its declared default, and that
-    value (`ORIGINAL_DEFAULT_KEY`), in the order of `BASE_ABI`."""
-    own = pol.get(ORIGINAL_DEFAULT_KEY) or {}
-    return {original: own[original] for original in BASE_ABI
-            if own.get(original, pol["default"]) != pol["default"]}
+    """The originals whose stand-in runs `pol` at a value other than its declared default, and that
+    value (`original_policy_default`), in the order of `BASE_ABI`."""
+    return {original: original_policy_default(pol, original) for original in BASE_ABI
+            if original_policy_default(pol, original) != pol["default"]}
 
 
 def rust_of_original_init(field: str, name: str) -> list[str]:
@@ -8513,13 +8405,17 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
     for pol in pols:
         out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
     out += ["}", "", "impl SnapshotField {",
-            "    /// The policy's id, then each value's after a NUL: its part of `POLICY_NAMES`.",
+            "    /// The policy's id, then each value's after a byte of its length: its part of",
+            "    /// `POLICY_NAMES`.",
             "    pub(crate) const fn names(self) -> &'static str {",
             "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
             "    }", "",
             "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
-            "    pub(crate) fn held_at(self) -> HeldAt {",
-            "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
+            "    pub(crate) const fn held_at(self) -> HeldAt {",
+            "        match HELD_AT.split_at_checked(self as usize) {",
+            "            Some((_, [held, ..])) => *held,",
+            "            _ => HeldAt::NONE,",
+            "        }",
             "    }", "}", "",
             "/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of",
             "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
@@ -8527,6 +8423,25 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "/// compiler specializes that reader and writer into, a body of code for each policy."]
     out += per_policy_table_rust(pols, "static HELD_AT: [HeldAt; POLICY_COUNT] =",
                                  lambda pol: f"field_held!({camel(pol['id'])}, {snake(pol['id'])})")
+    out += ["",
+            "/// The values of each policy a session may run and become a node, a bit for each by its place",
+            "/// among the policy's values, in the order of [`SnapshotField`]: every value but where the router",
+            "/// does as some of them alone (`on_node` of the declaration), which",
+            "/// [`SessionPolicy::kept_from_node`] reads."]
+    out += per_policy_table_rust(pols, "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] =",
+                                 lambda pol: f"{on_node_bits(pol):#b}")
+    # A policy of a capability the build leaves out runs its first value and has no row.
+    alone = [pol for pol in pols if carrier_feature(pol) is not None and not on_node_bits(pol) & 1]
+    out += ["",
+            "/// The policies the build has no row of, as it does not carry their capability, whose one value",
+            "/// keeps a session from becoming a node."]
+    if alone:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &["]
+        for pol in alone:
+            out += [f'    #[cfg(not(feature = "{carrier_feature(pol)}"))]', f'    "{pol["id"]}",']
+        out += ["];"]
+    else:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];"]
     out += ["", "/// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`]."]
     out += per_policy_table_rust(pols, "const NAME_PARTS: [&str; POLICY_COUNT] =",
                                  lambda pol: f"{camel(pol['id'])}::NAMES")
@@ -8619,9 +8534,10 @@ def statable_names_rust(pols: list[dict]) -> list[str]:
     statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     return ["",
             "/// The names of every policy a profile or a document may state, whether or not the build",
-            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
-            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
-            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            "/// carries its capability: its id, then each of its values after a byte of its length, as",
+            "/// its value type keeps them (`NAMES`). What a profile the build declares may state for a",
+            "/// build that has the policy (`crate::profile_table::check_when_built`); read as the build",
+            "/// compiles."
             ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
                                   [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
@@ -9065,10 +8981,11 @@ def rust_domain_keeping(pol: dict, index: str, carrier: str | None) -> list[str]
 
 
 def rust_policy_names(pid: str, values: list[str]) -> list[str]:
-    """`const NAMES`, the policy's id and then each of its values after a NUL, the text its row
-    of the table keeps its names in; as rustfmt lays it out: on one line when it fits, else the
-    literal on a line of its own."""
-    literal = '"' + "\\0".join(rust_word(word)[1:-1] for word in [pid, *values]) + '"'
+    """`const NAMES`, the policy's id and then each of its values after a byte of its length, the
+    text its row of the table keeps its names in; as rustfmt lays it out: on one line when it fits,
+    else the literal on a line of its own."""
+    named = "".join(f"\\x{len(value.encode()):02x}{rust_word(value)[1:-1]}" for value in values)
+    literal = f'"{rust_word(pid)[1:-1]}{named}"'
     one = f"    const NAMES: &'static str = {literal};"
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
@@ -9652,19 +9569,24 @@ EMITTED = {
 }
 
 
+def tree_forms() -> dict[str, tuple[pathlib.Path, Callable[[dict], str]]]:
+    """The files that hold a profile's forms, by their `--emit` kind: derived from the tree's other
+    files beside the declaration, and after the Kconfig files a profile resolves through."""
+    return {"lane-forms": (LANE_FORMS_DERIVED, emit_lane_forms), "image-forms": (IMAGE_FORMS, emit_image_forms)}
+
+
 def generated_files(decl: dict, tree: bool = True, forms: bool = True) -> dict[str, tuple[pathlib.Path, str]]:
     """Every derived file, by the `--emit` kind that prints it: the host files and, for each
     declared image, its axes' Kconfig and the CMake that maps them to cargo. With `tree`, also
-    the files derived from the tree's other files beside the declaration (`lane-forms`,
-    `image-forms`), which a declaration other than the tree's own does not derive; without `forms`,
-    not the image forms, whose profiles resolve through the Kconfig files the others hold
-    (`cmd_write` writes those first).
+    the files derived from the tree's other files beside the declaration (`tree_forms`), which a
+    declaration other than the tree's own does not derive; without `forms`, not those that hold a
+    profile's forms, which resolve through the Kconfig files the others hold (`cmd_write` writes
+    those first).
     """
     out = {kind: (path, emit(decl)) for kind, (path, emit) in GENERATED.items()}
     if tree:
-        out["lane-forms"] = (LANE_FORMS_DERIVED, emit_lane_forms(decl))
         if forms:
-            out["image-forms"] = (IMAGE_FORMS, emit_image_forms(decl))
+            out.update((kind, (path, emit(decl))) for kind, (path, emit) in tree_forms().items())
         out.update(static_key_files())
     if global_axes(decl):
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
@@ -9848,25 +9770,28 @@ def dependency_dir(dep: dict) -> pathlib.Path:
 
 
 @functools.cache
-def workspace_features() -> dict:
-    """Every workspace package's `[features]` table, keyed by manifest path (`workspace_packages`)."""
-    return {
-        pathlib.Path(p["manifest_path"]).resolve(): p["features"]
-        for p in workspace_packages()
-    }
+def _packages_by_manifest() -> dict[pathlib.Path, dict]:
+    """`workspace_packages`, each by its manifest's path."""
+    return {pathlib.Path(p["manifest_path"]).resolve(): p for p in workspace_packages()}
 
 
+@functools.cache
 def manifest_features(path: pathlib.Path) -> dict:
-    feats = workspace_features().get(path.resolve())
-    if feats is None:
-        raise KeyError(f"{path} is not a package of the crates workspace")
-    return feats
+    """The `[features]` of the manifest at `path`, as cargo gives them and read of that file alone
+    (`sce_feature_model.manifest_features`): cargo opens every manifest of the workspace and looks for every
+    target's source to answer it, so whatever asked would be made again for a change of any of them."""
+    import sce_feature_model
+
+    try:
+        return sce_feature_model.manifest_features(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        raise OSError(f"{path}: {err}") from err
 
 
 @functools.cache
 def manifest_package(manifest: pathlib.Path) -> dict:
     """The package `manifest` names, as `cargo metadata --no-deps` describes it, which may be a
-    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_features`]
+    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_packages`]
     does, for the same reason."""
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
@@ -9962,17 +9887,13 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
             continue
         edges = {x for x in feats[cid] if x in caps}
         declared = set(caps[cid]["implies"]) & mine
-        if abi == "core":
-            if not edges <= set(caps[cid]["implies"]):
-                out.append(f"core: `{cid}` implies {sorted(edges - set(caps[cid]['implies']))}, "
-                           f"which the declaration does not")
-        elif edges != declared:
+        if edges != declared:
             out.append(f"{abi}: `{cid}` implies {sorted(edges)}, declared {sorted(declared)}")
         # An ABI's sessions run on the cooperative engine (`statement_engine`), which takes nothing
         # from the core: a forward to it (`wz-capi-core?/<cid>`) names the tokio engine and hands
         # a build of the ABI nothing it runs.
         forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
-        if abi != "core" and statement_engine(abi) == "coop" and forwards:
+        if statement_engine(abi) == "coop" and forwards:
             out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the ABI's sessions run "
                        "on the cooperative engine, which takes nothing from the core")
         for feat in caps[cid].get("off_features", {}).get(abi, []):
@@ -9984,16 +9905,45 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
     default = set(feats.get("default", []))
     defaults = {cid for cid in mine if default_on(caps[cid], abi)}
     want = set(decl["base"][abi]) | defaults
-    if abi == "pico":
-        want |= set(default_axis_features(decl))
     if default != want:
         out.append(f"{abi}: default is {sorted(default)}, expected {sorted(want)}")
     return out
 
 
+def straight_engine_findings(caps: dict, package: dict, engine: str, engine_feats: dict) -> list[str]:
+    """Where a build of `package`, a crate that opens sessions straight on the crate `engine`
+    (its `[features]`, `engine_feats`), turns on a capability of the engine and not one the
+    declaration (`caps`) says it implies, of those the engine has a feature for. Each feature of
+    the package is judged beside the ones that turn the engine on: an implication has one
+    capability before it, so features each closed under it are closed together."""
+    own = package["features"]
+    out: list[str] = []
+    for dep in package["dependencies"]:
+        if dep["name"] != engine or dep["kind"] is not None:
+            continue
+        key = dep.get("rename") or dep["name"]
+        line = list(dep["features"]) + (["default"] if dep["uses_default_features"] else [])
+        opens = [feat for feat in own if f"dep:{key}" in own[feat]]
+
+        def lacking(start: list[str]) -> set[str]:
+            named = [entry.split("/", 1)[1] for feat in enabled_features(own, start) for entry in own[feat]
+                     if "/" in entry and entry.split("/", 1)[0].rstrip("?") == key]
+            on = enabled_features(engine_feats, line + named)
+            return (closure(caps, on & set(caps)) & set(engine_feats)) - on
+
+        base = lacking(opens)
+        if base:
+            out.append(f"{package['name']}: its engine is built without {sorted(base)}, which what it "
+                       f"turns on of {engine} implies")
+        for feat in sorted(own):
+            if found := lacking([*opens, feat]) - base:
+                out.append(f"{package['name']}: `{feat}` turns on of {engine} what implies "
+                           f"{sorted(found)}, and leaves that off")
+    return out
+
+
 def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict],
-                          engine_feats: dict[str, dict] | None = None,
-                          original_feats: dict[str, dict] | None = None) -> list[str]:
+                          engine_feats: dict[str, dict] | None = None) -> list[str]:
     """The features that say what a build carries and selects, against the manifests:
     `core_feats`, the `[features]` of the crate the policies are generated into
     (wz-session-core), `abi_feats`, each ABI crate's by its ABI, and `engine_feats`, each
@@ -10007,14 +9957,7 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
     forwards it too: an engine built alone, as its own tests build it, would otherwise allow only
     upstream's value, and a test of the other value would find nothing to select. A capability
     feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it is one of
-    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build.
-
-    `original_feats` are the features of each ABI crate whose capability features may name the
-    capability alone (the core's, whose engine runs most of them one way whatever is named), by
-    its ABI: there a capability's feature forwards the carrier where the ABI's original
-    (`ORIGINAL_OF_ABI`) runs the policy at a value other than upstream's, as a build of that
-    original's preset states the value (`unstated_policy_value` reads the capability's name as
-    carrying it) and a build that does not carry it allows its first value alone."""
+    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
     crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
     out: list[str] = []
     for pol in decl["policies"]:
@@ -10034,14 +9977,6 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
                            f"does not forward wz-session-core/{feature}, so no build of the engine "
                            f"alone turns policy `{pol['id']}` on and its tests of that value select "
                            f"nothing")
-        for abi, feats in sorted((original_feats or {}).items()):
-            original = ORIGINAL_OF_ABI[abi]
-            own = original_policy_default(pol, original)
-            if (own != pol["default"] and own != policy_values(pol)[0] and pol["capability"] in feats
-                    and f"wz-session-core/{feature}" not in feats[pol["capability"]]):
-                out.append(f"{abi}: `{pol['capability']}` does not forward wz-session-core/{feature}, "
-                           f"and {original} runs policy `{pol['id']}` at {own}, so a build of "
-                           f"{original}'s preset states a value its build refuses")
     selection = f"wz-session-core/{POLICY_SELECTION_FEATURE}"
     for abi, feats in sorted(abi_feats.items()):
         forwarding = {cid for cid in decl["caps"] if selection in feats.get(cid, [])}
@@ -10169,6 +10104,11 @@ def tool_table_text(text: str, name: str) -> str | None:
     return None
 
 
+def tool_table_part(name: str) -> str:
+    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
+    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
+
+
 def tool_entry(text: str, name: str) -> dict | None:
     """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
     the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
@@ -10200,7 +10140,7 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
+    entry = tool_entry(decl_toml.read_part(BX_TOML, tool_table_part(tool)), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
@@ -10277,7 +10217,44 @@ def zephyr_kconfiglib_module():
     return module
 
 
-def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None):
+class _Kept(NamedTuple):
+    """A resolved configuration a process asks for again, and what it stated when it was resolved."""
+
+    kconf: object
+    stated: tuple
+
+
+#: How many of them a process holds: a gate resolves the one or two builds it is about over and over.
+RESOLVED_KEPT = 8
+_RESOLVED: collections.OrderedDict[tuple, _Kept] = collections.OrderedDict()
+
+
+def _stated(kconf) -> tuple:
+    return tuple(sym.user_value for sym in kconf.unique_defined_syms)
+
+
+def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None, own: bool = False):
+    """The configuration `resolved_anew` gives, one answer a process for one content of the declaration, the
+    generated Kconfig and the fragments: reading the Kconfig is most of what a resolution takes. No caller
+    changes it, which is asked each time it is given again; one that sets a value over it asks for its `own`."""
+    kconfiglib = kconfiglib or kconfiglib_module()
+    if own or kconfiglib is None:
+        return resolved_anew(fragments, kconfiglib, original)
+    read = [DECL, *sorted(KCONFIG_ROOT.parent.glob("Kconfig*")), *sorted(CONFIGS.glob("*_defconfig")), *fragments]
+    key = (id(kconfiglib), original, os.environ.get(UNJUDGED_ENV), *((p.name, p.read_bytes()) for p in read))
+    held = _RESOLVED.get(key)
+    if held is None:
+        kconf = resolved_anew(fragments, kconfiglib, original)
+        held = _RESOLVED[key] = _Kept(kconf, _stated(kconf))
+        if len(_RESOLVED) > RESOLVED_KEPT:
+            _RESOLVED.popitem(last=False)
+    elif _stated(held.kconf) != held.stated:
+        raise AssertionError("a resolved configuration was changed by a caller that did not ask for its own")
+    _RESOLVED.move_to_end(key)
+    return held.kconf
+
+
+def resolved_anew(fragments: list[pathlib.Path], kconfiglib=None, original: str | None = None):
     """The configuration the generated Kconfig gives when `fragments` are merged in order onto
     its defaults, a later fragment overriding an earlier one, read by `kconfiglib` (the pinned
     interpreter when not given).
@@ -10807,12 +10784,12 @@ def resolved_build(decl: dict, abi: str, kconf,
             + session_profiles_env(resolved_session_profiles(kconf)))
 
 
-def configuration_of(abi: str, presets: list[pathlib.Path]):
+def configuration_of(abi: str, presets: list[pathlib.Path], own: bool = False):
     """The resolved configuration of the build of `abi` the presets name, or with none of its
     original's defconfig alone: a build that names no preset is the ABI's own preset, never the
     host defaults of its limits. A caller that needs the feature list as well as the build reads
     it from this same configuration (`resolved_features`)."""
-    return resolve(presets) if presets else resolve([], original=ORIGINAL_OF_ABI[abi])
+    return resolve(presets, own=own) if presets else resolve([], original=ORIGINAL_OF_ABI[abi], own=own)
 
 
 def with_capabilities(decl: dict, kconf, turn_on: list[str]):
@@ -10838,8 +10815,8 @@ def build_of(decl: dict, abi: str, presets: list[pathlib.Path],
              turn_on: list[str] | None = None) -> tuple[list[str], list[str]]:
     """The build of `abi` the presets name (`resolved_build` of `configuration_of`), with the
     capabilities of `turn_on` turned on over it (`with_capabilities`)."""
-    return resolved_build(decl, abi, with_capabilities(decl, configuration_of(abi, presets), turn_on or []),
-                          presets)
+    kconf = configuration_of(abi, presets, own=bool(turn_on))
+    return resolved_build(decl, abi, with_capabilities(decl, kconf, turn_on or []), presets)
 
 
 # The conformance statement of one build, in the
@@ -11387,12 +11364,13 @@ def cmd_check() -> int:
     except (ValueError, KeyError, OSError) as exc:
         print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
         return 1
+    profiles_in = " and ".join(str(path.relative_to(ROOT)) for path, _ in tree_forms().values())
     if kconfiglib_module() is None:
         if KCONFIG_REQUIRED:
             findings.append(f"kconfiglib is absent, but WZ_KCONFIG_REQUIRE=1 says this job provisions it, "
-                            f"so the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} cannot be resolved")
+                            f"so the profiles' forms of {profiles_in} cannot be resolved")
         else:
-            print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
+            print(f"  wz-config: the profiles' forms of {profiles_in} SKIP their resolution, "
                   "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
@@ -11454,10 +11432,18 @@ def cmd_check() -> int:
         findings += check_limit_capability_features(decl, manifest_features)
         findings += check_policy_carriers(
             decl, core_feats,
-            {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
-            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()},
-            {"core": manifest_features(MANIFESTS["core"])})
+            {abi: manifest_features(path) for abi, path in MANIFESTS.items()},
+            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
+        for crate in sorted(set(ORIGINAL_STAND_INS.values())
+                            - {path.parent.name for path in MANIFESTS.values()}):
+            for path in CARRIER_ENGINES.values():
+                findings += straight_engine_findings(
+                    decl["caps"], manifest_package(ROOT / "crates" / crate / "Cargo.toml"),
+                    path.parent.name, manifest_features(path))
         findings += host_reach_findings(*host_graph())
+        findings += router_policy_findings(
+            decl["policies"], router_sources(),
+            policy_forms((ROOT / "crates/wz-session-core/src/policy.rs").read_text(encoding="utf-8")))
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -11544,14 +11530,15 @@ def cmd_write() -> int:
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     # A profile's form resolves through the Kconfig files written above, which that copy does not
     # hold before they are.
-    try:
-        forms = emit_image_forms(decl)
-    except (ValueError, KeyError, OSError) as exc:
-        print(f"  wz-config FAIL: the image forms cannot be derived: {exc}", file=sys.stderr)
-        return 1
-    IMAGE_FORMS.parent.mkdir(parents=True, exist_ok=True)
-    IMAGE_FORMS.write_text(forms, encoding="utf-8")
-    print(f"  wz-config: wrote {IMAGE_FORMS.relative_to(ROOT)}")
+    for kind, (path, emit) in tree_forms().items():
+        try:
+            text = emit(decl)
+        except (ValueError, KeyError, OSError) as exc:
+            print(f"  wz-config FAIL: the {kind} cannot be derived: {exc}", file=sys.stderr)
+            return 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     try:
         write_package_fixtures(decl)
     except (ValueError, KeyError, OSError) as exc:
@@ -11739,6 +11726,7 @@ binding = "live"
 mutability = "quiescent"
 boundary = "the next time the link opens"
 wire = "visible"
+on_node = "session"
 since = 3
 help = '''
 How the wire is set.
@@ -11754,6 +11742,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = ["on"]
 since = 3
 help = '''
 Flush early.
@@ -11798,6 +11787,17 @@ def _profile_counts(stated: dict) -> tuple[str, int, str | None]:
     flag = next((line for line in text if "_CARRIED: [bool" in line), None)
     gated = sum(1 for line in text if line.startswith('        #[cfg(feature = "carries-'))
     return asserted.split(" == ")[1].removesuffix(");"), gated, flag
+
+
+def _run_here(*words: str) -> tuple[int, str]:
+    """What a run of this file given `words` exits with and prints, asked of `main` in this process."""
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            code = main(list(words))
+        except SystemExit as exc:
+            code = exc.code
+    return code, printed.getvalue()
 
 
 def cmd_selftest() -> int:
@@ -12385,33 +12385,6 @@ def cmd_selftest() -> int:
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer", "scout"}).endswith("os-host,link-udp,scout,peer,single-thread")
            and cargo_args(decl, "pico", {"peer"}).endswith("os-host,peer,single-thread"))
-    # A global axis's chosen option names its features beside the list: the moment a session's
-    # tables take their memory is a form no capability states (table-memory).
-    class ChosenSym:
-        def __init__(self, chosen: bool):
-            self.tri_value = 2 if chosen else 0
-
-    class Chosen:
-        def __init__(self, on: set[str]):
-            self.syms = {name: ChosenSym(name in on) for name in (
-                "WZ_TABLE_MEMORY_AT_OPEN", "WZ_TABLE_MEMORY_ON_USE")}
-
-    expect("the chosen table-memory option names its features, an unchosen one none, and a tree "
-           "without the axis's symbols none",
-           axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_ON_USE"})) == ["tables-on-use"]
-           and axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_AT_OPEN"})) == []
-           and axis_option_features(decl, type("NoAxis", (), {"syms": {}})()) == [])
-    expect("an option's features are an array of names, on a global axis only",
-           any("features" in p for p in validate_images(
-               {"axis": [{"id": "form"}], "axis_option": [{"id": "t", "axis": "form",
-                                                            "features": "x"}]}))
-           and any("features" in p for p in validate_images(
-               {"image": [{"id": "i", "dir": "d"}], "axis": [{"id": "a", "image": "i"}],
-                "axis_option": [{"id": "t", "axis": "a", "features": ["x"]}]}))
-           and not [p for p in validate_images(
-               {"axis": [{"id": "form"}], "axis_option": [{"id": "t", "axis": "form",
-                                                            "features": ["x"]}]})
-               if "features" in p])
     kconfig = emit_kconfig_capabilities(decl)
     def selected(symbol: str) -> set[str]:
         entry = kconfig.split(f"\nconfig {symbol}\n", 1)[1].split("\nconfig ", 1)[0]
@@ -12640,7 +12613,19 @@ def cmd_selftest() -> int:
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
                set(row_table.grouped(emitted, "forms"))
-               == {"pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
+               == {"pico-header-arms", PROFILE_FORMS, "wz-domain-bundles", "zenoh-examples"})
+        # Red if a profile's row names other features than the resolver gives the profile, or stands
+        # where a job requires the interpreter, or is made up where none stands.
+        profile = LANE_PROFILES[0]
+        row = row_table.form(emitted, PROFILE_FORMS, profile)
+        standing = row_table.render(emitted)
+        expect("a lane's profile is built with the features the resolver gives it",
+               row.split(",") == resolved_features(decl, "pico", resolve([PROFILES / f"{profile}.conf"])))
+        expect("a lane's profile stands as its row where nothing resolves it, and is refused without one",
+               lane_profile_features(decl, profile, standing, interpreter=False, required=False) == row
+               and refusal_text(lambda: lane_profile_features(decl, profile, "", interpreter=False, required=False))
+               and refusal_text(lambda: lane_profile_features(decl, profile, standing, interpreter=False,
+                                                              required=True)))
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
@@ -12662,12 +12647,6 @@ def cmd_selftest() -> int:
                    f"{PICO_ARTIFACT_DEP}/{f}" for f in preset_feature_list("coop", [], good, decl, preset).split(","))
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
-        # Every preset and profile takes its tables' memory at the open (D12), zenoh-pico's too.
-        expect("zenoh-pico's preset and the host profiles take their tables' memory at the open",
-               "tables-on-use" not in on_preset
-               and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
-               and "tables-on-use" not in resolved_features(
-                   decl, "pico", resolve([PROFILES / "host-peer.conf"])))
         expect("a bench's form is the one its engine builds, and a standard library of the other is refused",
                preset_named_features("coop", [], good, "nostd", decl, preset)
                == preset_named_features("coop", [], good, None, decl, preset)
@@ -12843,7 +12822,8 @@ def cmd_selftest() -> int:
                {"WZ_LIMIT_NO_SUCH_LIMIT": "1"}, {lim0["kconfig"]: "0x10"}, {lim0["kconfig"]: ""},
                {lim0["kconfig"]: str(1 << 64)}, {pol0["kconfig"]: "maybe"}))
            and not _refuses_env(decl, {lim0["kconfig"]: str((1 << 64) - 1)}))
-    vectors = statement_vectors(decl)
+    emitted_vectors = emit_statement_vectors(decl)
+    vectors = json.loads(emitted_vectors)["vectors"]
     alone = {(v["abi"], v["features"][0]) for v in vectors
              if v["case"].endswith(" alone") and len(v["features"]) == 1}
     stated_env = {(name, value) for v in vectors for name, value in v["env"].items()}
@@ -12893,6 +12873,7 @@ def cmd_selftest() -> int:
                != value
                for pol in plain_pols for value in policy_values(pol) if value != pol["default"]
                if any(unstated_policy_value(pol, abi, [], {}) != value for abi in ABIS)))
+    parameter_ranges = {lim["kconfig"]: lim["range"] for lim in decl["limits"] if lim["kind"] == "parameter"}
     vectors = [v for v in vectors if not v.get("refused")]
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
@@ -12907,10 +12888,11 @@ def cmd_selftest() -> int:
                      for v in vectors if v["case"] == f"{pol['id']} {value} with {pol['capability']}"
                      and unstated_policy_value(pol, v["abi"], [pol["capability"]], {}) == value]
     twin_cases = set(same_as) | {case for _, case, _ in carried_twins}
-    expect("the statement vectors are the same on every run and every digest is distinct where "
-           "the build differs",
-           emit_statement_vectors(decl) == emit_statement_vectors(decl)
-           and len({v["digest"] for v in vectors if v["case"] not in twin_cases})
+    outside = [(v["case"], k, x) for v in vectors for k, x in v["env"].items()
+               if k in parameter_ranges and not parameter_ranges[k][0] <= int(x) <= parameter_ranges[k][1]]
+    expect("every statement vector states a parameter inside its range, as a build can", outside == [])
+    expect("every digest of a statement vector is distinct where the build differs",
+           len({v["digest"] for v in vectors if v["case"] not in twin_cases})
            == len(vectors) - len(twins) - len(carried_twins))
     expect("each vector that states a build another states has that build's digest",
            len(twins) == 2 * len(ABIS)
@@ -12995,12 +12977,9 @@ def cmd_selftest() -> int:
     extra["group"] = ["wz-capi-core/group"]
     expect("a feature the ABI does not have is a finding",
            any("group" in f for f in check_manifest(decl, "pico", extra)))
-    expect("the pico default names what the default option of each global axis names, and a "
-           "default with an option of its own is a finding",
-           default_axis_features(decl) == []
-           and "tables-on-use" not in good["default"]
-           and any("default is" in f for f in check_manifest(
-               decl, "pico", {**good, "default": [*good["default"], "tables-on-use"]})))
+    expect("a pico default that names a feature the declaration does not is a finding",
+           any("default is" in f for f in check_manifest(
+               decl, "pico", {**good, "default": [*good["default"], "no-such-feature"]})))
     c_good = manifest_features(MANIFESTS["c"])
     fwd = dict(c_good)
     fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]
@@ -13087,6 +13066,15 @@ def cmd_selftest() -> int:
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
+    other_reading = read_decl_toml(SAMPLE)
+    other_reading["limit"][0]["help"] = "changed"
+    other_reading["limit"].append({})
+    read_before = decl_toml._toml_read.cache_info().misses
+    expect("a text asked for again is not read again, and each caller's reading is its own to change",
+           read_decl_toml(SAMPLE) == sample != other_reading
+           and decl_toml._toml_read.cache_info().misses == read_before)
+    expect("a text the reader refuses is refused each time it is asked for",
+           _refuses_toml("a = 1\na = 2") and _refuses_toml("a = 1\na = 2"))
     sdecl = {"limits": sample["limit"]}
     expect("a ''' help keeps its lines and drops the newline after the opener",
            sample["limit"][0]["help"] == "A table.\n")
@@ -13582,6 +13570,33 @@ def cmd_selftest() -> int:
            policy_refused('boundary = "the next time the link opens"\n', "", "states its `boundary`"))
     expect("a live policy that changes at once, with no boundary, validates",
            validate_decl(read_decl_toml(with_policy.replace(quiescent, 'mutability = "hot"\n'))) == [])
+    # Who does what a policy says once the session's router speaks for it (`on_node`).
+    expect("a policy that does not say who does it on a node is refused",
+           policy_refused('on_node = "session"\n', "", "policy `wire-mode`: it states no `on_node`"))
+    expect("a word that says no one is refused",
+           policy_refused('on_node = "session"', 'on_node = "nobody"', "`on_node` is 'nobody'"))
+    expect("a list of what a node does as names values of the policy, each once and not all",
+           policy_refused('on_node = ["on"]', 'on_node = ["loud"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["on", "on"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', "on_node = []", "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["off", "on"]', "which is `any`"))
+    rpolicies = emit_rust_policies(pdecl)
+    expect("each policy's row says which of its values a session becomes a node with",
+           "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [0b111, 0b10];\n" in rpolicies)
+    on_router = [{**p, ON_NODE_KEY: "router"} for p in pdecl["policies"]]
+    reads_both = {"a.rs": "if policy.eager_flush() {}\nuse x::policy::WireMode;\n"}
+    expect("a policy is the router's exactly where the router's sources read it",
+           router_policy_findings(on_router, reads_both, {}) == []
+           and router_policy_findings(pdecl["policies"], {"a.rs": "fn other() {}"}, {}) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn eager_flush_of() {}"}, {})) == 2
+           and len(router_policy_findings(pdecl["policies"], reads_both, {})) == 2)
+    forms = policy_forms("impl Other {\n    pub const fn new() -> Self {\n    }\n}\n\n"
+                         "impl BothForm {\n    pub const fn of(policy: &SessionPolicy) -> Self {\n"
+                         "        Self { a: policy.eager_flush(), b: policy.wire_mode() }\n    }\n}\n")
+    expect("a form read off a snapshot at once reads each policy it holds",
+           forms == {"BothForm": {"eager_flush", "wire_mode"}}
+           and router_policy_findings(on_router, {"a.rs": "let f = BothForm::of(&p);"}, forms) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn f(f: BothForm) {}"}, forms)) == 2)
     # A policy that turns on what a capability's code carries (`capability`).
     carried_bare = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
                                        'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "a"\n')
@@ -13596,6 +13611,11 @@ def cmd_selftest() -> int:
         '\n[policy.original_default]\nzenoh-pico = "on"\nzenoh = "off"\n')
     expect("a bool policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(carried_text)) == [])
+    expect("a policy of a capability the build leaves out keeps every session off a node where its "
+           "first value does",
+           "pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];\n" in rpolicies
+           and '= &[\n    #[cfg(not(feature = "carries-a"))]\n    "eager-flush",\n];\n' in
+               emit_rust_policies(decl_of(read_decl_toml(carried_text))))
     expect("a policy that turns on a capability the declaration does not have is refused",
            any("`capability` is 'zz', which names no declared capability" in p
                for p in validate_decl(read_decl_toml(carried_text.replace('capability = "a"',
@@ -13640,6 +13660,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "any"
 since = 3
 help = '''
 Close early.
@@ -13779,6 +13800,39 @@ Close early.
            and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
                "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
                {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
+    # A defect of zenoh-pico's: the four cases of a cell named or not and a default of either value.
+    def defect_of(pid: str, default: str, own: str, cell: object = None) -> list[str]:
+        raw = with_own(with_policy, pid, {"zenoh-pico": own})
+        pol = next(p for p in raw["policy"] if p["id"] == pid)
+        pol.update({"default": default}, **({} if cell is None else {DEFECT_KEY: cell}))
+        return original_default_problems(pid, pol, {})
+
+    judged = "z_close 0 scene-told"
+    flawed_pol = {"id": "k", "kind": "bool", "default": "on", "binding": "open", "kconfig": "WZ_POLICY_K",
+                  ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}, DEFECT_KEY: judged}
+    expect("a default is zenoh-pico's own value where no cell judges that a defect, and is not where one does",
+           defect_of("eager-flush", "off", "off") == []
+           and any("the default is zenoh-pico's own value" in p for p in defect_of("eager-flush", "on", "off"))
+           and defect_of("eager-flush", "on", "off", judged) == []
+           and any("the default is what upstream runs" in p for p in defect_of("eager-flush", "off", "off", judged)))
+    with_carrier = {**flawed_pol, "capability": "a"}
+    expect("a policy with a defect is carried by no capability whose absence leaves the defect alone",
+           any("has its first value 'off' alone" in p for p in original_default_problems("k", with_carrier, {"a": ["pico"]}))
+           and original_default_problems("k", {**with_carrier, "kind": "choice", "choices": ["told", "silent"],
+                                                "default": "told", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "silent"}},
+                                         {"a": ["pico"]}) == [])
+    expect("a defect is named by the key of a cell",
+           all(any("not the key of a cell" in p for p in defect_of("eager-flush", "on", "off", cell))
+               for cell in ("z_close", "", 3)))
+    expect("a stand-in for zenoh-pico runs the default where its own value is a defect, and the Kconfig with it",
+           original_own_value(flawed_pol, "zenoh-pico") == "off"
+           and original_policy_default(flawed_pol, "zenoh-pico") == "on"
+           and own_build_policy_value(flawed_pol, "zenoh-pico", set()) == "on"
+           and own_defaults(flawed_pol) == {}
+           and kconfig_policy_default(flawed_pol, set()) == "on")
+    expect("a note says zenoh-pico runs its own value of a policy, a defect too",
+           note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says nothing: `off`."}) == []
+           and note_original_value_problems("k", {**flawed_pol, "upstream": "zenoh-pico says so: `on`."}) != [])
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
@@ -13820,6 +13874,10 @@ Close early.
     with tempfile.TemporaryDirectory(prefix="wz-config-selftest-") as tmp:
         noted_path = pathlib.Path(tmp) / "wz-config.toml"
         noted_path.write_text(picooff, encoding="utf-8")
+        # Red if what one caller changes in the declaration it loaded is there for the next.
+        loaded = load_decl(noted_path, validate=False)
+        loaded["policies"].clear()
+        loaded_again = load_decl(noted_path, validate=False)["policies"]
         try:
             load_decl(noted_path)
             judged_by_default = "held"
@@ -13837,6 +13895,7 @@ Close early.
             del os.environ[UNJUDGED_ENV]
             if held_unjudged is not None:
                 os.environ[UNJUDGED_ENV] = held_unjudged
+    expect("a declaration loaded again is what the file says, whatever its last caller did to it", loaded_again != [])
     expect("a process another reader judges the declaration for reads it as it stands, unless asked",
            (judged_by_default, judged_when_asked) == ("refused", "refused") and "wire-mode" in read_there)
     expect("a note whose original runs the value its `original_default` states validates",
@@ -14196,10 +14255,10 @@ Close early.
            and "impl PolicyValue for EagerFlush {" in rpolicies
            and "    const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];\n" in rpolicies
            and '    const IDS: &\'static [&\'static str] = &["off", "on"];\n' in rpolicies
-           and '    const NAMES: &\'static str = "eager-flush\\0off\\0on";\n' in rpolicies
+           and '    const NAMES: &\'static str = "eager-flush\\x03off\\x02on";\n' in rpolicies
            and rust_policy_names("p" * 60, ["v" * 20, "w" * 20])
            == ["    const NAMES: &'static str =",
-               '        "' + "p" * 60 + "\\0" + "v" * 20 + "\\0" + "w" * 20 + '";']
+               '        "' + "p" * 60 + "\\x14" + "v" * 20 + "\\x14" + "w" * 20 + '";']
            and "    const DOMAIN: Domain<Self> = Domain::from_stated(\n        &[\n"
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF"),\n'
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
@@ -14291,7 +14350,7 @@ Close early.
            and "=> WireMode::NAMES" not in rpolicies
            and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
                "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
-           and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
+           and "        match HELD_AT.split_at_checked(self as usize) {\n" in rpolicies
            and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
@@ -15343,10 +15402,6 @@ Close early.
            and "const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_A);"
            in emit_rust_limit_snapshots(decl_of(read_decl_toml(limit_text(binding_fixed='"open"')))))
     shipped = load_decl()
-    ranges = {lim["kconfig"]: lim["range"] for lim in shipped["limits"] if lim["kind"] == "parameter"}
-    outside = [(v["case"], k, x) for v in statement_vectors(shipped) for k, x in v["env"].items()
-               if k in ranges and not ranges[k][0] <= int(x) <= ranges[k][1]]
-    expect("every statement vector states a parameter inside its range, as a build can", outside == [])
     shipped_snap = emit_rust_limit_snapshots(shipped)
     shipped_by_type = {camel_limit(lim["id"]): lim for lim in shipped["limits"]}
     shipped_words = re.findall(r"(#\[cfg\([^\n]*\)\]\n)?unsafe impl LimitField<SessionLimits> for (\w+) \{\n"
@@ -15446,21 +15501,35 @@ Close early.
            == ["coop engine: `a` carries the capability's code and does not forward "
                "wz-session-core/carries-a, so no build of the engine alone turns policy "
                "`eager-flush` on and its tests of that value select nothing"])
-    odecl = {**cpdecl, "policies": [{**p, "default": "off",
-                                      ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off",
-                                                             ORIGINAL_OF_ABI["core"]: "on"}}
-                                     if p.get("capability") == "a" else p for p in cpdecl["policies"]]}
-    expect("a core capability that names the capability alone forwards its carrier where the core's "
-           "original runs the policy at a value other than its default that runs the capability's "
-           "code, and is held to nothing where the original runs the first value, which runs none",
-           check_policy_carriers(cpdecl, {"carries-a": []}, {}, {}, {"core": {"a": []}}) == []
-           and check_policy_carriers(odecl, {"carries-a": []}, {}, {},
-                                     {"core": {"a": ["wz-session-core/carries-a"]}}) == []
-           and check_policy_carriers(odecl, {"carries-a": []}, {}, {}, {"core": {"b": []}}) == []
-           and check_policy_carriers(odecl, {"carries-a": []}, {}, {}, {"core": {"a": []}})
-           == [f"core: `a` does not forward wz-session-core/carries-a, and {ORIGINAL_OF_ABI['core']} "
-               f"runs policy `eager-flush` at on, so a build of {ORIGINAL_OF_ABI['core']}'s preset "
-               "states a value its build refuses"])
+
+    def straight(features: dict, line: dict | None = None, engine: dict | None = None) -> list[str]:
+        """The findings of an opener of a toy engine, whose capability `a` implies `b` and `door`,
+        the second of which the engine has no feature for."""
+        toy = {"a": {"implies": ["b", "door"]}, "b": {"implies": []}, "door": {"implies": []}}
+        dep = {"name": "engine", "kind": None, "rename": None, "optional": True, "features": [],
+               "uses_default_features": False, **(line or {})}
+        return straight_engine_findings(toy, {"name": "api", "features": features, "dependencies": [dep]},
+                                        "engine", engine or {"default": ["b"], "a": [], "b": []})
+
+    expect("a crate that opens sessions straight on an engine is refused where a feature of it turns "
+           "a capability of the engine on and leaves off one the declaration says it implies",
+           straight({"open": ["dep:engine"], "gate": ["engine?/a"]})
+           == ["api: `gate` turns on of engine what implies ['b'], and leaves that off"]
+           and straight({"open": ["dep:engine", "engine/a"], "gate": ["engine?/a"]})
+           == ["api: its engine is built without ['b'], which what it turns on of engine implies"])
+    expect("the implied capability named by the feature, by one it selects, by the ones that turn the "
+           "engine on, by the dependency's line or default, or by the engine's own feature is enough, "
+           "and one the engine has no feature for is asked of nobody",
+           straight({"open": ["dep:engine"], "gate": ["engine?/a", "engine?/b"]}) == []
+           and straight({"open": ["dep:engine"], "more": ["engine?/b"], "gate": ["more", "engine?/a"]}) == []
+           and straight({"open": ["dep:engine", "engine/b"], "gate": ["engine?/a"]}) == []
+           and straight({"open": ["dep:engine"], "gate": ["engine?/a"]}, {"features": ["b"]}) == []
+           and straight({"open": ["dep:engine"], "gate": ["engine?/a"]}, {"uses_default_features": True}) == []
+           and straight({"open": ["dep:engine"], "gate": ["engine?/a"]}, None, {"a": ["b"], "b": []}) == [])
+    expect("a renamed dependency is read by its key, and a dev-dependency opens no session of a build",
+           straight({"open": ["dep:e"], "gate": ["e?/a"]}, {"rename": "e"})
+           == ["api: `gate` turns on of engine what implies ['b'], and leaves that off"]
+           and straight({"gate": ["engine/a"]}, {"kind": "dev", "optional": False}) == [])
     expect("a procedural macro whose dependencies reach the session core is found with its path, "
            "one that reaches only the matcher is not, and the workspace's own host compilations "
            "hold no session core",
@@ -16151,6 +16220,33 @@ Close early.
                {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
            and any("never one it brings" in f for f in rider_findings(
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
+    # Red when a declaration that passed is taken at its old verdict though it, or the source it was held to, is
+    # another; or when one that did not change is judged at each load.
+    judged_anew: list[int] = []
+    judge_of, pico_manifest = validate_decl, MANIFESTS["pico"]
+    with tempfile.TemporaryDirectory(prefix="wz-config-judged-") as tmp:
+        crate, there = pathlib.Path(tmp) / "crate", pathlib.Path(tmp) / "wz-config.toml"
+        (crate / "src").mkdir(parents=True)
+
+        def load_of(text: str, lib: str) -> str:
+            there.write_text(text, encoding="utf-8")
+            (crate / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+            try:
+                return "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
+            except DeclarationRefused:
+                return "refused"
+
+        try:
+            MANIFESTS["pico"] = crate / "Cargo.toml"
+            globals()["validate_decl"] = lambda *args: judged_anew.append(1) or judge_of(*args)
+            loads = [(load_of(text, lib), len(judged_anew)) for text, lib in (
+                (riding, gated), (riding, gated), (riding, "mod m;\n"), (riding, "mod m;\n"), (riding, gated),
+                (riding.replace('rides_on_any = ["a"]', 'rides_on_any = ["z"]'), gated))]
+        finally:
+            MANIFESTS["pico"] = pico_manifest
+            globals()["validate_decl"] = judge_of
+    expect("a declaration that passed is judged again once it or the source it was held to is another, and no sooner",
+           loads == [("b", 1), ("b", 1), ("refused", 2), ("refused", 3), ("b", 3), ("refused", 4)])
     riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:
@@ -16462,6 +16558,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a tool of the form of platform tables is the Linux platform's, read as the shorthand's",
            tool_entry(tabled, "kconfiglib") == entry and tool_entry(tabled, "cmake") is None
            and bx_tools(read_decl_toml(tool_table_text(tabled, "zig") or "")) == {"zig": {"path": "z"}})
+    # Red where a run that reads one tool's table sees another table than the whole file's reader does, or is asked
+    # again for a change to a table beside it.
+    expect("the part of bx.toml that is a tool's table reads as the table in the whole file, in either form",
+           all(tool_table_text(decl_toml.part_of_text(text, tool_table_part(name)), name) == tool_table_text(text, name)
+               for text in (fleet, tabled, *([] if bx_text is None else [bx_text]))
+               for name in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL, "zig", "cmake")))
+    expect("and is the same text where another table changed",
+           decl_toml.part_of_text(tabled.replace('path = "z"', 'path = "y"'), tool_table_part("kconfiglib"))
+           == decl_toml.part_of_text(tabled, tool_table_part("kconfiglib")) != "")
     expect("the tool tables of a read bx.toml are the shorthand's top level or the Linux platform's",
            bx_tools({"tools": {"a": {}}}) == {"a": {}}
            and bx_tools({"platform": {"linux": {"tools": {"b": {}}}, "windows": {"tools": {"c": {}}}}}) == {"b": {}}
@@ -16591,6 +16696,23 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a preset of another catalogue is refused",
                    refused([preset(d, "old.conf", "", head.replace(
                        f"catalog: {decl['catalog_version']}", "catalog: 0"))], "catalogue"))
+            # Red if a fragment is answered by its name, an answer is made twice, or a caller's own is another's.
+            named = preset(d, "named.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
+            four = resolve([named])
+            shared, its_own = resolve([named]) is four, resolve([named], own=True)
+            its_own.syms["WZ_LIMIT_MAX_TASKS"].set_value("9")
+            shared &= resolve([named]) is four and four.syms["WZ_LIMIT_MAX_TASKS"].str_value == "4"
+            preset(d, "named.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=5\n")
+            expect("a configuration is resolved once a content of its fragments, and a caller's own is its alone",
+                   shared and resolve([named]).syms["WZ_LIMIT_MAX_TASKS"].str_value == "5")
+            resolve([named]).syms["WZ_LIMIT_MAX_TASKS"].set_value("7")
+            try:
+                resolve([named])
+                changed = "given"
+            except AssertionError:
+                changed = "refused"
+            _RESOLVED.clear()
+            expect("one a caller changed without asking for its own is given to no other", changed == "refused")
             first = preset(d, "first.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
             later = preset(d, "later.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=6\n")
             # A limit with a pico preset is stated at its default too: the pico ABI's build
@@ -16691,11 +16813,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                                                      ["app-link"]))))
             # The mode as Layer C1nh runs it prints what the function gives: a mode the count of modes
             # left out answered with the usage text and failed the lane.
-            linked_run = subprocess.run(
-                [sys.executable, __file__, "--resolve-linked-env", "pico", "wz-runtime-coop", "app-link",
-                 str(release)], capture_output=True, text=True, check=False)
             expect("the linked environment's mode prints what its function gives",
-                   (linked_run.returncode, linked_run.stdout)
+                   _run_here("--resolve-linked-env", "pico", "wz-runtime-coop", "app-link", str(release))
                    == (0, "".join(f"{line}\n" for line in linked_build_env(
                        decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
             expect("a linked crate carries what its features reach of the session core, and one that "
@@ -16739,11 +16858,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 not_standing_in = "original-zenoh" in str(exc)
             expect("a crate that does not turn on the original's feature of the session core stands in "
                    "for no original and is refused", not_standing_in)
-            stand_in_run = subprocess.run(
-                [sys.executable, __file__, "--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop"],
-                capture_output=True, text=True, check=False)
             expect("the stand-in environment's mode prints what its function gives",
-                   (stand_in_run.returncode, stand_in_run.stdout)
+                   _run_here("--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop")
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
             # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
@@ -16759,12 +16875,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
                    and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
             examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
-            over_read = {f.removeprefix(CARRIER_FEATURE_PREFIX) for of, f in reached_features(
-                "wz-zenoh", ["", *examples_coop]) if of == SESSION_CORE and f.startswith(CARRIER_FEATURE_PREFIX)}
+            over_read = examples_carries | {"keyexpr-declare-on-interest", "scout-wildcard-ask", "tls-material-at-link"}
             over_findings = stand_in_domain_findings(
                 decl, "core", examples_carries,
                 env_of_lines(carried_build_env(decl, zenoh_kconf, "core", over_read)))
-            expect("an environment read from the over-read graph is found where the build it is given "
+            expect("an environment read from a graph wider than the build is found where that build "
                    "stops: each policy it states of code the build lacks, with its default outside",
                    stand_in_domain_findings(decl, "core", examples_carries, examples_env) == []
                    and sorted(f.split(":", 1)[0] for f in over_findings)
@@ -17231,39 +17346,37 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and resolved_policy_env(owndecl, owned_tree(), "core", []) == [])
     # Red if a mode prints other than its function gives, an engine between a mode and its words is
     # not read, or a run of no mode, two modes, an engine alone or the wrong words is not refused.
-    def mode(*words: str) -> tuple[int, str]:
-        done = subprocess.run([sys.executable, __file__, *words], capture_output=True, text=True, check=False)
-        return done.returncode, done.stdout
-
     expect("a mode prints what its function gives",
-           mode("--build-cargo-args", "coop", "app-transport")
+           _run_here("--build-cargo-args", "coop", "app-transport")
            == (0, build_cargo_args("coop", ["app-transport"], pico_table) + "\n"))
-    # Red if a run ends its lines as the host's python does: the run is given a stdout that writes
-    # CRLF, as a Windows one does, before this file is its program.
-    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
-                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
-                    "runpy.run_path(sys.argv[0], run_name='__main__')")
-    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--build-cargo-args", "coop", "app-transport"],
-                          capture_output=True, check=False)
-    expect("a mode ends its lines with LF where the host's python writes CRLF",
-           (done.returncode, done.stdout)
-           == (0, (build_cargo_args("coop", ["app-transport"], pico_table) + "\n").encode("utf-8")))
     try:
         coop_header = (0, pico_config_header(decl, pico_build_features("coop", ["query", "queryable"], pico_table),
                                              dict(os.environ)))
     except (OSError, ValueError):
         coop_header = (1, "")
     expect("an engine between a mode and its words is read",
-           mode("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
+           _run_here("--pico-config-h", "--engine", "coop", "query,queryable") == coop_header)
     expect("a run of no mode, two modes, an engine alone or the wrong words is refused",
-           [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
-            mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
-            mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
-    # Red if an output only printed is written into the tree again, or `--emit` no longer prints it.
-    expect("an output `--emit` prints for its reader is written by no `--write`, and is printed",
-           not set(EMITTED) & set(generated_files(decl))
-           and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
-           and mode("--emit", "statement-vectors", "x")[0] == 2)
+           [_run_here(*words)[0] for words in (
+               (), ("--check", "--write"), ("--engine", "coop"), ("--check", "x"), ("--emit", "no-such-file"),
+               ("--emit", "statement-vectors", "x"), ("--build-cargo-args",), ("--resolve-build", "no-such-abi"))]
+           == [2] * 8)
+    # The file as a program, the one run of it here that is a process: on a host whose python writes
+    # CRLF, as a Windows one does, and with a seed of its own for the hashes of its strings, by which a
+    # set's order moves. Red if a run ends its lines as the host does, or prints the vectors in another
+    # order than this process, or `--emit` prints other than its function gives.
+    on_crlf_host = ("import pathlib, runpy, sys; sys.stdout.reconfigure(newline='\\r\\n'); "
+                    "sys.argv = sys.argv[1:]; sys.path[0] = str(pathlib.Path(sys.argv[0]).parent); "
+                    "runpy.run_path(sys.argv[0], run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", on_crlf_host, __file__, "--emit", "statement-vectors"],
+                          capture_output=True, check=False)
+    expect("a mode ends its lines with LF where the host's python writes CRLF",
+           done.returncode == 0 and done.stdout.endswith(b"\n") and b"\r" not in done.stdout)
+    expect("another process prints the same statement vectors, line for line",
+           done.stdout.replace(b"\r\n", b"\n").decode("utf-8") == emitted_vectors)
+    # Red if an output only printed is written into the tree again.
+    expect("an output `--emit` prints for its reader is written by no `--write`",
+           not set(EMITTED) & set(generated_files(decl)))
     # Red if a form is written otherwise than declared, or a profile's form is derived without its
     # profile's features, or from features the file stands with under another profile.
     declared = {form.name: form for form in image_forms_declared()}
@@ -17390,7 +17503,7 @@ MODE_FLAGS = (
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     # Each mode is a flag of its own and its operands are words, so that a run given one mode
     # reaches that mode's branch of the one chain below alone, and is keyed by what it reads.
     ap = argparse.ArgumentParser(add_help=False)
@@ -17400,7 +17513,7 @@ def main() -> int:
         ap.add_argument(flag, action="store_true")
     ap.add_argument("--engine", action="store_true")
     ap.add_argument("words", nargs="*")
-    args = ap.parse_intermixed_args()
+    args = ap.parse_intermixed_args(argv)
     w = args.words
     modes = [getattr(args, flag[2:].replace("-", "_")) for flag in MODE_FLAGS]
     # `--engine` names the engine of a pico build and is no mode of its own.

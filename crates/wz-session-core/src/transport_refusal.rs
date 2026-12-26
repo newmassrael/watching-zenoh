@@ -95,7 +95,7 @@ pub enum Refusal {
     Link(LinkOpenError),
     /// The handshake ended with a close reason.
     HandshakeClosed(CloseReason),
-    /// The handshake ended with no close reason of this end's, in the way `.0` names.
+    /// The handshake ended in the way `.0` names, which no close reason of this end's says.
     HandshakeEnded(HandshakeLoss),
     /// Nothing answered by the deadline.
     NoAnswerInTime,
@@ -134,16 +134,33 @@ pub enum Refusal {
     GroupCapBeyondTable,
 }
 
-/// How a handshake ended that this end did not close ([`Refusal::HandshakeEnded`]).
+/// How a handshake ended ([`Refusal::HandshakeEnded`]): one this end did not close, or one it
+/// closed for what the far end answered, which its Close's reason alone does not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum HandshakeLoss {
     /// Its link ended before the far end answered, on a cause its session was told.
-    LinkLost,
+    LinkLost = 0,
     /// The far end closed the link with its Close: a node that refuses the link.
-    ClosedByPeer,
+    ClosedByPeer = 1,
     /// It was given up at its deadline, nothing having ended it: the far end held the link and
     /// did not answer.
-    Unanswered,
+    Unanswered = 2,
+    /// This end refused the far end's InitAck, one of whose sizes is past the one it was offered.
+    SizesRefused = 3,
+    /// This end refused a message out of its step.
+    MessageRefused = 4,
+}
+
+impl HandshakeLoss {
+    /// Whether this end refused what the far end answered: the same node would answer a second
+    /// dial the same, and the end is told as this and not by the reason its Close carries.
+    pub const fn is_refusal(self) -> bool {
+        matches!(
+            self,
+            HandshakeLoss::SizesRefused | HandshakeLoss::MessageRefused
+        )
+    }
 }
 
 impl Refusal {
@@ -155,6 +172,8 @@ impl Refusal {
             Refusal::Locator(why) => why.as_str(),
             Refusal::Link(why) => why.as_str(),
             Refusal::HandshakeClosed(reason) => reason.as_str(),
+            Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => "handshake_sizes_refused",
+            Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(_) => "handshake_ended",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
@@ -175,8 +194,8 @@ impl Refusal {
 
 impl Refusal {
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
-    /// memory had no room for is not, nor one whose handshake this end closed as invalid, for what
-    /// the peer answered: the same peer would answer a second dial the same. So zenoh-pico's open
+    /// memory had no room for is not, nor one whose handshake this end refused, or closed as
+    /// invalid, for what the peer answered: the same peer would answer a second dial the same. So zenoh-pico's open
     /// marks a locator that failed for either failed and tries it no more, and answers with that
     /// error over any later one
     /// (`vendor/zenoh-pico/src/transport/manager.c` @
@@ -184,10 +203,12 @@ impl Refusal {
     /// `vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`, and
     /// `vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`).
     pub const fn retries(self) -> bool {
-        !matches!(
-            self,
-            Refusal::Link(LinkOpenError::NoMemory) | Refusal::HandshakeClosed(CloseReason::Invalid)
-        )
+        match self {
+            Refusal::Link(LinkOpenError::NoMemory)
+            | Refusal::HandshakeClosed(CloseReason::Invalid) => false,
+            Refusal::HandshakeEnded(how) => !how.is_refusal(),
+            _ => true,
+        }
     }
 }
 
@@ -246,6 +267,12 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => {
                 f.write_str("the handshake had no answer in time")
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => {
+                f.write_str("the peer answered the handshake with sizes past those offered")
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => {
+                f.write_str("the peer sent a message the handshake does not wait for")
             }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
@@ -488,6 +515,14 @@ mod tests {
             .to_string(),
             "endpoint 0 to dial: the handshake ended"
         );
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).to_string(),
+            "the peer answered the handshake with sizes past those offered"
+        );
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).to_string(),
+            "the peer sent a message the handshake does not wait for"
+        );
     }
 
     /// A link the memory had no room for and one whose handshake this end closed as invalid are
@@ -500,6 +535,8 @@ mod tests {
     fn a_link_with_no_memory_or_an_invalid_handshake_is_not_dialled_again() {
         assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
         assert!(!Refusal::HandshakeClosed(CloseReason::Invalid).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -523,6 +560,8 @@ mod tests {
     fn a_refusal_is_told_by_its_cause_in_one_word() {
         let mut causes = std::vec![
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
+            Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::LinkLost,

@@ -767,11 +767,11 @@ mod tests {
     }
 
     /// How many times [`count_drop`] ran.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     static DROPS: AtomicUsize = AtomicUsize::new(0);
 
     /// A C closure's drop that counts its runs.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
@@ -781,8 +781,8 @@ mod tests {
     /// as zenoh-c's undeclare waits for its callbacks. CONTROL: the drop has not run while the
     /// subscriber stands. Red on a holder that retracts by anything but the engine's row, or an
     /// undeclare that returns before the closure is let go of.
-    // The test opens a peer that listens, which a build does with `peer`.
-    #[cfg(feature = "peer")]
+    // The test opens a peer with nothing to open, which only `listen-in-background` starts.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -848,7 +848,7 @@ mod tests {
     /// Turned red by a state that keeps a copy of the key (another address than the record's), an
     /// accessor that answers the key past its record, a close that lets go of a record it keeps,
     /// or an undeclaration that leaves the kept record.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
     #[test]
     #[cfg_attr(
         miri,
@@ -934,7 +934,11 @@ mod tests {
     /// holds: the same zid `z_info_zid` answers while the session stands, past its close and past
     /// the session handle's drop. CONTROL: the zid read before the close. Turned red by an id that
     /// names any zid but the engine's, or none once the session is closed or its handle let go.
-    #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "listen-in-background",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
     #[test]
     #[cfg_attr(
         miri,

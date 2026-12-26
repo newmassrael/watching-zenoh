@@ -43,7 +43,7 @@ use crate::abi::z_owned_string_t;
 use crate::bytes::store_owned_string;
 use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{session_handle, z_loaned_session_t};
+use crate::session::{session_handle, session_of, z_loaned_session_t};
 
 /// pico's `ZENOH_ID_SIZE` (`protocol/core.h:59-62`).
 pub const Z_ID_SIZE: usize = 16;
@@ -204,12 +204,14 @@ pub unsafe extern "C" fn z_info_routers_zid(
 }
 
 /// Invoke `callback` once per peer the session is connected to (pico `z_info_peers_zid`): each
-/// node it holds a link to that announced any other role than a router, and every member of the
+/// node it holds a link to that announced itself a peer, and every member of the
 /// groups it joined, whatever role the session's own is, as pico's header promises
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
-/// `* Fetches Zenoh IDs of all connected peers.`), a client that dialled the session among them.
-/// zenoh-pico's body lists by the session's own role: the cell
-/// `z_info_peers_zid 0 scene-client-of-a-peer`.
+/// `* Fetches Zenoh IDs of all connected peers.`). A client that dialled the session is no peer of
+/// it, and neither list names it, as zenoh lists none
+/// (`zenoh/src/api/builders/info.rs` @ `self.runtime.get_zids(WhatAmI::Peer)`).
+/// zenoh-pico's body lists by the session's own role: the cells
+/// `z_info_peers_zid 0 scene-client-of-a-peer` and `z_info_peers_zid 0 scene-peer-of-a-client`.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_peers_zid(
     zs: *const z_loaned_session_t,
@@ -218,29 +220,29 @@ pub unsafe extern "C" fn z_info_peers_zid(
     enumerate_peers(zs, callback, Listed::Peers)
 }
 
-/// Which of the session's two lists of the nodes it is connected to a call asks for.
+/// Which of the session's two lists of the nodes it is connected to a call asks for, numbered by
+/// the role the list names, as the wire carries it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 enum Listed {
     /// `z_info_routers_zid`.
-    Routers,
+    Routers = wz_session_core::WhatAmI::Router.to_wire(),
     /// `z_info_peers_zid`.
-    Peers,
+    Peers = wz_session_core::WhatAmI::Peer.to_wire(),
 }
 
 /// The zid `node` is named under in `list`, or `None` when that list does not name it: the role
-/// the node announced decides, and a member of a group is a peer.
+/// the node announced decides, a client in neither, and a member of a group is a peer.
 fn named_zid(
     list: Listed,
     node: wz_capi_port::KnownNode,
 ) -> Option<wz_session_core::session_zid::SessionZid> {
     use wz_capi_port::KnownNode;
-    const ROUTER: u8 = wz_session_core::WhatAmI::Router.to_wire();
-    match (list, node) {
-        (Listed::Routers, KnownNode::Peer(peer)) if peer.whatami == ROUTER => Some(peer.zid),
-        (Listed::Peers, KnownNode::Peer(peer)) if peer.whatami != ROUTER => Some(peer.zid),
-        (Listed::Peers, KnownNode::GroupMember(zid)) => Some(zid),
-        _ => None,
-    }
+    let (role, zid) = match node {
+        KnownNode::Peer(peer) => (peer.whatami, peer.zid),
+        KnownNode::GroupMember(zid) => (Listed::Peers as u8, zid),
+    };
+    (role == list as u8).then_some(zid)
 }
 
 /// The shared body of the two enumerations, so the closure-consumption contract
@@ -251,6 +253,9 @@ fn named_zid(
 /// return that skipped the release would leak the caller's context. `z_info.c`
 /// depends on exactly this: it builds a closure, moves it into
 /// `z_info_routers_zid`, and then reuses the variable.
+///
+/// One body for the two doors: inlined, the walk was laid out in each.
+#[inline(never)]
 unsafe fn enumerate_peers(
     zs: *const z_loaned_session_t,
     callback: *mut z_moved_closure_zid_t,
@@ -264,9 +269,9 @@ unsafe fn enumerate_peers(
         // From here every return path must release `taken`, so the body runs
         // inside a closure and the release is unconditional below.
         let rc = (|| {
-            let state = match session_handle(zs) {
-                Some(s) => s,
-                None => return Z_ERR_NULL,
+            let state = match session_of(zs) {
+                Ok(state) => state,
+                Err(code) => return code,
             };
             let call = match taken.call {
                 Some(call) => call,
@@ -305,10 +310,13 @@ unsafe fn enumerate_peers(
 #[no_mangle]
 pub unsafe extern "C" fn z_id_to_string(id: *const z_id_t, out: *mut z_owned_string_t) -> ZResult {
     crate::ffi::guarded(|| {
-        if id.is_null() || out.is_null() {
+        if out.is_null() {
             return Z_ERR_NULL;
         }
-        store_owned_string(out, &zid_hex(&(*id).id))
+        let Some(id) = id.as_ref() else {
+            return crate::bytes::refuse_owned(out.cast());
+        };
+        store_owned_string(out, &zid_hex(&id.id))
     })
 }
 
@@ -472,6 +480,43 @@ mod tests {
         }
     }
 
+    /// A list asked of no session is refused with nothing listed and its closure let go of: a null
+    /// loan with `Z_ERR_NULL` and a value that holds no session with `Z_EINVAL`. Turned red by
+    /// `enumerate_peers` telling the two alike.
+    #[test]
+    fn a_list_asked_of_no_session_is_refused_and_lets_its_closure_go() {
+        unsafe extern "C" fn listed(_id: *const z_id_t, context: *mut c_void) {
+            // SAFETY: the closure's context below.
+            unsafe { *context.cast::<(u32, u32)>() }.0 += 1;
+        }
+        unsafe extern "C" fn dropped(context: *mut c_void) {
+            // SAFETY: as above.
+            unsafe { (*context.cast::<(u32, u32)>()).1 += 1 };
+        }
+        // SAFETY: a zeroed loan holds no session; the closures are moved in and their context
+        // outlives the calls.
+        unsafe {
+            let empty: z_loaned_session_t = core::mem::zeroed();
+            for (session, code) in [
+                (core::ptr::null(), Z_ERR_NULL),
+                (core::ptr::from_ref(&empty), crate::result::Z_EINVAL),
+            ] {
+                for list in [z_info_routers_zid, z_info_peers_zid] {
+                    let mut runs = (0u32, 0u32);
+                    let mut closure = z_moved_closure_zid_t {
+                        _this: z_owned_closure_zid_t {
+                            context: core::ptr::from_mut(&mut runs).cast(),
+                            call: Some(listed),
+                            drop: Some(dropped),
+                        },
+                    };
+                    assert_eq!(list(session, &mut closure), code);
+                    assert_eq!(runs, (0, 1));
+                }
+            }
+        }
+    }
+
     /// A short wire zid is zero-padded to 16, LEFT-aligned — zenoh strips
     /// trailing zeros on the wire, so re-padding must put them back at the end.
     #[test]
@@ -491,8 +536,9 @@ mod tests {
     }
 
     /// A session's nodes are listed by the role each announced: a router in the routers' list
-    /// alone, a peer, a client and a group's member in the peers' list alone. Turned red by a
-    /// split read off the session's own role, which names a client's link to a peer as a router.
+    /// alone, a peer and a group's member in the peers' list alone, a client in neither. Turned red
+    /// by a split read off the session's own role, which names a client's link to a peer as a
+    /// router, or by a peers' list of every node that is no router.
     #[test]
     fn a_node_is_listed_by_the_role_it_announced() {
         use wz_capi_port::{KnownNode, PeerIdentity};
@@ -510,11 +556,10 @@ mod tests {
             Some(zid)
         );
         assert_eq!(named_zid(Listed::Peers, linked(WhatAmI::Router)), None);
-        for node in [
-            linked(WhatAmI::Peer),
-            linked(WhatAmI::Client),
-            KnownNode::GroupMember(zid),
-        ] {
+        for list in [Listed::Routers, Listed::Peers] {
+            assert_eq!(named_zid(list, linked(WhatAmI::Client)), None, "{list:?}");
+        }
+        for node in [linked(WhatAmI::Peer), KnownNode::GroupMember(zid)] {
             assert_eq!(named_zid(Listed::Peers, node), Some(zid), "{node:?}");
             assert_eq!(named_zid(Listed::Routers, node), None, "{node:?}");
         }

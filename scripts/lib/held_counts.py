@@ -137,7 +137,7 @@ class Raise:
 def read_rows(where: str, text: str, slug: str | None) -> tuple[list[Raise], list[str]]:
     """The rows of a pending file (`slug` is its name) or of the table (`slug` None: each row says its
     own), and why each other is none."""
-    from wz_config import read_decl_toml
+    from decl_toml import read_decl_toml
 
     keys = {"count", "by", "why"} | ({"slug"} if slug is None else set())
     try:
@@ -329,9 +329,15 @@ def compare(root: Path, base: str, head: str,
 
 
 def every_count(base: str, head: str) -> tuple[dict[str, Held], dict[str, Held]]:
+    def of_the_gates() -> tuple[dict[str, Held], dict[str, Held]]:
+        began = time.monotonic()
+        found = rust_counts(base, head)
+        print(f"held-counts: the gates of tools/wz-verify, both trees counted by their binary: {time.monotonic() - began:.1f} s")
+        return found
+
     # The one thread waits on the gates' program while this one counts.
     with concurrent.futures.ThreadPoolExecutor(1) as beside:
-        asked = beside.submit(rust_counts, base, head)
+        asked = beside.submit(of_the_gates)
         here = module_counts(((base, False), (head, True)))
         rust = asked.result()
     return {**here[0], **rust[0]}, {**here[1], **rust[1]}
@@ -382,7 +388,7 @@ def cmd_file() -> int:
 
 def selftest() -> int:
     import git_tree
-    from wz_config import read_decl_toml
+    from decl_toml import read_decl_toml
 
     told: list[bool] = []
 
@@ -525,7 +531,10 @@ def selftest() -> int:
 
     # Every module named counts. Red when one is renamed or loses its function.
     for name in MODULES:
-        expect(f"{name} counts", callable(getattr(importlib.import_module(name), "counted", None)), True)
+        module = importlib.import_module(name)
+        expect(f"{name} counts", callable(getattr(module, "counted", None)), True)
+        # Red when the door also runs the check of the tree this counted: the same sources, read twice.
+        expect(f"{name} is asked once at the door", "--check" in getattr(module, "ARM_READS", {}), False)
 
     # Red when a module's source, or one it imports, can move and its kept counts stay.
     from changed_gate_selftests import LIB_PREFIX, import_closure

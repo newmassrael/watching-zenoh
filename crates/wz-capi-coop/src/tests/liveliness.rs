@@ -6,9 +6,10 @@
 //! appear and go, are told the ones alive when they ask for history, and hear the tokens of a lost
 //! link go. Each test runs in the simulated world (`tests::sim`) under each seed of its list.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::{EntityRow, LivelinessSink, SessionApi, SessionDrive, WireKey};
+use wz_host_sync::Mutex;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::RetractionKey;
 
@@ -17,17 +18,15 @@ use super::{CatchAll, Command};
 use crate::CoopConfig;
 
 /// What a liveliness subscriber heard: each sample as its kind and key.
-type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
 
 /// Subscribe to the tokens on `keyexpr`, with `history` as given: the subscriber's row and what
 /// it hears.
-fn subscribe(engine: &IpEngine, keyexpr: &str, history: bool) -> (EntityRow, Heard) {
+pub(super) fn subscribe(engine: &IpEngine, keyexpr: &str, history: bool) -> (EntityRow, Heard) {
     let heard: Heard = Arc::default();
     let into = heard.clone();
     let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-        into.lock()
-            .unwrap()
-            .push((sample.kind, sample.keyexpr.to_owned()));
+        into.lock().push((sample.kind, sample.keyexpr.to_owned()));
     });
     let id = engine
         .declare_entity_on_wire(
@@ -228,6 +227,8 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                 retracts: true,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             };
             let mut order = Some(ListenerAsk::token(()));
             let (token, _) = session
@@ -332,6 +333,8 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
         retracts: true,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -339,18 +342,23 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
 /// retracted in one with the key's retraction, in the order a session that sends each apart tells
 /// them; a build that sends each apart tells them in two. A token and a liveliness subscriber,
 /// whose message is an Interest, are told alike, and so is a subscriber that asks for its history
-/// whether it is handed a token first or the session knows none it hears. The CONTROL is the peer,
+/// whether it is handed a token first or the session knows none it hears. The key of a subscriber
+/// that hears its own session alone, which is told to no peer, goes alone. The CONTROL is the peer,
 /// which holds the token and lets go of it. Turned red by an engine that hands its link the two
-/// apart (`Beside::on`, `wz_session_control::owed::write_owed`) or in the other order, and by a key
-/// told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
+/// apart (`Beside::on`, `Replays::tell_made`, `wz_session_control::owed::write_owed`) or in the
+/// other order, by a key passed over with the entity that tells nothing (`Replays::tell_made`), and
+/// by a key told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_entity_and_its_own_key_are_told_in_one_frame() {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
+    use wz_capi_port::SubscriberSink;
     use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
     use wz_session_core::session_tables::own_key::RowAsk;
     use wz_session_core::session_tables::ListenerAsk;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::wire_dialect::WireDialect;
     use wz_session_core::WhatAmI;
 
@@ -396,14 +404,23 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
             frames_of("undeclare-token", "undeclare-keyexpr"),
         );
         assert_eq!(remote.seen(|seen| seen.tokens.len()), 0, "CONTROL");
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        let own = declare(
+            "demo/own",
+            ListenerAsk::subscriber(Locality::SessionLocal, sink),
+        );
+        told(
+            "a key whose entity tells its peer nothing",
+            vec![vec!["keyexpr"]],
+        );
+        session.undeclare_entity(own);
+        told("that key retracted alone", vec![vec!["undeclare-keyexpr"]]);
         let heard = Heard::default();
         let into = heard.clone();
         let watch = |history: bool| {
             let into = into.clone();
             let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-                into.lock()
-                    .unwrap()
-                    .push((sample.kind, sample.keyexpr.to_owned()));
+                into.lock().push((sample.kind, sample.keyexpr.to_owned()));
             });
             declare(
                 "demo/watched",
@@ -419,11 +436,11 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
                 frames_of("interest-end", "undeclare-keyexpr"),
             );
         }
-        assert!(heard.lock().unwrap().is_empty(), "CONTROL: no token stands");
+        assert!(heard.lock().is_empty(), "CONTROL: no token stands");
         remote.send(Command::DeclareToken(9, "demo/watched"));
         sim.turns_to_rest();
         watch(true);
-        assert_eq!(*heard.lock().unwrap(), [put("demo/watched")], "its history");
+        assert_eq!(*heard.lock(), [put("demo/watched")], "its history");
         told(
             "a watcher handed its history",
             frames_of("keyexpr", "interest"),
@@ -527,12 +544,13 @@ fn watched_with_history(
     (session, stand_ins, told)
 }
 
-/// Both values of `declared-key-announce`, whose held-back keys go to the wire by one body
+/// Every value of `declared-key-announce`, whose held-back keys go to the wire by one body
 /// (`SessionTables::tell_keyexpr`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
-const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 2] = [
+const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 3] = [
     wz_session_core::policy::DeclaredKeyAnnounce::AtDeclare,
     wz_session_core::policy::DeclaredKeyAnnounce::AtFirstEntity,
+    wz_session_core::policy::DeclaredKeyAnnounce::AtFirstMatch,
 ];
 
 /// The callback of a history that declares a subscriber on the key its own subscriber watches: each
@@ -660,18 +678,20 @@ fn a_key_the_program_takes_within_a_history_is_told_as_the_policy_says() {
                     let hold = engine
                         .acquire_keyexpr("demo/watched")
                         .expect("room for a holder of the key");
-                    *keeps.lock().unwrap() = Some(hold);
+                    *keeps.lock() = Some(hold);
                     engine.undeclare_entity(me);
                 },
             );
             let expected = match announce {
                 DeclaredKeyAnnounce::AtDeclare => vec![vec!["keyexpr"], vec!["interest-end"]],
-                DeclaredKeyAnnounce::AtFirstEntity => vec![vec!["interest-end"]],
+                DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
+                    vec![vec!["interest-end"]]
+                }
             };
             let retracted = expected.len() - 1;
             assert_eq!(told, [expected], "{announce:?}");
             let gone = peers[0].seen(|seen| seen.undeclared_keyexprs.len());
-            let hold = kept.lock().unwrap().take().expect("the callback kept it");
+            let hold = kept.lock().take().expect("the callback kept it");
             hold.release(&*session);
             sim.turns_to_rest();
             assert_eq!(
@@ -747,11 +767,11 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
 
         router.send(Command::DeclareToken(1, "demo/t"));
         sim.reads_until(&engine, "the token to be heard", || {
-            *heard.lock().unwrap() == [put("demo/t")]
+            *heard.lock() == [put("demo/t")]
         });
         router.send(Command::UndeclareToken(1));
         sim.reads_until(&engine, "its retraction to be heard", || {
-            *heard.lock().unwrap() == [put("demo/t"), delete("demo/t")]
+            *heard.lock() == [put("demo/t"), delete("demo/t")]
         });
 
         engine.undeclare_entity(id);
@@ -760,10 +780,10 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
         // subscriber's silence is not that nothing arrived: the session holds it as a peer token.
         router.send(Command::DeclareToken(3, "other/v"));
         sim.reads_until(&engine, "the CONTROL's token to be heard", || {
-            *elsewhere.lock().unwrap() == [put("other/v")]
+            *elsewhere.lock() == [put("other/v")]
         });
         assert_eq!(
-            heard.lock().unwrap().len(),
+            heard.lock().len(),
             2,
             "a retracted subscriber hears nothing"
         );
@@ -801,7 +821,7 @@ fn under_omit_a_declared_session_opens_and_hears_tokens_named_whole() {
         });
         router.send(Command::DeclareToken(1, "demo/whole"));
         sim.reads_until(&engine, "the token named whole to be heard", || {
-            *heard.lock().unwrap() == [put("demo/whole")]
+            *heard.lock() == [put("demo/whole")]
         });
     });
 }
@@ -825,17 +845,16 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
         let (_, future) = subscribe(&engine, "demo/**", false);
         let (_, history) = subscribe(&engine, "demo/**", true);
         sim.reads_until(&engine, "the history subscriber to be told", || {
-            *history.lock().unwrap() == [put("demo/held")]
+            *history.lock() == [put("demo/held")]
         });
         assert!(
-            future.lock().unwrap().is_empty(),
+            future.lock().is_empty(),
             "CONTROL: a subscriber that asked no history is told none"
         );
         // The same token, announced now, reaches both.
         router.send(Command::DeclareToken(5, "demo/new"));
         sim.reads_until(&engine, "the announced token to reach both", || {
-            future.lock().unwrap().contains(&put("demo/new"))
-                && history.lock().unwrap().contains(&put("demo/new"))
+            future.lock().contains(&put("demo/new")) && history.lock().contains(&put("demo/new"))
         });
     });
 }
@@ -856,12 +875,12 @@ fn a_history_is_handed_by_one_walk_of_the_one_hand_out_before_a_live_token() {
         router.send(Command::DeclareToken(1, "demo/a"));
         router.send(Command::DeclareToken(2, "demo/b"));
         sim.reads_until(&engine, "the probe to hear the router's two tokens", || {
-            *heard.lock().unwrap() == [put("demo/a"), put("demo/b")]
+            *heard.lock() == [put("demo/a"), put("demo/b")]
         });
         let walks = engine.takes.hand_outs.load(Ordering::SeqCst);
         let (_, history) = subscribe(&engine, "demo/**", true);
         assert_eq!(
-            *history.lock().unwrap(),
+            *history.lock(),
             [put("demo/a"), put("demo/b")],
             "the history handed the tokens the session knew as its declaration returned"
         );
@@ -874,10 +893,10 @@ fn a_history_is_handed_by_one_walk_of_the_one_hand_out_before_a_live_token() {
         sim.reads_until(
             &engine,
             "the announced token to reach the history subscriber",
-            || history.lock().unwrap().len() == 3,
+            || history.lock().len() == 3,
         );
         assert_eq!(
-            *history.lock().unwrap(),
+            *history.lock(),
             [put("demo/a"), put("demo/b"), put("demo/c")],
             "the live token followed the history"
         );
@@ -906,18 +925,18 @@ fn a_history_with_no_token_on_its_key_is_walked_once_and_asks() {
         let (_probe, other) = subscribe(&engine, "other/**", false);
         router.send(Command::DeclareToken(1, "other/a"));
         sim.reads_until(&engine, "the probe to hear the router's token", || {
-            *other.lock().unwrap() == [put("other/a")]
+            *other.lock() == [put("other/a")]
         });
         let before = walks();
         let (_, heard) = subscribe(&engine, "demo/a", true);
         assert_eq!(walks() - before, 1, "the tokens' keys are met by one walk");
-        assert!(heard.lock().unwrap().is_empty(), "none of them on its key");
+        assert!(heard.lock().is_empty(), "none of them on its key");
         sim.reads_until(&engine, "the router to see the three Interests", || {
             router.seen(|s| s.interests >= 3)
         });
         router.send(Command::DeclareToken(2, "demo/a"));
         sim.reads_until(&engine, "the live token to be heard", || {
-            *heard.lock().unwrap() == [put("demo/a")]
+            *heard.lock() == [put("demo/a")]
         });
     });
 }
@@ -971,10 +990,15 @@ fn a_declaration_writes_no_leg_of_its_plan() {
 fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        for to_self in [true, false] {
+        for to_self in [
+            Some(crate::LivelinessToSelf::EachToken),
+            #[cfg(feature = "liveliness-by-key")]
+            Some(crate::LivelinessToSelf::EachKey),
+            None,
+        ] {
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+                liveliness_to_self: to_self,
                 ..config
             }));
             let token = |key: &str| {
@@ -995,7 +1019,7 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
             let _elsewhere = token("other/self");
             engine.undeclare_entity(fresh);
 
-            let (told_live, told_history) = if to_self {
+            let (told_live, told_history) = if to_self.is_some() {
                 (
                     vec![put("demo/self/fresh"), delete("demo/self/fresh")],
                     vec![
@@ -1007,15 +1031,11 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
             } else {
                 (Vec::new(), Vec::new())
             };
+            assert_eq!(*live.lock(), told_live, "liveliness_to_self {to_self:?}");
             assert_eq!(
-                *live.lock().unwrap(),
-                told_live,
-                "liveliness_to_self {to_self}"
-            );
-            assert_eq!(
-                *history.lock().unwrap(),
+                *history.lock(),
                 told_history,
-                "liveliness_to_self {to_self}"
+                "liveliness_to_self {to_self:?}"
             );
         }
     });
@@ -1036,7 +1056,7 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-            liveliness_to_self: Some(crate::LivelinessToSelf),
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             ..config
         }));
         let token = |key: &str| {
@@ -1054,13 +1074,13 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
         let (_, live) = subscribe(&engine, "demo/close/**", false);
         let _second = token("demo/close/second");
         assert_eq!(
-            *live.lock().unwrap(),
+            *live.lock(),
             vec![put("demo/close/second")],
             "CONTROL: the session told itself the token declared after the subscriber"
         );
         SessionDrive::close(&*engine);
         assert_eq!(
-            *live.lock().unwrap(),
+            *live.lock(),
             vec![put("demo/close/second")],
             "the close told no Delete"
         );
@@ -1093,7 +1113,7 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
         let (probe, heard) = subscribe(&engine, "demo/**", false);
         router.send(Command::DeclareToken(1, "demo/held"));
         sim.reads_until(&engine, "the probe to hear the router's token", || {
-            *heard.lock().unwrap() == [put("demo/held")]
+            *heard.lock() == [put("demo/held")]
         });
         // The ids are handed out in order, so the next subscriber is numbered past the probe; its
         // callback finds its row by that id, the declaration not having answered it yet.
@@ -1112,7 +1132,7 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
                 let row = undeclaring
                     .liveliness_subscriber_numbered(me)
                     .expect("the subscriber stands while its history is handed");
-                *undeclared.lock().unwrap() = Some(row);
+                *undeclared.lock() = Some(row);
                 undeclaring.undeclare_entity(row);
             })
         };
@@ -1126,7 +1146,7 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
             .expect("the engine has liveliness")
             .id;
         assert_eq!(
-            *undeclared.lock().unwrap(),
+            *undeclared.lock(),
             Some(id),
             "the callback undeclared its own subscriber"
         );
@@ -1169,7 +1189,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
         let token = on_wire(&engine, token);
         router.send(Command::DeclareToken(6, "demo/theirs"));
         sim.reads_until(&engine, "the router's token to be heard", || {
-            *heard.lock().unwrap() == [put("demo/theirs")]
+            *heard.lock() == [put("demo/theirs")]
         });
         sim.reads_until(&engine, "the router to hold the session's token", || {
             router.seen(|s| s.tokens == [(token, "demo/mine".to_owned())])
@@ -1183,7 +1203,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
             &engine,
             10,
             "the router's token to go with its link",
-            || *heard.lock().unwrap() == [put("demo/theirs"), delete("demo/theirs")],
+            || *heard.lock() == [put("demo/theirs"), delete("demo/theirs")],
         );
 
         let router = sim.stand_in(CatchAll::None);
@@ -1201,7 +1221,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
         );
         router.send(Command::DeclareToken(7, "demo/again"));
         sim.steps_with_time(&engine, 10, "the new router's token to be heard", || {
-            heard.lock().unwrap().last() == Some(&put("demo/again"))
+            heard.lock().last() == Some(&put("demo/again"))
         });
         SessionDrive::close(&*engine);
     });
@@ -1386,24 +1406,24 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
-                into.lock().unwrap().push(view.keyexpr.to_owned());
+                into.lock().push(view.keyexpr.to_owned());
             }),
         );
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         sim.reads_until(&engine, "the snapshot's answer", || {
-            !answered.lock().unwrap().is_empty()
+            !answered.lock().is_empty()
         });
         router.send(Command::DeclareToken(7, "demo/ls/new"));
         sim.reads_until(&engine, "the announced token to be heard", || {
-            !heard.lock().unwrap().is_empty()
+            !heard.lock().is_empty()
         });
         assert_eq!(
-            *heard.lock().unwrap(),
+            *heard.lock(),
             [put("demo/ls/new")],
             "the snapshot's answer is told to no subscriber"
         );
         assert_eq!(
-            *answered.lock().unwrap(),
+            *answered.lock(),
             ["demo/ls/held"],
             "the announced token answers no snapshot"
         );
@@ -1455,12 +1475,12 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
         sim.reads_until(
             &engine,
             "CONTROL: the history subscriber to hear its token",
-            || *alive.lock().unwrap() == [put("demo/liveliness/alive")],
+            || *alive.lock() == [put("demo/liveliness/alive")],
         );
         sim.reads_until(
             &engine,
             "the subscriber with no history to hear its token",
-            || *ready.lock().unwrap() == [put("demo/liveliness/ready")],
+            || *ready.lock() == [put("demo/liveliness/ready")],
         );
         let asked_before = router.seen(|s| s.interests);
         let answered: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1473,18 +1493,248 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
-                into.lock().unwrap().push(view.keyexpr.to_owned());
+                into.lock().push(view.keyexpr.to_owned());
             }),
         );
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
-        sim.reads_until(&engine, "the get's answer", || {
-            !answered.lock().unwrap().is_empty()
-        });
+        sim.reads_until(&engine, "the get's answer", || !answered.lock().is_empty());
         assert_eq!(
             router.seen(|s| s.interests),
             asked_before + 1,
             "the get asks the peer with one Interest"
         );
-        assert_eq!(*answered.lock().unwrap(), ["demo/liveliness/alive"]);
+        assert_eq!(*answered.lock(), ["demo/liveliness/alive"]);
     });
+}
+
+/// What the checker searches of a subscriber's history (`wz_host_sync::model`), every schedule of
+/// the thread that declares the subscriber and of the one that reads the session beside it.
+#[cfg(all(feature = "threads", feature = "model"))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+
+    /// The call of a history a thread stands in, while another reads the session.
+    #[derive(Default)]
+    struct Within {
+        reached: Parker,
+        goes_on: Parker,
+    }
+
+    /// Declare a subscriber of every token with history on `session`, which writes what it hears
+    /// into `heard` and stands in `within` as it hears its token number `told`.
+    fn declare_standing(session: &IpEngine, heard: &Heard, within: &Arc<Within>, told: usize) {
+        let (into, within) = (heard.clone(), within.clone());
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            let count = {
+                let mut heard = into.lock();
+                heard.push((sample.kind, sample.keyexpr.to_owned()));
+                heard.len()
+            };
+            if count == told {
+                within.reached.unpark();
+                within.goes_on.park();
+            }
+        });
+        session
+            .declare_entity_on_wire(
+                "demo/*",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(true, sink),
+            )
+            .expect("the engine has liveliness");
+    }
+
+    /// How often `heard` tells `key` alive.
+    fn times(heard: &Heard, key: &str) -> usize {
+        let heard = heard.lock();
+        heard.iter().filter(|&told| *told == put(key)).count()
+    }
+
+    /// A token its peer declares while a history is handed is told once, as the news it is, though
+    /// the history stands before it in the peer's table; the tokens the session knew are told once
+    /// too. Turned red by a history that reads a token bound since its subscriber was declared
+    /// (`RemoteTokens::next_known_token`).
+    #[test]
+    fn a_token_declared_within_a_history_is_told_once() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let (_probe, known) = subscribe(&engine, "demo/*", false);
+            router.send(Command::DeclareToken(3, "demo/first"));
+            router.send(Command::DeclareToken(9, "demo/last"));
+            sim.reads_until(&engine, "the tokens known", || known.lock().len() == 2);
+            let (heard, within) = (Heard::default(), Arc::<Within>::default());
+            scope(|threads| {
+                let declaring = threads.spawn(|| declare_standing(&engine, &heard, &within, 1));
+                within.reached.park();
+                // Between the token the history told and the one it has yet to, and past both.
+                router.send(Command::DeclareToken(5, "demo/between"));
+                router.send(Command::DeclareToken(12, "demo/past"));
+                sim.reads_until(&engine, "the news", || known.lock().len() == 4);
+                within.goes_on.unpark();
+                declaring.join();
+            });
+            for key in ["demo/first", "demo/last", "demo/between", "demo/past"] {
+                assert_eq!(times(&heard, key), 1, "{key}: {:?}", *heard.lock());
+            }
+        });
+    }
+
+    /// A token read beside the declaration of a subscriber with history is told to it once, in
+    /// every order of the two: as its history where the token was bound before the subscriber
+    /// stood, as news where it was bound after. The probe, which stood before both, is the
+    /// CONTROL. Turned red by a history that reads a token bound since its subscriber was declared
+    /// (`RemoteTokens::next_known_token`), and by news pinned under a later hold than the one that
+    /// bound the token (`Session::hand_peer_token`).
+    #[test]
+    fn a_token_read_beside_a_declaration_with_history_is_told_once() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let (_probe, known) = subscribe(&engine, "demo/*", false);
+            router.send(Command::DeclareToken(3, "demo/new"));
+            let (heard, within) = (Heard::default(), Arc::<Within>::default());
+            scope(|threads| {
+                let declaring =
+                    threads.spawn(|| declare_standing(&engine, &heard, &within, usize::MAX));
+                sim.reads_until(&engine, "the news", || known.lock().len() == 1);
+                declaring.join();
+            });
+            assert_eq!(times(&heard, "demo/new"), 1, "{:?}", *heard.lock());
+        });
+    }
+
+    /// The session's own token declared beside a subscriber with history, in a session told of its
+    /// own tokens, is told to the subscriber once, in every order of the two declarations: read by
+    /// its history where the token stood first, and as news where the subscriber did. The CONTROL is
+    /// the probe, which stood before both. Turned red by news of an own token handed to a subscriber
+    /// declared since the token was (`Session::hand_own_token`), or by a history that reads an own
+    /// token declared since its subscriber (`registry::next_known_token`).
+    #[cfg(feature = "liveliness-to-self")]
+    #[test]
+    fn an_own_token_declared_beside_a_subscriber_with_history_is_told_once() {
+        an_own_token_beside_a_history(crate::LivelinessToSelf::EachToken);
+    }
+
+    /// [`an_own_token_declared_beside_a_subscriber_with_history_is_told_once`] in a session told of
+    /// keys, whose history is read as the subscriber is declared.
+    #[cfg(feature = "liveliness-by-key")]
+    #[test]
+    fn an_own_key_declared_beside_a_subscriber_with_history_is_told_once() {
+        an_own_token_beside_a_history(crate::LivelinessToSelf::EachKey);
+    }
+
+    #[cfg(feature = "liveliness-to-self")]
+    fn an_own_token_beside_a_history(told: crate::LivelinessToSelf) {
+        every_schedule(move |sim| {
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                liveliness_to_self: Some(told),
+                ..config
+            }));
+            let (_probe, known) = subscribe(&engine, "demo/*", false);
+            let (heard, within) = (Heard::default(), Arc::<Within>::default());
+            scope(|threads| {
+                let declaring =
+                    threads.spawn(|| declare_standing(&engine, &heard, &within, usize::MAX));
+                engine
+                    .declare_entity_on_wire(
+                        "demo/own",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+                declaring.join();
+            });
+            assert_eq!(times(&known, "demo/own"), 1, "CONTROL: {:?}", *known.lock());
+            assert_eq!(times(&heard, "demo/own"), 1, "{:?}", *heard.lock());
+        });
+    }
+
+    /// A neighbour that takes the place another left while a history is handed is told of once: its
+    /// token comes as news to the subscriber, which stands already, and the history, which goes on
+    /// from the place it stood at, reads it nowhere. The place is the one the history reads, one it
+    /// read, and one it has yet to read; every neighbour that stays is told once, too.
+    ///
+    /// Turned red by a history that reads a token bound since its subscriber was declared
+    /// (`RemoteTokens::next_known_token`), which tells the new token twice, and by one that begins
+    /// again at the first place where the face it stood at is gone, which tells the others twice.
+    #[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_neighbour_that_takes_a_place_left_within_a_history_is_told_once() {
+        use super::super::listen::{host, world_listening};
+        use wz_session_core::WhatAmI;
+        const HELD: [&str; 3] = ["demo/first", "demo/second", "demo/third"];
+        const NEW: &str = "demo/new";
+        // How many tokens the history told before a neighbour leaves, and which one does.
+        const LEAVES: [(usize, usize); 4] = [(1, 0), (1, 2), (2, 0), (2, 1)];
+
+        for (told, leaver) in LEAVES {
+            every_schedule(move |sim| {
+                // As many faces as neighbours, so the one that comes takes the place of the one gone.
+                let (listener, endpoint) =
+                    world_listening(sim, |config| config.max_faces = HELD.len());
+                let at: std::net::SocketAddr = endpoint
+                    .trim_start_matches("tcp/")
+                    .parse()
+                    .expect("a tcp endpoint names an address");
+                let mut neighbours = Vec::new();
+                for (n, key) in (0_u8..).zip(HELD) {
+                    let neighbour =
+                        sim.tcp_stand_in_dialling(host(3 + n), at, 0xc1 + n, WhatAmI::Client);
+                    sim.turns_until("the neighbour's face", || {
+                        listener.faces_up() == usize::from(n) + 1
+                    });
+                    // The neighbour's own side is up a turn later, and declares nothing before.
+                    sim.turns_to_rest();
+                    neighbour.send(Command::DeclareToken(9, key));
+                    sim.turns_to_rest();
+                    neighbours.push(neighbour);
+                }
+                let gone = neighbours.remove(leaver);
+                let session: &IpEngine = &listener;
+                let (heard, within) = (Heard::default(), Arc::<Within>::default());
+                let came = scope(|threads| {
+                    let declaring =
+                        threads.spawn(|| declare_standing(session, &heard, &within, told));
+                    within.reached.park();
+                    gone.send(Command::Close);
+                    sim.turns_until("the neighbour goes", || {
+                        session.faces_up() == HELD.len() - 1
+                    });
+                    let came = sim.tcp_stand_in_dialling(host(9), at, 0xd1, WhatAmI::Client);
+                    sim.turns_until("another comes up", || session.faces_up() == HELD.len());
+                    sim.turns_to_rest();
+                    came.send(Command::DeclareToken(1, NEW));
+                    sim.turns_to_rest();
+                    within.goes_on.unpark();
+                    declaring.join();
+                    came
+                });
+                sim.turns_to_rest();
+                drop(came);
+
+                assert_eq!(
+                    times(&heard, NEW),
+                    1,
+                    "{told} {leaver}: {:?}",
+                    *heard.lock()
+                );
+                for (n, key) in HELD.into_iter().enumerate() {
+                    let read = usize::from(n != leaver || n < told);
+                    assert_eq!(
+                        times(&heard, key),
+                        read,
+                        "{key}, {told} {leaver}: {:?}",
+                        *heard.lock()
+                    );
+                }
+            });
+        }
+    }
 }

@@ -5,7 +5,7 @@
 //! row keeps.
 
 use super::*;
-use crate::bounded::{BoundedVec, Lent, OnUse};
+use crate::bounded::Lent;
 use crate::plane_lock::StdLocks;
 use crate::query_rows::tests::holds;
 use crate::round::RoundCalls;
@@ -35,17 +35,6 @@ impl RoundCalls for Linked {
 }
 
 impl PlaneCalls for Linked {
-    type Queues = StdLocks;
-}
-
-/// [`Linked`] in a session whose tables take their rows at their first value.
-enum LinkedOnUse {}
-
-impl RoundCalls for LinkedOnUse {
-    type TablePolicy = OnUse;
-}
-
-impl PlaneCalls for LinkedOnUse {
     type Queues = StdLocks;
 }
 
@@ -99,25 +88,6 @@ fn a_request_no_row_holds_is_refused_and_counted() {
     assert_eq!(plane.refused(), 0);
     assert!(!arrive(&plane, 5, 8, 0), "refused as it arrives");
     assert_eq!(plane.refused(), 1, "the refusal is counted");
-}
-
-/// On a policy that takes a table's rows at its first value, a Request the heap has no row for is
-/// refused as it arrives and counted; with room, it holds its row.
-/// Turned red by an arrival that answers the heap's refusal as taken.
-#[test]
-fn a_request_the_heap_has_no_row_for_is_refused_and_counted() {
-    let plane = plane::<LinkedOnUse>(FinalHolds::over(BoundedVec::counted(1)));
-    // The plane's lock taken once before the heap refuses: a platform whose lock is allocated at
-    // its first take (a pthread mutex on macOS) asks the heap then, which is not the call weighed.
-    assert_eq!(
-        plane.refused(),
-        0,
-        "CONTROL: nothing is refused before the heap is full"
-    );
-    let refused = crate::test_heap::refused(|| arrive(&plane, 5, 7, 0));
-    assert!(!refused, "the heap refused the row");
-    assert_eq!(plane.refused(), 1, "the refusal is counted");
-    assert!(arrive(&plane, 5, 7, 0), "the heap has room again");
 }
 
 /// A query's row keeps the place of the engine it came by, which its replies and Final are sent

@@ -23,4 +23,6 @@
 
 #![cfg(feature = "unstable")]
 
+use wz_test_panics as _;
+
 mod files;

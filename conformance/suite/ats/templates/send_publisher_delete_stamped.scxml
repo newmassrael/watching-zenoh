@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The command `seq` that deletes through the publisher `publisher` with the timestamp `time` of the
+  clock `id` (PUBLISHER-DELETE, asp.toml).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_publisher_delete_stamped"
+       sce:type="record:TmpLower">
+  <sce:import kind="codec" src="../../tmp/tmp_lower.scxml" as="TmpLower"/>
+  <datamodel>
+    <data id="seq" sce:type="uint64" sce:direction="in"/>
+    <data id="publisher" sce:type="uint64" sce:direction="in"/>
+    <data id="time" sce:type="uint64" sce:direction="in"/>
+    <data id="id" sce:type="bytes[4096]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="command">
+      <sce:record-match>
+        <sce:specific field="sequence_number" param="seq"/>
+        <sce:union-match field="request" variant="PUBLISHER_DELETE">
+          <sce:record-match>
+            <sce:specific field="publisher" param="publisher"/>
+            <sce:omit field="attachment"/>
+            <sce:specific field="timestamp_time" param="time"/>
+            <sce:specific field="timestamp_id" param="id"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

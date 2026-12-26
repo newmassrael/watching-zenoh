@@ -98,15 +98,6 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described> LivelinessRegistr
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, crate::bounded::OnUse> {
-    /// Hold a registry with no observer to at most `rows` rows in each observer list, taken at
-    /// each list's first observer ([`DeclObserverPair::count_to`]).
-    pub fn count_to(&mut self, rows: usize) {
-        self.observers.count_to(rows);
-    }
-}
-
 impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, Profile> {
     /// New empty registry over explicit sink backings `D` / `U`. Both
     /// observer lists start empty; an empty registry processes inbound
@@ -125,7 +116,8 @@ impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, Profile> {
 
 impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// How many token declarations were refused for a keyexpr past the bounded
-    /// buffer (`crate::wireexpr_resolve::KeyexprBuf`) and so not announced. Only
+    /// buffer (`crate::wireexpr_resolve::KeyexprBuf`) and so not announced to the
+    /// listeners there are. Only
     /// the slot profile's receive path, which resolves into that buffer, can
     /// refuse; a refusal is counted, never a truncated keyexpr announced.
     pub fn oversize(&self) -> u32 {
@@ -182,6 +174,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// Number of installed `on_token_undeclared` callbacks.
     pub fn on_undecl_len(&self) -> usize {
         self.observers.undecl_len()
+    }
+
+    /// Whether a listener on declarations or on undeclarations is installed: with none a dispatch
+    /// tells nothing, so its caller hands it no record.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "liveliness-token",
+        wz_lent_records
+    ))]
+    pub(crate) fn is_listened_to(&self) -> bool {
+        self.on_decl_len() != 0 || self.on_undecl_len() != 0
     }
 
     /// Route an inbound `Declare` envelope's inner body through the

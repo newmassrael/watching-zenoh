@@ -243,15 +243,18 @@ fn two_sessions_answer_one_message_each_by_its_own_receive_bound() {
 /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`). Under zenoh's (`restart`, `keep`) the next
 /// message is always whole, and a doubled fragment takes nothing
-/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`). The CONTROL
-/// is that the fault befell a fragment. Turned red by a chain left open past the fragment that
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`). Under a
+/// session's own, that states neither (`restart`, `end`), the next message goes only where the
+/// last fragment of the one before arrives in the midst of it. The CONTROL is that the fault
+/// befell a fragment. Turned red by a chain left open past the fragment that
 /// broke it, by a stranded last fragment that opens one, or by either rule read for the other.
 #[test]
 fn a_fault_on_any_fragment_of_a_message_takes_no_more_than_the_rules_say() {
     let pico = (FragmentFirstAfterGap::Drop, StaleSnChain::End);
     let zenoh = (FragmentFirstAfterGap::Restart, StaleSnChain::Keep);
+    let own = (FragmentFirstAfterGap::Restart, StaleSnChain::End);
     each_seed(|seed| {
-        for (rules, fault, before) in [pico, zenoh].into_iter().flat_map(|rules| {
+        for (rules, fault, before) in [pico, zenoh, own].into_iter().flat_map(|rules| {
             [
                 FragmentFault::Lost,
                 FragmentFault::Twice,
@@ -286,7 +289,8 @@ fn a_fault_on_any_fragment_of_a_message_takes_no_more_than_the_rules_say() {
             let handed: &[u8] = match (fault, before) {
                 (FragmentFault::Twice, 2) => &[0x11, 0x12, 0x13],
                 (FragmentFault::Twice, _) if rules == zenoh => &[0x11, 0x12, 0x13],
-                (FragmentFault::Lost | FragmentFault::AfterTheNext, 2) if rules == pico => &[0x13],
+                (FragmentFault::Lost, 2) if rules == pico => &[0x13],
+                (FragmentFault::AfterTheNext, 2) if rules != zenoh => &[0x13],
                 _ => &[0x12, 0x13],
             };
             let rejoined = rejoined.lock().unwrap();

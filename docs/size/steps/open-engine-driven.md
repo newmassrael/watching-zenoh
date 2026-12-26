@@ -72,7 +72,8 @@ the program runs, and a reopen blocks its executor.
 
 ## 3. What opens today, and what is deleted
 
-**R**, bytes **M** from the single-threaded package library at `d2cae01c119`.
+**R**, bytes **M** from the single-threaded package library at `d2cae01c119`. What the switch's step
+(OE-4) already did to a body is said under the table.
 
 | body | B | what becomes of it |
 |---|---:|---|
@@ -86,6 +87,15 @@ the program runs, and a reopen blocks its executor.
 | `Session::dial_opened`, `links_held`, `ProgramDrive::drives` | 3 of RAM | one byte, the chart's state, and the drive's bit of it |
 | `StartWindow::hold` (`start_window.rs`) | - | deleted: a sleep of 10 ms in a loop, for which the wait of 4.3 steps |
 | `open_ports` | 732 | kept, called by the step |
+
+**With the switch (OE-4).** The ports, the groups and the first dial are one body, `begin_links`, made
+by the open that waits in its own call and by the first step of a session whose open returned
+(`open_first`): `open_links_seated` and `CoopDrive::open_held_links`, `Session::open_held_links` and
+`open_held_links_to_start` are gone, and `read_until_open` and `open_besides` are the waiting open's
+alone, as the steps end their opening where a read looks at a face (`settle_opening`). Still two
+bodies until OE-3: that end and the waiting open's `open_besides` read the same two conditions.
+**Left to OE-2**: a port told to be tried again until its time is over is waited for inside
+`open_ports`, so in the first step too, as in the open of a session its program drives.
 
 Not touched: the link's chart `sources/session/unicast_link.scxml` and its duties (dial,
 handshake, back-off). **The redial is that chart already**, so opening again after a loss is no
@@ -181,12 +191,14 @@ other link of the session for as long as one peer is silent, which is what the r
 ### 4.5 The switch
 
 No new policy: `link-activation` has the value. `at-open` (default, upstream's) is `Opened`;
-`at-first-run` is `Started`. Today its second value holds links back only where the read task does
-not start with the open. **It is widened to every session**: the links open at the engine's first
-step, whoever makes it (the library's task, a task the program runs, or the program's step). A build
-or profile that states `at-first-run` with a read task the open starts then sees its open return
-sooner and a refusal arrive later; none in this repository does **R** (`deploy/wz-config.toml` states
-`at-open` in both profiles that name it). A package's profile states it where its reference does so.
+`at-first-run` is `Started`, for every session, built (OE-4): the links open at the first step made
+of it, whoever makes it (the library's task, a task the program runs, or the program's step). Before,
+its second value held links back only where the read task did not start with the open. A build or
+profile that states `at-first-run` with a read task the open starts now sees its open return sooner
+and a refusal arrive later, and `zp_start_read_task` no longer waits for the links nor answers their
+refusal; no profile in this repository states it **R** (`deploy/wz-config.toml` states `at-open` in
+both that name it). A package's profile states it where its reference does so. A build whose domain
+of the policy is its default alone holds no body of the steps' opening.
 
 ## 5. What a program sees of the returning open
 
@@ -196,7 +208,8 @@ malformed config, a refused policy, no memory, no endpoint at all. After that:
 1. `z_session_is_closed` answers true: a failed opening closes its session, as a failed open does.
 2. The step that found it answers `ZEXT_ERR_SESSION_CLOSED`, as today.
 3. **Why** is new: `zext_session_get_state` (`session-state`) answers the code `z_open` would have
-   answered, in one of the six reserved bytes of `zext_session_state_t`, 0 while none failed. No new
+   answered, `open_failure`, in one of the six reserved bytes of `zext_session_state_t`, 0 while none
+   failed. No new
    function and no new size; the revision is recorded in the ABI register.
 
 Under `Opened` the answer of the call is the whole of it, as now. No callback is added: it would be a
@@ -255,7 +268,7 @@ peer in it and nothing is waited for. Its handshake and its first declarations a
 | promise | ours **M** | the reference **M** | |
 |---|---:|---:|---|
 | the open that waits, the default: from the call until the link stands (`open/up`) | 83,668 | 150,576 | won |
-| the open that returns: its call alone (`open/call`) | not built; 42,825 **E** | 27,042 | read once the switch stands |
+| the open that returns: its call alone (`open/call`) | built, not run; 42,825 **E** | 27,042 | to be read with the switch on |
 
 The cell `open/call` as it is read today sets the default's 76,219 against 27,042, one promise
 against another. **It is counted as lost until the switch stands**, and the steps of this note do
@@ -338,18 +351,42 @@ The cells read **M** at f3acc11be025; the switch's column is a count over them a
 | cell | is **M** | the reference **M** | over | ST-8j4, ST-8j5 | the switch (OE-4) **E** | then |
 |---|---:|---:|---:|---:|---:|---|
 | `open/call` s2, single-threaded | 63,926 | 27,044 | 36,882 | 0 | 30,532 | lost by 3,488 |
-| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | won, if all of what moves lies in this phase |
-| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | no count: its stages are not read | open |
+| `open/start` s2, single-threaded | 38,140 | 19,402 | 18,738 | 0 | 4,746 | lost, a different promise; to be judged with the switch on |
+| `open/start` s1, single-threaded | 70,677 | 12,927 | 57,750 | 0 | below | lost, a different promise; to be judged with the switch on |
 | `open/prepare` s2, single-threaded | 28,040 | 10,716 | 17,324 | 0 | 28,040 | lost by 17,324 |
 | `open/prepare` s2, multi-threaded | 28,492 | 14,556 | 13,936 | 0 | 28,492 | lost by 13,936 |
 
 - The switch's column takes off the 33,394 of section 7.1, read at 673a74dc849: 21,381 of the
   handshake and 12,013 of the declarations sent. Steps landed since may have made it smaller, and
   the cell is then higher by as much.
+- **`open/start` compares two promises.** The reference starts its own task in the call and returns;
+  its dial, its handshake and its declarations are that task's, later. Ours returns with the session
+  up. No step is taken to win it by doing less: the returning open answers it, and the two are
+  compared with that switch on. Waiting opens are compared with waiting opens, up to the session
+  being up **M** (ea55cee4d65):
+
+  | cell, up to the session being up | ours | the reference |
+  |---|---:|---:|
+  | `open/start-up` s1 | 68,346 | 919,383 |
+  | `open/start-up` s2 | 44,261 | 143,101 |
+  | `open/up` s1 | 85,118 | 2,246,280 |
+  | `open/up` s2 | 70,299 | 150,506 |
+
+- What the call may still do under the switch, read by stage at 711fe75e13b **M**: s1 opens its port,
+  2,609, and begins its dial, 996; s2 begins its dial, 3,123, and takes the dial's answer, 499. With
+  the shell of the call both stay under the reference's 12,927 and 19,402 **E**. Everything else of
+  the 68,117 and 37,783 is the engine's step's: for s1 the session's turns 13,842, the program's steps
+  10,986, the declarations received 8,690, the read turns 7,904, the handshake 7,520, the wait 6,187
+  and the declarations sent 4,942.
 - The start's win is not the open's. `open/prepare` and `open/start` of s2 are 32,786 together under
   the switch against the reference's 30,118, still over: what is left lies in the prepare.
 - **No step of this replacement moves `open/prepare`**; the pools, the config and the tables of
   section 7.2 do.
+- **What `open/start` has to hold with the switch on**, the start of a prepared session being what is
+  timed: the session's state read and its hold handed on to the first step (one byte written), and
+  the read task started where the open asked for it. No port, no group, no dial, no handshake, no
+  declaration: those are the first step's and the steps' after it. The dial is added back to the call
+  when the two are compared (7.1), as the reference makes its own there. Not run yet.
 - ST-8j4 and ST-8j5 move none of these cells: ST-8j4 is of the frames, and no scene looks a node
   up, which is what ST-8j5 writes in place.
 
@@ -366,6 +403,68 @@ By what the instructions do **M**, ours against the reference's:
 
 The first two rows are 32,656 of the call's 36,882. Its largest function is 1,562, so no one body
 closes the cell.
+
+### 7.4 The config an open reads, read once (OC)
+
+A single-threaded open of a second session spends 23,676 in `open/prepare` where the reference
+spends 10,713 **M** (336046410e4). The config's part of it is the same few values looked for and read
+again by each body that asks: fourteen lookups of a key and thirteen steps of a walk over the rows
+cost 921 **M** (7b92df0fe0d, two sessions), and most of those lookups are of keys the config does not
+hold. The scheme of one locator is read by the kind of the session, by the endpoint's judging and by
+the program's transport. The reading's answer is gathered in a frame and then moved to its place.
+
+| step | what | off, instructions **E** | what it deletes |
+|---|---|---:|---|
+| OC-1 | a word of the config's table says each key a value was written under, so a key not held is answered without a walk; the counts of rows and text share the word beside it | 700 | the walk of the rows in each body that looks a key up; the walk for the keys of an open's persistence and of TLS |
+| OC-2 | the reading's answer is built where the open keeps it | 110 | the move of the answer to its place |
+| OC-3a | the reading of the endpoints says whether each is a `tcp/` one it takes, and an open over a program's transport reads no locator again where each is | 300 | nothing yet: the second reading stays for every other config |
+| OC-3b | the program's transport judges a locator by the one reading of an endpoint, and an open that names none by what the kind of the session asked already | 60, where a locator is no `tcp/` one | `refused_open`, its two lists read one ahead, and the reading of a scheme it asked of the core's table of links |
+| OC-4 | a text the caller hands is told ASCII a word at a time, and is UTF-8 with no second reading | 340 | nothing: a text of other bytes is read as before |
+| OC-5a | the carrier of a link is read without its whole statement, which an open asked of each link | 85 | the statement built and copied for one member of it |
+| OC-5b | a config that states none of the four keys of an open's persistence is answered with the role's defaults, and a stated id is read in one body | 80 | the four texts gathered and judged where none is stated, their readers in a build that reads no such key, the two calls a digit went through |
+| OC-6 | the key ids, the link statements and the groups a config states beside its keys lie in one value it has only once a door writes one, so the reading, a copy and the config as it goes ask one question where it states none | 350 | a question, a copy and a drop for each of the three |
+| OC-7 | the values of a config are lists, one for each of zenoh-pico's sixteen buckets, from the value inserted last back; a replaced value's row is written again where it is | 260 | OC-1's word of the keys, the walk back over every row (`rows_to_last`), the walk's own search of a bucket, the copy of the rows after a replaced one |
+
+- The value of OC-6 is made by the one way to write those statements (`beside_mut`), so none can be
+  stated and then passed over.
+- What does not move: what is refused, its code and its order, all at the open and none at an insert;
+  a value of another key of a locator's bucket is still read as a locator, as zenoh-pico reads it; the
+  place `zp_config_get` lends stays while other keys are written.
+- OC-7 answers what OC-1 left: a set bit of its word said only that a row may hold the key, so a key
+  that was held still paid the walk, and the walk was a body beside the ones it was taken out of. A
+  bucket's head answers both, and the order a key is read in is its list's and not the rows'. A row is
+  8 bytes and not 12, so a config of 32 rows is 116 bytes smaller.
+
+These steps do not win `open/call` of s2 under the release's profile. It reads 142,485 to the
+reference's 28,174 **M** (336046410e4, single-threaded, the reference's batch at 2,048), and 36,421 of
+it are outside the prepare: 26,544 of the start, and 9,877 of the call's last turn, which tells the
+scene's three declarations. With the prepare at nothing the cell is still lost.
+
+Built, OC-1: nostd -80, pdef -112, api -240, ship -96, static RAM 0 **M** (4eb19d380ae on
+65e96b64604). Of its 700 it took 258 off the prepare of a second session, single-threaded, and 250
+where several threads call **M** (d3999379911): the walk of a held key, a body of its own, gave 264
+back.
+
+Built, OC-3a, OC-4, OC-5a and OC-7 in one: nostd +176, pdef +224, api +304, ship +264, static RAM 0 **M**
+(e04440d8fa3 on d3999379911). Of it the ASCII check is 188 of each and 270 of ship, the reading of
+the endpoints 61 to 119, the write of a key 95. OC-3b and OC-5b are the first of what is deleted for
+it, and OC-2 is to follow. Their instructions are not measured.
+
+Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, ship +20, static RAM 0 **M**
+(a4aae40753f on e04440d8fa3); the instructions are not measured. The growth is `stated_zid`, 582 for the
+387 of the two bodies laid in it.
+
+**To be paid back by the end of OC**: what the two landings above added, nostd +352, pdef +400, api
++320, ship +284. OC is finished only with each image at or
+below where it was before OC-1.
+
+Paid, OC-P1: `Session::write_lane` reads its one face or walks its faces over one write of a face,
+where it held three copies of that write. What is sent, to which face and in which order does not
+move. nostd +0, pdef -528, api -560, ship -356, static RAM 0 **M** (c2fc190dd87 on 191c265b6c1). The
+instructions, the first-level misses and the mispredictions of a put to one face and to several, of an
+express and a gathered put, of a publisher's and of a query are what they were **M** (one link order).
+Left to pay: nostd +352; pdef, api and ship are below where OC began by 128, 240 and 72. The bodies that
+pay nostd are not named yet.
 
 ## 8. The steps
 
@@ -420,6 +519,119 @@ the transport as a text (`Session::made_on`). A made link carries where it came 
 
 By image, the step alone **E** (its branch's measure less the two steps under it): nostd +32,
 api -688, pdef -688; static RAM 0.
+
+### 8.3 OE-F: an admitted open takes no branch past a refusal
+
+An open runs once, so nearly every branch in it is met for the first time, by a predictor that has
+seen none of them. The prepare of s2 mispredicts 927 branches over 283 functions **M** (multi-threaded,
+a3c5f5a8c1c), about three a function and 40 in the largest: no body to repair, a shape. The machine
+code of the open's reading at 2420b5cb13e shows it **R**: a refusal's store and jump lie where the
+judging falls through, and the config that is admitted jumps over each. The counts are of a model
+that holds a branch it has not met as not taken, which is how that reading makes sense of them **E**;
+the table of the taken branches, asked for, says whether it does.
+
+| what | how |
+|---|---|
+| a refusal's arm | said cold (`core::hint::cold_path`), so the compiler lays it behind the body and the admitted open falls through |
+| a config key or a table most opens do not state | the same, where the reading shows the open passes it |
+| what does not move | what is judged, its order and its codes |
+
+Built over a run's record the same source mispredicts 0.63 and 0.65 of what it does in s1's prepare
+**M** (multi- and single-threaded, one link order). That is the ceiling set for these marks: the
+twenty-five largest bodies hold 390 of the 927, of which about 126 would go **E**. The lines of the
+refusals between those the open runs go with them, which is what `open/call` of s2 lacks in L1 with
+the switch on, about 140 **E**.
+
+Built: the pico open's reading, its judging of the endpoints and its placing (`read_open_in`,
+`judged_endpoints`, `place_in`), and every limit an arena's plan is held to (`tried!`). No image
+grows by it: nostd -16, api -96, pdef -32, static RAM 0 **M**. What it takes off an open is not
+measured yet; the engine's assembly and the tables' declaration follow where a table of the taken
+branches says they are met.
+
+### 8.4 OE-R: a link's replay leaves as one frame
+
+An open that returned before its link was up declares into a session with no link, and the link's
+replay tells its router every one of those declarations once it comes up. The replay sent each in a
+frame of its own, where the open that waits sends them as the program makes them; each send is about
+1,094 instructions **M**, of which the message is the smaller part. So the returning open paid at its
+link what it saved in its call, for every declaration made before the link.
+
+| what | how |
+|---|---|
+| a replay of one turn, and the final of the initial interest | gathered in the window a session already has for a burst (`ResponseSink::begin_burst`), sent when the turn ends (`ResponseSink::close_burst`) |
+| more than one batch holds | the send place sends the full frame and opens the next: the boundary and the order are its own |
+| a frame its link lost | a refusal of what it held (`Reach::scatter`): the replay is refused as it is by a declaration's own refusal |
+| a paced replay | as before, a frame a declaration: what its link refuses is tried again one by one |
+| a call that cannot keep the face's place to the end of the turn | gathers nothing, since no one would close the window |
+| what does not move | what is told, its order, and what a refusal does |
+
+It opens no second door for a burst. The hold a query's answers join (`hold_replies`) is joined by
+replies alone and is in no build without `query-replies-with-final`; widening it would have given the
+session two windows for one thing. A session's own window is the one under both, so an answer of
+several declarations to an interest can be sent through the same two calls.
+
+Both opens tell a router the same set of declarations, held by a test. The peer reads several
+declarations of one frame as it reads any frame of several messages, so nothing is told apart by peer.
+
+### 8.5 OE-M: the first key id a dictionary leaves is asked once
+
+A session that holds a dictionary of shared key ids mints none of its ids. The mint counted from 1 and
+asked for each id whether the dictionary leaves it, and a dictionary that names its keys from 1 on is
+passed only at its end. Under a profile of 24 such keys the key step of the prepare of s2 reads 20,992
+instructions where it reads 282 with no dictionary **M** (multi-threaded, 64b3542ba49f, one link
+order), about 860 for each id passed.
+
+| what | how |
+|---|---|
+| the question (`KeyIdRule::next_from`) | the first id from one on that may be taken, in place of whether one may |
+| the dictionary's answer (`KeyIds::next_free_id`) | one search for the place of that id, then the entries in a row from it: no search for each |
+| a rule that refuses every id up to the last | sends the count round as the last id does, so the rows are searched from there on |
+| what does not move | the ids handed out and their order, and when none is left |
+
+About 200 are left for 24 keys **E**. No second table and no kept count: the dictionary is asked again
+at each declaration, which finds the count past its ids and ends at its first search.
+
+### 8.6 OE-5a: a frame holds no value of a body that has returned
+
+The frames an open and its turns run over held large values of bodies laid in them, each live only
+before or after the calls that go deep **M** (single-threaded, 2505b20893b, pushed registers and the
+return address counted):
+
+| frame | was | what lay in it | where it lies now | to be **E** |
+|---|---:|---|---|---:|
+| `TransportState::listen_row` | 1,456 | the listener, 360, and two copies of it, 328 each, under the program's own open of the port | `AppLinks::keep_port`, once that open returned (`SessionLinks::listen_in`) | 440 |
+| `InPlace::open` | 912 | the rooms each stack makes an accepted link in, both stacks' in one frame | a frame of each stack's own, one of the two on the stack | 100, and 400 under it |
+| `Session::look` | 752 | a link's statement 176 and a new face's life, and why a session ended | `seat_besides`, `end_at_look` | 380 |
+| `Session::session_turn` | 704 | the same statement 176 and life 112 | `seat_besides` | 480 |
+| `Session::open_links` | 368 | 176 with no name, read as why the session ended | `why_the_open_ended` | 200 |
+| `Session::begin_links` | 336 | a link's statement 176 | `settle_first_open` | 250 |
+
+A stack that wraps another, and one of the host's sockets, hands its listener on as before: the
+provided `listen_in` makes it in a frame of its own. What is opened, refused and kept, and in which
+order, does not move. `refuse_unplaced`, 576, stays: it is the place of a link the session has no face
+for, and lies on the stack only while one is taken and closed.
+
+Built. The frames after it **M** (780385d6d56 to 191c265b6c1, single-threaded): `listen_row` 704,
+`look` 384, `open_links` 224, `begin_links` 160, and `session_turn` 704 still. The peak of the start
+fell from 4,224 to 3,712 for s2 and from 3,840 to 3,328 for s1; the prepare's was not touched. Images:
+nostd +64, pdef -80, api -48, ship +164 (its text +0), static RAM 0 **M**.
+
+### 8.7 OE-5b: what a look does under the session's lock has returned before its replay
+
+The peak of both sessions is now the first turn of a new link's replay, which a look makes at its end
+over everything the look held to judge the link's life **M** (single-threaded, 191c265b6c1): `look` 384
+of the 3,712.
+
+| what | how |
+|---|---|
+| the look (`Session::look`) | `look_held` takes the places and the session's lock, tells the life what the link brings, lets go of both, and returns what is left to carry out; the look carries it out after |
+| the settings of a new link (`TransportState::life_times`) and the face of one taken off a port (`take_face`) | a frame of their own, which no accepted link's turn is over |
+| what does not move | what is taken, in which order, and what is told before the replay: the lost tokens, the ended gets, the faces |
+
+About 290 of the look's 384 and of `session_turn`'s 704 are to leave the deepest call **E**.
+
+Built: nostd +144, pdef +224, api +176, ship +284 (text +272), static RAM 0 **M** (b3f90f8fcee on
+dbbe7bbae9b): the calls and the value handed back. The peaks are not measured.
 
 ## 9. Completion
 

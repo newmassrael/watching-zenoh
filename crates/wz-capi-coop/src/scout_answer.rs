@@ -23,7 +23,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_runtime_coop::session_drive::{LinkWait, Locator};
+use wz_runtime_coop::session_drive::{LinkWait, PortLocator};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::multicast::{bind_scout_answer, AnswerOn, Destinations};
@@ -254,10 +254,10 @@ fn sent_by_own(askers: &[SocketAddr], sources: &[IpAddr], from: SocketAddr) -> b
 /// loopback ones for an asker on this host and without them for one beside it
 /// ([`crate::advertised::Advertised`]). `None` for a zid no Hello carries, which a session's wire
 /// form never is.
-pub(crate) fn identity(
+pub(crate) fn identity<'a>(
     whatami: WhatAmI,
     zid: &[u8],
-    listening: impl Iterator<Item = Locator>,
+    listening: impl Iterator<Item = PortLocator<'a>>,
 ) -> Option<ResponderIdentity> {
     let advertised = crate::advertised::Advertised::of(listening);
     ResponderIdentity::try_new(whatami, zid.to_vec(), advertised.local)
@@ -268,12 +268,13 @@ pub(crate) fn identity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_runtime_coop::session_drive::LinkProto;
+    use wz_runtime_coop::session_drive::{LinkProto, Locator};
 
     const ZID: [u8; 2] = [0x5a, 0x01];
 
-    fn tcp(at: &str) -> Locator {
-        Locator::ip(LinkProto::Tcp, at.parse().expect("a socket address"))
+    fn tcp(at: &str) -> PortLocator<'static> {
+        let at = Locator::ip(LinkProto::Tcp, at.parse().expect("a socket address"));
+        PortLocator::of(at, "")
     }
 
     /// A port bound to an address is named by that address alone, to an asker on this host and

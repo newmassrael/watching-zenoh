@@ -52,8 +52,8 @@ The plan holds every job to its guard (`JOBS_GUARD`): a job the plan names runs,
 runs when the plan job did not pass. Its `!cancelled()` is a status function, so neither the plan
 job's red nor that of a job whose artifacts the job reads skips it as GitHub's implicit
 `success()` would; a lane step's guard (`STEP_GUARD`) reuses nothing then either. A planner that
-did not plan has its outputs emptied by the plan step, so they fall back to every job and every row
-of each dynamic matrix, and keeps a plan of `UNMADE_SCHEMA` with the run's context. `--check`
+did not plan has its outputs emptied by the plan step, so each guard runs its job and each dynamic
+matrix falls back to every row, and keeps a plan of `UNMADE_SCHEMA` with the run's context. `--check`
 evaluates each job's `if` as GitHub does on every run the workflow's triggers can start
 (`check_runs`) and names a job whose running hangs on another job's outcome. `--unjudged` reads a
 finished run for what still judged nothing: a job its plan meant to run that was skipped or is not
@@ -158,11 +158,12 @@ COUNTED_MATRIX = re.compile(r"\$\{\{\s*fromJSON\(\s*needs\.plan\.outputs\.(\w+)\
 JOB_TOTAL = re.compile(r"\$\{\{\s*strategy\.job-total\s*\}\}")
 #: The job every other job of a planned workflow needs, and the name its outputs are read under.
 PLAN_JOB = "plan"
-#: A job's guard: it runs when the plan names it, and whenever the plan job did not pass. Its
+#: A job's guard: it runs when the plan names it, when no plan was written (a plan that names no job
+#: writes `[]`), and whenever the plan job did not pass. Its
 #: `!cancelled()` is a status function, so a red of a job it needs (the plan, or a job whose
 #: artifacts it reads) does not skip it as GitHub's implicit `success()` would (`check_runs`).
 JOBS_GUARD = ("!cancelled() && (needs.plan.result != 'success' "
-              "|| contains(fromJSON(needs.plan.outputs.jobs), '{job}'))")
+              "|| needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), '{job}'))")
 #: The plan job's shape (`check_plan_job`). It checks out the planner at the running workflow's
 #: own revision and plans the commit the run judges by `--rev`, fetched by a step before the
 #: planner: a planner taken from the judged commit may be older than the workflow's call to it,
@@ -1397,7 +1398,8 @@ CALL = "scripts/lib/lane_verdicts.py"
 EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 CHOICE = re.compile(r".*&&\s*'([^']*)'\s*\|\|\s*'([^']*)'\s*", re.S)
 SHELL_OPS = frozenset({"||", "&&", ";", "|", "&", ">", ">>", "<", "(", ")"})
-#: The plan job's outputs when its plan step wrote none: every job runs, no lane step is reused, and
+#: The plan job's outputs when its plan step wrote none: `jobs` is empty, which each job's guard reads
+#: as every job (`JOBS_GUARD`), so no workflow lists its jobs twice; no lane step is reused, and
 #: a dynamic matrix has every row the tree gives it (`parts_reader`), as a plan reusing nothing would.
 OUTPUT_DEFAULT = re.compile(r"^\$\{\{\s*steps\.plan\.outputs\.(\w+)\s*\|\|\s*'(.*)'\s*\}\}$", re.S)
 #: A plan job's output that is one step's output and no fallback.
@@ -1437,9 +1439,9 @@ def call_argvs(run: str) -> list[list[str]]:
 
 def check_calls(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | None] | None = None) -> list[str]:
     """Findings: a step of any workflow whose call to this script it would refuse; a planned
-    workflow whose plan job does not plan that workflow in its `plan` step, or whose outputs do not
-    fall back to every job, and to every row of each dynamic matrix (`parts`), when that step
-    wrote none."""
+    workflow whose plan job does not plan that workflow in its `plan` step, whose output `jobs` is
+    not that step's alone, or whose other outputs do not fall back to no reuse and to every row of
+    each dynamic matrix (`parts`) when that step wrote none."""
     bad: list[str] = []
     for wf, doc in docs.items():
         jobs = {str(k): v for k, v in ((doc or {}).get("jobs") or {}).items()}
@@ -1461,7 +1463,11 @@ def check_calls(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | 
         rows = {j: instances(jobs[j] or {}, parts)[:2] for j in every}
         matrices = {j: [v for (_, v), in got] for j, (got, dynamic) in rows.items() if dynamic}
         outputs = plan.get("outputs") or {}
-        for name, want in (("jobs", every), ("reuse", []), ("matrices", matrices)):
+        own = STEP_OUTPUT.fullmatch(str(outputs.get("jobs") or "").strip())
+        if own is None or own.groups() != ("plan", "jobs"):
+            bad.append(f"{wf} [{PLAN_JOB}]: its output jobs is not ${{{{ steps.plan.outputs.jobs }}}}: each job's "
+                       "guard reads it empty as every job")
+        for name, want in (("reuse", []), ("matrices", matrices)):
             m = OUTPUT_DEFAULT.fullmatch(str(outputs.get(name) or "").strip())
             try:
                 got = json.loads(m.group(2)) if m and m.group(1) == name else None
@@ -1897,7 +1903,7 @@ def condition(cond: object) -> tuple:
 #: `check_plan_job` holds): the run's context and why, with no unit, and every job.
 UNMADE_SCHEMA = "wz-hosted-lane-plan-unmade/1"
 #: The plan step's fallback when the planner exits non-zero: the outputs it may have written are
-#: emptied, so the plan job's outputs fall back to every job and every row of each matrix.
+#: emptied, so every job runs by its guard and each matrix falls back to every row.
 PLAN_RESET = "printf 'jobs=\\nreuse=\\nmatrices=\\n' >> \"$GITHUB_OUTPUT\""
 #: The context of the commit status the reading of a run's unjudged jobs sets (`cmd_unjudged`).
 JUDGED_CONTEXT = "jobs judged"
@@ -2501,8 +2507,19 @@ def replaced(info: dict, jobs: list[dict]) -> bool:
     return info.get("conclusion") == "cancelled" and not jobs
 
 
+def listed_here(only: set[str]) -> list[dict]:
+    """The units of the parted lanes `only` names, listed from this checkout as the planner lists them
+    and none analysed: a check of the workflows asks which parts there are, not what each reads."""
+    import runci_plan
+
+    return [{"id": f"{lane}:{part}"} for lane in sorted(only)
+            for part in runci_plan.read_parts(lane, runci_plan.PARTED_LANES[lane][1])]
+
+
 def cmd_check() -> int:
     import yaml
+
+    os.chdir(ROOT)  # where a lister is run
 
     docs = load_docs(ROOT)
     bad, notes = check_guards(docs)
@@ -2516,9 +2533,12 @@ def cmd_check() -> int:
         callers, {lane: runci_plan.PARTED_LANES[lane][0] for lane in runci_plan.PRODUCT_PARTED})
     bad += judged
     notes += judged_by
-    parts = parts_reader(checkout_at(ROOT, "HEAD"))
-    bad += check_calls(callers, parts)
-    bad += check_runs(docs, parts)
+    parts = parts_reader(checkout_at(ROOT, "HEAD")._replace(lanes=listed_here))
+    try:
+        bad += check_calls(callers, parts)
+        bad += check_runs(docs, parts)
+    except ValueError as err:
+        bad.append(f"the parts of a dynamic matrix cannot be listed: {err}")
     bad += check_selecting(docs)
     for line in notes:
         print(f"  {line}")
@@ -2643,6 +2663,7 @@ def cmd_simulate(bases: str, head: str) -> int:
 def selftest() -> int:
     import io
     import tempfile
+    from unittest import mock
 
     import runci_plan
 
@@ -3128,7 +3149,7 @@ def selftest() -> int:
     check("a continued line is one call and a redirection ends it",
           call_argvs("python3 scripts/lib/lane_verdicts.py --record --run 1 \\\n  --attempt 2 > out.txt\necho")
           == [["--record", "--run", "1", "--attempt", "2"]])
-    planned_out = {"jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\"]' }}",
+    planned_out = {"jobs": "${{ steps.plan.outputs.jobs }}",
                    "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
                    "matrices": "${{ steps.plan.outputs.matrices || '{}' }}"}
     planner_steps = [{"name": "Checkout", "uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF, "submodules": True}},
@@ -3145,7 +3166,7 @@ def selftest() -> int:
                      "a": {}, "b": {}}}
     rec = {"jobs": {"record": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1 "
                                                  "--attempt 1 --plan-file f --repo r --out o"}]}}}
-    check("a plan job that plans its workflow and falls back to every job passes, as does a record",
+    check("a plan job that plans its workflow and passes its step's jobs on passes, as does a record",
           check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}) == [],
           check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}))
     # Red if the argument the planner of 2026-12-09 refused, at one branch of an expression, passes.
@@ -3159,13 +3180,14 @@ def selftest() -> int:
     bad = check_calls({"ci.yml": other})
     check("a plan step that plans another workflow is named", len(bad) == 1 and "does not plan ci.yml" in bad[0], bad)
     bare = json.loads(json.dumps(cdoc))
-    bare["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs }}"
+    bare["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs || '[\"a\",\"b\"]' }}"
     bare["jobs"]["plan"]["outputs"]["matrices"] = "${{ steps.plan.outputs.matrices || '[]' }}"
     bare["jobs"]["c"] = {}
     bad = check_calls({"ci.yml": bare})
-    # Red if outputs that leave every job skipped when the planner cannot start pass.
-    check("outputs with no fallback, or one short of a job or of the wrong shape, are named",
-          len(bad) == 2 and "output jobs" in bad[0] and '"c"' in bad[0] and "output matrices" in bad[1], bad)
+    # Red if a list of the jobs written beside the jobs passes: a job added to the workflow and not to
+    # it, as c is here, is skipped alone, with nothing said, where no plan was made.
+    check("a list of the jobs beside the plan step's own, and a fallback of the wrong shape, are named",
+          len(bad) == 2 and "output jobs" in bad[0] and "output matrices" in bad[1], bad)
     # Red if a plan job that takes its planner from the commit it judges passes: a dispatch of a
     # commit older than the workflow ran that commit's planner, which refused the workflow's call.
     judged = json.loads(json.dumps(cdoc))
@@ -3232,6 +3254,11 @@ def selftest() -> int:
     check("the parts of a lane parted by a product are not read from a checkout, which would make the product",
           reader({"env": {runci_plan.PARTED_LANES["FM"][0]: "${{ matrix.part }}"}}, "part") is None and product_asked == [],
           product_asked)
+    # Red if a check of the workflows analysed the lanes whose parts it only names, or named others than the planner.
+    with mock.patch.object(runci_plan, "read_parts", lambda lane, argv: [f"{lane}-{argv[-1]}", "z"]):
+        named_here = parts_reader(checkout(lanes=listed_here))(
+            {"env": {runci_plan.PARTED_LANES["E19"][0]: "${{ matrix.part }}"}}, "part")
+    check("the parts of a lane are listed from the checkout by its lister", named_here == ["E19-E19", "z"], named_here)
     shards_text = test_sets.render_shards(2)
     shown = parts_reader(checkout(show=lambda path: shards_text if path == test_sets.SHARDS_FILE else None))
     absent_shards = parts_reader(checkout(show=lambda path: None))
@@ -3330,6 +3357,11 @@ def selftest() -> int:
     # Red if a guard reads the plan's outputs when the plan job did not pass, which GitHub fails on.
     check("the job guard does not read the plan's outputs once the plan job did not pass",
           ev(guard, failed_plan) is True)
+    # Red if a run with no plan written skips a job, or one whose plan reused every unit runs one.
+    def written(jobs: str) -> dict:
+        return {"needs": {"plan": {"result": "success", "outputs": {"jobs": jobs}}}}
+    check("the job guard runs its job where no plan was written, and not where a plan names no job or another",
+          [ev(guard, written(j)) for j in ("", "[]", '["y"]', '["x"]')] == [True, False, False, True])
     try:
         ev("contains(fromJSON(needs.plan.outputs.jobs), 'x')", failed_plan)
         raised = False
@@ -3347,7 +3379,7 @@ def selftest() -> int:
     rdoc = {"on": {"push": {"branches": ["main"]},
                    "workflow_dispatch": {"inputs": {"night": {"type": "boolean", "default": False}}}},
             "jobs": {"plan": {"outputs": {
-                "jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\",\"n\"]' }}",
+                "jobs": "${{ steps.plan.outputs.jobs }}",
                 "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
                 "matrices": "${{ steps.plan.outputs.matrices || '{\"d\":[\"p\",\"q\"]}' }}"}},
                 "a": {"name": "Job A", "needs": "plan", "if": guarded("a", PUSH_RUN)},
@@ -3545,7 +3577,6 @@ def selftest() -> int:
           == ["unjudged-pending", "sound-pending", "sound-owed", "", "", "", ""])
     mdoc = json.loads(json.dumps(cdoc))
     mdoc["jobs"]["d"] = rdoc["jobs"]["d"]
-    mdoc["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\"]' }}"
     bad = check_calls({"ci.yml": mdoc}, dparts)
     check("a matrices fallback short of a dynamic matrix's rows is named",
           len(bad) == 1 and "output matrices" in bad[0] and '"d":["p","q"]' in bad[0], bad)

@@ -21,6 +21,8 @@
 //! Opt-in (`#[ignore]`) and binary-dependent: the router is named with
 //! `WZ_ZENOHD_BIN` and the demo is the one `cargo build -p wz-ap-demo` produced.
 
+use wz_test_panics as _;
+
 use std::process::{Command, Stdio};
 use std::time::Duration;
 

@@ -421,9 +421,57 @@ impl<'w> Endpoint<'_, 'w> {
         }
     }
 
-    /// Tell the machine of the receiver at `of` that `event` happened.
+    /// Whether nothing of its message was put to the receiver at `of`, so it holds nothing to give
+    /// up. What was written and is not settled may have been put.
+    fn holds_nothing(&self, of: usize) -> bool {
+        let Some(receiver) = self.receivers.held(of) else {
+            return false;
+        };
+        let at = receiver.message;
+        let written = match self.written {
+            Some(Owed::Said(to, class)) => {
+                to == of || (!self.names_receiver(class) && self.is_of(to, at))
+            }
+            Some(Owed::Piece(on, to)) => on == at && to.is_none_or(|to| to == of),
+            Some(Owed::Reply) | None => false,
+        };
+        let never_put = match receiver.peer.state() {
+            PeerState::Offering => receiver.asked == 0 && receiver.owed.has(Peer::SEND_OFFER),
+            // One that took an offer holds room; with none, the first piece is the first it hears.
+            PeerState::Accepted => {
+                self.plan.class(Class::Offer).is_none()
+                    && self
+                        .messages
+                        .held(at)
+                        .is_some_and(|m| m.offset == 0 && m.cursor <= of)
+            }
+            _ => false,
+        };
+        never_put && !written
+    }
+
+    /// Whether the receiver at `of` can be told that its message is given up: the protocol has the
+    /// word, every number of it fits its place, and the node it goes to is known.
+    fn can_give_up(&mut self, of: usize) -> bool {
+        let Some(row) = self.plan.class(Class::Abort) else {
+            return false;
+        };
+        let Some(receiver) = self.receivers.held(of) else {
+            return false;
+        };
+        let Some(message) = self.messages.held_mut(receiver.message) else {
+            return false;
+        };
+        let node = message.say(receiver, Class::Abort);
+        (row.to == To::Key || node.is_some()) && transfer_message::fits(row, message.numbers())
+    }
+
+    /// Tell the machine of the receiver at `of` that `event` happened. It is owed the word that the
+    /// message is given up only where it may hold some of it and the word can be put: the message
+    /// is over for the program once no receiver is owed one (`Self::over_event`).
     #[inline(never)]
     fn drive(&mut self, of: usize, event: PeerEvent) {
+        let holds_nothing = self.holds_nothing(of);
         let Some(receiver) = self.receivers.held_mut(of) else {
             return;
         };
@@ -436,6 +484,11 @@ impl<'w> Endpoint<'_, 'w> {
         }
         if moved {
             receiver.asked = 0;
+        }
+        if asked.has(Peer::SEND_ABORT) && (holds_nothing || !self.can_give_up(of)) {
+            if let Some(receiver) = self.receivers.held_mut(of) {
+                receiver.owed = Duties::default();
+            }
         }
     }
 

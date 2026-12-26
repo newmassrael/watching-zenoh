@@ -14,10 +14,7 @@
 //! it when the value is dropped. The crate's own docs called the first "a cost
 //! divergence, confined to cost" and the second "one observable consequence".
 //!
-//! Both sentences were read off the source, and this workspace has paid for
-//! that shape before: `pico_string_array_alias_twice_and_diff` measured a
-//! recorded "upstream aliases" divergence and found upstream COPIES, so the
-//! item had described a gap that did not exist. This probe asks the real
+//! Both sentences were read off the source. This probe asks the real
 //! `libzenohpico.so` each question first, so the direction of every fix comes
 //! from the library and not from a constructor's name.
 //!

@@ -127,6 +127,12 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("deploy/offline-build.json", "rust-toolchain.toml", ".gitmodules", "**/Cargo.toml",
+                "**/Cargo.lock", "**/build.rs", "deploy/*/src/**", "scripts/*.sh"),
+}
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -545,9 +551,11 @@ def build_script_text(script: Path) -> str:
 
 
 def derive(closures: dict[str, list[tuple[str, str]]], meta: dict[tuple[str, str], Package],
-           submodule_paths: list[str], root: Path, read=build_script_text) -> Graph:
+           submodule_paths: list[str], root: Path, read=build_script_text, real=Path.resolve) -> Graph:
     graph = Graph()
     reached: set[str] = set()
+    # A checkout made to judge a commit in holds a submodule as a link to another checkout's files.
+    places = {sub: real(root / sub) for sub in submodule_paths}
     for bid, closure in closures.items():
         graph.packages[bid] = closure
         names: set[str] = set()
@@ -559,13 +567,7 @@ def derive(closures: dict[str, list[tuple[str, str]]], meta: dict[tuple[str, str
                 names.add(key[0])
                 if key[0] not in graph.script_texts:
                     graph.script_texts[key[0]] = read(pkg.build_script)
-            try:
-                rel = pkg.dir.resolve().relative_to(root.resolve()).as_posix()
-            except ValueError:
-                continue
-            for sub in submodule_paths:
-                if rel == sub or rel.startswith(sub + "/"):
-                    reached.add(sub)
+            reached.update(sub for sub, place in places.items() if real(pkg.dir).is_relative_to(place))
         graph.scripts[bid] = sorted(names)
     graph.submodules = sorted(reached)
     return graph
@@ -1282,6 +1284,9 @@ def selftest() -> int:
     expect("build scripts are derived per bundle",
            graph.scripts == {"one": ["app", "cc-user"], "two": ["app"]})
     expect("a reached submodule is derived and an unreached one is not", graph.submodules == ["vendor/s"])
+    linked = derive(closures, meta, ["vendor/s", "vendor/t"], root, read=lambda p: texts[p],
+                    real=lambda p: Path(str(p).replace("/fixture/vendor/", "/elsewhere/vendor/")))
+    expect("a submodule whose place is a link is reached through it", linked.submodules == ["vendor/s"])
 
     fixture = {
         "toolchain": {"channel": "1.0.0"},

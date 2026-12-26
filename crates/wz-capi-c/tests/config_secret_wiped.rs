@@ -5,6 +5,8 @@
 //! stated as a leaf or in an object. The allocator that looks is this executable's own, which is
 //! why the file is an executable of its own.
 
+use wz_test_panics as _;
+
 use std::ffi::{CStr, CString};
 
 #[path = "../../wz-platform/tests/support/freed_secret.rs"]

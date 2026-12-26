@@ -5,6 +5,7 @@
 //! driven through the real dispatch with each value selected on the session's own snapshot.
 //! `fixed` sends the session's configured cookie, admits an OpenSyn whose cookie is exactly that
 //! value (an empty one for an empty value) and holds what it negotiated until the OpenSyn;
+//! `drawn` sends eight bytes drawn for the link and admits those alone, holding as `fixed` does;
 //! `unchecked`, zenoh-pico's, sends and holds as `fixed` does and admits the held accept's
 //! OpenSyn whatever its cookie; `stateless`, zenoh's, admits only the sealed cookie it minted.
 //!
@@ -246,6 +247,41 @@ fn under_unchecked_any_cookie_opens_the_held_accept() {
             u32::from(opens),
             "{value:?}"
         );
+    }
+}
+
+/// `drawn`: the InitAck carries eight bytes and not the configured cookie; an OpenSyn that echoes
+/// none or has one byte of them changed is dropped (`handshake-stray-message = ignore`) with the
+/// accept still held, and the one that echoes them opens it, its second not admitted. Turned red
+/// by an InitAck that carries the configured cookie, or by an echo that is not compared
+/// (`fixed_cookie_echoed`).
+#[test]
+fn under_drawn_only_the_bytes_the_init_ack_carried_open_the_accept() {
+    const CONFIGURED: [u8; 3] = [0x5A, 0x5B, 0x5C];
+    let Some((_, actions, mut engine, carried)) = accepting(
+        HandshakeCookie::Drawn,
+        &CONFIGURED,
+        Some(HandshakeStrayMessage::Ignore),
+    ) else {
+        return;
+    };
+    assert_eq!(carried.len(), 8, "the bytes drawn: {carried:?}");
+    assert!(actions.fixed_cookie(), "the accept is held");
+    let mut changed = carried.clone();
+    changed[0] ^= 1;
+    for wrong in [&[][..], &changed[..], &CONFIGURED[..]] {
+        deliver(&actions, &mut engine, craft_opensyn_wire(wrong));
+        assert_eq!(
+            engine.get_current_state(),
+            S::SentInitAck,
+            "{wrong:?} is refused"
+        );
+    }
+    assert_eq!(actions.trace_snapshot().send_open_ack, 0);
+    for _ in 0..2 {
+        deliver(&actions, &mut engine, craft_opensyn_wire(&carried));
+        assert_eq!(engine.get_current_state(), S::Established);
+        assert_eq!(actions.trace_snapshot().send_open_ack, 1);
     }
 }
 

@@ -20,6 +20,10 @@
 //! This crate is intended for Zenoh's internal use.
 //!
 //! [Click here for Zenoh's documentation](https://docs.rs/zenoh/latest/zenoh)
+
+#[cfg(test)]
+use wz_test_panics as _;
+
 use lazy_static::lazy_static;
 
 pub mod ffi;

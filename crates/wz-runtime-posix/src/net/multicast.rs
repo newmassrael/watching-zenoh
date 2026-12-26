@@ -338,16 +338,7 @@ impl PosixUdpSocket {
     /// not marked here (Neutrino), and nothing is set.
     #[cfg(feature = "host-multicast")]
     pub(crate) fn set_traffic_class(&self, class: u32) -> Result<bool, PosixNetError> {
-        let (level, name) = match bound_at(self.fd) {
-            SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_TOS),
-            #[cfg(not(target_os = "nto"))]
-            SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_TCLASS),
-            #[cfg(target_os = "nto")]
-            SocketAddr::V6(_) => return Ok(false),
-        };
-        set_option(self.fd, level, name, &(class as c_int))
-            .map(|()| true)
-            .map_err(PosixNetError::MulticastOption)
+        super::set_traffic_class(self.fd, bound_at(self.fd).is_ipv4(), class)
     }
 
     /// Wait up to `timeout_us` microseconds for this socket to take another datagram.

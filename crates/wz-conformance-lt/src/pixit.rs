@@ -14,16 +14,25 @@
 //! dials the address of `X-IUT-LOCATORS` from the source address it is given, if any, which
 //! chooses the route. `X-TEST-LINK-INTERFACE` names the implementation's interface: the lower
 //! tester binds nothing to it and carries it as the link's label to a tap ([`crate::tap`]).
+//!
+//! The locator of a multicast group, `X-GROUP-LOCATOR`, is `udp/<address>:<port>`. It is the text
+//! the implementation is handed too, so what follows its address, the metadata (`?`) and the
+//! configuration (`#`), is the implementation's: the lower tester takes its own interface from
+//! `X-LT-GROUP-INTERFACE`.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::str::FromStr;
 
 /// The PIXIT item of the lower tester's locator.
 pub const LT_LOCATORS: &str = "X-LT-LOCATORS";
 /// The PIXIT item of the implementation's locator.
 pub const IUT_LOCATORS: &str = "X-IUT-LOCATORS";
+/// The PIXIT item of the locator of the multicast group both ends join.
+pub const GROUP_LOCATOR: &str = "X-GROUP-LOCATOR";
+/// The PIXIT item of the lower tester's interface to the multicast group.
+pub const GROUP_INTERFACE: &str = "X-LT-GROUP-INTERFACE";
 /// The PIXIT item of the implementation's interface on the test link.
 pub const TEST_LINK_INTERFACE: &str = "X-TEST-LINK-INTERFACE";
 
@@ -34,20 +43,19 @@ pub enum ComponentEnd {
     Accepts,
     /// The lower tester dials the implementation (`dials`).
     Dials,
+    /// The lower tester and the implementation are members of one multicast group (`group`).
+    Group,
 }
 
 impl FromStr for ComponentEnd {
     type Err = String;
 
-    /// Refused: `group`, whose multicast link the lower tester does not make, and any other word.
+    /// Refused: any other word.
     fn from_str(end: &str) -> Result<Self, String> {
         match end {
             "accepts" => Ok(ComponentEnd::Accepts),
             "dials" => Ok(ComponentEnd::Dials),
-            "group" => Err(
-                "the end group is a multicast link's, which the lower tester does not make"
-                    .to_string(),
-            ),
+            "group" => Ok(ComponentEnd::Group),
             other => Err(format!(
                 "{other:?} is no end of a lower tester component: accepts, dials or group"
             )),
@@ -58,8 +66,6 @@ impl FromStr for ComponentEnd {
 /// How a multicast link names the interface it sends on and joins its group on: by the
 /// interface's index or by one of its addresses, the forms every host's sockets take
 /// (`IP_MULTICAST_IF`, `IPV6_MULTICAST_IF`).
-///
-/// The lower tester makes no multicast link yet; this is the form its PIXIT value is read in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterfaceRef {
     /// The interface's index, never 0.
@@ -87,6 +93,56 @@ impl FromStr for InterfaceRef {
     }
 }
 
+/// A multicast group, and the interface the lower tester sends to it and joins it on, in the form
+/// the sockets of the group's family take it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// An IPv4 group, on the interface that has the address.
+    V4 {
+        /// The group's address and port.
+        group: SocketAddrV4,
+        /// One of the interface's addresses.
+        interface: Ipv4Addr,
+    },
+    /// An IPv6 group, on the interface of the index.
+    V6 {
+        /// The group's address and port.
+        group: SocketAddrV6,
+        /// The interface's index.
+        interface: u32,
+    },
+}
+
+impl Group {
+    /// The group at `group`, joined on `interface`.
+    ///
+    /// Refused: an interface in the form of the other family.
+    pub fn on(group: SocketAddr, interface: InterfaceRef) -> Result<Self, String> {
+        match (group, interface) {
+            (SocketAddr::V4(group), InterfaceRef::Address(IpAddr::V4(interface))) => {
+                Ok(Group::V4 { group, interface })
+            }
+            (SocketAddr::V6(group), InterfaceRef::Index(interface)) => {
+                Ok(Group::V6 { group, interface })
+            }
+            (SocketAddr::V4(_), _) => {
+                Err("an IPv4 group is joined on one of the interface's IPv4 addresses".to_string())
+            }
+            (SocketAddr::V6(_), _) => {
+                Err("an IPv6 group is joined on the interface's index".to_string())
+            }
+        }
+    }
+
+    /// The group's address and port.
+    pub fn address(&self) -> SocketAddr {
+        match self {
+            Group::V4 { group, .. } => SocketAddr::V4(*group),
+            Group::V6 { group, .. } => SocketAddr::V6(*group),
+        }
+    }
+}
+
 /// What one test environment's PIXIT states about a test link.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TestLinkPixit {
@@ -99,8 +155,11 @@ pub struct TestLinkPixit {
     pub interface: Option<String>,
     /// The address a link the lower tester dials leaves from; none leaves the choice to the host.
     pub source: Option<SocketAddr>,
-    /// The interface a multicast link sends on and joins its group on.
-    pub multicast_interface: Option<InterfaceRef>,
+    /// The locator of the multicast group both ends join (`X-GROUP-LOCATOR`).
+    pub group_locator: Option<String>,
+    /// The interface the lower tester sends to the group and joins it on
+    /// (`X-LT-GROUP-INTERFACE`), in a form [`InterfaceRef`] reads.
+    pub group_interface: Option<String>,
 }
 
 impl TestLinkPixit {
@@ -113,27 +172,67 @@ impl TestLinkPixit {
             iut_locator: item(IUT_LOCATORS),
             interface: item(TEST_LINK_INTERFACE),
             source: None,
-            multicast_interface: None,
+            group_locator: item(GROUP_LOCATOR),
+            group_interface: item(GROUP_INTERFACE),
         }
     }
 
     /// The address the lower tester's end of the link is at: the lower tester's locator for a
-    /// link it accepts, the implementation's for one it dials.
+    /// link it accepts, the implementation's for one it dials, the group's for one that is a
+    /// member's.
     ///
-    /// Refused: the locator the end needs not stated, and a locator [`tcp_address`] refuses.
+    /// Refused: the locator the end needs not stated, and a locator [`tcp_address`], or
+    /// [`group_address`] for the group's, refuses.
     pub fn address(&self, end: ComponentEnd) -> io::Result<SocketAddr> {
-        let (id, locator) = match end {
-            ComponentEnd::Accepts => (LT_LOCATORS, &self.lt_locator),
-            ComponentEnd::Dials => (IUT_LOCATORS, &self.iut_locator),
-        };
-        let locator = locator.as_deref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("the test environment states no {id}"),
-            )
-        })?;
-        tcp_address(locator)
+        match end {
+            ComponentEnd::Accepts => tcp_address(stated(LT_LOCATORS, &self.lt_locator)?),
+            ComponentEnd::Dials => tcp_address(stated(IUT_LOCATORS, &self.iut_locator)?),
+            ComponentEnd::Group => group_address(stated(GROUP_LOCATOR, &self.group_locator)?),
+        }
     }
+
+    /// The multicast group, and the interface the lower tester joins it on.
+    ///
+    /// Refused: what [`Self::address`] refuses of the group, and an interface not stated, not
+    /// read ([`InterfaceRef`]) or not in the form of the group's family ([`Group::on`]).
+    pub fn group(&self) -> io::Result<Group> {
+        let group = self.address(ComponentEnd::Group)?;
+        let interface = stated(GROUP_INTERFACE, &self.group_interface)?;
+        interface
+            .parse::<InterfaceRef>()
+            .and_then(|interface| Group::on(group, interface))
+            .map_err(|why| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{GROUP_INTERFACE} {interface:?}: {why}"),
+                )
+            })
+    }
+}
+
+/// The `value` of the PIXIT item `id`.
+fn stated<'a>(id: &str, value: &'a Option<String>) -> io::Result<&'a str> {
+    value.as_deref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the test environment states no {id}"),
+        )
+    })
+}
+
+/// A refusal of `locator` for `why`.
+fn refused(locator: &str, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("locator {locator:?}: {why}"),
+    )
+}
+
+/// The protocol of `locator`, and what follows it.
+fn parts(locator: &str) -> io::Result<(&str, &str)> {
+    locator
+        .split_once('/')
+        .ok_or_else(|| refused(locator, "is not <protocol>/<address>"))
 }
 
 /// The address of the locator `tcp/<address>:<port>`.
@@ -141,25 +240,49 @@ impl TestLinkPixit {
 /// Refused: another protocol, a locator with metadata (`?`) or configuration (`#`), a host
 /// name, a scope id that is not a number, and a missing or malformed port.
 pub fn tcp_address(locator: &str) -> io::Result<SocketAddr> {
-    let refused = |why: &str| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("locator {locator:?}: {why}"),
-        )
-    };
-    let (protocol, address) = locator
-        .split_once('/')
-        .ok_or_else(|| refused("is not <protocol>/<address>"))?;
+    let (protocol, address) = parts(locator)?;
     if protocol != "tcp" {
-        return Err(refused(&format!(
-            "the lower tester's stream link is tcp, not {protocol}"
-        )));
+        return Err(refused(
+            locator,
+            &format!("the lower tester's stream link is tcp, not {protocol}"),
+        ));
     }
     if address.contains(['?', '#']) {
         return Err(refused(
+            locator,
             "the lower tester reads no metadata or configuration of a locator",
         ));
     }
+    numeric(locator, address)
+}
+
+/// The address of the multicast group the locator `udp/<address>:<port>` names. What follows it,
+/// metadata (`?`) or configuration (`#`), is for the implementation and is not read.
+///
+/// Refused: another protocol, an address that is no group's, the port 0, and what
+/// [`tcp_address`] refuses of an address.
+pub fn group_address(locator: &str) -> io::Result<SocketAddr> {
+    let (protocol, address) = parts(locator)?;
+    if protocol != "udp" {
+        return Err(refused(
+            locator,
+            &format!("the lower tester's group link is udp, not {protocol}"),
+        ));
+    }
+    let end = address.find(['?', '#']).unwrap_or(address.len());
+    let group = numeric(locator, &address[..end])?;
+    if !group.ip().is_multicast() {
+        return Err(refused(locator, "names no multicast group"));
+    }
+    if group.port() == 0 {
+        return Err(refused(locator, "port 0 is no port of a group"));
+    }
+    Ok(group)
+}
+
+/// The address and the port `address` writes in numbers, of the locator `locator`.
+fn numeric(locator: &str, address: &str) -> io::Result<SocketAddr> {
+    let refused = |why: &str| refused(locator, why);
     if let Some(bracketed) = address.strip_prefix('[') {
         let (host, port) = bracketed
             .split_once("]:")
@@ -243,10 +366,7 @@ mod tests {
     fn a_component_end_is_read_from_its_word() {
         assert_eq!("accepts".parse(), Ok(ComponentEnd::Accepts));
         assert_eq!("dials".parse(), Ok(ComponentEnd::Dials));
-        assert!("group"
-            .parse::<ComponentEnd>()
-            .unwrap_err()
-            .contains("multicast link"));
+        assert_eq!("group".parse(), Ok(ComponentEnd::Group));
         assert!("listens".parse::<ComponentEnd>().is_err());
     }
 
@@ -288,5 +408,59 @@ mod tests {
             pixit.address(ComponentEnd::Dials).unwrap_err().to_string(),
             "the test environment states no X-IUT-LOCATORS"
         );
+        assert_eq!(
+            pixit.group().unwrap_err().to_string(),
+            "the test environment states no X-GROUP-LOCATOR"
+        );
+    }
+
+    fn placed(locator: &str, interface: &str) -> Result<Group, String> {
+        let items = [(GROUP_LOCATOR, locator), (GROUP_INTERFACE, interface)];
+        let items = items.map(|(id, value)| (id.to_string(), value.to_string()));
+        let pixit = TestLinkPixit::from_items(&BTreeMap::from(items));
+        pixit.group().map_err(|error| error.to_string())
+    }
+
+    /// What follows the address of its locator is the implementation's, which joins on an interface
+    /// of its own.
+    #[test]
+    fn a_group_is_its_locator_s_on_the_lower_tester_s_interface() {
+        let on_v4 = placed("udp/224.0.0.224:7446#iface=lo", "127.0.0.1").unwrap();
+        let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 224), 7446);
+        let interface = Ipv4Addr::LOCALHOST;
+        assert_eq!(on_v4, Group::V4 { group, interface });
+        assert_eq!(on_v4.address(), SocketAddr::V4(group));
+        let on_v6 = placed("udp/[ff02::224]:7446?rel=0", "2").unwrap();
+        let group = SocketAddrV6::new("ff02::224".parse().unwrap(), 7446, 0, 0);
+        assert_eq!(
+            on_v6,
+            Group::V6 {
+                group,
+                interface: 2
+            }
+        );
+        assert_eq!(on_v6.address(), SocketAddr::V6(group));
+    }
+
+    #[test]
+    fn a_group_the_lower_tester_cannot_join_is_refused() {
+        for (locator, interface, why) in [
+            ("tcp/224.0.0.224:7446", "127.0.0.1", "is udp, not tcp"),
+            (
+                "udp/127.0.0.1:7446",
+                "127.0.0.1",
+                "names no multicast group",
+            ),
+            ("udp/224.0.0.224:0", "127.0.0.1", "no port of a group"),
+            ("udp/224.0.0.224", "127.0.0.1", "names no port"),
+            ("udp/224.0.0.224:7446", "", "states no X-LT-GROUP-INTERFACE"),
+            ("udp/224.0.0.224:7446", "lo", "neither an interface's index"),
+            ("udp/224.0.0.224:7446", "1", "one of the interface's IPv4"),
+            ("udp/224.0.0.224:7446", "::1", "one of the interface's IPv4"),
+            ("udp/[ff02::224]:7446", "::1", "on the interface's index"),
+        ] {
+            let refused = placed(locator, interface).unwrap_err();
+            assert!(refused.contains(why), "{locator} {interface}: {refused}");
+        }
     }
 }

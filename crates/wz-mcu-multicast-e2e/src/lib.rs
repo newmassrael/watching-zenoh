@@ -71,6 +71,9 @@
 //! [`LwipLink`] so this one function serves the host lane, the footprint
 //! artifact, AND the on-target QEMU proof.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Fixed-memory step S9c -- the heap form below is the one this crate always had, byte
 // for byte (the footprint gate measures its image, and a refactor that shared code with
 // the new form moved that image by 468 bytes), and it links `alloc` as before. The

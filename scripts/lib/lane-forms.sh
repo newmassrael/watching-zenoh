@@ -5,7 +5,7 @@
 # R<landing> (no register item) -- lane-forms.sh: the feature lists a lane builds, read from the
 # tables of lane forms (scripts/lib/lane_forms.toml, which a person writes, and
 # scripts/lib/lane_forms_derived.toml, which `wz_config.py --write` derives), through
-# `row_table.py`. The tables are the one place a lane's feature lists are written: the lane
+# `lane_forms.py`. The tables are the one place a lane's feature lists are written: the lane
 # builds them, and what reads a lane's builds without running it (lane_digest.py,
 # form_coverage_gate.py) reads the same rows, so a lane builds no form a reader cannot name. A
 # set, a base or a form the tables do not hold fails here, never as a build of the defaults.
@@ -21,7 +21,7 @@ _RUNCI_FORMS_TABLES=(scripts/lib/lane_forms.toml scripts/lib/lane_forms_derived.
 _runci_forms_into() {
     local -n _runci_forms_names_="$1" _runci_forms_features_="$2"
     local _runci_forms_out _runci_forms_name _runci_forms_list
-    _runci_forms_out="$(python3 scripts/lib/row_table.py --forms "${_RUNCI_FORMS_TABLES[@]}" "${@:3}")" || return 1
+    _runci_forms_out="$(python3 scripts/lib/lane_forms.py --forms "${_RUNCI_FORMS_TABLES[@]}" "${@:3}")" || return 1
     _runci_forms_names_=()
     _runci_forms_features_=()
     while IFS=$'\t' read -r _runci_forms_name _runci_forms_list; do
@@ -37,7 +37,7 @@ _runci_forms_into() {
 _runci_form_of() {
     local -n _runci_form_of_var_="$1"
     local _runci_form_of_got_
-    _runci_form_of_got_="$(python3 scripts/lib/row_table.py --form "${_RUNCI_FORMS_TABLES[@]}" "$2" "$3")" || return 1
+    _runci_form_of_got_="$(python3 scripts/lib/lane_forms.py --form "${_RUNCI_FORMS_TABLES[@]}" "$2" "$3")" || return 1
     _runci_form_of_var_="$_runci_form_of_got_"
 }
 
@@ -46,5 +46,5 @@ _runci_form_of() {
 # cargo's, the features a header states). A lane whose form a tool decides builds the row and
 # holds the tool's answer to it, so the row cannot say one thing while the tool says another.
 _runci_form_holds() {
-    python3 scripts/lib/row_table.py --hold "${_RUNCI_FORMS_TABLES[@]}" "$@"
+    python3 scripts/lib/lane_forms.py --hold "${_RUNCI_FORMS_TABLES[@]}" "$@"
 }

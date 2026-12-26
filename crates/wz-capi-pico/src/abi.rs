@@ -285,7 +285,7 @@ impl z_owned_slice_t {
 /// names the session that keeps the key's text, by which the session is known to stand before the
 /// row is read. An owned key's loan is the owned key itself, whose two words past the loan hold
 /// the rest of its declaration (`crate::keyexpr::DeclaredKeyexpr`); an entity's is the same six
-/// words, lent in its row (`crate::keyexpr::write_row_owner`).
+/// words, lent in its row (`crate::keyexpr::row_owner`).
 ///
 /// Keeping `{ start, len }` at slots 0/1 for BOTH is what lets
 /// `crate::keyexpr::keyexpr_str` stay a single branchless read: the literal
@@ -340,7 +340,7 @@ pub struct z_view_keyexpr_t {
 ///
 /// Its first five words are the key itself (`crate::keyexpr::DeclaredKeyexpr`): its
 /// text, its declaration and the engine its text lies in, with nothing on the heap or
-/// in a pool; the sixth is written zero with the key. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
+/// in a pool; the sixth says that the struct holds a key. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
 /// `z_keyexpr_loan` is a pointer reinterpretation, matching every other type in this
 /// module.
 #[repr(C)]
@@ -418,9 +418,30 @@ impl z_owned_string_t {
 /// `bytes` read as UTF-8 text, or `None` for bytes that are not. One body out of line for every
 /// door that reads a caller's text (a key, a config value): each is a call answering the text in
 /// two registers, where each held the check's call and the reading of its result of its own.
+///
+/// Most such text is ASCII, which is told a word of its bytes at a time: the reading of UTF-8 goes a
+/// byte at a time over a text as short as a key.
 #[inline(never)]
 pub(crate) fn text_of(bytes: &[u8]) -> Option<&str> {
+    if is_ascii(bytes) {
+        // SAFETY: ASCII is UTF-8.
+        return Some(unsafe { core::str::from_utf8_unchecked(bytes) });
+    }
     core::str::from_utf8(bytes).ok()
+}
+
+/// Whether every one of `bytes` is ASCII. The last word is read where it ends the text, over bytes
+/// the words before it read too, so only a text shorter than one word is read by its bytes.
+fn is_ascii(bytes: &[u8]) -> bool {
+    const WORD: usize = core::mem::size_of::<usize>();
+    // Each reading ends at the first byte past ASCII: one that gathered every byte first is turned
+    // into vector code several times its size, over texts of a few words.
+    let ascii =
+        |word: &[u8; WORD]| usize::from_ne_bytes(*word) & usize::from_ne_bytes([0x80; WORD]) == 0;
+    match bytes.last_chunk() {
+        Some(last) => ascii(last) && bytes.as_chunks().0.iter().all(ascii),
+        None => bytes.iter().all(u8::is_ascii),
+    }
 }
 
 /// The length of the NUL-terminated `text`, `0` for a null one: what each `_from_str` door hands
@@ -1247,6 +1268,27 @@ macro_rules! retire_doors {
 
 pub(crate) use retire_doors;
 
+/// Move the owned block of `size` bytes a loan at `src` names into `dst` and leave `src` null, for
+/// every type whose loaned form is its owned one's block (pico `z_*_take_from_loaned`). A null
+/// `src` is refused `Z_ERR_NULL` with `dst` left null, and so is a null `dst`.
+///
+/// # Safety
+/// Each pointer is null or points at an owned block of `size` bytes whose null value is all zero
+/// bits.
+#[inline(never)]
+pub(crate) unsafe fn take_loaned(
+    dst: *mut u8,
+    src: *mut u8,
+    size: usize,
+) -> crate::result::ZResult {
+    if dst.is_null() || src.is_null() {
+        null_block(dst, size);
+        return crate::result::Z_ERR_NULL;
+    }
+    take_block(dst, src, size);
+    crate::result::Z_OK
+}
+
 /// The full-DEF value-type family: the 7-function core plus
 /// `take_from_loaned` (pico `_Z_OWNED_FUNCTIONS_DEF` minus the per-type
 /// `clone`, which is hand-written in the owning module).
@@ -1266,11 +1308,7 @@ macro_rules! impl_value_ownership {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            if dst.is_null() || src.is_null() {
-                return $crate::result::Z_ERR_NULL;
-            }
-            $crate::abi::obj_move(dst.cast(), src.cast(), <$Owned>::facts());
-            $crate::result::Z_OK
+            $crate::abi::take_loaned(dst.cast(), src.cast(), usize::from(<$Owned>::facts().size))
         }
     };
 }
@@ -1280,7 +1318,7 @@ pub(crate) use impl_value_ownership;
 /// The bytes an owned element block (`impl_boxed_element!`) takes: `lp64`, pico's size as its
 /// header measures on a 64-bit host, on a 64-bit target; the handle alone on any other. Every
 /// owned type of this crate that is a handle padded with BYTES to a 64-bit measurement (an error
-/// reply, the advanced publisher and subscriber) is sized by it too: bytes do not halve with the
+/// reply) is sized by it too, and one that holds more by [`element_bytes_holding`]: bytes do not halve with the
 /// word, so a pad of them written for 64 bits would make the type larger than pico's on a 32-bit
 /// host. A type padded with WORDS follows the word on its own.
 ///
@@ -1295,7 +1333,8 @@ pub(crate) const fn element_bytes(lp64: usize) -> usize {
     element_bytes_holding(lp64, core::mem::size_of::<*mut core::ffi::c_void>())
 }
 
-/// [`element_bytes`] of an element whose block holds `least` bytes a program reads on any target:
+/// [`element_bytes`] of an element whose block holds `least` bytes on any target, those a program
+/// reads or this crate does (an advanced publisher's):
 /// `lp64` on a 64-bit target, `least` on any other, which a 32-bit image pins against pico's header
 /// as it pins the handle (`csrc/pico_layout_pins.c`).
 pub(crate) const fn element_bytes_holding(lp64: usize, least: usize) -> usize {
@@ -1570,6 +1609,31 @@ mod tests {
         assert_eq!(text_of(b"demo/key"), Some("demo/key"));
         assert_eq!(text_of(b""), Some(""));
         assert_eq!(text_of(&[b'a', 0xff]), None, "not UTF-8");
+    }
+
+    /// Wherever a byte past ASCII stands in a text, of any length about a word's, the text is read as
+    /// UTF-8: taken where it is, refused where it is not. Turned red by a word of the text left
+    /// unread, the last one or the bytes after the last whole one.
+    #[test]
+    fn a_byte_past_ascii_is_found_wherever_it_stands() {
+        for len in 0..=3 * core::mem::size_of::<usize>() + 1 {
+            let ascii = vec![b'a'; len];
+            assert_eq!(text_of(&ascii).map(str::len), Some(len), "ASCII of {len}");
+            for at in 0..len {
+                let mut broken = ascii.clone();
+                broken[at] = 0xff;
+                assert_eq!(text_of(&broken), None, "byte {at} of {len}");
+            }
+            for at in 1..len {
+                let mut accented = ascii.clone();
+                accented[at - 1..=at].copy_from_slice("\u{e9}".as_bytes());
+                assert_eq!(
+                    text_of(&accented).map(str::as_bytes),
+                    Some(accented.as_slice()),
+                    "two bytes at {at} of {len}"
+                );
+            }
+        }
     }
 
     /// A NUL-terminated string's length is its bytes before the terminator, and a null one's is

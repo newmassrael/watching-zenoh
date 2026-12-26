@@ -55,6 +55,8 @@ use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
+#[cfg(feature = "switch-doors")]
+use crate::result::Z_EUNAVAILABLE;
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
@@ -70,6 +72,8 @@ use crate::statement::stated_on;
     )
 ))]
 use wz_capi_port::SessionApi;
+#[cfg(feature = "switch-doors")]
+use wz_capi_port::{DeclareRefusal, Refusal};
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
 pub type z_congestion_control_t = std::ffi::c_int;
@@ -517,6 +521,17 @@ impl PublisherState {
         }
     }
 
+    /// The code a write that states a time of its own (`states_time`) is refused with where the
+    /// session's `entity-timestamp-opt-in` is on: zenoh-c declares no publisher to stamp, so none
+    /// of this ABI's is one ([`wz_capi_port::StatementNotHonoured::StampedPut`]). The time the
+    /// session gives a write that states none is not asked about, nor are the advanced publisher's.
+    #[inline(always)]
+    fn admits_time(&self, states_time: bool) -> Result<(), ZResult> {
+        self.engine
+            .admit_stamped_put(|| states_time)
+            .map_err(|refused| publish_refusal(refused.into()))
+    }
+
     /// Publish `payload` with `opts` through the publisher's filter, which names the key as its
     /// row keeps it and holds none of its writes back, stamped off the session's clock where `opts`
     /// carry no time, as a put of the session is (`crate::bytes::publish_outbound`).
@@ -555,7 +570,19 @@ impl PublisherState {
     /// its own goes where it is plain on its session: what its declaration decided.
     /// Read off the options every write of it starts from, as its row's facts keep them, which
     /// are the declaration's.
-    #[cfg(all(test, feature = "peer"))]
+    // The tests that call it are those of a lone peer and those of the simulated world.
+    #[cfg(all(
+        test,
+        feature = "peer",
+        any(
+            feature = "listen-in-background",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     pub(crate) fn keeps_plain(&self) -> bool {
         self.row().is_some_and(|(_, facts)| {
             goes_plain(
@@ -969,7 +996,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         } else {
             Asking::Never
         };
-        let Ok((row, loan)) = engine.declare_row(
+        let declared = engine.declare_row(
             ke,
             KeyStated {
                 cut: OwnPrefix::Whole,
@@ -977,6 +1004,8 @@ pub(crate) unsafe fn declare_publisher_stated(
                 retracts: false,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             },
             links,
             RowAsk::WriteFilter {
@@ -989,10 +1018,16 @@ pub(crate) unsafe fn declare_publisher_stated(
                 schema: encoding.and_then(|encoding| encoding.schema),
                 plain,
             },
-        ) else {
+        );
+        let (row, loan) = match declared {
+            Ok(declared) => declared,
+            // A set of links this session does not honour, as a put that states one is answered.
+            #[cfg(feature = "switch-doors")]
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(_)))
+            | Err(DeclareRefusal::Entity(Refusal::NotHonoured(_))) => return Z_EUNAVAILABLE,
             // The session has no entity id left, no room for the row, or is closed: a publisher
             // that cannot ask could never be told it matches.
-            return Z_EGENERIC;
+            Err(_) => return Z_EGENERIC,
         };
         let filter = row.row_id();
         // zenoh's publisher is held back by no filter: each write goes to every link, while the
@@ -1096,6 +1131,9 @@ pub unsafe extern "C" fn z_publisher_put(
         let Some((loan, facts)) = state.row() else {
             return crate::result::Z_ESESSION_CLOSED;
         };
+        if let Err(refused) = state.admits_time(overrides.timestamp.is_some()) {
+            return refused;
+        }
         // The loan names the key a shared-memory put is sent on.
         #[cfg(not(all(
             feature = "zenoh-c-shared-memory",
@@ -1224,6 +1262,9 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
+        if let Err(refused) = held.admits_time(options.timestamp.is_some()) {
+            return refused;
+        }
         match held.publish(&[], &options) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
@@ -1601,8 +1642,8 @@ mod congestion_tests {
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
 /// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on a peer and on a router.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod publication_qos_tests {
     use std::ffi::CString;
 
@@ -1738,8 +1779,8 @@ mod publication_qos_tests {
 
 /// A publisher of the registry is declared through the session's engine, and what it took there
 /// is let go of there.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod engine_tests {
     use std::ffi::CString;
 
@@ -2118,6 +2159,47 @@ mod engine_tests {
     )]
     fn a_router_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("router");
+    }
+
+    /// A publisher of a closed session is matched by nothing, wherever it sent. Turned red by a
+    /// closed session's filter read as one that a subscriber matches.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_closed_sessions_publisher_is_matched_by_nothing() {
+        use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
+        use crate::session::{z_close, z_session_loan_mut};
+
+        for destination in [
+            ZC_LOCALITY_ANY,
+            ZC_LOCALITY_SESSION_LOCAL,
+            ZC_LOCALITY_REMOTE,
+        ] {
+            // SAFETY: a session and a publisher this test declares, loaned for each call and let
+            // go of once.
+            unsafe {
+                let mut session = open_as("peer");
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
+                assert_eq!(
+                    z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut status = z_matching_status_t { matching: true };
+                assert_eq!(
+                    z_publisher_get_matching_status(z_publisher_loan(&publisher), &mut status),
+                    Z_OK
+                );
+                assert!(!status.matching, "destination {destination}");
+                let _ = z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
+                );
+                close(session);
+            }
+        }
     }
 
     fn matched_only_where_it_sends(mode: &str) {

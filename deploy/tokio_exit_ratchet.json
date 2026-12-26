@@ -14,9 +14,6 @@
       "wz-capi-core": [
         "normal"
       ],
-      "wz-runtime-tokio-multicast-tests": [
-        "dev"
-      ],
       "wz-runtime-tokio-test-support": [
         "normal"
       ],
@@ -46,12 +43,8 @@
         "shared-memory",
         "stats",
         "tracing-instrument",
-        "transport_quic",
         "transport_serial",
-        "transport_tls",
-        "transport_udp",
         "transport_unixpipe",
-        "transport_ws",
         "unstable"
       ]
     }

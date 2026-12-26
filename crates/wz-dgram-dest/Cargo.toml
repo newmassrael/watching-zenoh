@@ -40,5 +40,8 @@ features = ["Win32_Networking_WinSock", "Win32_System_IO"]
 name = "wz_dgram_dest_system"
 path = "tests/system/main.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

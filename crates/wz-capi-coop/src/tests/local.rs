@@ -597,7 +597,7 @@ fn a_listener_no_call_holds_is_let_go_of_at_once_inside_anothers_call() {
 /// `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`): a listener whose
 /// row the close's walk reaches after the subscriber's hears nothing of the subscriber's going.
 /// The CONTROL is the match each listener was told before the close. Turned red by a close that
-/// reads and tells the verdicts as an undeclaration does (`Session::read_matching` in
+/// reads and tells the verdicts as an undeclaration does (`Session::matching_moved` in
 /// `Session::let_go_of_rows`).
 #[cfg(feature = "key-matching-listener")]
 #[test]

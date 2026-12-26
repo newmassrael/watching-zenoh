@@ -585,7 +585,15 @@ mod tests {
         fn uses_wake_budget(&self) -> bool {
             false
         }
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: crate::session_drive::HeldUnit,
+            _after: crate::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
         fn lost(&self) -> Option<LostCause> {

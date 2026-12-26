@@ -289,8 +289,7 @@ fn scan_file(text: &str) -> (Vec<Finding>, Vec<Knob>, Vec<Record>) {
 /// it reads as UTF-8.
 fn rust_files(corpus: &Corpus) -> Vec<(String, String)> {
     corpus
-        .entries()
-        .iter()
+        .entries_in(&["**/*.rs"])
         .filter(|(path, entry)| {
             entry.is_blob() && path.ends_with(".rs") && !path.starts_with("vendor/")
         })

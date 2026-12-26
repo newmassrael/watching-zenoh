@@ -42,6 +42,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false }
 critical-section = { version = "1", features = ["std"] }
 # A session the tests open on the kernel's clock, for the lease and the keepalive it is timed by.
 wz-runtime-coop = { path = "../wz-runtime-coop", features = ["held-sessions", "session-unicast-open", "transport-keepalive"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

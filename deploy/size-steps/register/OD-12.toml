@@ -1,0 +1,8 @@
+title = "a refusal of the open makes its code behind one cold door"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "withdrawn"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+reason = "part of OD-14: a body no config of the session asks for is not entered, so its refusals are not laid beside the open's"

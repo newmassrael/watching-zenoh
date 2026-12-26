@@ -11,15 +11,12 @@
 //! face's own read slot, apart from the session's lock, and is not here.
 //!
 //! A row is written where it lies and never moved: the peer's tables make it many kilobytes. Its
-//! set columns are written by whichever form the session's tables take their rows in
-//! ([`FaceRow::write_set_over_zero`] over zero bytes, the rows its peer writes lying in the
-//! session's pools; `FaceRow::count_set_at` where they are taken on use), before the face's
-//! number and life are written in the peer's row that holds it; until those are, only its peer's
-//! tables are reached, through the row's place ([`FaceRow::peer_at`]). A region lays a row out at
-//! its open and its face is made later, so the region's row is in that state between the two.
+//! set columns are written over zero bytes ([`FaceRow::write_set_over_zero`]; the rows its peer
+//! writes lie in the session's pools), before the face's number and life are written in the peer's
+//! row that holds it; until those are, only its peer's tables are reached, through the row's place
+//! ([`FaceRow::peer_at`]). A region lays a row out at its open and its face is made later, so the
+//! region's row is in that state between the two.
 
-#[cfg(feature = "alloc")]
-use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use crate::bounded::{Storage, ZeroEmpty};
@@ -135,7 +132,7 @@ impl<P: Storage, R> FaceRow<P, R> {
     /// dictionary is the session's, so each link the face is opened over installs the same one
     /// again.
     #[cfg(feature = "shared-key-ids")]
-    pub fn read_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn read_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.peer.subscribers.set_shared_key_ids(ids);
     }
 
@@ -152,35 +149,6 @@ impl<P: Storage, R> FaceRow<P, R> {
     /// declare their own keyexprs, past one peer's bound (`SubscriberPeer::hold_aliases_at_least`).
     pub fn hold_aliases_for(&mut self, aliases: usize) {
         self.peer.subscribers.hold_aliases_at_least(aliases);
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<R: Default> FaceRow<crate::bounded::OnUse, R> {
-    /// Write the set columns of the row at `at`, its peer's tables built where they lie and
-    /// counted `peer` rows, each taking its memory at its first row, every key counted against
-    /// `keys`, the session's key budget, held to `limits`.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and nothing else reaches the
-    /// row; what its set columns held is overwritten without being dropped.
-    #[inline(never)]
-    pub unsafe fn count_set_at(
-        at: *mut Self,
-        keys: crate::on_use::BudgetKeys,
-        peer: crate::peer_tables::PeerRows,
-        limits: &SessionLimits,
-    ) {
-        // SAFETY: the caller's contract; the peer's tables are written whole by `init_in` (a
-        // `MaybeUninit<T>` has the layout of `T`).
-        let tables = unsafe {
-            Self::write_unpeered(at);
-            PeerTables::init_in(
-                &mut *addr_of_mut!((*at).peer)
-                    .cast::<MaybeUninit<PeerTables<crate::bounded::OnUse>>>(),
-            )
-        };
-        tables.count_rows(keys, peer, limits);
     }
 }
 

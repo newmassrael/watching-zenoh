@@ -24,22 +24,13 @@ use std::sync::{Arc, Mutex};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::arena::{AllocatorMemory, SessionArena};
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::RoomPlace;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::{LinkRooms, Room, RoomPlaces};
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::bounded::Arena;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::face_send::Holder;
@@ -105,10 +96,7 @@ impl LinkWaits for Answers {
 
 /// `count` places of the table of rooms lent from an arena the test leaks, as the open lends them
 /// where it lays them out: as many as a build has faces where it has fewer.
-#[cfg(all(
-    not(wz_on_use),
-    any(feature = "group", feature = "listen", wz_held_waits)
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 fn places(count: usize) -> RoomPlaces {
     let count = count.min(crate::arena::MAX_FACE_SETS);
     let bytes =
@@ -120,13 +108,6 @@ fn places(count: usize) -> RoomPlaces {
         .arena_mut()
         .lend(count)
         .expect("the arena has the places")
-}
-
-/// `count` rows of the table of rooms, each place made as its face's link is placed, as the open
-/// counts them where the tables take their memory on use.
-#[cfg(all(wz_on_use, any(feature = "group", feature = "listen", wz_held_waits)))]
-fn places(count: usize) -> RoomPlaces {
-    RoomPlaces::counted(count).expect("the test allocator answers")
 }
 
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
@@ -144,6 +125,47 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
         );
         place.assume_init()
     }
+}
+
+/// An open writes no place of the table of rooms, however many faces it has room for: a face that
+/// takes a place writes the ones before it free and its own, and none past it. Turned red by
+/// rooms made with their places written, or by a face that writes the table whole.
+#[cfg(any(feature = "group", feature = "listen"))]
+#[test]
+fn an_open_writes_no_place_of_the_rooms() {
+    const UNWRITTEN: u8 = 0xa5;
+    const FACES: usize = 4;
+    let size = core::mem::size_of::<Option<RoomPlace>>();
+    let mut lent = places(FACES);
+    let at = lent.as_mut_ptr().cast::<u8>();
+    // SAFETY: the rows are the lent table's, which holds none of them yet, in an arena the test
+    // leaked.
+    unsafe { at.write_bytes(UNWRITTEN, FACES * size) };
+    let answers = Answers::default();
+    let mut place = Box::<LinkRooms<Answers>>::new_uninit();
+    // SAFETY: the box's place is valid for writes of the rooms, which stay there.
+    let rooms = unsafe {
+        LinkRooms::init_at(
+            NonNull::from(&mut *place).cast::<LinkRooms<Answers>>(),
+            || answers.clone(),
+            lent,
+        );
+        place.assume_init()
+    };
+    let unwritten_from = |row: usize| {
+        (row * size..FACES * size).all(|byte| {
+            // SAFETY: a byte of a row that nothing but the write above is to have written, in memory
+            // that stands.
+            unsafe { at.add(byte).read() == UNWRITTEN }
+        })
+    };
+    assert!(unwritten_from(0), "the open wrote a place");
+    rooms.forget(1);
+    assert!(unwritten_from(0), "a place no face took was freed");
+    rooms.hold(1, answers.face(10, true));
+    assert!(unwritten_from(2), "a place past the face's was written");
+    rooms.hold(0, answers.face(20, true));
+    assert!(unwritten_from(2), "the place before it was there to take");
 }
 
 /// The places of the faces `room` names congested, or `None` for another answer.
@@ -505,63 +527,6 @@ fn a_faces_room_lies_at_its_own_place() {
         "a place past the table holds no room"
     );
     assert!(answers.asked(90).is_empty());
-}
-
-/// Where the tables take their memory on use, a face's place in the table of rooms is made as its
-/// link is placed (`LinkRooms::make`), before any hold, and kept for the place's next face: none
-/// when the rooms are made, none for a let-go of a place no link made, one for the one link made,
-/// which its hold makes no other, still one once its face is let go of and its place held again,
-/// one more where a hold finds no place made, none past the table, and the place made is the one
-/// a publish asks. Turned red by rooms that make every row's place when made (`RoomTable::over`
-/// making a place for each row, as the forms that lay the places out write one), by a `forget`
-/// that makes a place (`RoomTable::held` reading through `made_mut`), or by a make or a hold
-/// that makes no place (`RoomTable::taken` reading through `row_mut`).
-#[cfg(wz_on_use)]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
-    let answers = Answers::default();
-    let rooms = rooms(&answers);
-    assert_eq!(
-        rooms.places_made(),
-        (0, 4),
-        "CONTROL: four rows, no place made"
-    );
-    rooms.forget(2);
-    assert_eq!(rooms.places_made(), (0, 4), "letting go makes no place");
-    rooms.make(2);
-    assert_eq!(
-        rooms.places_made(),
-        (1, 4),
-        "the link's place alone, before any hold"
-    );
-    rooms.hold(2, answers.face(20, true));
-    assert_eq!(rooms.places_made(), (1, 4), "its hold makes no other");
-    rooms.forget(2);
-    rooms.hold(2, answers.face(21, true));
-    assert_eq!(
-        rooms.places_made(),
-        (1, 4),
-        "the place is kept for its next face"
-    );
-    rooms.hold(3, answers.face(30, true));
-    assert_eq!(
-        rooms.places_made(),
-        (2, 4),
-        "a hold makes the place no making made"
-    );
-    rooms.hold(9, answers.face(90, true));
-    assert_eq!(
-        rooms.places_made(),
-        (2, 4),
-        "past the table nothing is made"
-    );
-    #[cfg(wz_held_waits)]
-    {
-        assert_eq!(rooms.within(1_000), Room::Free);
-        assert_eq!(answers.asked(21).len(), 1, "the place made is asked");
-        assert!(answers.asked(20).is_empty(), "the face before it is not");
-    }
 }
 
 /// A face keeps its place while it is up, and a publish dropped on a set read at one mark is sent
@@ -3147,6 +3112,178 @@ mod stalled_link {
         });
     }
 
+    /// A declaration one face's link has no room for is told to the other face as it is made, and to
+    /// the first once its link has room, once each. CONTROL: the second face's peer has heard it
+    /// before the first link is given room. Turned red by a face marked owed what another face's
+    /// link had no room for, or one that took it told it again (`Replays::tell_made_faces`,
+    /// `Replays::owe_made`).
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_declaration_one_face_has_no_room_for_is_told_to_the_other_as_it_is_made() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xce);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let heard =
+                || [&stalled, &reading].map(|peer| peer.seen(|seen| seen.subscribers.len()));
+            let before = heard();
+            subscribe(&sender, "demo/stall/two").expect("the subscriber is declared");
+            sim.turn();
+            assert_eq!(
+                heard(),
+                [before[0], before[1] + 1],
+                "CONTROL: the link with room is told it as it is made (seed {seed:#x})"
+            );
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+            assert_eq!(
+                heard(),
+                before.map(|heard| heard + 1),
+                "each is told it once (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A row an operation made is owed to the one face whose link was not lent for it, whichever of
+    /// the two that is, and to no face that took it. Turned red by every face marked owed what one
+    /// was not told (`Replays::owe_made`): the operation's own write of what is owed would let go
+    /// of the mark again, so no peer would hear a difference.
+    #[cfg(all(feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_row_a_link_was_not_lent_for_is_owed_to_its_face_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let _second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd2);
+            sender
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second stand-in is dialled");
+            sim.steps_until(&sender, 0, "both faces to be up", || sender.faces_up() == 2);
+            let row = subscribe(&sender, "demo/stall/owed/one").expect("the subscriber");
+            sim.rest(&sender);
+            assert_eq!(
+                sender.marked_owed().0,
+                Vec::<usize>::new(),
+                "CONTROL: neither face is owed anything (seed {seed:#x})"
+            );
+            let owed = sender.owed_where_not_lent(row);
+            assert_eq!(owed.len(), 2, "CONTROL: both faces are asked for");
+            for (refuses, marked) in owed {
+                assert_eq!(marked, [refuses], "that face alone (seed {seed:#x})");
+            }
+        });
+    }
+
+    /// A declaration made while its face still owes an earlier one goes after it, though the link
+    /// has room again by then and the face was not read in between. CONTROL: the link had no room
+    /// for the first. Turned red by a face that owes something told a new declaration straight
+    /// (`Replays::takes_changes` read for no debt in `Replays::tell_made_faces`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_declaration_behind_an_owed_one_goes_after_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xcf);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = peer.seen(|seen| seen.subscribers.len());
+            subscribe(&sender, "demo/stall/first").expect("the first is declared");
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                before,
+                "CONTROL: the first is owed (seed {seed:#x})"
+            );
+            sim.give_room(STAND_IN_AT);
+            subscribe(&sender, "demo/stall/second").expect("the second is declared");
+            sim.rest(&sender);
+            let told = peer.seen(|seen| seen.subscribers[before..].to_vec());
+            assert_eq!(
+                told.len(),
+                2,
+                "each is told once: {told:?} (seed {seed:#x})"
+            );
+            assert!(
+                told[0] < told[1],
+                "in the order they were made: {told:?} (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A declaration each link takes as it is made leaves no face owing, so no face is walked for
+    /// what it is owed. CONTROL: one whose link has no room is owed, and walked for. Turned red by
+    /// a declaration marked owed before it is offered to a link (`Replays::hand_declared`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_declaration_its_link_takes_is_walked_for_by_none() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd1);
+            let walks = || sender.takes.owed_walks.load(Relaxed);
+            let before = (walks(), peer.seen(|seen| seen.subscribers.len()));
+            subscribe(&sender, "demo/stall/taken").expect("the subscriber is declared");
+            assert_eq!(walks(), before.0, "none is owed anything (seed {seed:#x})");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                before.1 + 1,
+                "the peer is told it (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = walks();
+            subscribe(&sender, "demo/stall/owed").expect("the subscriber is declared");
+            assert!(walks() > before, "CONTROL: it is owed (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+        });
+    }
+
+    /// A retraction each link takes as its row goes leaves no face owing, so no face is walked for
+    /// what it is owed, and the peer reads it once. CONTROL: one whose link has no room is owed,
+    /// and walked for. Turned red by a row whose going marks the faces told it before its
+    /// retraction is offered to a link (`Replays::hand_gone`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_retraction_its_link_takes_is_walked_for_by_none() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd2);
+            let walks = || sender.takes.owed_walks.load(Relaxed);
+            let taken = subscribe(&sender, "demo/stall/taken").expect("the subscriber");
+            let owed = subscribe(&sender, "demo/stall/owed").expect("the subscriber");
+            sim.rest(&sender);
+            let before = walks();
+            let _ = sender.undeclare_entity(taken);
+            assert_eq!(walks(), before, "none is owed anything (seed {seed:#x})");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.undeclared_subscribers.len()),
+                1,
+                "the peer is told it (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = walks();
+            let _ = sender.undeclare_entity(owed);
+            assert!(walks() > before, "CONTROL: it is owed (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+        });
+    }
+
     /// A retraction whose link has no room for it waits for none, in every form, as a declaration:
     /// the subscriber declared while the link had room is retracted with no room, the face is owed
     /// the retraction, and the peer reads it once the link has room again. CONTROL: the declaration
@@ -4250,10 +4387,10 @@ mod stalled_link {
         });
     }
 
-    /// The same where each bare put's key is named in the session's tables rather than planned
-    /// (`write-filter-scope` at `Link`, which plans no way): the blocking put waits for room with
-    /// nothing of the session held, so the droppable one is dropped at once all the same. CONTROL:
-    /// the session named keys for the bare puts. Turned red by a blocking bare put that is sent
+    /// The same where the blocking put's key is named in the session's tables rather than planned
+    /// (`write-filter-scope` at `Link`, under which a row that keeps a plan of its own plans none):
+    /// it waits for room with nothing of the session held, so the droppable one is dropped at once
+    /// all the same. CONTROL: the session named keys for the bare puts. Turned red by a blocking bare put that is sent
     /// under the session's take, which the droppable one's take then waits behind.
     #[test]
     fn under_the_pico_profile_a_named_droppable_put_is_not_held_behind_a_named_blocking_one() {
@@ -4532,6 +4669,119 @@ mod stalled_link {
             #[cfg(feature = "transport-stats")]
             assert_eq!(held.unsent_drops, 2, "each dropped put is counted once");
         });
+    }
+
+    /// A put that may be dropped, made while another put writes the link and so holds what the sends
+    /// share, reaches no link; whether the session's own subscriber is handed it is the session's
+    /// `send-without-link`, whether the put is named by its caller or by its publisher's write
+    /// filter. Under `accept` it is handed both and each is answered as sent, as zenoh's put
+    /// collects the session's own subscribers before it sends and hands them the sample whatever
+    /// its links did with it (`zenoh/src/api/session.rs` @
+    /// `let has_local_callbacks = !callbacks.is_empty();`). CONTROL: under `refuse` each is told
+    /// its drop, so neither went out, and the subscriber is handed neither, as zenoh-pico's.
+    /// Turned red by a filter's put answered as its drop before its session's rule is asked.
+    #[cfg(all(
+        feature = "local-subscriber",
+        wz_place_waits,
+        not(wz_dial_alone),
+        wz_runtime_link_owes
+    ))]
+    #[test]
+    fn a_put_dropped_beside_another_reaches_the_sessions_own_subscriber_by_its_policy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use wz_capi_port::{ListenerAsk, SubscriberSink};
+        use wz_session_core::policy::SendWithoutLink;
+        use wz_session_core::sink::SampleRef;
+
+        for without_link in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+                let config = sim
+                    .config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xbc),
+                        tx_queue: stalling(picos()),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_local_subscriber(true.into())
+                    .expect("the build keeps the session's own subscribers");
+                policy
+                    .select_send_without_link(without_link)
+                    .expect("the test build's domain holds every value");
+                let publisher = sim.open_ip_under(config, policy);
+                let (_hold, filter) = declare_bare(
+                    &publisher,
+                    "own/dropped",
+                    CongestionControl::Drop,
+                    true,
+                    Locality::Any,
+                );
+                let heard = Arc::new(AtomicUsize::new(0));
+                let into = Arc::clone(&heard);
+                publisher
+                    .declare_entity_on_wire(
+                        "own/**",
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                into.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("a session with ids left declares");
+                sim.rest(&publisher);
+
+                let made = Rc::new(RefCell::new(None));
+                let (kept, beside) = (Rc::clone(&made), EngineHold::clone(&publisher));
+                let counted = Arc::clone(&heard);
+                sim.beside_stream_writes(move || {
+                    if kept.borrow().is_some() {
+                        return;
+                    }
+                    let options =
+                        PublishOptions::put().with_congestion_control(CongestionControl::Drop);
+                    let named = beside.publish_on_wire_all(
+                        "own/dropped",
+                        &WireKey::literal(),
+                        b"by its key",
+                        &options,
+                    );
+                    let after_named = heard_now(&counted);
+                    let (filtered, _) =
+                        crate::tests::put_by_door(&*beside, filter, b"by its filter", &options);
+                    *kept.borrow_mut() = Some((named, after_named, filtered, heard_now(&counted)));
+                });
+                publisher
+                    .publish_on_wire_all(
+                        "demo/other",
+                        &WireKey::literal(),
+                        b"the put that writes",
+                        &publish(CongestionControl::Block),
+                    )
+                    .expect("the link has room");
+                sim.stop_beside_stream_writes();
+
+                let (named, after_named, filtered, after_filtered) = made
+                    .borrow_mut()
+                    .take()
+                    .expect("CONTROL: the puts were made inside the other's write");
+                if without_link == SendWithoutLink::Refuse {
+                    assert_eq!(named, Err(FanoutError::HeldConduit));
+                    assert_eq!(filtered, FilteredPut::Sent(Err(FanoutError::HeldConduit)));
+                    assert_eq!((after_named, after_filtered), (0, 0));
+                } else {
+                    assert_eq!((named, after_named), (Ok(1), 1));
+                    assert_eq!((filtered, after_filtered), (FilteredPut::Sent(Ok(1)), 2));
+                }
+            });
+        }
     }
 
     /// How many puts the session's own subscriber counted.

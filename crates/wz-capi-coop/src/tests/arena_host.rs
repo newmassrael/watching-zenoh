@@ -158,7 +158,6 @@ fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
 /// its block names its rows by (`docs/size/steps/listener-face-at-open.md`, section 8). The head's
 /// own parts are `engine::image_layout`'s; the plan holds no place of the ABI's. Read with
 /// `--ignored --nocapture`, under the features and the limits of the build to read.
-#[cfg(not(wz_on_use))]
 #[test]
 #[ignore = "a measurement: prints where each row of a session's block lies, by page"]
 fn print_where_each_row_of_a_sessions_block_lies() {
@@ -643,6 +642,82 @@ mod resident {
         /// The key the listener's subscriber hears and the peer puts on.
         const KEY: &str = "demo/arena/first-use";
 
+        /// The first subscriber a dialling session declares, told to its peer, touches no page of
+        /// the session's state the open did not write: what a face was told of a row lies in the
+        /// row's slot, and the state keeps the rows' places alone, among its words. The CONTROL is
+        /// the state's words, of which the declaration leaves more than the open did. Turned red by
+        /// a told set of a row kept among the state's fields (`ToldRows`) and not in the row's slot.
+        #[test]
+        fn a_first_subscriber_told_touches_no_page_of_the_state_of_its_own() {
+            use super::{words_of, written_pages};
+            static DIALS: Recorded = Recorded::new(true);
+            let listens = super::listening();
+            let batch_size = listens.batch_size;
+            let listener = open_with(listens);
+            let endpoint = crate::tests::listened(&listener)
+                .pop()
+                .expect("one port is bound");
+            SessionDrive::start_read_task(&*listener).expect("the read task starts");
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: super::WhatAmI::Peer,
+                    zid: config_zid(0xd3),
+                    max_faces: 0,
+                    batch_size,
+                    ..config
+                })
+                .dial(std::vec![endpoint]);
+            let policy = crate::engine::resolve_policy(&config);
+            let dialler = Engine::open_made_in(
+                host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
+                config,
+                policy,
+                OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &DIALS,
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+            .expect("the session opens");
+            let state = crate::engine::image_layout::parts_of_the_image()
+                .into_iter()
+                .find(|part| part.level == "image" && part.name == "state")
+                .expect("the image holds the state");
+            let page = wz_host_sync::pages::page_bytes();
+            // The state's last page is the engine's first too, and no word of it is a table's.
+            let pages = || -> std::vec::Vec<usize> {
+                written_pages(&DIALS)
+                    .into_iter()
+                    .filter(|at| (state.from / page..state.to / page).contains(at))
+                    .collect()
+            };
+            let words = || {
+                let words = words_of(&DIALS);
+                words[state.from / 8..state.to / 8]
+                    .iter()
+                    .filter(|word| **word != 0)
+                    .count()
+            };
+            let (opened, held) = (pages(), words());
+            dialler
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("the dialler declares the subscriber");
+            assert!(words() > held, "CONTROL: the state keeps the declaration");
+            assert_eq!(pages(), opened, "a page of the state written for it");
+            SessionDrive::close(&*dialler);
+            SessionDrive::close(&*listener);
+        }
+
         /// Put `payload` from `peer` until `heard` counts past `before`, at most until
         /// `within`: whether it was heard. A put made before the peer knows the subscriber is
         /// not sent, so the first is put again until one is heard.
@@ -813,7 +888,7 @@ mod resident {
     /// would have to hold is the words, what the block holds today is the pages
     /// (`docs/size/steps/listener-face-at-open.md`, section 8.18). Run with
     /// `--ignored --nocapture` under the features of the build to read.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     #[test]
     #[ignore = "a measurement: prints the words two opens leave of their blocks, by part"]
     fn print_the_words_the_opens_of_two_sessions_leave_by_part() {
@@ -874,7 +949,7 @@ mod resident {
 
     /// Print the resident pages of the last block `memory` gave, laid out by `plan`, and the words of
     /// each of its parts that are not zero.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn print_words(role: &str, memory: &Recorded, plan: &ArenaPlan) {
         use crate::engine::image_layout::{block_parts, parts_of_the_image};
 
@@ -947,7 +1022,7 @@ mod resident {
     /// (`wz_host_test_support::stack::PAINT` at one byte in both); a place in its own block,
     /// which where the block starts gives again; the same value in both, which one place of the
     /// process could hold; or the session's own.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn print_kinds(one: &Recorded, other: &Recorded) {
         use wz_host_test_support::stack::PAINT;
         let bounds = |memory: &Recorded| {
@@ -984,7 +1059,7 @@ mod resident {
     /// The pages of the last block `memory` gave that the process wrote, by index: present and its own
     /// (bits 63 and 56 of a page's entry of `/proc/self/pagemap`), where a page only read is the
     /// system's shared page of zeros, which `resident_pages` counts too.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn written_pages(memory: &Recorded) -> Vec<usize> {
         use std::os::unix::fs::FileExt;
 
@@ -1003,7 +1078,7 @@ mod resident {
 
     /// The words of the last block `memory` gave, a page never written read as zeros. They are the
     /// system's copy (`/proc/self/mem`), so a session at work is read with no reference to its bytes.
-    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    #[cfg(feature = "threads")]
     fn words_of(memory: &Recorded) -> Vec<u64> {
         use std::os::unix::fs::FileExt;
 

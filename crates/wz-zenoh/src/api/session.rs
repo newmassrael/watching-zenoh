@@ -89,8 +89,8 @@ use crate::api::{
     query::{ConsolidationMode, QueryConsolidation, Reply, ReplyKeyExpr},
     queryable::Query,
     sample::{
-        admit_atomic, admit_links, admit_retry, admit_target, Atomic, Links, Locality, Policy, QoS,
-        Retry, Sample, SampleKind, TargetPeer, ANY_LINKS, NOT_ATOMIC, NO_PEER, NO_RETRY,
+        admit_links, admit_target, Atomic, LinkTerms, Links, Locality, Policy, QoS, Retry, Sample,
+        SampleKind, TargetPeer, TimedWrites, ANY_LINKS, NO_PEER,
     },
     selector::Selector,
     subscriber::SubscriberKind,
@@ -135,6 +135,10 @@ pub(crate) struct Publication<'a> {
     pub(crate) retry: Retry,
     /// Whether the publication states that it reaches every link it may use or none.
     pub(crate) atomic: Atomic,
+    /// The publisher the publication is made through, whose gate on each link it goes by; `None`
+    /// for a publication of the session itself.
+    #[cfg(feature = "link-history-gate")]
+    pub(crate) publisher: Option<Id>,
     #[cfg(feature = "unstable")]
     pub(crate) reliability: Reliability,
     pub(crate) timestamp: Option<uhlc::Timestamp>,
@@ -342,6 +346,10 @@ pub(crate) struct GetsOwner;
 #[cfg(not(wz_engine))]
 impl GetsOwner {
     fn of_place<T: ?Sized>(_place: *const T) -> Self {
+        Self
+    }
+
+    fn of_querier<T: ?Sized>(_place: *const T) -> Self {
         Self
     }
 }
@@ -3470,7 +3478,7 @@ struct OwnerPlace {
 
 impl OwnerPlace {
     fn owner(&self) -> GetsOwner {
-        GetsOwner::of_place(self)
+        GetsOwner::of_querier(self)
     }
 }
 
@@ -4174,16 +4182,16 @@ impl SessionInner {
         self: &Arc<Self>,
         key_expr: &KeyExpr,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
     ) -> ZResult<Id> {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        admit_links(links, self.engine.session_policy())?;
-        admit_retry(retry, self.engine.session_policy())?;
-        admit_atomic(atomic, self.engine.session_policy())?;
+        let LinkTerms {
+            links,
+            retry,
+            atomic,
+        } = terms.admitted(self.engine.session_policy())?;
         tracing::trace!("declare_publisher({:?})", key_expr);
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
@@ -4219,9 +4227,8 @@ impl SessionInner {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
+        #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
         #[cfg(feature = "unstable")] source_info: Option<SourceInfo>,
@@ -4231,9 +4238,11 @@ impl SessionInner {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        admit_links(links, self.engine.session_policy())?;
-        admit_retry(retry, self.engine.session_policy())?;
-        admit_atomic(atomic, self.engine.session_policy())?;
+        let LinkTerms {
+            links,
+            retry,
+            atomic,
+        } = terms.admitted(self.engine.session_policy())?;
         // A publication that asks for its instrumentation starts the stack the nodes it crosses
         // record on, with what this node records at the send, and the one that leaves the node
         // has what it records on routing the message out as well.
@@ -4265,6 +4274,8 @@ impl SessionInner {
             links,
             retry,
             atomic,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             #[cfg(feature = "unstable")]
             reliability,
             timestamp,
@@ -5424,9 +5435,8 @@ impl WeakSession {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
+        #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
         #[cfg(feature = "unstable")] source_info: Option<SourceInfo>,
@@ -5442,9 +5452,9 @@ impl WeakSession {
             priority,
             is_express,
             destination,
-            links,
-            retry,
-            atomic,
+            terms,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             #[cfg(feature = "unstable")]
             reliability,
             timestamp,
@@ -5904,12 +5914,14 @@ impl Session {
         &self,
         key_expr: &KeyExpr,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
     ) -> ZResult<Id> {
-        self.0
-            .declare_publisher_inner(key_expr, destination, links, retry, atomic)
+        self.0.declare_publisher_inner(key_expr, destination, terms)
+    }
+
+    /// What becomes of the timed writes of a publisher declared here, and not to stamp.
+    pub(crate) fn timed_writes(&self) -> TimedWrites {
+        TimedWrites::unasked(self.0.engine.session_policy())
     }
 
     /// Obtain a [`Liveliness`] struct tied to this Zenoh [`Session`].
@@ -6063,9 +6075,7 @@ impl Session {
             #[cfg(feature = "unstable")]
             reliability: Reliability::DEFAULT,
             destination: Locality::default(),
-            links: ANY_LINKS,
-            retry: NO_RETRY,
-            atomic: NOT_ATOMIC,
+            terms: LinkTerms::UNSTATED,
         }
     }
 
@@ -6282,9 +6292,8 @@ impl Session {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
+        #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
         #[cfg(feature = "unstable")] source_info: Option<SourceInfo>,
@@ -6300,9 +6309,9 @@ impl Session {
             priority,
             is_express,
             destination,
-            links,
-            retry,
-            atomic,
+            terms,
+            #[cfg(feature = "link-history-gate")]
+            publisher,
             #[cfg(feature = "unstable")]
             reliability,
             timestamp,
@@ -6519,6 +6528,7 @@ mod tests {
     use zenoh_core::Wait;
 
     use super::*;
+    use crate::api::sample::{admit_atomic, admit_retry, NOT_ATOMIC, NO_RETRY};
 
     // The reference bytes and their judge, which the cooperative engine's half reads in the
     // simulated world and the tokio engine's over the host.
@@ -7536,7 +7546,9 @@ mod tests {
     }
 
     /// The first three nodes of upstream's second regions scenario: peers of one region on a
-    /// group of their own each, the second and third told where the earlier ones listen.
+    /// group of their own each, the second and third told where the earlier ones listen. Each
+    /// listens on two addresses named by the test, so what it says it listens on does not turn on
+    /// the interfaces of the host, whose loopback a wildcard's locators leave out.
     #[cfg(feature = "unstable")]
     // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
@@ -7547,7 +7559,10 @@ mod tests {
             for (key, value) in [
                 ("mode", r#""peer""#.to_owned()),
                 ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
+                (
+                    "listen/endpoints",
+                    r#"["tcp/127.0.0.1:0", "tcp/127.0.0.1:0"]"#.to_owned(),
+                ),
                 ("scouting/multicast/enabled", "true".to_owned()),
                 ("scouting/multicast/address", format!("{group:?}")),
                 ("adminspace/enabled", "true".to_owned()),
@@ -7567,26 +7582,21 @@ mod tests {
             }
             config
         };
-        let locator = |session: &Session| {
-            session
-                .info()
-                .locators()
-                .wait()
-                .into_iter()
-                .find(|locator| !locator.as_str().contains('['))
-                .expect("a listener")
-                .to_string()
+        let locators = |session: &Session| -> Vec<String> {
+            let said = session.info().locators().wait();
+            assert_eq!(said.len(), 2, "each address it listens on: {said:?}");
+            said.iter().map(|locator| locator.to_string()).collect()
         };
         let first = open(node("21aa9100", "224.2.1.1:9100", &[]))
             .wait()
             .expect("the first peer");
-        let second = open(node("21aa9200", "224.2.1.1:9200", &[locator(&first)]))
+        let second = open(node("21aa9200", "224.2.1.1:9200", &locators(&first)))
             .wait()
             .expect("the second peer, told where the first listens");
         let _third = open(node(
             "21aa9300",
             "224.2.1.1:9300",
-            &[locator(&first), locator(&second)],
+            &[locators(&first), locators(&second)].concat(),
         ))
         .wait()
         .expect("the third peer, told where the two listen");
@@ -7597,7 +7607,7 @@ mod tests {
             for (key, value) in [
                 ("mode", r#""peer""#.to_owned()),
                 ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
+                ("listen/endpoints", r#"["tcp/127.0.0.1:0"]"#.to_owned()),
                 ("scouting/multicast/enabled", "true".to_owned()),
                 ("scouting/multicast/address", format!("{group:?}")),
                 ("adminspace/enabled", "true".to_owned()),
@@ -8691,6 +8701,8 @@ mod tests {
             links: ANY_LINKS,
             retry: NO_RETRY,
             atomic: NOT_ATOMIC,
+            #[cfg(feature = "link-history-gate")]
+            publisher: None,
             #[cfg(feature = "unstable")]
             reliability: Reliability::BestEffort,
             timestamp: Some(uhlc::Timestamp::new(uhlc::NTP64(0x1234_5678_9abc_def0), id)),
@@ -8865,7 +8877,10 @@ mod tests {
         let session = open(peer("a1b2a1")).wait().expect("opens");
         assert_eq!(session.declare_subscriber("demo/links/a").links, Links::Any);
         assert_eq!(session.declare_queryable("demo/links/a").links, Links::Any);
-        assert_eq!(session.declare_publisher("demo/links/a").links, Links::Any);
+        assert_eq!(
+            session.declare_publisher("demo/links/a").terms.links,
+            Links::Any
+        );
         assert_eq!(session.declare_querier("demo/links/a").links, Links::Any);
         assert_eq!(session.get("demo/links/a").links, Links::Any);
         assert_eq!(session.liveliness().get("demo/links/a").links, Links::Any);
@@ -8880,8 +8895,14 @@ mod tests {
                 .links,
             Links::Any
         );
-        assert_eq!(session.put("demo/links/a", "v").publisher.links, Links::Any);
-        assert_eq!(session.delete("demo/links/a").publisher.links, Links::Any);
+        assert_eq!(
+            session.put("demo/links/a", "v").publisher.terms.links,
+            Links::Any
+        );
+        assert_eq!(
+            session.delete("demo/links/a").publisher.terms.links,
+            Links::Any
+        );
     }
 
     #[test]
@@ -8931,7 +8952,7 @@ mod tests {
         queryable.links = some_links();
         assert_policy_decides("queryable", queryable.wait());
         let mut publisher = session.declare_publisher("demo/links/c");
-        publisher.links = some_links();
+        publisher.terms.links = some_links();
         assert_policy_decides("publisher", publisher.wait());
         let mut querier = session.declare_querier("demo/links/c");
         querier.links = some_links();
@@ -8942,10 +8963,10 @@ mod tests {
     fn a_put_a_delete_and_a_get_limited_to_some_links_are_made_only_when_the_policy_is_on() {
         let session = open(peer("a1b2a4")).wait().expect("opens");
         let mut put = session.put("demo/links/d", "v");
-        put.publisher.links = some_links();
+        put.publisher.terms.links = some_links();
         assert_policy_decides("put", put.wait());
         let mut delete = session.delete("demo/links/d");
-        delete.publisher.links = some_links();
+        delete.publisher.terms.links = some_links();
         assert_policy_decides("delete", delete.wait());
         let mut get = session.get("demo/links/d");
         get.links = some_links();
@@ -8959,7 +8980,7 @@ mod tests {
             .declare_publisher("demo/links/e")
             .wait()
             .expect("declares");
-        publisher.links = some_links();
+        publisher.terms.links = some_links();
         assert_policy_decides("publisher put", publisher.put("v").wait());
         assert_policy_decides("publisher delete", publisher.delete().wait());
         let mut querier = session
@@ -9200,6 +9221,7 @@ mod tests {
             session
                 .declare_publisher("demo/links/h")
                 .allowed_links(links)
+                .terms
                 .links,
             links
         );
@@ -9243,6 +9265,7 @@ mod tests {
                 .put("demo/links/h", "v")
                 .allowed_links(links)
                 .publisher
+                .terms
                 .links,
             links
         );
@@ -9251,6 +9274,7 @@ mod tests {
                 .delete("demo/links/h")
                 .allowed_links(links)
                 .publisher
+                .terms
                 .links,
             links
         );
@@ -9428,17 +9452,17 @@ mod tests {
         let session = open(peer("c7d1b1")).wait().expect("opens");
         assert_eq!(session.get("demo/reach/a").peer, None);
         assert_eq!(session.declare_querier("demo/reach/a").peer, None);
-        assert_eq!(session.declare_publisher("demo/reach/a").retry, None);
-        assert_eq!(session.put("demo/reach/a", "v").publisher.retry, None);
-        assert_eq!(session.delete("demo/reach/a").publisher.retry, None);
+        assert_eq!(session.declare_publisher("demo/reach/a").terms.retry, None);
+        assert_eq!(session.put("demo/reach/a", "v").publisher.terms.retry, None);
+        assert_eq!(session.delete("demo/reach/a").publisher.terms.retry, None);
     }
 
     #[test]
     fn a_builder_states_no_all_or_none_until_it_is_told() {
         let session = open(peer("c7d1c1")).wait().expect("opens");
-        assert!(!session.declare_publisher("demo/reach/a2").atomic);
-        assert!(!session.put("demo/reach/a2", "v").publisher.atomic);
-        assert!(!session.delete("demo/reach/a2").publisher.atomic);
+        assert!(!session.declare_publisher("demo/reach/a2").terms.atomic);
+        assert!(!session.put("demo/reach/a2", "v").publisher.terms.atomic);
+        assert!(!session.delete("demo/reach/a2").publisher.terms.atomic);
     }
 
     /// The snapshot of a session opened with no document: zenoh's own values, which is what
@@ -9532,13 +9556,13 @@ mod tests {
     fn a_publish_stating_all_or_none_is_made_only_when_the_policy_is_on() {
         let session = open(peer("c7d1c2")).wait().expect("opens");
         let mut put = session.put("demo/reach/k", "v");
-        put.publisher.atomic = true;
+        put.publisher.terms.atomic = true;
         assert_atomic_decides("put", put.wait());
         let mut delete = session.delete("demo/reach/k");
-        delete.publisher.atomic = true;
+        delete.publisher.terms.atomic = true;
         assert_atomic_decides("delete", delete.wait());
         let mut publisher = session.declare_publisher("demo/reach/k");
-        publisher.atomic = true;
+        publisher.terms.atomic = true;
         assert_atomic_decides("publisher", publisher.wait());
     }
 
@@ -9549,7 +9573,7 @@ mod tests {
             .declare_publisher("demo/reach/l")
             .wait()
             .expect("declares");
-        publisher.atomic = true;
+        publisher.terms.atomic = true;
         assert_atomic_decides("publisher put", publisher.put("v").wait());
         assert_atomic_decides("publisher delete", publisher.delete().wait());
     }
@@ -9558,8 +9582,8 @@ mod tests {
     fn a_publish_stating_a_retry_and_all_or_none_names_the_policy_that_is_off() {
         let session = open(peer("c7d1c4")).wait().expect("opens");
         let mut put = session.put("demo/reach/m", "v");
-        put.publisher.retry = Some(some_retry());
-        put.publisher.atomic = true;
+        put.publisher.terms.retry = Some(some_retry());
+        put.publisher.terms.atomic = true;
         let both_on = retry_policy_on() && atomic_policy_on();
         match put.wait() {
             Ok(()) => assert!(both_on, "a build without a policy took what it states"),
@@ -9667,13 +9691,13 @@ mod tests {
     fn a_publish_stating_a_retry_is_made_only_when_the_policy_is_on() {
         let session = open(peer("c7d1b4")).wait().expect("opens");
         let mut put = session.put("demo/reach/d", "v");
-        put.publisher.retry = Some(some_retry());
+        put.publisher.terms.retry = Some(some_retry());
         assert_retry_decides("put", put.wait());
         let mut delete = session.delete("demo/reach/d");
-        delete.publisher.retry = Some(some_retry());
+        delete.publisher.terms.retry = Some(some_retry());
         assert_retry_decides("delete", delete.wait());
         let mut publisher = session.declare_publisher("demo/reach/d");
-        publisher.retry = Some(some_retry());
+        publisher.terms.retry = Some(some_retry());
         assert_retry_decides("publisher", publisher.wait());
     }
 
@@ -9684,7 +9708,7 @@ mod tests {
             .declare_publisher("demo/reach/e")
             .wait()
             .expect("declares");
-        publisher.retry = Some(some_retry());
+        publisher.terms.retry = Some(some_retry());
         assert_retry_decides("publisher put", publisher.put("v").wait());
         assert_retry_decides("publisher delete", publisher.delete().wait());
     }
@@ -9805,6 +9829,7 @@ mod tests {
             session
                 .declare_publisher("demo/reach/i")
                 .admission_retry(retry)
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9813,6 +9838,7 @@ mod tests {
                 .put("demo/reach/i", "v")
                 .admission_retry(retry)
                 .publisher
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9821,6 +9847,7 @@ mod tests {
                 .delete("demo/reach/i")
                 .admission_retry(retry)
                 .publisher
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9855,6 +9882,7 @@ mod tests {
             session
                 .declare_publisher("demo/reach/o")
                 .all_links_or_none()
+                .terms
                 .atomic
         );
         assert!(
@@ -9862,6 +9890,7 @@ mod tests {
                 .put("demo/reach/o", "v")
                 .all_links_or_none()
                 .publisher
+                .terms
                 .atomic
         );
         assert!(
@@ -9869,6 +9898,7 @@ mod tests {
                 .delete("demo/reach/o")
                 .all_links_or_none()
                 .publisher
+                .terms
                 .atomic
         );
     }
@@ -9903,14 +9933,14 @@ mod tests {
             .declare_publisher("demo/reach/q")
             .admission_retry(retry)
             .all_links_or_none();
-        assert_eq!(publisher.retry, Some(retry));
-        assert!(publisher.atomic);
+        assert_eq!(publisher.terms.retry, Some(retry));
+        assert!(publisher.terms.atomic);
         let put = session
             .put("demo/reach/q", "v")
             .admission_retry(retry)
             .all_links_or_none();
-        assert_eq!(put.publisher.retry, Some(retry));
-        assert!(put.publisher.atomic);
+        assert_eq!(put.publisher.terms.retry, Some(retry));
+        assert!(put.publisher.terms.atomic);
     }
 
     #[test]
@@ -11236,9 +11266,6 @@ mod tests {
 
         /// Decision D4, the half that waits for a get: a callback may ask a get and wait for its
         /// replies, in a subscriber's, in a queryable's and in the callback of a get.
-        // The cooperative engine refuses a blocking wait inside its callback by name instead
-        // (`coop_engine::tests::a_blocking_wait_inside_a_callback_is_refused_by_name`).
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_callback_may_ask_a_get_and_wait_for_its_replies() {
             let session = open(peer("a1b2d8")).wait().expect("opens");
@@ -14164,55 +14191,6 @@ mod tests {
             assert_eq!(told.recv_timeout(WAIT), Ok("demo/l/t Delete 0".to_owned()));
         }
 
-        /// Two peers on one multicast group, each the router node at node mode Peer: upstream's
-        /// second regions scenario, `toksub`, between the peers of one group.
-        fn group_pair(ids: (&str, &str)) -> (Session, Session) {
-            let group = format!("224.2.9.1:{}", unautoselected_port());
-            let on = |id: &str| {
-                let mut config = Config::default();
-                for (key, value) in [
-                    ("mode", r#""peer""#.to_owned()),
-                    ("id", format!("{id:?}")),
-                    ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
-                    ("scouting/multicast/enabled", "true".to_owned()),
-                    ("scouting/multicast/address", format!("{group:?}")),
-                ] {
-                    config.insert_json5(key, &value).expect("a key zenoh reads");
-                }
-                with_the_node(|| open(config).wait().expect("a peer of the group"))
-            };
-            (on(ids.0), on(ids.1))
-        }
-
-        #[test]
-        fn a_token_of_a_peer_of_the_group_is_told_alive_and_gone() {
-            let (writer, reader) = group_pair(("a1b2d1", "a1b2d2"));
-            let (callback, told) = changes();
-            let _subscriber = reader
-                .liveliness()
-                .declare_subscriber("demo/g/**")
-                .history(true)
-                .callback(callback)
-                .wait()
-                .expect("declares");
-            let token = writer
-                .liveliness()
-                .declare_token("demo/g/a")
-                .wait()
-                .expect("declares");
-            assert_eq!(
-                told.recv_timeout(WAIT),
-                Ok("demo/g/a Put 0".to_owned()),
-                "the token is told alive"
-            );
-            token.undeclare().wait().expect("undeclares");
-            assert_eq!(
-                told.recv_timeout(WAIT),
-                Ok("demo/g/a Delete 0".to_owned()),
-                "the token is told gone"
-            );
-        }
-
         #[test]
         fn the_history_of_a_liveliness_subscriber_is_the_tokens_already_alive() {
             let (writer, reader) = pair(("a1b2cb", "a1b2cc"));
@@ -14819,7 +14797,8 @@ mod tests {
             assert!(held(&session, id));
             session.close().wait().expect("closes");
             assert_eq!(session.0.publishers().len(), 0);
-            assert!(!held(&session, id), "a close lets go of what it holds");
+            let matched = publisher.matching_status().wait().expect("answers");
+            assert!(!matched.matching(), "a closed session matches nothing");
             let error = publisher.put("v").wait().expect_err("a closed session");
             assert!(error.downcast_ref::<SessionClosedError>().is_some());
             let error = session
@@ -15743,6 +15722,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn two_peers_of_one_router_exchange_publications_through_it() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    two_peers_of_one_router_exchange_publications_through_it
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let node_of = |id: &str, mode: &str, gossip: bool, port: u16| {
@@ -15824,6 +15813,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn two_peers_of_one_router_query_each_other_whoever_comes_first() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    two_peers_of_one_router_query_each_other_whoever_comes_first
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let peer_of = |id: &str, port: u16| {
@@ -15887,6 +15886,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn an_asker_that_began_before_the_router_and_the_queryable_is_answered() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    an_asker_that_began_before_the_router_and_the_queryable_is_answered
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let port = unautoselected_port();
@@ -15965,6 +15974,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_publisher_is_heard_fifty_times_in_every_start_order() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    a_publisher_is_heard_fifty_times_in_every_start_order
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let orders = [
@@ -16087,6 +16106,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn peers_of_a_router_are_answered_fifty_times_in_every_start_order() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    peers_of_a_router_are_answered_fifty_times_in_every_start_order
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let orders = [
@@ -16234,6 +16263,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_queryable_declared_before_its_router_exists_answers_when_the_link_comes() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    a_queryable_declared_before_its_router_exists_answers_when_the_link_comes
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let port = unautoselected_port();
@@ -17048,6 +17087,14 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn a_router_node_listens_on_a_multicast_group() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(a_router_node_listens_on_a_multicast_group),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             let router = open(
                 Config::from_json5(
                     r#"{ id: "a1b2f1", mode: "router",

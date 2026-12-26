@@ -2,4 +2,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 mod cancel;
+#[cfg(target_os = "linux")]
+mod groups;
 mod links;

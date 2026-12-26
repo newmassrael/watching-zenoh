@@ -43,7 +43,7 @@ change to one of them met main's in a conflict only the comparison of both sides
   register: `docs/abi/<family>/register.toml`, whose `[[revision]]` rows list their
   `records`, written whole by the `abi-file` action. The filing writes no source.
 - The number is written only into the staged copy a package build holds, by one function,
-  `scripts/lib/capi_headers.py` (`shipped_text`, and `stage DST` for a whole include tree),
+  `scripts/lib/capi_headers.py` (`shipped_text`, and `stage DST CONFIG_H` for a whole include tree),
   which `scripts/pico-additional-forms.sh`, `pico_windows_package.py` and `capi_manual.py` call.
   A pending record is numbered as the landing on that tree would number it, as `abi_register.py
   generate` numbers it, and a token that names no record is refused there, so a staged copy holds

@@ -9,8 +9,9 @@
 //! (`commons/zenoh-config/src/connection_retry.rs` @ `if let Some(val) = config.get("exit_on_failure") {`),
 //! and each link reads the keys of its own kind as it is made
 //! (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`).
-//! The engine's locator reader reads of an IP scheme's `#` part a stream's socket buffers alone,
-//! which its dial or its listener applies (`wz_runtime_coop::stream_link::endpoint_buffers`), so
+//! The engine's locator reader reads of an IP scheme's `#` part the keys its dial or its listener
+//! applies alone, a stream's socket buffers (`wz_runtime_coop::stream_link::endpoint_buffers`) and
+//! where a link's socket is placed (`wz_runtime_coop::socket_place`) among them, so
 //! the open reads the rest of the config here and hands the engine the text with those pairs alone
 //! ([`engine_text`]): a key the open acts on is read into its phases, a key upstream acts on and
 //! this engine does not refuses the open by its name ([`uncarried_key`]), and a key no link of
@@ -37,9 +38,11 @@ enum Reads {
     LinkTimes,
     /// The kernel buffers of a stream link's socket, which the engine's locator reader reads.
     SocketBuffers,
-    /// Where a link's socket is bound and how its packets are marked.
+    /// Where a link's socket is bound and how its packets are marked, which the engine's locator
+    /// reader reads and its stack applies (`wz_runtime_coop::socket_place`) where the build places a
+    /// link's socket (`link-socket-place`).
     SocketPlace,
-    /// The interface a `udp/` link's socket is bound by, which the engine's locator reader reads
+    /// The interface a `udp/` link's socket is bound by whatever the build, which the engine's locator reader reads
     /// and its stack binds the socket by as the session's `udp-interface-bind` says
     /// (`wz_runtime_coop::udp_link::dial_socket`, `wz_runtime_coop::udp_link::listen_socket`).
     Interface,
@@ -61,23 +64,23 @@ impl Reads {
     /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers and a `udp/`
     /// socket's interface, which the engine reads itself ([`Self::handed`]), an endpoint's batch
     /// where the build states links apart from the session, its waits and its link's times where
-    /// the build states those, and a `tls/` endpoint's own material, which the open lays over the
-    /// session's (`crate::secure_material::endpoint_tls`), where the build has the link, with its
-    /// close at the peer's expiry where the build closes a link at it. A `quic/` link is made of
-    /// the session's material alone, so its endpoint's keys are refused by their name, as is any
-    /// key of a build without its link.
+    /// the build states those, and a `tls/` or a `quic/` endpoint's own material, which the open
+    /// lays over the session's (`crate::secure_material::endpoint_tls`), where the build has the
+    /// link, with its close at the peer's expiry where the build closes a link at it, how a
+    /// `quic/` endpoint's connections size and send their datagrams, which its host reads off the
+    /// text (`wz_link_quic::QuicTuning`), and where a link's socket is bound and how it is marked
+    /// where the build places it. Any key of a build without its link is refused by its name.
     fn acted_on(self, scheme: &str) -> bool {
         match self {
             Self::Connection | Self::SocketBuffers | Self::Interface => true,
             Self::Retry | Self::LinkTimes => cfg!(feature = "link-times"),
             Self::LinkBatch => cfg!(feature = "link-settings"),
-            Self::Tls => {
-                scheme == "tls" && cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"))
-            }
+            Self::Tls | Self::QuicTuning => secure_link(scheme),
             Self::Expiry => {
-                scheme == "tls" && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
+                secure_link(scheme)
+                    && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
             }
-            Self::SocketPlace | Self::QuicTuning => false,
+            Self::SocketPlace => cfg!(feature = "link-socket-place"),
         }
     }
 
@@ -85,9 +88,23 @@ impl Reads {
     const fn handed(self) -> bool {
         matches!(
             self,
-            Self::SocketBuffers | Self::Interface | Self::LinkBatch
+            Self::SocketBuffers | Self::Interface | Self::LinkBatch | Self::QuicTuning
         ) || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
+            || (cfg!(feature = "link-socket-place") && matches!(self, Self::SocketPlace))
     }
+}
+
+/// Whether the build has the link of `scheme`, one of [`SECURE`].
+fn secure_link(scheme: &str) -> bool {
+    const BUILT: [(&str, bool); 3] = [
+        (
+            "tls",
+            cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")),
+        ),
+        ("quic", cfg!(feature = "quic")),
+        ("quic-datagram", cfg!(feature = "quic-datagram")),
+    ];
+    BUILT.contains(&(scheme, true))
 }
 
 /// Every IP scheme the engine's locator reader reads.
@@ -98,8 +115,8 @@ const STREAM: &[&str] = &["tcp", "tls"];
 /// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let iface = config.get(BIND_INTERFACE);`,
 /// `io/zenoh-link-commons/src/quic/socket.rs` @ `dscp: parse_dscp(epconf)?,`).
 const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
-/// The schemes of [`BOUND`] whose `iface` this engine does not bind a socket by: every one but
-/// `udp`.
+/// The schemes of [`BOUND`] whose `iface` this engine binds a socket by in a build that places a
+/// link's socket alone: every one but `udp`.
 const BOUND_BUT_UDP: &[&str] = &["tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
@@ -297,12 +314,10 @@ mod tests {
             )
         );
         assert_eq!(
-            engine_text("tcp/127.0.0.1:7447#iface=lo"),
-            "tcp/127.0.0.1:7447"
-        );
-        assert_eq!(
-            engine_text("quic/127.0.0.1:7447?rel=0#initial_mtu=1300"),
-            "quic/127.0.0.1:7447?rel=0"
+            engine_text(
+                "quic/127.0.0.1:7447?rel=0#initial_mtu=1300;enable_mtls=true;segmentation_offload=x"
+            ),
+            "quic/127.0.0.1:7447?rel=0#initial_mtu=1300;segmentation_offload=x"
         );
         assert_eq!(engine_text("tcp/127.0.0.1:7447#"), "tcp/127.0.0.1:7447#");
         assert_eq!(
@@ -311,13 +326,12 @@ mod tests {
         );
     }
 
-    /// The open refuses the first key upstream's link of the endpoint's scheme acts on and this
-    /// engine's links do not, by its name; the CONTROL is the keys the engine acts on, and a key
-    /// no link of upstream's of that scheme reads passes, as upstream passes it over. Turned red
-    /// by a key read for a scheme whose link does not read it, or one of the engine's own keys
-    /// refused.
+    /// The open passes every key its links act on in any build, and one no link of upstream's of
+    /// the endpoint's scheme reads, as upstream passes it over; the keys a build may leave out are
+    /// refused by their names in the tests below. Turned red by a key read for a scheme whose link
+    /// does not read it, or one of the engine's own keys refused.
     #[test]
-    fn a_key_upstream_acts_on_and_this_engine_does_not_is_named() {
+    fn a_key_the_links_act_on_or_no_upstream_link_reads_passes() {
         for carried in [
             "tcp/127.0.0.1:7447",
             "tcp/127.0.0.1:7447#so_rcvbuf=65536;so_sndbuf=65536",
@@ -326,26 +340,7 @@ mod tests {
             "ws/127.0.0.1:7447#retry_period_increase_factor=2",
             "udp/127.0.0.1:7447#iface=lo",
         ] {
-            assert_eq!(uncarried_key(carried), None, "CONTROL: {carried}");
-        }
-        for (endpoint, key) in [
-            ("tcp/127.0.0.1:7447#iface=lo", "iface"),
-            ("quic/127.0.0.1:7447#iface=lo", "iface"),
-            ("udp/127.0.0.1:7447#bind=127.0.0.1:0", "bind"),
-            ("udp/127.0.0.1:7447#iface=lo;bind=127.0.0.1:0", "bind"),
-            ("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo", "dscp"),
-            ("quic/127.0.0.1:7447#enable_mtls=true", "enable_mtls"),
-            (
-                "quic/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
-                "root_ca_certificate_file",
-            ),
-            (
-                "quic/127.0.0.1:7447#close_link_on_expiration=true",
-                "close_link_on_expiration",
-            ),
-            ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu"),
-        ] {
-            assert_eq!(uncarried_key(endpoint), Some(key), "{endpoint}");
+            assert_eq!(uncarried_key(carried), None, "{carried}");
         }
         for passed in [
             "tcp/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
@@ -358,16 +353,106 @@ mod tests {
         }
     }
 
-    /// A `tls/` endpoint's TLS keys are the material its own link is made of where the build has a
-    /// `tls/` link (`crate::secure_material::endpoint_tls`), each of zenoh's spellings, and the
-    /// close at its peer's expiry where the build closes a link at it; a build without either
-    /// refuses the key by its name. Turned red by a `tls/` key refused where the link reads it, or
-    /// one passed where nothing does.
+    /// Where a link's socket is placed is handed to the engine beside the stream's buffers, in the
+    /// order written, on every scheme whose upstream link reads it, in a build that places one; a
+    /// build that does not refuses the open by the key's name, the `iface` of a `udp/` endpoint
+    /// apart, which it binds. The CONTROL is a `ws/` endpoint's, which upstream's link passes over.
+    /// Turned red by a key handed to a reader that refuses it (`Reads::handed`), or one let through
+    /// a build that drops it (`Reads::acted_on`).
     #[test]
-    fn a_tls_endpoints_own_material_is_carried_where_the_build_has_the_link() {
+    fn where_a_socket_is_placed_is_handed_where_the_engine_places_it_and_named_where_not() {
+        let places = cfg!(feature = "link-socket-place");
+        for scheme in BOUND {
+            for (key, config) in [
+                ("iface", "iface=lo"),
+                ("bind", "bind=127.0.0.1:0"),
+                ("dscp", "dscp=0x10|8"),
+            ] {
+                let bare = alloc::format!("{scheme}/127.0.0.1:7447");
+                let endpoint = alloc::format!("{bare}#{config};exit_on_failure=true");
+                let carried = places || (*scheme, key) == ("udp", "iface");
+                assert_eq!(
+                    uncarried_key(&endpoint),
+                    (!carried).then_some(key),
+                    "{endpoint}"
+                );
+                let handed = alloc::format!("{bare}#{config}");
+                assert_eq!(
+                    engine_text(&endpoint),
+                    if carried { handed } else { bare },
+                    "{endpoint}"
+                );
+            }
+        }
+        assert_eq!(
+            engine_text("ws/127.0.0.1:7447#iface=lo;dscp=8"),
+            "ws/127.0.0.1:7447",
+            "CONTROL"
+        );
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo"),
+            if places {
+                "tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo"
+            } else {
+                "tcp/127.0.0.1:7447#so_rcvbuf=1"
+            }
+        );
+    }
+
+    /// The TLS keys of an endpoint of a link sealed by TLS are the material its own link is made of
+    /// where the build has that link (`crate::secure_material::endpoint_tls`), each of zenoh's
+    /// spellings, as are the keys a QUIC link's datagrams are sized and sent by, and the close at
+    /// its peer's expiry where the build closes a link at it; a build without either refuses the key
+    /// by its name. Turned red by a key refused where the link reads
+    /// it, or one passed where nothing does.
+    #[test]
+    fn a_secure_endpoints_own_keys_are_carried_where_the_build_has_the_link() {
         let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
+        let quic = cfg!(feature = "quic");
+        let datagrams = cfg!(feature = "quic-datagram");
         let expiry = cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")));
         for (endpoint, key, carried) in [
+            (
+                "quic/127.0.0.1:7447#root_ca_certificate_base64=eA==;enable_mtls=true",
+                "root_ca_certificate_base64",
+                quic,
+            ),
+            (
+                "quic/127.0.0.1:7447#listen_private_key_raw=x;listen_certificate_file=c.pem",
+                "listen_private_key_raw",
+                quic,
+            ),
+            (
+                "quic/127.0.0.1:7447#verify_name_on_connect=false",
+                "verify_name_on_connect",
+                quic,
+            ),
+            ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu", quic),
+            (
+                "quic/127.0.0.1:7447#segmentation_offload=false",
+                "segmentation_offload",
+                quic,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#mtu_discovery_interval_secs=5",
+                "mtu_discovery_interval_secs",
+                datagrams,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#connect_private_key_file=k.pem",
+                "connect_private_key_file",
+                datagrams,
+            ),
+            (
+                "quic/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                quic && expiry,
+            ),
+            (
+                "quic-datagram/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                datagrams && expiry,
+            ),
             (
                 "tls/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
                 "root_ca_certificate_file",
@@ -396,7 +481,7 @@ mod tests {
             (
                 "tls/127.0.0.1:7447#close_link_on_expiration=true",
                 "close_link_on_expiration",
-                expiry,
+                tls && expiry,
             ),
         ] {
             assert_eq!(

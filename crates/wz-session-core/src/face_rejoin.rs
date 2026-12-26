@@ -217,33 +217,29 @@ impl<C> RejoinPair<C> {
             .chain
             .as_ref()
             .is_some_and(|chain| staging.staged_len(chain) > 0);
-        // Under `restart` a start marker past a gap is read as the start it is, as zenoh reads the
-        // markers before the sequence number; the message under way is superseded below.
-        let restarts = frag.first_after_gap == FirstAfterGap::Restart
-            && frag.markers.is_some_and(|markers| markers.first);
-        if holds && (frag.priority != buf.priority || (!frag.follows && !restarts)) {
+        let (first, dropped) = match frag.markers {
+            Some(markers) => (markers.first, markers.dropped),
+            None => (false, false),
+        };
+        if frag.markers.is_some() && !first && !holds {
+            return FragmentRead::Answered(Rejoined::dropped(
+                ReassemblyDropReason::MissingStartMarker,
+            ));
+        }
+        // A start marker is read as the start it is, whatever the message under way, as zenoh reads
+        // the markers first; under `drop` one past a gap goes with that message instead.
+        let starts = first && (frag.first_after_gap.restarts() || frag.follows);
+        let out_of_order = holds && !starts && (frag.priority != buf.priority || !frag.follows);
+        if first || dropped || out_of_order {
             buf.clear(staging);
+        }
+        if out_of_order {
             return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
         }
-        let mut superseded = None;
-        if let Some(markers) = frag.markers {
-            if markers.first {
-                if holds {
-                    superseded = Some(ReassemblyDropReason::Superseded);
-                }
-                buf.clear(staging);
-            } else if !holds {
-                return FragmentRead::Answered(Rejoined::dropped(
-                    ReassemblyDropReason::MissingStartMarker,
-                ));
-            }
-            if markers.dropped {
-                buf.clear(staging);
-                return FragmentRead::Answered(Rejoined::dropped(
-                    ReassemblyDropReason::SenderDropped,
-                ));
-            }
+        if dropped {
+            return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::SenderDropped));
         }
+        let superseded = (first && holds).then_some(ReassemblyDropReason::Superseded);
         buf.priority = frag.priority;
         let chain = match &mut buf.chain {
             Some(chain) => chain,
@@ -358,6 +354,14 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
     /// Whether the channel's buffer holds a chain buffer now: a message is under way on it.
     pub fn holds(&self, reliable: bool) -> bool {
         self.peer.holds(reliable)
+    }
+
+    /// The bytes of the message under way on the channel of `reliable`, none where none is. Gated as
+    /// its reader, the unicast receive (`drive`), is.
+    #[cfg(feature = "session-unicast")]
+    pub(crate) fn staged(&self, reliable: bool) -> &[u8] {
+        let chain = self.peer.channel(reliable).chain.as_ref();
+        chain.map_or(&[], |chain| self.staging.bytes(chain))
     }
 
     /// The channel's gate dropped a `Frame` or a `Fragment` of `priority`: its partial message, where
@@ -746,6 +750,55 @@ mod tests {
         );
     }
 
+    /// A start marker starts its message whatever the priority of the message under way, which it
+    /// supersedes: one that follows it under either `fragment-first-after-gap` value, one past a
+    /// gap under `restart`. Turned red by a priority judged before the start marker.
+    #[test]
+    fn a_start_marker_of_another_priority_starts_its_message() {
+        for (policy, follows) in [
+            (FirstAfterGap::Drop, true),
+            (FirstAfterGap::Restart, true),
+            (FirstAfterGap::Restart, false),
+        ] {
+            let mut table = Table::<3>::new();
+            let cells = table.cells();
+            let mut face = Face::new(LentStaging::over(&cells, 2));
+            let marked = |first: bool, priority: Priority, f: FaceFragment<'static>| FaceFragment {
+                priority,
+                markers: Some(FragmentMarkers {
+                    first,
+                    dropped: false,
+                }),
+                first_after_gap: policy,
+                ..f
+            };
+            let open = marked(true, Priority::DEFAULT, frag(true, true, b"ab"));
+            assert_eq!(
+                read(&mut face, open),
+                (STAGED, None),
+                "{policy:?}, follows {follows}"
+            );
+            let next = FaceFragment {
+                follows,
+                ..marked(true, Priority::DataHigh, frag(true, true, b"cd"))
+            };
+            assert_eq!(
+                read(&mut face, next),
+                (
+                    Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
+                    None
+                ),
+                "{policy:?}, follows {follows}"
+            );
+            let last = marked(false, Priority::DataHigh, frag(true, false, b"ef"));
+            assert_eq!(
+                read(&mut face, last),
+                (HANDED, Some(b"cdef".to_vec())),
+                "{policy:?}, follows {follows}"
+            );
+        }
+    }
+
     /// A message past the bound is read on to its last fragment and dropped there, its buffer
     /// given back and nothing handed; the face goes on. Turned red by a message handed past the
     /// bound, or by an overflow that drops the message before its last fragment.
@@ -789,6 +842,10 @@ mod tests {
     #[test]
     fn a_start_marker_past_a_gap_drops_or_restarts_as_the_policy_says() {
         for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            // A build whose policy admits no `drop` has none of its code.
+            if policy == FirstAfterGap::Drop && policy.restarts() {
+                continue;
+            }
             let mut table = Table::<3>::new();
             let cells = table.cells();
             let mut face = Face::new(LentStaging::over(&cells, 2));

@@ -223,6 +223,19 @@ int main(int argc, char **argv) {
     rc = zext_e2e_sender_new(&sender, PROFILE, "{}", NULL, &refusal);
     drop_refusal(&refusal);
     CHECK(rc == Z_OK, "the sender was refused (rc %d)", (int)rc);
+    if (rc == Z_OK) {
+        /* A call's refusal is a sentence of the library that holds the doors, told as a string of the
+         * core's over it: read here and dropped by the core. */
+        uint8_t frame[FRAME_MAX];
+        size_t written = 0;
+        rc = zext_e2e_sender_protect(zext_e2e_sender_loan(&sender), 9, NULL, 0, frame, sizeof frame, &written, NULL,
+                                     &refusal);
+        CHECK(rc == Z_EINVAL, "a stream the sender has not was not refused (rc %d)", (int)rc);
+        const char *why = z_string_data(z_string_loan(&refusal));
+        CHECK(why != NULL && strlen(why) == z_string_len(z_string_loan(&refusal)) && strlen(why) > 0,
+              "the refusal is no C string");
+        CHECK(drop_refusal(&refusal), "the refused frame wrote no refusal");
+    }
 
     zext_replay_shape_t shape = {.struct_size = sizeof(zext_replay_shape_t)};
     shape.frame_max = FRAME_MAX;

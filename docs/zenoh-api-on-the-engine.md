@@ -119,6 +119,8 @@ and the engine begins, what each side owns, which engine, and in what order the 
   avoids it with `block_in_place` on its multi-thread runtime. The rule is
   fixed in Z1, with a test that does exactly this on each engine, and an engine that cannot
   satisfy it refuses the combination at open with a named error; it is never left to hang.
+  The cooperative engine meets it on its pool of owners. A session read by one owner, or by the
+  program's driver, refuses each such wait by name (`docs/design/tokio-engine-exit.md`, 3.8).
 - **D5. Which engine, and how it is selected, is decided before Z1.** The Rust crate must open a
   session and the port does not open one. Decision: the `zenoh` crate depends on ONE engine per
   build, chosen by a Cargo feature declared in the build configuration's one declaration
@@ -771,9 +773,9 @@ Each lands whole with its surface lines, tests and faults in one round.
     tells the matching subscriptions inside the declare and the undeclare of a token, on the
     calling thread and with no lock held, replays the tokens a history asks for, and answers the
     get with a leg of its own beside those of the faces. `SessionResources::liveliness_to_self`
-    chooses it: the zenoh and zenoh-c ABIs say `true`, and zenoh-pico's says `false` because its
-    history walks the tokens of its peers alone (`vendor/zenoh-pico/src/net/liveliness.c` @
-    `_z_keyexpr_intmap_iterator_make(&zn->_remote_tokens)`). The differential has an upstream node declare and
+    chooses it (since, `CoopConfig::liveliness_to_self`): the zenoh and zenoh-c ABIs tell a
+    subscriber each key, and the pico ABI each token, as its header promises of any session's
+    tokens, where zenoh-pico's own session tells its peers' alone. The differential has an upstream node declare and
     retract tokens and a node of each side watch them, with and without history, ask for them,
     and declare, retract and drop its own, and compares after each step what every subscriber
     was told and what a get found. The unit tests of the crate had a port picked twice by two

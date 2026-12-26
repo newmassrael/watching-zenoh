@@ -185,44 +185,62 @@ _mn_stamp_of() {
     { "$1" --version 2>/dev/null || true; } | sed -n 's/.*(\([0-9a-f]\{4,\}\)).*/\1/p'
 }
 
-# A build of the pinned rev, kept by a hosted job's cache between runs (WZ_MNEMOSYNE_CLI_CACHE,
-# the directory the workflow restores and saves). The cargo build is about 110 s of a hosted
-# job and the same on every run of one pin, so a binary there is installed by copying it to the
-# shared slot. Its cache key hashes this file and rust-toolchain.toml, so an entry is this rev
-# built by the pinned compiler; a binary that does not stamp a prefix of the pin is still not
-# taken, and is built over. Unset (a workstation, release.yml), the pin is built as before.
+# Whether the binary at $1 stamps a prefix of the pin. No stamp is no: a `case` pattern built
+# from an empty variable collapses to `*`, which matches anything.
+_mn_is_the_pin() {
+    local stamp
+    stamp="$(_mn_stamp_of "$1")"
+    [ -n "$stamp" ] || return 1
+    case "$MNEMOSYNE_REV" in
+        "$stamp"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Copies $1 to $2 by a name of its own beside it: the pin's root is one place for every run of a
+# machine, and a run that reads it while another writes it is given a whole binary or none.
+_mn_place() {
+    mkdir -p "$(dirname "$2")"
+    cp -f "$1" "$2.$$"
+    mv -f "$2.$$" "$2"
+}
+
+# WHERE A BUILD OF THE PINNED REV MAY ALREADY BE, each taken instead of a build that costs minutes:
+#
+#  1. a hosted job's cache between runs (WZ_MNEMOSYNE_CLI_CACHE, the directory the workflow
+#     restores and saves). Its cache key hashes this file and rust-toolchain.toml, so an entry is
+#     this rev built by the pinned compiler;
+#  2. the pin's own root, a directory named by the whole revision, which this script fills below
+#     and which the runs of one machine share, where each has a cargo home of its own.
+#
+# A binary that does not stamp a prefix of the pin is not taken from either, and is built over.
+_mn_pin_root="${MN_ROOT:-$HOME/.local/mn}/$MNEMOSYNE_REV"
 _mn_cache="${WZ_MNEMOSYNE_CLI_CACHE:-}"
 # A step's `env:` reaches here unexpanded, so a leading `~/` is read as the cache action reads
 # the same path.
 case "$_mn_cache" in
     \~/*) _mn_cache="$HOME/${_mn_cache#\~/}" ;;
 esac
-_mn_cached=""
-if [ -n "$_mn_cache" ] && [ -x "$_mn_cache/bin/mnemosyne-cli" ]; then
-    _mn_cached_stamp="$(_mn_stamp_of "$_mn_cache/bin/mnemosyne-cli")"
-    # The empty stamp first, for the reason the pin root's check below gives.
-    if [ -n "$_mn_cached_stamp" ]; then
-        case "$MNEMOSYNE_REV" in
-            "$_mn_cached_stamp"*) _mn_cached="$_mn_cache/bin/mnemosyne-cli" ;;
-        esac
+_mn_kept=""
+for _mn_at in ${_mn_cache:+"$_mn_cache"} "$_mn_pin_root"; do
+    [ -x "$_mn_at/bin/mnemosyne-cli" ] || continue
+    if _mn_is_the_pin "$_mn_at/bin/mnemosyne-cli"; then
+        _mn_kept="$_mn_at"
+        break
     fi
-    if [ -z "$_mn_cached" ]; then
-        echo "install-mnemosyne-cli: the cached binary in $_mn_cache stamps" \
-             "'${_mn_cached_stamp}', not the pinned $MNEMOSYNE_REV; building the pin" >&2
-    fi
-fi
+    echo "install-mnemosyne-cli: the binary in $_mn_at stamps" \
+         "'$(_mn_stamp_of "$_mn_at/bin/mnemosyne-cli")', not the pinned $MNEMOSYNE_REV" >&2
+done
 
-if [ -n "$_mn_cached" ]; then
-    mkdir -p "$(dirname "$_mn_shared_cli")"
-    cp -f "$_mn_cached" "$_mn_shared_cli"
-    echo "install-mnemosyne-cli: the cached build of $MNEMOSYNE_REV installed from $_mn_cache"
+if [ -n "$_mn_kept" ]; then
+    _mn_place "$_mn_kept/bin/mnemosyne-cli" "$_mn_shared_cli"
+    echo "install-mnemosyne-cli: the kept build of $MNEMOSYNE_REV installed from $_mn_kept"
 else
     cargo install --git https://github.com/newmassrael/mnemosyne \
       --rev "$MNEMOSYNE_REV" --bin mnemosyne-cli --force mnemosyne-cli
-    if [ -n "$_mn_cache" ] && [ -x "$_mn_shared_cli" ]; then
-        mkdir -p "$_mn_cache/bin"
-        cp -f "$_mn_shared_cli" "$_mn_cache/bin/mnemosyne-cli"
-    fi
+fi
+if [ -n "$_mn_cache" ] && [ "$_mn_kept" != "$_mn_cache" ] && [ -x "$_mn_shared_cli" ]; then
+    _mn_place "$_mn_shared_cli" "$_mn_cache/bin/mnemosyne-cli"
 fi
 
 # R311y465 — ALSO place the build in the pin's per-revision root, so `[tool] pin`
@@ -253,10 +271,11 @@ fi
 # `<root>/bin/<name>` — the `cargo install --root` layout read back. The
 # directory name is the pin string VERBATIM (`pinned_root` joins it unmodified),
 # which is why this uses "$MNEMOSYNE_REV" and not a shortened form.
-_mn_pin_root="${MN_ROOT:-$HOME/.local/mn}/$MNEMOSYNE_REV"
 if [ -x "$_mn_shared_cli" ]; then
-    mkdir -p "$_mn_pin_root/bin"
-    cp -f "$_mn_shared_cli" "$_mn_pin_root/bin/mnemosyne-cli"
+    # Not written over itself: a run beside this one may be running it.
+    if [ "$_mn_kept" != "$_mn_pin_root" ]; then
+        _mn_place "$_mn_shared_cli" "$_mn_pin_root/bin/mnemosyne-cli"
+    fi
     # Self-check the copy the way the handover will: `--version` stamps a short
     # `git describe` hash, and the pin is matched by PREFIX on the shorter of the
     # two. A copy that cannot answer for itself is worse than no copy, because

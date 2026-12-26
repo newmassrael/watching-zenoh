@@ -561,7 +561,7 @@ mod tests {
             .arg("-I")
             .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
             .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(crate::zext_headers::include())
             .arg(source)
             .output()
             .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
@@ -669,7 +669,7 @@ mod tests {
         let program = scratch.path().join("owned_types.c");
         std::fs::write(&program, "#include \"zenoh-pico.h\"\n#include \"zext.h\"\n")
             .expect("the program");
-        let core_include = wz_codegen_build::data_dir("crates/wz-capi-core/include");
+        let core_include = crate::zext_headers::include();
         let zext = from_files(&preprocessed(&overlay, &program), |file| {
             std::path::Path::new(file).starts_with(&core_include)
         });

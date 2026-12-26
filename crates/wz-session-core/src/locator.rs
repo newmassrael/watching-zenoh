@@ -549,7 +549,17 @@ impl LinkTlsMaterial {
     /// it is merged under an endpoint's own parameters, so one parser serves
     /// both.
     pub fn from_config_span(config: &str) -> Result<LinkTlsMaterial, LocatorParseError> {
-        Ok(parse_tls_material(config)?.map_or(LinkTlsMaterial::NONE, |boxed| *boxed))
+        Self::read_by(config, |_| true)
+    }
+
+    /// [`Self::from_config_span`] for a link that reads the keys `reads` answers and no other:
+    /// a key it does not read changes nothing, whatever its value, as upstream's link never asks
+    /// its config for it.
+    pub fn read_by(
+        config: &str,
+        reads: impl Fn(&str) -> bool,
+    ) -> Result<LinkTlsMaterial, LocatorParseError> {
+        Ok(parse_tls_material(config, &reads)?.map_or(LinkTlsMaterial::NONE, |boxed| *boxed))
     }
 }
 
@@ -727,7 +737,7 @@ pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> 
         // R2599 — CONFIG span again. Upstream's link reads its certificate
         // material off the endpoint's config, never its metadata
         // (`io/zenoh-link-commons/src/quic/unicast.rs` @ `let epconf = endpoint.config();`).
-        tls: parse_tls_material(parts.config)?,
+        tls: parse_tls_material(parts.config, &|_| true)?,
         // R2944 — METADATA span: the QoS keys are metadata in zenoh, read by
         // the establishment rather than by the link.
         qos: parse_qos_metadata(parts.metadata),
@@ -1015,9 +1025,18 @@ fn parse_socket_options(config: &str) -> Result<Option<Box<LinkSocketOptions>>, 
 /// none. The [`parse_socket_options`] twin, boxed for the same reason.
 ///
 /// Each material is read through [`pem_source`], so the raw / base64 / file
-/// precedence is upstream's and lives in ONE place rather than five.
-fn parse_tls_material(config: &str) -> Result<Option<Box<LinkTlsMaterial>>, LocatorParseError> {
+/// precedence is upstream's and lives in ONE place rather than five. A key `reads` does not
+/// answer is read as one the span does not name. The switches are read before the material, as
+/// upstream's link reads its own, so a span wrong in both is refused by its switch.
+fn parse_tls_material(
+    config: &str,
+    reads: &dyn Fn(&str) -> bool,
+) -> Result<Option<Box<LinkTlsMaterial>>, LocatorParseError> {
+    let config = ReadKeys { config, reads };
     let material = LinkTlsMaterial {
+        close_link_on_expiration: bool_flag(config, LOCATOR_TLS_CLOSE_ON_EXPIRATION_KEY)?,
+        enable_mtls: bool_flag(config, LOCATOR_TLS_ENABLE_MTLS_KEY)?,
+        verify_name_on_connect: bool_flag(config, LOCATOR_TLS_VERIFY_NAME_KEY)?,
         root_ca: pem_source(
             config,
             LOCATOR_TLS_ROOT_CA_RAW_KEY,
@@ -1048,10 +1067,7 @@ fn parse_tls_material(config: &str) -> Result<Option<Box<LinkTlsMaterial>>, Loca
             LOCATOR_TLS_CONNECT_KEY_BASE64_KEY,
             LOCATOR_TLS_CONNECT_KEY_FILE_KEY,
         )?,
-        enable_mtls: bool_flag(config, LOCATOR_TLS_ENABLE_MTLS_KEY)?,
-        verify_name_on_connect: bool_flag(config, LOCATOR_TLS_VERIFY_NAME_KEY)?,
-        close_link_on_expiration: bool_flag(config, LOCATOR_TLS_CLOSE_ON_EXPIRATION_KEY)?,
-        handshake_timeout_ms: match lookup_param(config, LOCATOR_TLS_HANDSHAKE_TIMEOUT_MS_KEY) {
+        handshake_timeout_ms: match config.value(LOCATOR_TLS_HANDSHAKE_TIMEOUT_MS_KEY) {
             None => None,
             Some(value) => {
                 Some(
@@ -1071,6 +1087,24 @@ fn parse_tls_material(config: &str) -> Result<Option<Box<LinkTlsMaterial>>, Loca
     Ok(Some(Box::new(material)))
 }
 
+/// The keys of a `#`-config span one link reads.
+#[derive(Clone, Copy)]
+struct ReadKeys<'a> {
+    config: &'a str,
+    reads: &'a dyn Fn(&str) -> bool,
+}
+
+impl<'a> ReadKeys<'a> {
+    /// What the span gives `key`: nothing for one the link does not read.
+    fn value(self, key: &'static str) -> Option<&'a str> {
+        if (self.reads)(key) {
+            lookup_param(self.config, key)
+        } else {
+            None
+        }
+    }
+}
+
 /// R2600 — ONE boolean flag on the tail, refusing exactly what upstream's own
 /// parse refuses.
 ///
@@ -1081,8 +1115,8 @@ fn parse_tls_material(config: &str) -> Result<Option<Box<LinkTlsMaterial>>, Loca
 /// ONE reader when the second flag arrived, for the reason [`pem_source`] is one
 /// reader for fifteen spellings: a third copy is a third place for the accepted
 /// set to drift.
-fn bool_flag(config: &str, key: &'static str) -> Result<Option<bool>, LocatorParseError> {
-    match lookup_param(config, key) {
+fn bool_flag(config: ReadKeys<'_>, key: &'static str) -> Result<Option<bool>, LocatorParseError> {
+    match config.value(key) {
         None => Ok(None),
         Some(value) => {
             value
@@ -1105,7 +1139,7 @@ fn bool_flag(config: &str, key: &'static str) -> Result<Option<bool>, LocatorPar
 /// fail later inside rustls, naming the PEM decoder instead of the locator.
 /// Refusing here names the key an operator mistyped.
 fn pem_source(
-    config: &str,
+    config: ReadKeys<'_>,
     raw_key: &'static str,
     base64_key: &'static str,
     file_key: &'static str,
@@ -1115,7 +1149,7 @@ fn pem_source(
         (base64_key, PemSource::Base64 as fn(String) -> PemSource),
         (file_key, PemSource::File as fn(String) -> PemSource),
     ] {
-        match lookup_param(config, key) {
+        match config.value(key) {
             None => continue,
             Some("") => {
                 return Err(LocatorParseError::BadConfigValue {
@@ -2198,7 +2232,7 @@ pub fn parse_any_locator(locator: &str) -> Result<AnyLocator, AnyLocatorError> {
                 // R2599 — a DNS-named endpoint carries the same tail, so it
                 // carries the same certificate material. Upstream resolves the
                 // name and reads one config either way.
-                tls: parse_tls_material(config).map_err(AnyLocatorError::Ip)?,
+                tls: parse_tls_material(config, &|_| true).map_err(AnyLocatorError::Ip)?,
                 // R2944 — and the same metadata span, so a DNS-named endpoint
                 // declares its link's QoS metadata as a numeric one does.
                 qos: parse_qos_metadata(metadata),
@@ -4319,6 +4353,34 @@ mod tests {
                 "{key} must refuse a non-bool exactly as upstream's parse does"
             );
         }
+    }
+
+    /// A link that names the keys it reads takes those and is refused by those alone: a key it does
+    /// not read is absent whatever its value, and among those it reads a switch is refused before a
+    /// material. Turned red by a reader that asks the span for a key past `ReadKeys::value`, or by
+    /// the materials read before the switches.
+    #[test]
+    fn a_link_reads_the_tls_keys_it_names_and_no_other() {
+        let tail = "listen_private_key_raw=;tls_handshake_timeout_ms=soon;enable_mtls=true;root_ca_certificate_raw=ROOT";
+        assert!(LinkTlsMaterial::from_config_span(tail).is_err(), "CONTROL");
+        let dial =
+            |key: &str| !key.starts_with("listen_") && key != LOCATOR_TLS_HANDSHAKE_TIMEOUT_MS_KEY;
+        let read = LinkTlsMaterial::read_by(tail, dial).expect("the dial reads neither");
+        assert!(read.mtls());
+        assert_eq!(read.root_ca, Some(PemSource::Raw("ROOT".to_string())));
+        assert_eq!(read.listen_private_key, None);
+        assert_eq!(read.handshake_timeout_ms, None);
+        assert_eq!(
+            LinkTlsMaterial::read_by(tail, |_| false),
+            Ok(LinkTlsMaterial::NONE)
+        );
+        assert_eq!(
+            LinkTlsMaterial::from_config_span("root_ca_certificate_raw=;enable_mtls=yes"),
+            Err(LocatorParseError::BadConfigValue {
+                key: LOCATOR_TLS_ENABLE_MTLS_KEY,
+                value: "yes".to_string(),
+            })
+        );
     }
 
     /// R2600 — a tail naming ONLY a flag is CARRIED, not dropped.

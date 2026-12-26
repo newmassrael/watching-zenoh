@@ -14,6 +14,10 @@
 #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
 use alloc::string::String;
 
+/// The kind of an entity of any node, in every build: what a node that tells for other nodes too
+/// names one by, where [`DeclaredKind`] has the kinds the build's own session declares.
+pub use wz_package_face::RetractedEntity as EntityKind;
+
 /// The kind of an entity the session declares, as data: the one send of every entity's declaration
 /// and retraction reads it (the session actions' `send_declare_entity` and
 /// `send_undeclare_entity`), so an engine that tells a declaration from a row of its tables names
@@ -43,18 +47,15 @@ pub enum DeclaredKind {
     feature = "declare-token"
 ))]
 impl DeclaredKind {
-    /// Whether upstream zenoh's session retracts an entity of this kind beside an empty key
-    /// rather than by its id alone: a subscriber and a queryable
-    /// (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`), and not a token
-    /// (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`).
-    pub const fn retracted_beside_an_empty_key(self) -> bool {
+    /// This kind among those of every build ([`EntityKind`]).
+    pub const fn entity(self) -> EntityKind {
         match self {
             #[cfg(feature = "declare-subscriber")]
-            Self::Subscriber => true,
+            Self::Subscriber => EntityKind::Subscriber,
             #[cfg(feature = "declare-queryable")]
-            Self::Queryable => true,
+            Self::Queryable => EntityKind::Queryable,
             #[cfg(feature = "declare-token")]
-            Self::Token => false,
+            Self::Token => EntityKind::Token,
         }
     }
 }
@@ -89,6 +90,24 @@ impl RetractionKey {
         Self {
             mapping_id,
             rest_len: rest.len(),
+        }
+    }
+
+    /// The names in two words of two bytes, the declaration's id and the length of the rest, for a row
+    /// that keeps them past its going: a rest longer than a word counts is named whole.
+    #[cfg(feature = "told-rows")]
+    pub(crate) const fn words(self) -> [u16; 2] {
+        if self.rest_len > u16::MAX as usize {
+            return [0; 2];
+        }
+        [self.mapping_id, self.rest_len as u16]
+    }
+
+    /// The names `words` keep ([`Self::words`]).
+    pub(crate) const fn of_words([mapping_id, rest_len]: [u16; 2]) -> Self {
+        Self {
+            mapping_id,
+            rest_len: rest_len as usize,
         }
     }
 
@@ -229,6 +248,36 @@ impl InterestForm {
 #[cfg(test)]
 mod retraction_tests {
     use super::RetractionKey;
+
+    /// The two words a row keeps a retraction's names in read back as them: a declaration with the
+    /// longest rest a word counts, one with none, and a literal; a rest past that is named whole. The
+    /// CONTROL is the key itself. Turned red by a length cut to its low bytes.
+    #[cfg(feature = "told-rows")]
+    #[test]
+    fn a_retractions_names_are_kept_in_two_words() {
+        let kept = |names: RetractionKey| RetractionKey::of_words(names.words());
+        let longest = std::string::String::from("/a").repeat(32_767) + "/";
+        assert_eq!(longest.len(), usize::from(u16::MAX));
+        let key = std::string::String::from("demo") + &longest;
+        for names in [
+            RetractionKey::declared(7, &longest),
+            RetractionKey::declared(u16::MAX, ""),
+            RetractionKey::literal(),
+        ] {
+            assert_eq!(kept(names).names(&key), names.names(&key), "{names:?}");
+        }
+        let longer = longest + "b";
+        let key = std::string::String::from("demo") + &longer;
+        assert_eq!(
+            kept(RetractionKey::declared(7, &longer)),
+            RetractionKey::literal()
+        );
+        assert_eq!(
+            RetractionKey::declared(7, &longer).names(&key),
+            (7, &longer[..]),
+            "CONTROL"
+        );
+    }
 
     /// A literal names the whole key; a declaration names its id and the end of the key it was
     /// made from, read against the key it is handed with, an empty rest included.

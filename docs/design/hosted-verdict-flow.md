@@ -579,12 +579,12 @@ of the producer's artifact fails before it judges anything, and the reading of t
 that red as no verdict, not as a finding of the consumer's own.
 
 **The guards.** Each job of a planned workflow carries `!cancelled() && (needs.plan.result !=
-'success' || contains(fromJSON(needs.plan.outputs.jobs), '<job>'))`, then its cadence: the plan
-names it, or the plan job did not pass, and `!cancelled()` is the status function that keeps a red
+'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), '<job>'))`,
+then its cadence: the plan names it, or no plan was written, or the plan job did not pass, and `!cancelled()` is the status function that keeps a red
 need from skipping it. A lane step's guard reads the plan's `reuse` only from a plan job that
 passed (`needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'`). A planner that did
 not plan (it exits non-zero) has the outputs it may have written emptied by the plan step, so the
-plan job's outputs fall back to every job and every row, and the step keeps a plan of schema
+guards run every job and each matrix falls back to every row, and the step keeps a plan of schema
 `wz-hosted-lane-plan-unmade/1` with the run's event and inputs; the upload of the plan runs
 whenever the run goes on (`!cancelled()`). A plan not made, by a planner that exited non-zero or
 one that failed and said so (`failed`), runs every job and reuses nothing, so the plan job's last

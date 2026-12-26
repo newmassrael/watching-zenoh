@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use wz_runtime_posix::host;
 use wz_runtime_posix::scouting::ScoutMember;
 use wz_session_core::caps;
-use wz_session_core::ext_admit::ScoutingExtRule;
+use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 #[cfg(feature = "scout-rx-verdicts")]
 use wz_session_core::scout_initiator::ScoutRxIgnored;
 use wz_session_core::scouting_host::decode_scouted_hello;
@@ -301,6 +301,19 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
     assert_eq!(responder.scouts(), 1, "one Scout for the window");
 }
 
+/// Two nodes that answer: one whose Hello is followed by a chain of the one entry `entry`, and a
+/// plain one beside it.
+fn chained_beside_plain(entry: u8) -> Responder {
+    let mut chained = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
+    // Z: a chain follows the body.
+    chained[0] |= 0x80;
+    chained.push(entry);
+    Responder::start(vec![
+        chained,
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ])
+}
+
 /// A window reads past a Hello's unknown mandatory extension only where its host asks (the
 /// session's `scouting-ext-read-past` policy): under `Refuse`, as zenoh-pico's scout reads the
 /// chain, such a Hello is not taken and the plain one beside it is; under `ReadPast` both are.
@@ -308,15 +321,9 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
 /// (`scout_datagram::window`, `HelloTable::stage`).
 #[test]
 fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
-    let mut mandatory = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
-    // Z: a chain follows the body, of one entry: id 5, unit, mandatory, the last.
-    mandatory[0] |= 0x80;
-    mandatory.push(0x15);
-    let responder = Responder::start(vec![
-        mandatory,
-        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
-    ]);
-    for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
+    // Id 5, unit, mandatory, the last.
+    let responder = chained_beside_plain(0x15);
+    for &chains in ScoutingExtRule::HELD {
         let mut seen = Vec::new();
         crate::scout_datagram::run_scout::<host::UdpSocket, _>(
             &host::Clock,
@@ -333,6 +340,34 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
             &[0x22]
         };
         assert_eq!(seen, taken, "{chains:?}");
+    }
+}
+
+/// A window judges a Hello's chain by the rules its host asks (the session's `ext-body-rules`
+/// policy): an entry of the reserved encoding is taken under zenoh-pico's rules and refused under
+/// the build's where they add C33's. Turned red by a window that judges by the build's rules rather
+/// than its ask's (`scout_datagram::window`, `HelloTable::read_chains_by`).
+#[test]
+fn a_window_judges_a_hellos_chain_by_the_rules_its_host_asks() {
+    // Id 15, the reserved encoding, the last.
+    let responder = chained_beside_plain(0x6F);
+    for chain_rules in [ChainRules::PICO, ChainRules::BUILD] {
+        let mut seen = Vec::new();
+        crate::scout_datagram::run_scout::<host::UdpSocket, _>(
+            &host::Clock,
+            ScoutAsk {
+                chain_rules,
+                ..ask(responder.at, None, 300)
+            },
+            &mut HelloTable::over(&mut [0u8; 2048]).expect("the bytes hold the marks"),
+            |hello| seen.push(read(hello).0.zid[0]),
+        );
+        let taken: &[u8] = if chain_rules.adds_body_rules() {
+            &[0x22]
+        } else {
+            &[0x22, 0x11]
+        };
+        assert_eq!(seen, taken, "{chain_rules:?}");
     }
 }
 
@@ -986,12 +1021,21 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
 
 /// An ask socket's loopback is set as the session's policy says and left alone where it says the
 /// system's. Turned red by `On` and `Off` read the other way round, or a socket set where the policy
-/// leaves it.
+/// leaves it. A value the build's domain leaves out reaches no socket, so it is not asked here.
 #[test]
 fn an_ask_sockets_loopback_is_the_policys() {
-    assert_eq!(loopback_set(MulticastLoopback::On), Some(true));
-    assert_eq!(loopback_set(MulticastLoopback::Off), Some(false));
-    assert_eq!(loopback_set(MulticastLoopback::OsDefault), None);
+    let mut asked = 0;
+    for (loopback, set) in [
+        (MulticastLoopback::On, Some(true)),
+        (MulticastLoopback::Off, Some(false)),
+        (MulticastLoopback::OsDefault, None),
+    ] {
+        if MulticastLoopback::DOMAIN.contains(loopback) {
+            assert_eq!(loopback_set(loopback), set, "{loopback:?}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 0, "a build's domain holds a value");
 }
 
 /// An ask socket takes the hop limit and the loopback a survey states, and a hop limit no

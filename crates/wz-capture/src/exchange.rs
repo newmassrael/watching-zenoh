@@ -54,9 +54,8 @@
 //!
 //! ## Memory, without a new constant
 //!
-//! Open exchanges live only for the duration of one
-//! [`crate::exchange::ExchangeTable::observe_flow_where`] call
-//! and are keyed within that flow, so the map is bounded by the number of
+//! Open exchanges live as long as the walk that keeps them
+//! and are keyed within their session or list, so the map is bounded by the number of
 //! `Request` records in the frames the caller handed in — which the caller
 //! already bounds through [`crate::DissectionLimits::frames_per_flow`]. A consumer that
 //! streams frames without retaining them must therefore call this per flow and
@@ -800,48 +799,15 @@ impl ExchangeTable {
     /// and a filter can judge it (to [`crate::filter::Truth::Unknown`] at worst, which
     /// [`Self::selection`] counts).
     ///
-    /// R2457 (open-debt item 702) — `spaces` is the CAPTURE's and is handed in.
-    /// See [`crate::agg::SpaceOwner`] for why one instance per flow was the
-    /// wrong unit.
-    pub fn observe_flow_where<'r>(
-        &mut self,
-        frames: impl IntoIterator<Item = crate::messages::Row<'r>>,
-        filter: &Filter,
-        ctx: crate::node::ListContext<'_>,
-        spaces: &mut KeyexprSpaces,
-    ) {
-        let mut open: OpenExchanges = BTreeMap::new();
-        for frame in frames {
-            // R2757 (open debt 790) — the list this door used to hardcode as
-            // `0` now arrives inside `ctx`, which is what lets a caller that
-            // HAS a census say so. One with none passes
-            // `ListContext::unattributed(0)` and gets the old behaviour
-            // exactly, with the difference that the absence is now stated.
-            self.observe_frame_where(&frame, filter, ctx, &mut open, spaces);
-        }
-        // Whatever is still open when the flow's frames run out was never
-        // closed on the wire this observer saw. It is judged here — an unclosed
-        // exchange is a complete OBSERVATION even though it is an incomplete
-        // exchange, and `closed == no` is precisely the selector that asks for
-        // these. Counted, never completed: a query whose reply the capture
-        // missed is not a query that answered instantly.
-        //
-        // Drained in key order rather than by iterating and clearing, so the
-        // sequence of verdicts over one flow does not depend on map internals.
-        self.drain_open(&mut open, filter);
-    }
-
-    /// R2512 (open-debt item 713) — ONE frame of one list, which is what the
-    /// loop above always was.
-    ///
-    /// Split out so a driver can choose its ORDER; [`exchanges_grouped`] walks
-    /// [`crate::Dissection::message_frames_in_capture_order`], and
+    /// One frame of the list `ctx` names, in CAPTURE order: [`exchanges_grouped`]
+    /// walks [`crate::Dissection::message_frames_in_capture_order`], and
     /// `crate::agg::aggregate_grouped` carries the argument. This plane resolves
     /// a request's keyexpr AT THE REQUEST, so list order cost it more than a
     /// blank field: [`ExchangeRow`] is keyed by a `String`, so an unattributed
     /// request gets no row, and the topic's latency distributions went missing
     /// from the table whenever the `DeclKexpr` had gone out on the session's
-    /// other link.
+    /// other link. `spaces` is the CAPTURE's ([`crate::agg::SpaceOwner`]), holds
+    /// what the frame declares, and stands at its row.
     ///
     /// The open-exchange key is scoped by the session where the capture names
     /// it and by the list where it does not ([`OpenExchanges`]), so the walk may
@@ -874,24 +840,6 @@ impl ExchangeTable {
         }
     }
 
-    /// R2512 — judge whatever is still open, in key order.
-    ///
-    /// Whatever the walk did not see closed was never closed on the wire this
-    /// observer saw. An unclosed exchange is a complete OBSERVATION even though
-    /// it is an incomplete exchange, and `closed == no` is precisely the
-    /// selector that asks for these. Counted, never completed: a query whose
-    /// reply the capture missed is not a query that answered instantly.
-    ///
-    /// Drained by `pop_first` rather than by iterating and clearing, so the
-    /// sequence of verdicts does not depend on map internals — and since the key
-    /// now leads with the list, that sequence is list by list, which is what it
-    /// was when each list drained at its own end.
-    pub fn drain_open(&mut self, open: &mut OpenExchanges, filter: &Filter) {
-        while let Some((_, entry)) = open.pop_first() {
-            self.finish(entry, Ending::Unclosed, filter);
-        }
-    }
-
     fn observe_batch(
         &mut self,
         spaces: &mut KeyexprSpaces,
@@ -910,6 +858,7 @@ impl ExchangeTable {
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
         for (record, (message, span)) in batch.records().enumerate() {
             let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
+            spaces.at_record(record);
             self.observe_message(spaces, open, ctx, frame, (record, message, at), filter);
         }
     }
@@ -923,7 +872,7 @@ impl ExchangeTable {
     #[allow(clippy::too_many_arguments)]
     fn observe_message(
         &mut self,
-        spaces: &mut KeyexprSpaces,
+        spaces: &KeyexprSpaces,
         open: &mut OpenExchanges,
         ctx: crate::node::ListContext<'_>,
         frame: &crate::messages::Row<'_>,
@@ -935,7 +884,8 @@ impl ExchangeTable {
         let direction = frame.direction;
         let at = frame.observed_at_ns;
         match message {
-            NetworkMessage::Declare(d) => spaces.absorb(direction, d),
+            // The walk absorbed it.
+            NetworkMessage::Declare(_) => {}
             NetworkMessage::Request(r) => {
                 let key = (ExchangeScope::of(ctx, direction), r.rid);
                 let in_session = key.0.names_a_session();
@@ -1550,7 +1500,6 @@ pub fn exchanges_grouped(
 pub(crate) struct ExchangeFold {
     table: ExchangeTable,
     open: OpenExchanges,
-    spaces: KeyexprSpaces,
     filter: Filter,
 }
 
@@ -1579,7 +1528,6 @@ impl ExchangeFold {
         Self {
             table,
             open: BTreeMap::new(),
-            spaces: KeyexprSpaces::new(),
             filter: resolved.filter().clone(),
         }
     }
@@ -1588,7 +1536,6 @@ impl ExchangeFold {
     /// and not with the keyexprs it has seen: the exchanges still open and the
     /// per-row tables. What a reader that keeps the fold across front trims
     /// compares with what the lists hold, to know when it has outgrown them.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn kept_entries(&self) -> usize {
         self.open.len()
             + self.table.closings.len()
@@ -1600,11 +1547,18 @@ impl ExchangeFold {
     /// rows no list holds any more, which nothing will ask for again. The
     /// exchanges still open stay whatever row their request was in, since a
     /// close to come is judged by them.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
     pub(crate) fn forget_rows(&mut self, keep: &impl Fn(&crate::payload::RowKey) -> bool) {
         self.table.row_verdicts.retain(keep);
         self.table.closings.retain(|(row, _)| keep(row));
         self.table.answers.retain(|(row, _)| keep(row));
+    }
+
+    /// Give up the exchanges still open whose request's row `keep` says no to: a
+    /// final that closes one later names no request, as it would to a fold that
+    /// began at the oldest row held.
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn forget_open(&mut self, keep: &impl Fn(&crate::payload::RowKey) -> bool) {
+        self.open.retain(|_, exchange| keep(&exchange.row));
     }
 
     /// The table with every exchange still open given its verdict, over a copy.
@@ -1614,10 +1568,16 @@ impl ExchangeFold {
         table
     }
 
-    /// Commit every exchange still open into `table` as unclosed, in key order
-    /// (the order [`ExchangeTable::drain_open`] judges them in), under the
+    /// Commit every exchange still open into `table` as unclosed, in key order,
+    /// so the sequence of verdicts does not depend on map internals, under the
     /// verdict [`Self::settle`] kept for it, and judged here only where none was
     /// kept. The exchanges themselves are not copied.
+    ///
+    /// Whatever the walk did not see closed was never closed on the wire this
+    /// observer saw. An unclosed exchange is a complete OBSERVATION even though
+    /// it is an incomplete exchange, and `closed == no` is precisely the
+    /// selector that asks for these. Counted, never completed: a query whose
+    /// reply the capture missed is not a query that answered instantly.
     fn commit_open(&self, table: &mut ExchangeTable) {
         for entry in self.open.values() {
             let truth = entry
@@ -1661,11 +1621,14 @@ impl ExchangeFold {
 }
 
 impl crate::ordered_fold::OrderedFold for ExchangeFold {
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        Vec::new()
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             table,
             open,
-            spaces,
             filter: _,
         } = self;
         table.relist(moves);
@@ -1677,7 +1640,6 @@ impl crate::ordered_fold::OrderedFold for ExchangeFold {
                 ((scope.relisted(moves), id), exchange)
             })
             .collect();
-        spaces.relist(moves);
     }
 
     fn moving_facts(&self) -> crate::filter::MovingFacts {
@@ -1714,31 +1676,19 @@ impl crate::ordered_fold::OrderedFold for ExchangeFold {
                 entry.unclosed = Some(truth);
             }
         }
+        table.row_verdicts.settle();
+        table.closings.settle();
+        table.answers.settle();
     }
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut KeyexprSpaces,
     ) {
-        self.spaces.enter_flow(grouping.owners(list));
-        // R2513 — see `crate::agg::KeyexprSpaces::at_packet`.
-        self.spaces.at_packet(packet);
-        self.table.observe_frame_where(
-            frame,
-            &self.filter,
-            // Placed and holding: see `crate::payload`'s fold.
-            grouping
-                .context(list)
-                .placed(*flow, Some(packet), frame.produced())
-                .holding(message),
-            &mut self.open,
-            &mut self.spaces,
-        );
+        self.table
+            .observe_frame_where(frame, &self.filter, ctx, &mut self.open, keys);
     }
 }
 
@@ -1780,7 +1730,7 @@ pub(crate) mod tests {
     }
 
     /// `M=0` — the id lives in the RECEIVER's space.
-    fn receiver_space<'a>(
+    pub(crate) fn receiver_space<'a>(
         id: wz_session_core::wire_id::ExprId,
         suffix: Option<&'a str>,
     ) -> Wireexpr<'a> {
@@ -1911,7 +1861,7 @@ pub(crate) mod tests {
     }
 
     /// `DeclKexpr`: bind `id` to `suffix` in the SENDER's space.
-    pub(crate) fn declare_kexpr(id: u64, suffix: &'static str) -> Vec<u8> {
+    pub(crate) fn declare_kexpr(id: u64, suffix: &str) -> Vec<u8> {
         wz_codecs::lent::Declare {
             body: wz_codecs::lent::DeclareVariant::CodecZenohDeclKexpr(
                 wz_codecs::lent::DeclKexpr {
@@ -2299,8 +2249,12 @@ pub(crate) mod tests {
             fold.open.values().map(|entry| entry.unclosed).collect()
         };
         let order = d.message_frames_in_capture_order();
+        let mut keys = KeyexprSpaces::new();
         for (n, (flow, list, packet, frame)) in order.iter().enumerate() {
-            fold.feed(&flow, list, packet, &frame, None, &grouping);
+            let ctx = grouping
+                .context(list)
+                .placed(flow, Some(packet), frame.produced());
+            fold.feed(&frame, ctx, &mut keys);
             if n != 1 {
                 continue;
             }

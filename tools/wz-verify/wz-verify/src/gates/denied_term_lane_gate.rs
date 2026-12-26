@@ -367,8 +367,7 @@ fn all_invocations(lanes: &[(String, Lane)]) -> Vec<Invocation> {
 
 fn check(corpus: &Corpus) -> Report {
     let mut paths: Vec<&str> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/**/*.rs"])
         .map(|f| f.path())
         .filter(|p| p.starts_with("crates/") && p.ends_with(".rs"))
         .collect();

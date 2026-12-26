@@ -156,6 +156,13 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // could name itself.
     type IterationWork = ();
 
+    // The settings of a link's session are read as its halves are held; a slot's bundle, which has
+    // no other owner, keeps its own.
+    #[cfg(not(feature = "session-slot"))]
+    type Settings = <K::Halves as crate::link_cells::HalvesForm>::Settings;
+    #[cfg(feature = "session-slot")]
+    type Settings = wz_session_core::session_settings::OwnSettings;
+
     // Each peer's gates are its row's (`PeerRow`) or, for a pump that keeps no row, the pump's:
     // the kernel keeps none, so no link's gates are kept twice.
     type KernelPeer = ();
@@ -1139,38 +1146,34 @@ mod cookie_nonce_draw_tests {
         type Of<K> = CoopRuntime<StoppedClock, crate::runtime_impl::DefaultDriver, K>;
         type OneLinkKind = crate::sync::Confined<OneLink>;
         type Lent = crate::sync::LinksLent<OneLinkKind>;
-        type OnHeap = crate::sync::LinksOnHeap<OneLinkKind>;
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
                 <Of<Lent> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
-                <Of<OnHeap> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
                 <Of<crate::sync::Confined<Unsaid>> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
                 <Of<crate::sync::Shared> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
             ],
-            [true, true, true, false, false],
-            "one link's kind, placed lent and on the heap, waits; an unsaid kind and the shared one do not"
+            [true, true, false, false],
+            "one link's kind waits, its parts lent or not; an unsaid kind and the shared one do not"
         );
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::SENDS_END_IN_CALL,
                 <Of<Lent> as SessionRuntime>::SENDS_END_IN_CALL,
-                <Of<OnHeap> as SessionRuntime>::SENDS_END_IN_CALL,
                 <Of<crate::sync::Confined<Unsaid>> as SessionRuntime>::SENDS_END_IN_CALL,
                 <Of<crate::sync::Shared> as SessionRuntime>::SENDS_END_IN_CALL,
             ],
-            [true, true, true, false, false],
+            [true, true, false, false],
             "each kind answers whether its sends end in their call as it was told"
         );
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::KEYS_GO_BESIDE,
                 <Of<Lent> as SessionRuntime>::KEYS_GO_BESIDE,
-                <Of<OnHeap> as SessionRuntime>::KEYS_GO_BESIDE,
                 <Of<crate::sync::Confined<Unsaid>> as SessionRuntime>::KEYS_GO_BESIDE,
                 <Of<crate::sync::Shared> as SessionRuntime>::KEYS_GO_BESIDE,
             ],
-            [false, false, false, true, true],
+            [false, false, true, true],
             "each kind answers whether its senders are handed a key's message as it was told"
         );
     }

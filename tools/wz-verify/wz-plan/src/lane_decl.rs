@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The lane declaration `scripts/lib/lanes.toml` (`lane_decl.py`) and the one-line TOML reader
-//! it is read with (`wz_config.read_decl_toml`).
+//! it is read with (`decl_toml.read_decl_toml`).
 
 use crate::error::Error;
 use crate::row_table;
@@ -264,7 +264,7 @@ pub fn bx_tools(doc: &J) -> Option<&J> {
     }
 }
 
-/// `wz_config.read_decl_toml`: the shapes it reads, refused by line number otherwise.
+/// `decl_toml.read_decl_toml`: the shapes it reads, refused by line number otherwise.
 pub fn read_decl_toml(text: &str) -> Result<J, String> {
     static RES: OnceLock<[Re; 6]> = OnceLock::new();
     let res = RES.get_or_init(|| {

@@ -33,6 +33,8 @@
 
 #![cfg(all(feature = "link-tcp", feature = "link-udp"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};

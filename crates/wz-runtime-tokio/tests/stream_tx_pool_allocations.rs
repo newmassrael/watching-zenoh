@@ -32,6 +32,8 @@
 //! there to be compared with the heap path's. Host-test level: no board runs it.
 #![cfg(all(feature = "transport-link-tcp", feature = "runtime-zero-copy"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::io;

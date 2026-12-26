@@ -327,35 +327,31 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
-/// A get's consolidation goes out in the numbering the session's `consolidation-numbering`
-/// states: `Latest` is 3 in zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is.
-/// The CONTROL is zenoh's byte. Turned red by an engine that writes a get's consolidation in one
-/// numbering whatever its policy states (the form `issue_order` in `engine.rs` writes in).
+/// A get's consolidation goes out as the protocol numbers it, 1 to 3, whichever original's defaults
+/// the session runs. Turned red by an engine that writes the number of zenoh-pico's API enum, one
+/// lower.
 #[test]
-fn a_gets_consolidation_goes_out_in_the_sessions_numbering() {
-    use wz_session_core::policy::{ConsolidationNumbering, SessionPolicy};
+fn a_gets_consolidation_goes_out_as_the_protocol_numbers_it() {
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::query_mode::ConsolidationMode;
     each_seed(|seed| {
-        for (numbering, byte) in [
-            (ConsolidationNumbering::AutoAtZero, 3),
-            (ConsolidationNumbering::NoneAtZero, 2),
+        for (mode, byte) in [
+            (ConsolidationMode::None, 1),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ] {
             let sim = Sim::new(seed);
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(numbering)
-                .expect("a test build carries the zenoh-session-rules policies");
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_under(sim.config(), policy);
+            let engine = sim.open_under(sim.config(), SessionPolicy::defaults());
             settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
-            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let opts = remote_get().with_consolidation(mode);
             let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
             assert_eq!(
                 router.seen(|s| s.consolidations.clone()),
                 vec![Some(byte)],
-                "{numbering:?}"
+                "{mode:?}"
             );
         }
     });
@@ -604,10 +600,11 @@ fn a_gets_leg_carries_the_id_of_its_row() {
         assert_eq!(issued, Ok(1));
         sim.reads_until(&engine, "the second get to end", || ended(&second));
         // The first get takes the table's first row at its first generation, the second the same
-        // row at the next: the handle's word, its index in the low half and its generation above.
+        // row at the next: the index in the low byte and the generation just above, two bytes on
+        // the wire.
         assert_eq!(
             router.seen(|s| s.request_ids.clone()),
-            vec![1, (1 << 16) | 1]
+            vec![1, (1 << 8) | 1]
         );
     });
 }
@@ -1481,6 +1478,7 @@ fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone
 #[test]
 fn a_cancel_told_again_ends_no_later_get_of_the_same_row() {
     use wz_capi_port::cancellation::{FanCanceller, FanKey};
+    use wz_session_core::wire_id::request_word;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
@@ -1488,28 +1486,32 @@ fn a_cancel_told_again_ends_no_later_get_of_the_same_row() {
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         sim.rest(&engine);
-        let first_rid = router
-            .seen(|s| s.request_ids.last().copied())
-            .expect("the first get's query");
+        let first_word = request_word(
+            router
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the first get's query"),
+        );
         token.cancel();
         token.cancel();
         assert!(ended(&first), "the first cancel ended the get");
         let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(issued, Ok(1));
         sim.rest(&engine);
-        let later_rid = router
-            .seen(|s| s.request_ids.last().copied())
-            .expect("the later get's query");
+        let later_word = request_word(
+            router
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the later get's query"),
+        );
         assert_eq!(
-            (later_rid & 0xffff, later_rid >> 16),
-            (first_rid & 0xffff, (first_rid >> 16) + 1),
+            (later_word & 0xffff, later_word >> 16),
+            (first_word & 0xffff, (first_word >> 16) + 1),
             "CONTROL: the later get took the first's row at its next generation"
         );
         let canceller: &dyn FanCanceller = &*engine;
-        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
-        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_word)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_word)));
         assert!(!ended(&later), "the later get of the same row stands");
-        canceller.cancel_fan(FanKey::of_row(u64::from(later_rid)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(later_word)));
         assert!(ended(&later), "its own row word ends it");
         assert!(later.lock().unwrap().replies.is_empty());
     });
@@ -1541,14 +1543,50 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     owner: &'static Owner,
     tag: u64,
 ) -> Result<usize, Refusal> {
+    ask_of_under(engine, keyexpr, owner, tag, None)
+}
+
+/// [`ask_of`], under `token` too where there is one.
+fn ask_of_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    token: Option<TokenRef>,
+) -> Result<usize, Refusal> {
+    let name = wz_capi_port::GetsOwner::of_place(owner);
+    ask_named_under(engine, keyexpr, owner, tag, name, &remote_get(), token)
+}
+
+/// [`ask_of`] under the owner's name `name`, as `options` state the get.
+fn ask_named<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    name: wz_capi_port::GetsOwner,
+    options: &QueryOptions,
+) -> Result<usize, Refusal> {
+    ask_named_under(engine, keyexpr, owner, tag, name, options, None)
+}
+
+/// [`ask_named`], under `token` too where there is one.
+fn ask_named_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    name: wz_capi_port::GetsOwner,
+    options: &QueryOptions,
+    token: Option<TokenRef>,
+) -> Result<usize, Refusal> {
     let owner = core::ptr::from_ref(owner)
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
     let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
-    let options = remote_get();
     let query = wz_session_core::query_parts::QueryAsk {
-        owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
+        owner: Some(name),
         ..options.ask()
     };
     engine.issue_get(
@@ -1557,9 +1595,80 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             &WireKey::literal(),
             wz_capi_port::GetOf::Query(query),
         ),
-        None,
+        token,
         callback,
     )
+}
+
+/// A querier asks no more gets at once than `QUERIER_MAX_PENDING_QUERIES` admits, whichever way its
+/// ABI names it: the next is refused with nothing sent, and another querier, and an owner that is
+/// no querier, ask as if it were not there. Each end of a get gives its place back: a cancel, and
+/// a deadline. The CONTROL is the same gets under the limit as the build leaves it, all taken.
+/// Turned red by an issue that counts no querier's gets (`SessionTables::standing_gets_of` in
+/// `Session::issue_order`), one that counts every get of the session, or one that counts a get that
+/// ended.
+#[test]
+fn a_querier_past_its_bound_is_refused_alone_until_a_get_of_it_ends() {
+    use wz_capi_port::GetsOwner;
+    use wz_session_core::limit_binding::Quota;
+    const TIMEOUT_MS: u32 = 50;
+    for bound in [Some(2), None] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = match bound {
+                Some(most) => sim.config().under(super::entity_tables::lowered(|limits| {
+                    limits.select_querier_max_pending_queries(Quota::at_most(most))
+                })),
+                None => sim.config(),
+            };
+            let (router, engine) = opened(&sim, config, Command::Silence);
+            let owners: [&'static Owner; 3] = core::array::from_fn(|_| &*Box::leak(Box::default()));
+            let [one, other, column] = owners;
+            let asked = |owner, name| {
+                ask_named(&engine, "demo/g/a", owner, 1, name, &remote_get()).map_err(|_| ())
+            };
+            let refused = if bound.is_some() { Err(()) } else { Ok(1) };
+            for name in [GetsOwner::of_querier(one), GetsOwner::of_filter(9)] {
+                assert_eq!([asked(one, name), asked(one, name)], [Ok(1); 2]);
+                sim.rest(&engine);
+                let sent = router.seen(|s| s.queries);
+                assert_eq!(asked(one, name), refused, "the third of {name:?}");
+                sim.rest(&engine);
+                assert_eq!(
+                    router.seen(|s| s.queries) - sent,
+                    usize::from(bound.is_none()),
+                    "a refused get asks nobody"
+                );
+                wz_capi_port::SessionApi::cancel_gets_of(&*engine, name, true);
+                assert_eq!(asked(one, name), Ok(1), "a cancel gives the places back");
+            }
+            let place = GetsOwner::of_place(column);
+            assert_eq!([(); 3].map(|()| asked(column, place)), [Ok(1); 3]);
+            let other_name = GetsOwner::of_querier(other);
+            let mut timed = remote_get();
+            timed.timeout_ms = TIMEOUT_MS;
+            for _ in 0..2 {
+                let issued = ask_named(&engine, "demo/g/a", other, 2, other_name, &timed);
+                assert_eq!(issued, Ok(1), "a querier of its own");
+            }
+            assert_eq!(asked(other, other_name), refused);
+            sim.advance_ms(u64::from(TIMEOUT_MS) + 10);
+            sim.rest(&engine);
+            let timed_out = other
+                .ended
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|tag| **tag == 2)
+                .count();
+            assert_eq!(timed_out, 2, "CONTROL: both met their deadline");
+            assert_eq!(
+                asked(other, other_name),
+                Ok(1),
+                "a deadline gives a place back"
+            );
+        });
+    }
 }
 
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
@@ -1603,6 +1712,43 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             [3],
             "its own owner's walk ends it"
         );
+    });
+}
+
+/// An owner's get asked under a program's token too, as a querier's get with a token is, ends by
+/// whichever cancels first, once, and the other then finds nothing of it. The CONTROL is the get
+/// of the owner's the token does not hold, open after the token's cancel. Turned red by an owner's
+/// get under a token whose row names no owner (`GetsPicked::Owner` passes it over), or by one its
+/// token does not hold.
+#[test]
+fn an_owners_get_under_a_token_ends_by_either_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        let (first, second) = (
+            CancellationToken::new().expect("a token place is free"),
+            CancellationToken::new().expect("a token place is free"),
+        );
+        let ended = || owner.ended.lock().unwrap().clone();
+        for (key, tag, token) in [("demo/g/a", 1, &first), ("demo/g/b", 2, &second)] {
+            assert_eq!(ask_of_under(&engine, key, owner, tag, under(token)), Ok(1));
+        }
+        first.cancel();
+        assert_eq!(
+            ended(),
+            [1],
+            "the token ended its get, and CONTROL: no other"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        assert_eq!(ended(), [1, 2], "the owner the other");
+        assert_eq!(second.active(), 0, "whose link left its token");
+        second.cancel();
+        assert_eq!(ended(), [1, 2], "each once");
     });
 }
 
@@ -2006,29 +2152,9 @@ pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
     unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Where the tables take their memory on use, each table of the gets takes a page of its rows as a
-/// row first reaches it and keeps it (`wz_session_core::on_use::PagedRows`): the first page holds
-/// one row and the second two, so two gets asked here, left open, take both, and the get after them
-/// lies in a row the second page already holds. Its count reads what a get takes of its own, as a
-/// count elsewhere reads it of the first. Both queries have reached the router when this returns.
-#[cfg(wz_on_use)]
-fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine>) {
-    let before = router.seen(|s| s.queries);
-    for key in ["demo/g/first", "demo/g/second"] {
-        let (issued, _open) = ask(engine, key, &remote_get(), None);
-        assert_eq!(issued, Ok(1), "CONTROL: the get is asked");
-    }
-    sim.reads_until(engine, "both gets' queries to reach the router", || {
-        router.seen(|s| s.queries) == before + 2
-    });
-}
-
 /// A get asked under a token lying in its owner's place, as a querier's is, is asked with no
 /// allocation: its link, the token's registration, lies in the get's row, and the engine tags the
-/// leg with the row's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
-/// the key its replies must match as an allocation of its own, counted against the session's key
-/// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
-/// takes once the gets' tables have their rows (`take_the_gets_rows`). Cancelling the token ends
+/// leg with the row's key, keeping no undo of it. Cancelling the token ends
 /// the leg at once, though nothing steps the session, and lets go of the token. The CONTROL is the
 /// leg open before the cancel. The world's send of the query is left out of the count
 /// (`redial_heap::uncounted`).
@@ -2037,8 +2163,6 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        #[cfg(wz_on_use)]
-        take_the_gets_rows(&sim, &_router, &engine);
         let token = CancellationToken::new().expect("a token place is free");
         let ended = AtomicUsize::new(0);
         let context = core::ptr::from_ref(&ended)
@@ -2061,9 +2185,8 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         });
         assert_eq!(issued, Ok(1));
         assert_eq!(
-            allocations,
-            u64::from(cfg!(wz_on_use)),
-            "a cancellable get is asked with no allocation but its kept key's"
+            allocations, 0,
+            "a cancellable get is asked with no allocation"
         );
         assert_eq!(
             ended.load(Ordering::SeqCst),
@@ -2082,16 +2205,12 @@ static ANY_KEY_ENDS: AtomicUsize = AtomicUsize::new(0);
 
 /// A get that accepts replies on any key, its parameters lent, is asked with no allocation: the
 /// reply-keyexpr-any flag is written after the parameters where the query is written, so neither
-/// is copied, and the get keeps no key, so where the tables take their memory on use it takes
-/// nothing either once the gets' tables have their rows (`take_the_gets_rows`). The CONTROL is the
-/// query reaching the router.
+/// is copied, and the get keeps no key. The CONTROL is the query reaching the router.
 #[test]
 fn a_get_that_accepts_any_key_allocates_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
-        #[cfg(wz_on_use)]
-        take_the_gets_rows(&sim, &router, &engine);
         let before = router.seen(|s| s.queries);
         let opts = remote_get().with_parameters_lent_anyke(b"_sn=7..", true);
         let context = core::ptr::from_ref(&ANY_KEY_ENDS)

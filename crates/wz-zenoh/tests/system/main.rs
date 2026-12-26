@@ -29,4 +29,6 @@
     feature = "transport_tcp"
 ))]
 
+use wz_test_panics as _;
+
 mod files;

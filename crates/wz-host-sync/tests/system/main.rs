@@ -6,4 +6,6 @@
 //! unjoined. The order of the threads around them is the model checker's (`tests/model_locks.rs`). A
 //! test of a file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;

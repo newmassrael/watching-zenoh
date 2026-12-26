@@ -23,7 +23,7 @@
 //!
 //! [`PinnedQuery`]: crate::query::pinned::PinnedQuery
 
-use crate::keyexpr_match::KeyFacts;
+use crate::keyexpr_match::AskedKey;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
 use crate::sample::{QosLevel, SourceRef};
@@ -63,8 +63,7 @@ pub struct PinnedQuery<'q> {
     /// The zid the link's key proved, as each queryable is shown it (decision D12).
     pub(super) requester: Option<[u8; 16]>,
     /// The key, where it lies: the frame, the peer's literal, or the walk's buffer.
-    pub(super) keyexpr: &'q str,
-    pub(super) facts: KeyFacts,
+    pub(super) key: AskedKey<'q>,
     /// What each queryable is shown of the query beside its key.
     pub(super) asked: &'q AskedQuery<'q>,
     /// The value as shareable bytes, which `asked` reads: out of shared memory, or the range
@@ -107,7 +106,7 @@ pub struct AskedQuery<'f> {
     pub(super) ts_stack: Option<crate::ts_stack::TsStack>,
 }
 
-impl PinnedQuery<'_> {
+impl<'q> PinnedQuery<'q> {
     /// The query's request id.
     pub fn rid(&self) -> RequestId {
         self.rid
@@ -132,11 +131,16 @@ impl PinnedQuery<'_> {
         }
     }
 
-    /// Whether the query reaches `row`, by the rule of every fan-out of a query, through the face
-    /// it came over or as the session's own.
-    pub(crate) fn reaches(&self, row: QueryableRef<'_>) -> bool {
+    /// Whether `row` takes the query by what the row alone decides, as in every fan-out of a query,
+    /// through the face it came over or as the session's own.
+    pub(crate) fn heard_by(&self, row: QueryableRef<'_>) -> bool {
         let heard = crate::pubsub::HeardFrom::remote_through(!self.is_own(), self.face);
-        row.reaches(self.keyexpr, self.facts, heard, self.target)
+        row.hears(heard, self.target)
+    }
+
+    /// The query's key, asked of the rows that take the query.
+    pub(crate) fn key(&mut self) -> &mut AskedKey<'q> {
+        &mut self.key
     }
 
     /// Where the walk of the queryables stands.
@@ -167,7 +171,7 @@ impl PinnedQuery<'_> {
             attachment_shared: self.attachment_shared,
             #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
             ts_stack: asked.ts_stack.as_ref(),
-            ..QueryRef::new(self.rid, self.keyexpr, self.qos)
+            ..QueryRef::new(self.rid, self.key.text(), self.qos)
         }
     }
 }
@@ -334,8 +338,7 @@ impl QueryPeer {
             target: crate::request_routing_context::read_request_target(request),
             qos,
             requester: self.requester(),
-            keyexpr,
-            facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
+            key: AskedKey::new(keyexpr),
             asked: asked.insert(shown),
             value: value.as_ref().map(|(_, bytes)| bytes),
             attachment_shared: attachment.as_ref(),
@@ -374,8 +377,7 @@ impl QueryAsk<'_> {
             target: self.parts.target,
             qos: self.parts.qos,
             requester: None,
-            keyexpr,
-            facts: KeyFacts::of(keyexpr),
+            key: AskedKey::new(keyexpr),
             asked: asked.insert(AskedQuery {
                 parameters: carried.parameters.map(|(stated, flag)| {
                     if flag.is_empty() {
@@ -489,7 +491,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;
         type GetPresence = crate::session_tables::Absent;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
         type Published<Row> = crate::session_tables::Unpublished;
     }
@@ -518,7 +520,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;
         type GetPresence = crate::session_tables::Absent;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
         type Published<Row> = crate::session_tables::Unpublished;
     }
@@ -527,7 +529,7 @@ mod tests {
     /// told before its row was written: the one id a call hands the program, as upstream's
     /// dispatch hands each queryable its own (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
     /// The queryable reached is the second declared, so an id counted from zero or from the first
-    /// is not it. Turned red by a row written with no word to its callback (`write_listener` in
+    /// is not it. Turned red by a row written with no word to its callback (`write_row` in
     /// `session_tables`).
     #[test]
     fn a_pinned_queryables_callback_holds_the_id_its_declaration_returned() {

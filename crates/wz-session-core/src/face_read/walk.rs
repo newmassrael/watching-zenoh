@@ -70,11 +70,6 @@ const RUN_UNITS: usize = 32;
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
-    /// Whether a take may leave a Query with the walk's hand for the walk to have it handed once
-    /// the take returned ([`AskPlace::after_take`](crate::driver_loop::AskPlace::after_take)):
-    /// not one whose own walk of a datagram hands each Query it reads.
-    const LEAVES_QUERIES: bool = true;
-
     /// The most units one walk takes of a link that keeps holding input: a receive whose own
     /// reads are bounded otherwise (a group's step) has none, and answers by its own bound
     /// ([`Self::holds_input`]).
@@ -89,22 +84,30 @@ pub trait FaceRx {
     }
 
     /// What the link holds walked at `now_ms`: a unit, and on a unit at a time for as long as the
-    /// next lies whole in it and `sink` reads on to it ([`EventSink::reads_on`]), up to `most`
-    /// units, nothing read of the link's stack for those that follow. How many were taken: the
-    /// walk bounds its run by them, however many one take brings.
+    /// link holds more and `sink` reads on to it ([`EventSink::reads_on`]), up to `most` units, or to
+    /// a record left for `sink` to hand ([`Self::leaves_record`]). How many were taken, a unit read
+    /// on past such a record counted again: the walk bounds its run by them, however many one take
+    /// brings.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize;
 
-    /// The walk's hand is done with the Query the last take left it ([`Self::LEAVES_QUERIES`]):
-    /// what the link left it in may be read into again. Nothing for a receive that leaves none.
-    fn let_go(&mut self) {}
+    /// Whether the last take left a record in its sink's place ([`EventSink::ask_place`]), the unit it
+    /// lies in held still: the walk has it handed ([`EventSink::hand_asked`]) with no frame of the
+    /// take under the program, and the next take reads on from it, or the walk's end lets go of the
+    /// unit ([`Self::end`]). The receive holds input meanwhile ([`Self::holds_input`]). Never, for a
+    /// receive whose sink is handed each record as it is read.
+    fn leaves_record(&self) -> bool {
+        false
+    }
 
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
-    /// Whether the link holds input the next take reads with no wait: what it already took from
-    /// its stack, or the rest of a unit its stack holds behind a read that filled its buffer. Asked
-    /// once after each take, what it left handed ([`Self::let_go`]), and the walk's end tells the
-    /// last answer ([`Walked`]), so what a wait is told of the link is no second ask.
+    /// Whether the link held input as the last take ended, which the next one reads with no wait: what
+    /// it already took from its stack, or the rest of a unit its stack holds behind a read that filled
+    /// its buffer. Asked once after each take, and by a walk that serves its face's time and takes
+    /// nothing, whose answer is the link's as it stands; the walk's end tells the last answer
+    /// ([`Walked`]), so what a wait is told of the link is no second ask. Input that came in behind
+    /// the take is the next walk's, which the link's own word of it makes due.
     fn holds_input(&self) -> bool;
 
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
@@ -149,10 +152,14 @@ pub trait HandedRx: FaceRx {
 /// row holds it, what the hand each walk hands records to is made of (`B`), owned beside the
 /// receive, and the takes of the link's input its walks made, counted modulo `usize` so the
 /// difference of two readings is the takes made between them.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the count beside what lies ahead of the
+/// read in its row, and the receive, whose end each step reads, beside the start of the records.
+#[repr(C)]
 pub struct FaceRead<R, B = ()> {
+    taken: usize,
     rx: R,
     beside: B,
-    taken: usize,
 }
 
 impl<R> FaceRead<R> {
@@ -383,8 +390,16 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.takes_another()
     }
 
+    fn passes_interests(&self) -> bool {
+        self.0.passes_interests()
+    }
+
     fn leaves_request(&mut self) -> bool {
         self.0.leaves_request()
+    }
+
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.0.leaves_long_request(wire)
     }
 
     fn end_records(&mut self) {
@@ -522,12 +537,12 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // handshake's deadline goes and the lease's and keep-alive's are read from the establishment,
     // which the session stamped by its own reading as it took the unit; a deadline that reading
     // has not reached yet stands in the link's due for the next walk.
-    //
-    // A Query a take left the hand is handed here, on none of the take's frames, before what
-    // followed it is read (`EventSink::ask_place`).
     let first = if due { 1 } else { R::RUN };
     let mut run = rx.take_held(now_ms, first, hand);
-    hand_left(rx, hand);
+    // A record the take left is handed before anything else is read or served.
+    if rx.leaves_record() {
+        hand.hand_asked();
+    }
     let took = run != 0;
     *taken = taken.wrapping_add(run);
     // A unit that took the session out of its establishment (the peer's Close) is served after
@@ -561,7 +576,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
             return if run == 0 { Walked::Done } else { Walked::Held };
         }
         let units = rx.take_held(now_ms, R::RUN.saturating_sub(run), hand);
-        hand_left(rx, hand);
+        if rx.leaves_record() {
+            hand.hand_asked();
+        }
         *taken = taken.wrapping_add(units);
         run = run.wrapping_add(units);
         // One that brought nothing: the link is asked after it as after any other.
@@ -570,25 +587,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
     Walked::Done
 }
 
-/// Hand `hand` the Query a take of `rx` left it, where one may (`FaceRx::LEAVES_QUERIES`), and
-/// have `rx` let go of what it lies in.
-#[inline(always)]
-fn hand_left<R: FaceRx, H: EventSink>(rx: &mut R, hand: &mut H) {
-    let left = hand.ask_place().is_some_and(|place| place.holds());
-    if !R::LEAVES_QUERIES {
-        debug_assert!(!left, "a Query is left that no walk hands");
-        return;
-    }
-    if left {
-        hand.hand_asked();
-        rx.let_go();
-    }
-}
-
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
 /// elsewhere.
 impl<R: FaceRx + ?Sized> FaceRx for &mut R {
-    const LEAVES_QUERIES: bool = R::LEAVES_QUERIES;
     const RUN: usize = R::RUN;
 
     fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
@@ -599,8 +600,8 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
         (**self).take_held(now_ms, most, sink)
     }
 
-    fn let_go(&mut self) {
-        (**self).let_go();
+    fn leaves_record(&self) -> bool {
+        (**self).leaves_record()
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -641,6 +642,7 @@ impl<R: HandedRx + ?Sized> HandedRx for &mut R {
 mod tests {
     use super::*;
     use crate::driver_loop::{InPlaceRecord, IterationEvent};
+    use alloc::{vec, vec::Vec};
 
     /// A face's receive that hands one event a unit: `held` units in its link, a session that
     /// ends at a serve where `ends`, established or not, established by its next unit where
@@ -758,6 +760,87 @@ mod tests {
         assert_eq!(read.taken(), 3);
         assert_eq!(hand.handed, 3, "each unit handed");
         assert_eq!(rx.served, 0, "a run that took input serves nothing");
+    }
+
+    /// A record a take leaves is handed before the session is served or the link read again, and the
+    /// receive is told the walk's end with the unit still its own where the hand reads no further.
+    /// Turned red by a walk that serves or takes with a record left (`FaceRx::leaves_record`), or
+    /// that hands one where none was left.
+    #[test]
+    fn a_record_a_take_leaves_is_handed_before_anything_else() {
+        type Told = core::cell::RefCell<Vec<&'static str>>;
+        /// A receive whose next `records` takes each leave one.
+        struct Leaving<'t> {
+            told: &'t Told,
+            records: usize,
+            left: bool,
+        }
+        impl FaceRx for Leaving<'_> {
+            fn take_held<F: EventSink>(&mut self, _: u64, _: usize, _: &mut F) -> usize {
+                self.told.borrow_mut().push("take");
+                self.left = self.records != 0;
+                self.records = self.records.saturating_sub(1);
+                usize::from(self.left)
+            }
+            fn leaves_record(&self) -> bool {
+                self.left
+            }
+            fn serve<F: EventSink>(&mut self, _: u64, _: &mut F) -> bool {
+                self.told.borrow_mut().push("serve");
+                false
+            }
+            fn holds_input(&self) -> bool {
+                self.left
+            }
+            fn established(&self) -> bool {
+                true
+            }
+            fn end<F: EventSink>(&mut self, _: &mut F) {
+                self.told
+                    .borrow_mut()
+                    .push(if self.left { "end, held" } else { "end" });
+            }
+        }
+        struct Handing<'t>(&'t Told, bool);
+        impl EventSink for Handing<'_> {
+            fn record(&mut self, _record: InPlaceRecord<'_, '_>) {}
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+            fn hand_asked(&mut self) {
+                self.0.borrow_mut().push("hand");
+            }
+            fn reads_on(&self) -> bool {
+                self.1
+            }
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let walked = |records, input, reads_on| {
+            let told = Told::default();
+            let rx = Leaving {
+                told: &told,
+                records,
+                left: false,
+            };
+            let mut hand = Handing(&told, reads_on);
+            let walked = FaceRead::over(rx).walk(input, 0, &mut hand);
+            (walked, told.take())
+        };
+        assert_eq!(
+            walked(2, ReadInput::Due, true),
+            (
+                Walked::Done,
+                vec!["take", "hand", "serve", "take", "hand", "take", "end"]
+            )
+        );
+        assert_eq!(
+            walked(2, ReadInput::Resume, false),
+            (Walked::Held, vec!["take", "hand", "end, held"])
+        );
+        assert_eq!(
+            walked(0, ReadInput::Due, true),
+            (Walked::Done, vec!["take", "serve", "end"]),
+            "CONTROL: a take that left none"
+        );
     }
 
     /// Turned red by a run that reads past the unit of a link still in its handshake.

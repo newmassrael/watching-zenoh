@@ -99,31 +99,21 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
-#[cfg(not(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-)))]
-use wz_platform::sync::Lock as PoolsLock;
-#[cfg(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "message-payload",
-    feature = "segment-sender",
-    feature = "transfer-endpoint"
-))]
-use wz_platform::sync::ThreadsLock as PoolsLock;
+use wz_platform::sync::Lock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limits::SessionLimits;
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+use wz_session_core::shared_key_ids::{
+    give_heap_block, heap_block, BlockDoor, BLOCK_ALIGN, PLACE_BYTES,
+};
 
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -596,7 +586,112 @@ const TOKEN_POOLS: usize = cfg!(all(feature = "object-pool", feature = "query"))
 
 /// How many pools there are: one for each kind, then the pool of the payload arena, then the pool
 /// of cancellation tokens where the build has one.
-const POOLS: usize = PAYLOADS_END + TOKEN_POOLS;
+const POOLS: usize = PAYLOADS_END + TOKEN_POOLS + DICTIONARY_POOLS;
+
+/// The pool of the dictionaries of key ids, after every other: a build that reads none from a
+/// document, and one whose region is its image's own memory, has none.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+pub(crate) const DICTIONARY_POOL: usize = PAYLOADS_END + TOKEN_POOLS;
+
+/// How many pools hold dictionaries of key ids.
+const DICTIONARY_POOLS: usize = cfg!(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+)) as usize;
+
+/// The dictionaries the build's pools hold: the one the sessions a program opens from one document
+/// share. Another's block is the heap's ([`DICTIONARY_DOOR`]).
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+const BUILT_DICTIONARIES: usize = 1;
+
+/// The place of a dictionary's block.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+#[repr(C, align(16))]
+struct DictionaryPlace([core::mem::MaybeUninit<u8>; PLACE_BYTES]);
+
+/// Where the block of a dictionary a document states is taken: its place in the pools, so an open
+/// that reads one takes nothing of the program's heap, or the heap where the place is held or the
+/// dictionary is wider.
+// SAFETY: a slot of the pools lies on `SLOT_ALIGN`, is its holder's alone and is given back by its
+// address once; any other place is the heap's block, given back as such.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+pub(crate) const DICTIONARY_DOOR: &BlockDoor =
+    &unsafe { BlockDoor::new(take_dictionary, give_dictionary) };
+
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+const _: () = assert!(BLOCK_ALIGN <= SLOT_ALIGN);
+
+/// A block of at least `bytes` bytes for a dictionary, and the bytes it has.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+fn take_dictionary(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+    dictionary_place(&RESERVED, bytes).or_else(|| heap_block(bytes))
+}
+
+/// The dictionary's place of the context `reserved` holds, where it is free and holds `bytes`
+/// bytes, and the bytes it has: the process's, or a test's own.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+fn dictionary_place(reserved: &impl Holder, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+    const PLACE: usize = slot_size::<DictionaryPlace>();
+    if bytes > PLACE {
+        return None;
+    }
+    let place = reserved.hold(|reserved| reserved.region()?.take_unrefused(Kind::Dictionary))?;
+    Some((place, PLACE))
+}
+
+/// Give back a block [`take_dictionary`] answered.
+///
+/// # Safety
+/// As [`BlockDoor::new`] states of `give`.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+unsafe fn give_dictionary(at: NonNull<u8>, bytes: usize) {
+    if !give_back(at) {
+        // SAFETY: the caller's: a block that is no place of the pools is the heap's.
+        unsafe { give_heap_block(at, bytes) };
+    }
+}
 
 #[cfg(all(feature = "object-pool", feature = "query"))]
 const _: () = assert!(
@@ -769,7 +864,48 @@ impl Plan {
                     tokens,
                 );
         }
+        #[cfg(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        ))]
+        {
+            // Counted by the build's plan alone ([`Self::with_the_builds_dictionaries`]).
+            plan = plan.with::<DictionaryPlace>(Kind::Dictionary, 0);
+        }
         plan
+    }
+
+    /// This plan with the places of the dictionaries the build's own pools hold, which no count a
+    /// program states sizes; the plan itself in a build whose pools hold none.
+    const fn with_the_builds_dictionaries(self) -> Self {
+        #[cfg(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        ))]
+        {
+            let mut plan = self;
+            put_class(&mut plan.classes, DICTIONARY_POOL, BUILT_DICTIONARIES, None);
+            plan
+        }
+        #[cfg(not(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        )))]
+        {
+            self
+        }
+    }
+
+    /// The build's pools at `objects`: those a program's counts make and the library's own.
+    #[cfg(test)]
+    fn of_the_build(objects: &Counts) -> Result<Self, Unplanned> {
+        Self::laid(objects).with_the_builds_dictionaries().checked()
     }
 
     /// This plan with the pool of `kind`: `count` slots, each of the bytes a slot for a `T` takes.
@@ -1188,18 +1324,36 @@ impl Pools {
             self.table.capacity(pool) == 0 || size <= self.table.size(pool),
             "an object is taken from the pool of its own kind, whose slots hold it"
         );
-        let size = self.table.size(pool);
+        let slot = self.slot_out(pool);
+        self.counted(Some(pool), self.table.size(pool), slot)
+    }
+
+    /// A free slot of `pool`, marked as out.
+    #[inline(always)]
+    fn slot_out(&mut self, pool: usize) -> Option<NonNull<u8>> {
         let marks = self.marks_of(pool);
-        let slot = self
-            .table
+        self.table
             .take_place(pool)
             .zip(marks)
             .map(|((at, slot), marks)| {
                 // SAFETY: slot `at` of the pool these marks are of.
                 unsafe { mark(marks, at) };
                 slot
-            });
-        self.counted(Some(pool), size, slot)
+            })
+    }
+
+    /// [`Self::take`] for a taker that has another place to go to: a pool with no free slot
+    /// refuses it nothing, so no refusal is counted.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    fn take_unrefused(&mut self, kind: Kind) -> Option<NonNull<u8>> {
+        let pool = kind as usize;
+        let slot = self.slot_out(pool)?;
+        self.counted(Some(pool), self.table.size(pool), Some(slot))
     }
 
     /// A block of at least `bytes` bytes from the payload arena, and the bytes it has; `None`
@@ -1923,11 +2077,11 @@ unsafe impl Send for Reserved {}
 /// The library's context of the process: with the lock it is held behind, the one word the process
 /// writes for it. The lock is its once-word: the context is looked for and laid in one hold of it,
 /// so of two threads that make the first object at once one lays it and the other finds it laid. In
-/// a library with a handle several of the program's threads may call, it keeps threads out in a build
-/// of one thread too: the text of such a call's refusal lies in a block of here, taken by that call
-/// and given back by the thread that read it. No other library's pools are reached by two threads
-/// there, and their lock is the build's own.
-static RESERVED: PoolsLock<Reserved> = PoolsLock::new(Reserved::NONE);
+/// a build of one thread it is that build's own and keeps none out: a handle several threads may
+/// call takes nothing from here, its refusals told by sentences of the image
+/// (`crate::refusal_slot::tell_refusal`), but a segment sender's split, which joins each piece in a
+/// block of here: the splits keep one another out themselves (`crate::segment_sender`).
+static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
@@ -1950,7 +2104,7 @@ trait Holder {
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R;
 }
 
-impl Holder for PoolsLock<Reserved> {
+impl Holder for Lock<Reserved> {
     #[inline(always)]
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
         self.with(f)
@@ -2077,7 +2231,8 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
     #[cfg(feature = "object-pool")]
     cancellation_tokens: Some(BUILT_TOKENS),
     ..Counts::NONE
-});
+})
+.with_the_builds_dictionaries();
 
 /// How many of an entity one session holds: `value`, the limit the library opens a session under,
 /// within `CEILING`, the build's value of it, which sizes the pool; `None` where the limit holds no
@@ -2392,7 +2547,8 @@ fn first_plan() -> Option<&'static Plan> {
 fn first_plan() -> Option<&'static Plan> {
     extern crate std;
     static PLAN: std::sync::OnceLock<Option<Plan>> = std::sync::OnceLock::new();
-    PLAN.get_or_init(|| Plan::of(&test_counts()?).ok()).as_ref()
+    PLAN.get_or_init(|| Plan::of_the_build(&test_counts()?).ok())
+        .as_ref()
 }
 
 /// The counts of this crate's unit-test binary: the build's once for each test the runner runs
@@ -2860,59 +3016,27 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
     true
 }
 
-/// A number read beside another thread of the host that holds the lock the context is held behind:
-/// the host's threads are the subject.
+/// A number read under the lock the context is held behind.
 #[cfg(all(test, feature = "advanced", feature = "os-host", any(unix, windows)))]
 mod lock_tests {
     use super::*;
 
-    /// A number is read while another thread holds the lock the context is held behind: the read
-    /// takes the locale's handle under the lock and reads after it, so no holder of the lock keeps
-    /// a time from being read and no path of the read takes the lock again. Turned red by a read
-    /// under the lock (`c_reader` reading inside `RESERVED.with`), which waits here until the
-    /// test gives up on it.
+    /// A number is read while the lock the context is held behind is held: the read takes the
+    /// locale's handle under the lock and reads after it, so no holder of the lock keeps a time
+    /// from being read and no path of the read takes the lock again. The holder is the reading
+    /// thread itself, which a read that takes the lock never gets past. Turned red by such a read.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
                   cannot call"
     )]
-    fn a_number_is_read_while_another_thread_holds_the_context() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-        // A handle of the C library's is no thread's own: the reader thread is handed it.
-        struct Handed(crate::os::CReader);
-        // SAFETY: the locale is read by one thread at a time here, as the C library allows.
-        unsafe impl Send for Handed {}
-        let reader = Handed(c_reader().expect("the test binary's region and its C locale"));
-        let (held, is_held) = mpsc::channel();
-        let (go, may_go) = mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            RESERVED.with(|_| {
-                held.send(())
-                    .expect("the test waits for the lock to be held");
-                let _ = may_go.recv_timeout(Duration::from_secs(30));
-            });
-        });
-        is_held.recv().expect("the holder holds the lock");
-        let (read, was_read) = mpsc::channel();
-        let readers = std::thread::spawn(move || {
-            // Moved whole, as a closure moves only the field it names.
-            let handed = reader;
-            // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
-            // context's, which is never let go while the test runs.
-            let number = unsafe { handed.0.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
-            let _ = read.send(number);
-        });
-        let answered = was_read.recv_timeout(Duration::from_secs(10));
-        let _ = go.send(());
-        holder.join().expect("the holder lets go");
-        readers.join().expect("the reader ends");
-        assert_eq!(
-            answered,
-            Ok(1.5),
-            "the read waited for the lock another thread held"
-        );
+    fn a_number_is_read_while_the_context_is_held() {
+        let reader = c_reader().expect("the test binary's region and its C locale");
+        // SAFETY: a NUL-terminated literal and no end, and the locale is the test binary's
+        // context's, which is never let go while the test runs.
+        let read = || unsafe { reader.strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
+        assert_eq!(RESERVED.with(|_| read()), 1.5);
     }
 }
 
@@ -3775,7 +3899,7 @@ mod tests {
     fn the_plan_worked_out_when_compiled_is_the_one_the_counts_make() {
         assert_eq!(
             BUILT_PLAN,
-            built_counts().and_then(|objects| Plan::of(&objects))
+            built_counts().and_then(|objects| Plan::of_the_build(&objects))
         );
         assert!(BUILT_PLAN.is_ok(), "the build's counts make pools");
     }
@@ -3833,7 +3957,7 @@ mod tests {
                 };
                 assert_eq!(
                     open_plan(&held),
-                    Plan::laid(&objects),
+                    Plan::laid(&objects).with_the_builds_dictionaries(),
                     "{limits:?} {held:?}"
                 );
                 compared += 1;
@@ -4512,6 +4636,59 @@ mod tests {
                 }
             });
         });
+    }
+
+    /// The one place of the pools for a dictionary is lent to one block at a time and to none wider
+    /// than it, a block that finds it held is no refusal of the pool, and it is lent again once it
+    /// is given back. The CONTROL is a dictionary of the build's most entries, each as wide as a
+    /// list may be beside its keys, which it holds. Turned red by a place lent twice or not given
+    /// back, or by a refusal counted for a dictionary the heap takes.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    #[test]
+    fn the_place_of_a_dictionary_is_lent_to_one_at_a_time() {
+        let reserved = core::cell::RefCell::new(Reserved::apart());
+        let (place, bytes) =
+            dictionary_place(&reserved, PLACE_BYTES).expect("CONTROL: the build's widest");
+        assert!(bytes >= PLACE_BYTES);
+        assert_eq!(dictionary_place(&reserved, 1), None, "held");
+        reserved.hold(|reserved| {
+            let pools = reserved.pools_mut().expect("the region of the first take");
+            assert_eq!(pools.pool_report(DICTIONARY_POOL).refused, 0);
+            assert!(pools.give_back(place));
+        });
+        assert_eq!(dictionary_place(&reserved, bytes + 1), None, "too wide");
+        let again = dictionary_place(&reserved, 1).expect("the place given back");
+        assert_eq!(again, (place, bytes));
+        reserved.hold(|reserved| {
+            assert!(reserved
+                .pools_mut()
+                .is_some_and(|pools| pools.give_back(place)));
+        });
+    }
+
+    /// The build's pools hold one dictionary and a program's own none, whose dictionaries are the
+    /// heap's. Turned red by a place laid in the memory a program counted.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    #[test]
+    fn the_builds_pools_alone_hold_a_dictionary() {
+        let built = BUILT_PLAN.expect("the build's counts make pools");
+        assert_eq!(built.slots()[DICTIONARY_POOL], 1);
+        assert!(built.sizes()[DICTIONARY_POOL] >= PLACE_BYTES);
+        let stated = Plan::laid(&Counts {
+            configs: 1,
+            ..Counts::NONE
+        });
+        assert_eq!(stated.slots()[DICTIONARY_POOL], 0);
     }
 
     /// An open whose config states as many of a held value as the region holds is admitted, and

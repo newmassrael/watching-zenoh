@@ -17,10 +17,12 @@
 //! wire holds all the router had to say.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use wz_capture::interest::InterestKind;
 use wz_capture::{Dissection, FlowDissection};
 use wz_codecs::push::PushOwnedVariant;
+use wz_codegen_build::data;
 use wz_integration_tests::wire_tap::{
     recorded_wire, sweep_single_byte_damage, Side, RECORDED_DIALER_PORT, RECORDED_LISTENER_PORT,
 };
@@ -30,9 +32,17 @@ use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 use wz_session_core::passive::Direction;
 use wz_session_core::put_payload::{layout, PutPayload};
 
-const PUBLISHING: &str = "captures/upstream/zenoh-1-10-2-session-publishing.pcap";
-const SUBSCRIBING: &str = "captures/upstream/zenoh-1-10-2-session-subscribing.pcap";
-const ROUTED: &str = "captures/upstream/zenoh-1-10-2-session-routed.pcap";
+fn publishing() -> PathBuf {
+    data("captures/upstream/zenoh-1-10-2-session-publishing.pcap")
+}
+
+fn subscribing() -> PathBuf {
+    data("captures/upstream/zenoh-1-10-2-session-subscribing.pcap")
+}
+
+fn routed() -> PathBuf {
+    data("captures/upstream/zenoh-1-10-2-session-routed.pcap")
+}
 
 /// The half the router wrote. A flow's `Direction::A` is its lesser endpoint's, the addresses
 /// are one, and the listener's port is the lesser.
@@ -48,8 +58,8 @@ struct Session {
 }
 
 impl Session {
-    fn read(path: &'static str) -> Self {
-        let file = std::fs::read(wz_codegen_build::data(path)).expect("the capture is read");
+    fn read(capture: PathBuf) -> Self {
+        let file = std::fs::read(capture).expect("the capture is read");
         let dissection = Dissection::from_pcap(&file).expect("the capture dissects");
         assert_eq!(dissection.flows().len(), 1, "one connection is one flow");
         Session { file, dissection }
@@ -146,7 +156,7 @@ fn put_payload(record: &NetworkMessage) -> Vec<u8> {
 /// session below reads a Push as proof of routing, which this one's silence is the control of.
 #[test]
 fn a_router_with_nothing_to_route_says_no_more_than_its_handshake() {
-    let session = Session::read(PUBLISHING);
+    let session = Session::read(publishing());
     assert_eq!(session.messages(ROUTER), ["Init", "Open", "KeepAlive"]);
     assert_eq!(session.record_names(ROUTER), [""; 0]);
     assert_eq!(session.messages(WZ), ["Init", "Open", "Frame", "Frame"]);
@@ -157,7 +167,7 @@ fn a_router_with_nothing_to_route_says_no_more_than_its_handshake() {
 /// above because the wire is sound, not because it takes anything.
 #[test]
 fn damage_to_what_the_router_wrote_is_refused() {
-    let wire = recorded_wire(&Session::read(PUBLISHING).file);
+    let wire = recorded_wire(&Session::read(publishing()).file);
     let sweep = sweep_single_byte_damage(
         &wire,
         Side::FromListener,
@@ -177,7 +187,7 @@ fn damage_to_what_the_router_wrote_is_refused() {
 /// withdrawn or answered by either side.
 #[test]
 fn a_subscription_is_the_one_interest_of_its_session() {
-    let session = Session::read(SUBSCRIBING);
+    let session = Session::read(subscribing());
     assert_eq!(session.messages(ROUTER), ["Init", "Open", "KeepAlive"]);
     assert_eq!(session.record_names(WZ), ["Declare", "Declare"]);
 
@@ -199,7 +209,7 @@ fn a_subscription_is_the_one_interest_of_its_session() {
 /// key the router spelled through the prefix the subscriber declared.
 #[test]
 fn a_routed_sample_is_read_as_it_was_published() {
-    let session = Session::read(ROUTED);
+    let session = Session::read(routed());
     assert_eq!(
         session.messages(ROUTER),
         ["Init", "Open", "Frame", "Frame", "KeepAlive"]
@@ -240,8 +250,8 @@ const IN_NO_SESSION: [(&str, &str); 8] = [
 #[test]
 fn the_sessions_and_the_reasons_cover_the_declared_message_names() {
     let mut names = BTreeSet::new();
-    for path in [PUBLISHING, SUBSCRIBING, ROUTED] {
-        names.extend(Session::read(path).names());
+    for capture in [publishing(), subscribing(), routed()] {
+        names.extend(Session::read(capture).names());
     }
     for (name, why) in IN_NO_SESSION {
         assert!(names.insert(name.to_string()), "{name} is read, not: {why}");

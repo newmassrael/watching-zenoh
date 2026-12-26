@@ -465,8 +465,8 @@ std::thread_local! {
 }
 
 /// The `WSAPoll`s for room [`poll_writable`] made on this thread, which the tests of a write
-/// count.
-#[cfg(test)]
+/// count. The heap profile's: its links write where a socket has room.
+#[cfg(all(test, not(feature = "session-slot")))]
 pub(crate) fn writable_polls() -> usize {
     WRITABLE_POLLS.with(core::cell::Cell::get)
 }

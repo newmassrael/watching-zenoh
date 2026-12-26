@@ -19,6 +19,8 @@
 //! or `bounded-heapless` on). It is host-test level: no board runs it.
 #![cfg(any(not(feature = "alloc"), feature = "bounded-heapless"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

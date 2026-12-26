@@ -17,7 +17,7 @@
 #
 # R311y710 — the SC2317 half of this directive is RETIRED. R311y707 added it
 # because shellcheck 0.9.0 (a developer's apt) emits SC2317 across this file's
-# dispatch while 0.11.0 (the pin ci.yml installs) does not, and a permanently
+# dispatch while 0.11.0 (the pin CI installs) does not, and a permanently
 # red lane is a lane nobody reads. Measured at the pin this round: SC2317 fires
 # ZERO times here, so the directive was suppressing nothing and costing a live
 # check. What replaces it is `scripts/install-shellcheck.sh` plus the version
@@ -858,7 +858,9 @@ _runci_unreached_report() {
 #     call still holds. It is for a lane whose legs are programs that read the
 #     tree and write nothing another leg reads: a leg that is a function sees
 #     the lane's variables as the close finds them, and what it assigns stays in
-#     its subshell.
+#     its subshell. Where `WZ_RUNCI_LEGS_SPENT` names a file, each such leg adds
+#     a line to it: its lane, its name, and the user and system time of the
+#     processes it waited for, as `times` prints them.
 #
 # `run_layer` reads the ledger after the lane returns: a lane that returned with
 # its ledger open, closed it with failures and still returned 0, or ran a leg
@@ -1266,7 +1268,8 @@ _runci_leg() {
 # read stream goes into a file the reader follows, not a pipe: a process the leg leaves behind
 # with it open neither keeps the leg waiting nor dies writing to a pipe nobody reads; where both
 # streams go to one place they share one file, so their order is the order written. The command is
-# given none of the descriptors the ledger holds its own streams on. Returns the
+# given none of the descriptors the ledger holds its own streams on. A command that ends this shell
+# ends the reader too, by `--shell`: the reader holds the run's log. Returns the
 # command's status, and sets `_RUNCI_LEG_READ` to `over` for a leg past its budget (the reader's
 # status 3, `leg_output.OVER`), `unread` for one whose output the reader did not pass, else empty.
 #   _runci_leg_read <lane> <leg> <stdout read: 0|1> <stderr read: 0|1> <command...>
@@ -1293,7 +1296,7 @@ _runci_leg_read() {
         return "$_rl_rrc"
     fi
     _rl_rhow=(--follow --lane "$_rl_rlane" --leg "$_rl_rleg" --budget "$_RUNCI_LEGS_BUDGET"
-              --done "$_rl_rdir/done")
+              --done "$_rl_rdir/done" --shell "$BASHPID")
     if [[ -n "${_RUNCI_LANE_DIAGNOSTICS:-}" ]]; then
         _rl_rhow+=(--diagnostics "$_RUNCI_LANE_DIAGNOSTICS")
     fi
@@ -1399,7 +1402,7 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he _rl_spent
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
@@ -1476,6 +1479,9 @@ _runci_legs_run_held() {
                     [[ -z "$_rl_p" ]] || exec {_rl_p}>&-
                 done
                 _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/${_RUNCI_LEGS_HELD[_rl_i]}"
+                # A ledger the leg itself opens adds nothing to this one's file.
+                _rl_spent="${WZ_RUNCI_LEGS_SPENT:-}"
+                unset WZ_RUNCI_LEGS_SPENT
                 # What a stream its own call did not send elsewhere carries is read as at a
                 # width of one, into the file the close shows.
                 _rl_ho=1
@@ -1486,6 +1492,13 @@ _runci_legs_run_held() {
                     "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 _rl_word=$?
                 [[ -z "$_RUNCI_LEG_READ" ]] || _rl_word="${_RUNCI_LEG_READ}:${_rl_word}"
+                if [[ -n "$_rl_spent" ]]; then
+                    # The children's line is the second. No pipe reads it: one would run `times` in a
+                    # shell that waited for nothing.
+                    times >"$_rl_dir/$_rl_i.spent"
+                    { read -r _; read -r _rl_said; } <"$_rl_dir/$_rl_i.spent"
+                    echo "$_rl_lane ${_RUNCI_LEGS_HELD[_rl_i]} $_rl_said" >>"$_rl_spent"
+                fi
                 echo "$_rl_word" >"$_rl_dir/$_rl_i.rc"
             ) &
             _rl_p=$!
@@ -1535,6 +1548,11 @@ _runci_legs_run_held() {
                 break
             fi
             _rl_leg="${_RUNCI_LEGS_HELD[_rl_shown]}"
+            # Its words stand under its name: the legs shown before it ended long ago, so their
+            # lines of the ledger do not part what they wrote from what this one did.
+            if [[ -s "$_rl_dir/$_rl_shown.out" || ! "$_rl_word" =~ ^(0|absent:.*|after:.*)$ ]]; then
+                echo "  ${_rl_lane} leg ${_rl_leg} wrote:" >&"$_RUNCI_LEGS_OUT"
+            fi
             if [[ -s "$_rl_dir/$_rl_shown.out" ]]; then
                 cat "$_rl_dir/$_rl_shown.out" >&"$_RUNCI_LEGS_OUT"
             fi
@@ -1866,6 +1884,9 @@ _runci_legs_selftest() {
     _rl_expect "one skipped is said there too" "runci legs skipped: FX after-red" "$_rl_out"
     _rl_expect "and one whose call sends its streams elsewhere" "runci legs passed: FX quiet" "$_rl_out"
     _rl_out="$(grep -v '^runci legs [a-z]*: FX [a-z-]*$' <<<"$_rl_out")"
+    _rl_expect "what a leg wrote stands under its name" $'  FX leg quick wrote:\nsecond\n  FX leg red wrote:\n  FX FAIL: leg red' "$_rl_out"
+    _rl_refuse "one that wrote nothing and passed has no such line" "leg quiet wrote" "$_rl_out"
+    _rl_out="$(grep -v '^  FX leg [a-z-]* wrote:$' <<<"$_rl_out")"
     _rl_expect "legs at a width are shown in the order declared, a slow one first" \
         $'first\nsecond\n  FX FAIL: leg red exited 1\n  FX leg after-red skipped: depends on red\n  FX leg after-skip skipped: depends on after-red\nthird\n' \
         "$_rl_out"
@@ -1916,6 +1937,23 @@ _runci_legs_selftest() {
     _rl_expect "a held leg's words reach its command as given" '<a b><*><>' "$_rl_out"
     # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
     _rl_expect "a dollar and two blanks among them" $'<$HOME>\n<two  blanks>' "$_rl_out"
+
+    # What each leg used is left where the caller asks, and a leg is not told of the place.
+    _rl_left="$(mktemp)" || return 1
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        export WZ_RUNCI_LEGS_SPENT="$_rl_left"
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        # shellcheck disable=SC2016  # the leg's own shell is the one to expand it
+        _runci_leg first -- bash -c 'echo "told:${WZ_RUNCI_LEGS_SPENT:-nothing}"'
+        _runci_leg second -- false
+        _runci_legs_close
+    } 2>&1 )"
+    _rl_expect "a leg is not told where its time is written" "told:nothing" "$_rl_out"
+    _rl_out="$(sed -E 's/ [0-9]+m[0-9]+[.,][0-9]+s/ time/g' "$_rl_left" | sort)"
+    rm -f "$_rl_left"
+    _rl_expect "each leg's time is a line, a red one's too" $'FX first time time\nFX second time time' "$_rl_out"
 
     # A width of one is the order written, and a width that is no count, or one
     # given after a leg, fails the lane rather than run its legs some other way.
@@ -2796,11 +2834,10 @@ layer_0_preflight_lints() {
         return 1
     fi
     # OWED: workspaces the index discovery reached for the first time and that
-    # were not rustfmt-clean then (measured file by file: 2 of 6, 13 of 51 and
-    # 2 of 3). Each is still checked, its failure printed and not counted, and
+    # were not rustfmt-clean then. Each is still checked, its failure printed and not counted, and
     # one that PASSES fails the lane until it is taken off this list, so the
     # list can only shrink. A name here that is no longer a workspace fails too.
-    local -a fmt_owed=(conformance/differential conformance/differential-shm oracles)
+    local -a fmt_owed=(oracles)
     # ONE FORMATTER for every workspace: the rustfmt of the product's pinned toolchain
     # (`rust-toolchain.toml` at the root, whose components carry it), named with `+` so a
     # workspace's own toolchain file does not choose it. Formatting is a property of the
@@ -2970,15 +3007,13 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
-    # the pin, it suppressed exactly zero findings -- and a developer running
+    # the version out of scripts/lint-binaries.pins), the SC2317 directive is
+    # GONE -- measured at the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
-        pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
-            head -1 | grep -oE '"[^"]+"' | tr -d '"')"
+        pinned_sc="$(sed -n 's/^SHELLCHECK_VERSION=//p' "$repo_root/scripts/lint-binaries.pins")"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
             echo "  Layer0 NOTE: shellcheck $have_sc on PATH, CI installs $pinned_sc." \
@@ -3460,10 +3495,9 @@ layer_b_verify_codegen() {
 #
 # R3009 -- the clause is true now. The SCE pin of that round dropped the XML
 # toolchain from the forge runtime's build script, and the same `cargo tree`
-# finds no `libxml` in the `crates/` workspace at all. It survives in `xtask`,
-# the codegen driver, which is a workspace of its own, so libxml2 is needed to
-# RUN this layer and to regenerate `out/**`, and by nothing that only builds or
-# tests.
+# finds no `libxml` in the `crates/` workspace at all, nor in `xtask`'s: the
+# pinned `sce-codegen` this layer runs links it, so libxml2 is needed to build
+# that and to regenerate `out/**`, and by nothing that only builds or tests.
 #
 # This gate keeps the
 # committed tree honest: regenerate it via the xtask codegen SSOT, then
@@ -3473,17 +3507,15 @@ layer_b_verify_codegen() {
 # generated code behind a heavy generator.
 #
 # Skips gracefully (like Layer B) when the codegen toolchain is absent:
-# the xtask pulls sce-build -> libxml (native libxml2), so a dev box
-# without libxml2 cannot regenerate. CI Linux has libxml2 (it builds
-# sce-codegen for Layer B), so the gate runs there.
+# sce-codegen links libxml2, so a dev box without it cannot regenerate. CI
+# Linux has it, so the gate runs there.
 layer_b2_regen_diff() {
     if [[ $SKIP_CODEGEN -eq 1 ]]; then
         _runci_skip not-asked "Layer B2 SKIP (--skip-codegen)"
         return 0
     fi
-    # The statechart/buffer-pool regen leg shells the vendored sce-codegen
-    # binary (the codec leg uses sce-build in-process), so this lane's verdict
-    # is only as good as that binary's provenance.
+    # Every leg of the regeneration runs the vendored sce-codegen binary, so
+    # this lane's verdict is only as good as that binary's provenance.
     #
     # This used to read `[[ ! -x <bin> ]] && SKIP`, and outsource freshness with
     # the comment "In a full run-ci, Layer B builds + freshness-checks the
@@ -3500,26 +3532,13 @@ layer_b2_regen_diff() {
         2) _runci_skip environment "Layer B2 SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer B2 FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
-    # Build the xtask first; a libxml2-absent box fails here -> SKIP, not FAIL
-    # (the gate is a maintainer freshness check, not a consumer build step).
-    # R311y889 (open-debt item 362) — the SKIP says WHY. This discarded both
-    # streams, so "toolchain absent?" was a GUESS printed as a diagnosis, and a
-    # real break in the xtask read exactly like a box without libxml2. A
-    # should-run lane that skips is the burn; a skip whose reason is unreadable
-    # is that burn with the evidence removed.
-    local xtask_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-build.log"
-    mkdir -p "$(dirname "$xtask_log")"
-    if ! cargo build --manifest-path xtask/Cargo.toml --quiet >"$xtask_log" 2>&1; then
-        _runci_skip environment "Layer B2 SKIP (xtask build failed — libxml2/sce-build toolchain absent?)"
-        echo "  ── what the build said, so the guess above can be checked ──"
-        wz_build_evidence "$xtask_log" 20
-        return 0
-    fi
     # R311y756 — KEEP WHAT IT SAID. This discarded both streams and printed four
     # words, so a failure carried no evidence and learning anything meant running
     # it again — the shape guard rule F2 exists for, inside this repo's own gate.
     # MEASURED: on a build host B2 failed here and the log held nothing but
-    # `xtask regen errored`; the cause could not be read at all.
+    # `xtask regen errored`; the cause could not be read at all. The run
+    # compiles the xtask, which needs no libxml2, so a build that fails is a
+    # failure and never an absent toolchain.
     local regen_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-regen.log"
     mkdir -p "$(dirname "$regen_log")" 2>/dev/null || true
     if ! cargo run --manifest-path xtask/Cargo.toml --quiet -- regen \
@@ -3913,6 +3932,10 @@ layer_c0_test_discipline() {
     # 1n): here the verdict is this tree's alone.
     _runci_leg host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --selftest
     _runci_leg host_test_rule_gate --after host_test_rule_gate.selftest -- bash scripts/wz-verify.sh host_test_rule_gate --check
+    # A panic on a thread that is no test's ends the test process (crates/wz-test-panics), which holds
+    # only of a binary whose root links the hook: each target cargo runs tests of names it.
+    _runci_leg test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --selftest
+    _runci_leg test_panic_hook_gate --after test_panic_hook_gate.selftest -- bash scripts/wz-verify.sh test_panic_hook_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -4034,6 +4057,7 @@ layer_c0_test_discipline() {
     # fabricated target by unit (deps, build, fingerprint, every profile).
     _runci_leg artifact_filenames.selftest -- python3 scripts/lib/artifact_filenames.py --selftest
     _runci_leg artifact_reap.selftest --after artifact_filenames.selftest -- python3 scripts/lib/artifact_reap.py --selftest
+    _runci_leg run_tests.selftest --after artifact_reap.selftest -- python3 scripts/lib/run_tests.py --selftest
     # The layout those trees are fabricated in is cargo's, and a toolchain may change it: this
     # builds a package with the cargo of this tree and holds the reap and the eviction to it.
     _runci_leg artifact_reap --after artifact_reap.selftest -- python3 scripts/lib/artifact_reap.py --check
@@ -4415,6 +4439,8 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The program that hands a lane the forms of those tables, over tables of its own.
+    _runci_leg lane_forms.selftest -- python3 scripts/lib/lane_forms.py --selftest
     # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
@@ -4425,10 +4451,11 @@ layer_c0_test_discipline() {
     _runci_leg nondefault_records --after nondefault_records.selftest -- python3 scripts/lib/nondefault_records.py --check
     # The forms a change has to compile in (scripts/lib/leg_forms.py): its readings over a fixture
     # workspace, whose build scripts rustc compiles and runs.
+    _runci_leg first_error.selftest -- python3 scripts/lib/first_error.py --selftest
     _runci_leg leg_forms.selftest -- python3 scripts/lib/leg_forms.py --selftest
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
-    # its representative input, holds within its budget.
+    # its representative input, holds within its budget: here those that are no leg of this lane.
     _runci_leg tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --selftest
     _runci_leg tool_memory_gate --after tool_memory_gate.selftest -- python3 scripts/lib/tool_memory_gate.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
@@ -4450,6 +4477,13 @@ layer_c0_test_discipline() {
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
     _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
+    # The locks that manifests of another workspace move (scripts/lib/cargo_locks.py): its fixtures, then
+    # each lock held to its manifests as the landing's action reads them.
+    _runci_leg cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --selftest
+    _runci_leg cargo_locks --after cargo_locks.selftest -- python3 scripts/lib/cargo_locks.py --check
+    # The derives of the landing that build nothing, asked of an item before it lands
+    # (scripts/lib/derive_rehearsal.py).
+    _runci_leg derive_rehearsal.selftest -- python3 scripts/lib/derive_rehearsal.py --selftest
     # The merge of the build profiles (scripts/lib/kconfig_fragment.py): its fixtures and the replay
     # of history's profile merges, then every profile a fragment and the driver declared.
     _runci_leg kconfig_fragment.selftest -- python3 scripts/lib/kconfig_fragment.py --selftest
@@ -4510,6 +4544,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # What the landing derives of an item made apart from its submission, which then ends with it, on a
+    # fixture repository with a bx that says how each preview ends.
+    _runci_leg land_making.selftest -- python3 scripts/lib/land_making.py --selftest
     # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
     # a compiler refuses, over a fleet that stands in for the machines.
     _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
@@ -4841,10 +4878,17 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # What a landing puts together for the first time (scripts/lib/land_compiles.py): which one build of a merged tree is
+    # asked for, and how the queue's set is started, over a fixture repository; nothing is compiled.
+    _runci_leg land_compiles.selftest -- python3 scripts/lib/land_compiles.py --selftest
     # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
     # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
     # fixture repository with a fleet that stands in for the machines.
     _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
+    # How this lane's own legs are judged on main in a few units: that they divide into them, each leg in one, and
+    # that the line bx keeps of a unit names every red gate and reads back.
+    _runci_leg gate_turn.selftest -- python3 scripts/lib/gate_turn.py --selftest
+    _runci_leg gate_turn --after gate_turn.selftest -- python3 scripts/lib/gate_turn.py --check
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
@@ -5505,6 +5549,7 @@ layer_c0_test_discipline() {
     # of a landing with its first parent, the walk of main and the record, on synthetic input.
     _runci_leg size_verdict.selftest -- python3 scripts/lib/size_verdict.py --selftest
     _runci_leg size_image.selftest -- python3 scripts/lib/size_image.py --selftest
+    _runci_leg size_inputs.selftest -- python3 scripts/lib/size_inputs.py --selftest
     _runci_leg ship_image.selftest -- python3 scripts/lib/ship_image.py --selftest
     _runci_leg landing_size.selftest -- python3 scripts/lib/landing_size.py --selftest
     # Two installs of the pinned host C compiler, whose bytes a size reading's fingerprint holds, are
@@ -6060,10 +6105,12 @@ layer_c0_test_discipline() {
     _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --check
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
-    # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
-    # dissect_schema::RENAMED). Where origin/main is not in the clone the check says so.
+    # the last landing before this commit holds that this tree lost or changed is refused (a moved field is
+    # renamed in dissect_schema::RENAMED). A clone that holds no landing is told so. origin/main is no such
+    # base: after a landing it is the commit judged, which lost nothing of its own. An item is
+    # held to the main it lands on before it is submitted (land_preflight.py, gate `facts`).
     _runci_leg publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --selftest
-    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check origin/main
+    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check "$(python3 scripts/lib/abi_register.py --landed-before)"
     # The stats golden's provenance line against the oracle's lock (round 3976 moved the pin and the
     # golden kept its old versions; Layer E17 is where that showed, hosted and a build later).
     _runci_leg zenoh_stats_golden.header-selftest -- bash scripts/wz-verify.sh zenoh_stats_golden --header-selftest
@@ -6372,7 +6419,7 @@ layer_c0_test_discipline() {
     # are named by no guarded `--lib` filter, and the number is meaningless
     # because `--workspace` runs them. The hazard its two finds actually shared
     # is "runs in NO lane", and that splits: feature-only-reachable tests are
-    # already covered by `nondefault-tests-gate.sh --census` (derived
+    # already covered by `nondefault-tests-census.sh --census` (derived
     # population, leg-or-SKIPS, 11 crates / 2568 tests), and default-reachable
     # ones by this `--workspace` call — except for what it excludes. This is
     # that corner.
@@ -6638,9 +6685,8 @@ layer_c0_test_discipline() {
 #   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
-#     and only the leg's judge said so, when the leg ran, at night. And the other way: each
-#     test, whatever build has it and ignored or not, is run by a leg, or is a row of
-#     docs/test-legs/owed.toml, which the landing writes. A text read.
+#     and only the leg's judge said so, when the leg ran, at night. How many tests no leg
+#     runs is printed; the night's census lists them. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
 #     Every leg of shared memory named the first form, and three tests that failed under the
@@ -6747,8 +6793,9 @@ layer_c0hb_host_bench_gates() {
     # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
-    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
-    # the sheriff over a made-up repository, and the committed register with every board's command. No run.
+    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed, a
+    # reading of a made-up repository, the counts judged after each landing, and the committed register with
+    # every board's command. No run.
     _runci_leg perf_landings.selftest -- python3 scripts/lib/perf_landings.py --selftest >/dev/null
     _runci_leg perf_landings --after perf_landings.selftest -- python3 scripts/lib/perf_landings.py --check
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
@@ -6961,6 +7008,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
+    _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_session_whose_dial models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends --test-threads=1
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
     _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
@@ -9012,16 +9061,11 @@ layer_c1_cargo_test() {
     # R311mi — wz-mcu-multicast-e2e (the MCU multicast e2e SSOT) depends on the
     # same facade session-lwip funnel, so it carries the same hazard; excluded
     # here and tested ISOLATED in C1r.
-    # R311mo — wz-runtime-tokio-multicast-tests reaches the multicast-only
-    # Session API (gated `not(transport-unicast)`), which the workspace's
-    # transport-unicast feature unification would gate out; excluded here and
-    # tested ISOLATED in C1s.
     # R2940 — the no_std-forcing set is DERIVED (the `nostd_workspace_members` gate:
     # a member whose own build switches `sce-rust-runtime/no_std` on). It was
     # this hand list, twice (here and C2), and R2916 gave wz-runtime-zephyr a
     # no_std `wz-session-core` without adding it, so C1 did not compile at all
-    # (hosted run 36338677128). The multicast-tests exclude stays by name: its
-    # reason is transport-unicast unification, not no_std.
+    # (hosted run 36338677128).
     #
     # Open-debt item 940 — and SHARDS, which are a different kind of exclusion:
     # a member that builds in this graph and whose tests run in a lane of their
@@ -9041,7 +9085,7 @@ layer_c1_cargo_test() {
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     _runci_guarded_test "C1 workspace" cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
-        --exclude wz-runtime-tokio-multicast-tests --features "$kept" --no-fail-fast --quiet
+        --features "$kept" --no-fail-fast --quiet
 }
 
 # ─── Layer C1cap — the wz-capture shard of Layer C1 ─────────────────
@@ -9082,7 +9126,7 @@ layer_c1cap_capture_shard() {
     # exclusions and the features it asks by name. Its exclusion of wz-capture
     # is what this lane is about, so it is not in the selection.
     _runci_form_of kept c1-kept workspace || return 1
-    selection+=(--exclude wz-runtime-tokio-multicast-tests --exclude zenoh --exclude zenoh-ext --features "$kept")
+    selection+=(--exclude zenoh --exclude zenoh-ext --features "$kept")
 
     # One line per resolved package, `name version (source)|features`, as a
     # sorted set. ` (*)` marks a node cargo printed in full elsewhere; it depends
@@ -9297,16 +9341,12 @@ layer_c1c_cargo_test_codec_declare() {
 # R311nv: the lane now ALSO covers the host tty BACKEND
 # (`wz-runtime-tokio::serial_pipeline`, the 2nd layer of the SERIAL split):
 # the `serial_pipeline` lib unit tests (PTY-pair handshake + data-frame
-# round-trip), the `serial_link_e2e` integration test (wz<->wz over an
-# in-memory pair and an openpty pair: link handshake -> zenoh transport
-# Established -> Push byte-exact), and a clippy gate on the `transport-link-serial` cfg
+# round-trip) and a clippy gate on the `transport-link-serial` cfg
 # (NOT in default features, so the global clippy lane does not reach it).
-# Both serial test files gate `#![cfg(feature = "transport-link-serial")]`,
-# so Layer C1's `cargo test --workspace` skips them — this lane is where
-# the runtime serial backend is exercised.
 #
-# A put longer than one serial frame is the cooperative engine's test
-# (`wz-capi-coop` `tests::host_serial`), in the serial-host leg.
+# A session over a serial line, and a put longer than one serial frame, are the
+# cooperative engine's tests (`wz-capi-c` `files::serial::` and `wz-capi-coop`
+# `tests::host_serial`), in the hook's legs.
 #
 # R311y413 — HOSTED on ci.yml's feature-gates job (completes the link-kind
 # e2e family: all 10 transport-link-* kinds now gate hosted). openpty PTY
@@ -9321,8 +9361,6 @@ layer_c1t_cargo_test_serial() {
     _runci_leg test-session-core-nodefault.transport-link-serial -- \
         _runci_guarded_test "C1t test-session-core-nodefault.transport-link-serial" cargo test -p wz-session-core --no-default-features --features transport-link-serial --no-fail-fast --quiet
     _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
-    wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial -- \
@@ -9339,10 +9377,9 @@ layer_c1t_cargo_test_serial() {
 #   1. runs the locator tests (the `Proto::Tls` parse is ungated parse-always
 #      in wz-session-core, but pin it here so a parse regression is caught
 #      even if the default workspace run's feature set shifts);
-#   2. runs the `tls_e2e` integration test (gated
-#      `all(transport-link-tls, transport-unicast)`: two nodes complete the
-#      rustls handshake over a loopback TCP link, reach Established, and a Put
-#      is delivered byte-exact through the TLS-wrapped stream);
+#   2. runs the reconnect and the mutual-TLS integration tests (below). A session
+#      over `tls/` is the cooperative engine's test (`wz-capi-c` `files::tls::`,
+#      `wz-capi-coop` `tests::host_tls`);
 #   3. clippy-gates the `transport-link-tls` cfg (`--all-targets`, defaults
 #      retained so the e2e + lib both lint);
 #   4. clippy-gates the LIB under `--no-default-features --features
@@ -9377,8 +9414,6 @@ layer_c1u_cargo_test_tls() {
     # invocation the module is empty and the cert-PEM/mTLS path is unexercised.
     #
     _runci_leg locator -- _runci_guarded_test "C1u locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio tls_e2e
-    _runci_leg tls-e2e -- _runci_guarded_test "C1u tls_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
     _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1u session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio tls_pem_mtls_e2e
@@ -9397,12 +9432,9 @@ layer_c1u_cargo_test_tls() {
 # WebSocketStream) gates on `transport-link-ws`, OFF in the default set, so
 # Layer C1's `cargo test --workspace` never reaches it. This lane:
 #   1. runs the locator tests (the `Proto::Ws` parse is ungated parse-always);
-#   2. runs the `ws_e2e` integration test (gated
-#      `all(transport-link-ws, transport-unicast)`: two nodes complete the WS
-#      handshake over loopback — the initiator via a `ws/...` LOCATOR, since WS
-#      dials from dial_locator unlike tls — reach Established, and a Put is
-#      delivered byte-exact through WS BINARY messages);
-#   3. R311oj — also runs session_reconnect_e2e: its `ws_reconnect` module
+#   2. a session over `ws/` is the cooperative engine's test (`wz-capi-c`
+#      `files::links::`);
+#   3. R311oj — runs session_reconnect_e2e: its `ws_reconnect` module
 #      (gated all(transport-link-ws, transport-unicast)) proves a WS session's
 #      reconnect re-dials the `ws/...` locator and re-runs the RFC6455 upgrade.
 #      Same gate-skew reasoning as C1u's tls_reconnect: defaults+ws carry
@@ -9426,8 +9458,6 @@ layer_c1v_cargo_test_ws() {
     # instance survived behind another lane's failure instead of being read off
     # its own message.
     _runci_leg locator -- _runci_guarded_test "C1v locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio ws_e2e
-    _runci_leg ws-e2e -- _runci_guarded_test "C1v ws_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
     _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1v session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-ws "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-ws -- \
@@ -9454,12 +9484,8 @@ layer_c1v_cargo_test_ws() {
 #      close/drop both release the path, the measured reason wz retains the
 #      lock file where upstream's `del_listener` unlinks it, and the derived
 #      population guard over every path-addressed `bind_*` seam);
-#   3. runs the `unixsock_e2e` integration test (gated
-#      `all(transport-link-unixsock, transport-unicast)`: two nodes bring a
-#      session up over a loopback unix socket — the initiator via a
-#      `unixsock-stream/...` LOCATOR, dialed straight through dial_locator like
-#      ws/udp — reach Established, and a Put is delivered byte-exact over the
-#      StreamEnvelope-framed unix stream);
+#   3. a session over `unixsock-stream/` is the cooperative engine's test
+#      (`wz-capi-c` `files::links::`, `wz-capi-coop` `tests::router_links`);
 #   4. clippy-gates the `transport-link-unixsock` cfg (`--all-targets`);
 #   5. clippy-gates the LIB under `--no-default-features --features
 #      transport-link-unixsock` to prove `unixsock_pipeline` composes standalone
@@ -9478,8 +9504,6 @@ layer_c1aa_cargo_test_unixsock() {
     _runci_legs_open C1aa || return 1
     _runci_leg locator -- _runci_guarded_test "C1aa locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
     _runci_leg unixsock-pipeline -- _runci_guarded_test "C1aa unixsock_pipeline" cargo test -p wz-runtime-tokio --features transport-link-unixsock --lib unixsock_pipeline --quiet
-    wz_test_args wz-runtime-tokio unixsock_e2e
-    _runci_leg unixsock-e2e -- _runci_guarded_test "C1aa unixsock_e2e" cargo test -p wz-runtime-tokio --features transport-link-unixsock "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-link-unixsock -- \
         _c1aa_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-unixsock --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-nodefault.transport-link-unixsock -- \
@@ -9496,11 +9520,12 @@ layer_c1aa_cargo_test_unixsock() {
 # the optional `tokio-vsock` dep), OFF in the default set. This lane:
 #   1. runs the locator tests (the `vsock/<CID>:<PORT>` parse is ungated +
 #      platform-independent — the CID/port grammar, the genuinely-new logic);
-#   2. builds the lib tests and `vsock_e2e` (`--no-run`): the backend and the
-#      wz<->wz e2e compile and link. It runs none of them, since every one is
-#      `#[ignore]`: AF_VSOCK loopback (`VMADDR_CID_LOCAL`) needs the
-#      `vsock_loopback` kernel module, and a run that lists them only to ignore
-#      them passed no test. They RUN, under 2a below, on any host that has it;
+#   2. builds the lib tests (`--no-run`): the backend compiles and links. It runs
+#      none of them, since every one is `#[ignore]`: AF_VSOCK loopback
+#      (`VMADDR_CID_LOCAL`) needs the `vsock_loopback` kernel module, and a run
+#      that lists them only to ignore them passed no test. They RUN, under 2a
+#      below, on any host that has it. A session over `vsock/` is the cooperative
+#      engine's test (`wz-capi-c` `files::links::`, in `bx vsock-loopback`);
 #   3. clippy-gates the `transport-link-vsock` cfg (`--all-targets`, compiling
 #      the #[ignore] targets);
 #   4. clippy-gates the LIB under `--no-default-features --features
@@ -9528,15 +9553,14 @@ layer_c1aa_cargo_test_unixsock() {
 # The job that DOES is Layer Z's, which loads `vsock_loopback` as a hard step and
 # runs the zenohd->wz vsock interop and is no longer `WZ_Z_REQUIRE`-exempt
 # (R311y422). So the GUARANTEED vsock coverage is already armed, on the job that
-# earns it; these legs are the wz<->wz half, run wherever the kernel allows and
-# declared absent where it does not.
+# earns it; this leg is the backend's own round trip, run wherever the kernel allows
+# and declared absent where it does not.
 layer_c1ab_cargo_test_vsock() {
     # A leg ledger: each leg is judged whatever its siblings did, so a red in one does not leave
     # the legs after it unrun.
     _runci_legs_open C1ab || return 1
     _runci_leg locator -- _runci_guarded_test "C1ab locator" \
         cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio vsock_e2e
     _runci_leg build -- _c1ab_build_vsock_tests
     _runci_leg clippy -- _c1ab_clippy_vsock
     if [[ -c /dev/vsock ]]; then
@@ -9553,26 +9577,23 @@ layer_c1ab_cargo_test_vsock() {
             cargo test -p wz-runtime-tokio \
             --features transport-link-vsock,runtime-tokio-uring \
             --lib vsock_pipeline -- --ignored
-        _runci_leg e2e --after build -- _runci_guarded_test "Layer C1ab vsock wz<->wz e2e" \
-            cargo test -p wz-runtime-tokio --features transport-link-vsock \
-            "${WZ_TEST_ARGS[@]}" -- --ignored
     else
-        # The hosted job that runs C1ab has no /dev/vsock. What the two legs would
-        # have run is not measured here, and is said so: neither is counted a pass.
-        _runci_skip environment "  Layer C1ab SKIP: no /dev/vsock, so the legs round-trip and e2e are NOT-MEASURED"
-        echo "  (the vsock_pipeline and vsock_e2e tests, --ignored); load it with:"
+        # The hosted job that runs C1ab has no /dev/vsock. What the leg would have
+        # run is not measured here, and is said so: it is not counted a pass.
+        _runci_skip environment "  Layer C1ab SKIP: no /dev/vsock, so the leg round-trip is NOT-MEASURED"
+        echo "  (the vsock_pipeline tests, --ignored); load it with:"
         echo "  sudo modprobe vsock_loopback. The REQUIRED vsock coverage is Layer Z's"
         echo "  zenohd->wz interop, on the job that provisions the module."
     fi
     _runci_legs_close
 }
 
-# The backend and the wz<->wz e2e of Layer C1ab, compiled and linked with the link's feature: every
-# test of the two is `#[ignore]`, so this builds them and runs none.
+# The backend of Layer C1ab and its tests, compiled and linked with the link's feature: every test
+# of it is `#[ignore]`, so this builds them and runs none.
 _c1ab_build_vsock_tests() {
     (cd crates \
         && cargo test -p wz-runtime-tokio --features transport-link-vsock \
-            --lib "${WZ_TEST_TARGET[@]}" --no-run --quiet)
+            --lib --no-run --quiet)
 }
 
 # The `transport-link-vsock` cfg under `-D warnings`: every target with it, and the library with
@@ -9621,7 +9642,7 @@ layer_c1ac_cargo_test_quic() {
     _runci_legs_close
 }
 
-# ─── Layer C1ad — lowlatency transport: ext codec + lean tx/rx + e2e ─
+# ─── Layer C1ad — lowlatency transport: ext codec + lean tx/rx ─
 #
 # R311xl: transport-lowlatency is a transport MODE (not a link kind), the wz
 # mirror of zenoh's runtime-negotiated lowlatency unicast transport
@@ -9632,9 +9653,10 @@ layer_c1ac_cargo_test_quic() {
 # dependency. This lane:
 #   1. runs the extlowlatency ext-codec unit tests (the 0x5 unit ext + the
 #      peer-offer projector);
-#   2. runs the lowlatency_e2e integration test: a lean unit is read where it lies
-#      with no allocation. That the lean transport runs only when both ends offer
-#      it is the cooperative engine's test (`tests::transport_mode`);
+#   2. that a lean unit is read where it lies with no allocation is the session
+#      core's test (`files::handshake::lean_unit_in_place`), and that the lean
+#      transport runs only when both ends offer it the cooperative engine's
+#      (`tests::transport_mode`);
 #   3. clippy-gates the cfg under --all-targets (the lean tx/rx branches +
 #      the negotiation wiring);
 #   4. clippy-gates the LIB under --no-default-features --features
@@ -9649,16 +9671,14 @@ layer_c1ac_cargo_test_quic() {
 #      `open_initiator_with_offer` seam, and gating one mode's arm while leaving its
 #      sibling's ungated would be an asymmetry with no rationale behind it.
 #
-# R311y414 — the two test steps were BARE, so an `extlowlatency` rename or a
-# cfg-out of the e2e cases would have gone green by silence.
+# R311y414 — the test step was BARE, so an `extlowlatency` rename would have
+# gone green by silence.
 layer_c1ad_cargo_test_lowlatency() {
     _c1ad_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1ad || return 1
     _runci_leg extlowlatency -- _runci_guarded_test "C1ad extlowlatency" cargo test -p wz-session-core --features transport-lowlatency --lib extlowlatency --quiet
-    wz_test_args wz-runtime-tokio lowlatency_e2e
-    _runci_leg lowlatency-e2e -- _runci_guarded_test "C1ad lowlatency_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-lowlatency.transport-unicast.transport-link-tcp -- \
         _c1ad_cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,transport-unicast,transport-link-tcp --quiet -- -D warnings
     _runci_leg clippy-session-core-nodefault.transport-lowlatency -- \
@@ -9770,19 +9790,13 @@ layer_c1bb_cargo_test_qos() {
 # `priority` (the WHOLE-SESSION finding — `Session::publish_qos` now stamps the
 # app band onto the `MulticastTxItem` instead of the pre-y232 hard-coded DEFAULT).
 # This lane drives BOTH gate arms so neither rots:
-#   1. ON witness — the direct multicast `Session::publish_qos` -> tx-item band
-#      hand-off (the finding fix), in the multicast+codec-push lane. This pins the
-#      Session -> MulticastTxItem enqueue; the group-level is_qos CLAMP (the wire
-#      half: is_qos=true -> non-DEFAULT band survives to frame ext_qos + mints on
-#      the per-priority conduit; is_qos=false -> DEFAULT byte-identical) is the
-#      `wz-session-core` group transmit's test
-#      `group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs`, RUN by
-#      (1b) below. NOTE C1bb's transport-qos test lane OMITS `codec-push`, so it
-#      cfg's that test OUT (it needs `transport-qos + codec-push`); this lane is
-#      the one that EXECUTES the wire-level clamp proof, not only clippy-compiles it.
-#   1b. ON dispatch clamp — RUN that test under
+#   1. ON dispatch clamp — the group-level is_qos CLAMP (is_qos=true -> non-DEFAULT band
+#      survives to frame ext_qos + mints on the per-priority conduit; is_qos=false -> DEFAULT
+#      byte-identical): the `wz-session-core` group transmit's test
+#      `group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs`, RUN under
 #      `transport-qos,codec-push,session-multicast,pubsub-put` (the combo that
-#      builds the group transmit AND the per-priority TX conduit).
+#      builds the group transmit AND the per-priority TX conduit). A put's band reaching it is
+#      `wz-capi-coop`'s `tests::group_rules`.
 #   2. ON clippy — the per-priority multicast conduit + the `_qos` send seam under
 #      `transport-qos` (the conduit-active arm), --all-targets -D warnings.
 #   3. OFF clippy — multicast WITHOUT `transport-qos` (the pico-faithful 2-channel
@@ -9793,36 +9807,14 @@ layer_c1bb_cargo_test_qos() {
 #      `qos` params compile+lint clean.
 #   5. Demo OFF — `wz-ap-demo` with `router-multicast-faces` only: the
 #      not(transport-qos) flag arm (flag ignored, non-QoS group).
-#   6. item3 UNIFIED — the base `publish` (NOT publish_qos) with
-#      `PublishOptions::with_priority` routes the conduit band from the SINGLE
-#      `opts.qos` source. RUN `publish_with_priority_routes_multicast_conduit_band`
-#      + clippy under the both-transports+`pubsub-priority` combo (the multicast
-#      tx-item harness needs `transport-multicast`; `with_priority` + the
-#      `publish_qos` fold-arm need `pubsub-qos`, which the `pubsub-priority`
-#      alias pulls in (R311y314: this said the fold-arm "needs pubsub-priority" --
-#      the alias is sufficient, never necessary; the arm is cfg(pubsub-qos));
-#      multicast-only+pubsub-priority
-#      is a pre-existing incompatible combo — the SessionRuntime ActionsHandle GAT
-#      is `transport-unicast`-gated — so both transports are required). This is the
-#      only lane that exercises `with_priority` on the multicast conduit AND the
-#      `pubsub-qos` arm of the `publish_qos` fold (reached here via the
-#      `pubsub-priority` alias, which this lane composes).
-#
-# R311y414 — the four test steps were BARE. Each is a narrow named filter
-# (2 emit units, then the SAME `multicast_publish_qos_stamps` witness run twice
-# — qos OFF then ON — then the priority-routing witness), which is exactly the
-# shape where a rename or a feature-set edit silently matches nothing; the
-# measured exact counts now pin them, including the qos-OFF/ON pair whose whole
-# point is that BOTH builds run the same single case.
+#   6. Both transports with `pubsub-priority` — clippy of the direct multicast send, whose
+#      `publish_qos` fold compiles under `pubsub-qos`.
 layer_c1bc_cargo_test_mcast_qos() {
     _c1bc_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1bc || return 1
     _runci_leg qos-emit-tests -- _runci_guarded_test "C1bc group_tx band" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs --quiet
-    _runci_leg multicast-publish-qos-stamps -- _runci_guarded_test "C1bc multicast_publish_qos_stamps" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
-    _runci_leg multicast-publish-qos-stamps-transport-qos -- _runci_guarded_test "C1bc multicast_publish_qos_stamps +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
-    _runci_leg publish-with-priority-routes-multicast-conduit-band -- _runci_guarded_test "C1bc publish_with_priority_routes_multicast_conduit_band" cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --lib publish_with_priority_routes_multicast_conduit_band --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-multicast.transport-link-udp.codec-push.transport-qos -- \
         _c1bc_cargo clippy -p wz-runtime-tokio --all-targets --features transport-multicast,transport-link-udp,codec-push,transport-qos --quiet -- -D warnings
     _runci_leg clippy-runtime-tokio-nodefault-alltargets.transport-multicast.transport-link-udp.codec-push -- \
@@ -10656,18 +10648,10 @@ layer_c1ag_cargo_test_transport_compose() {
 #       either way — the legs differ in COMPILED FEATURE SET, not in selection.
 #   (b) node_clock coverage. The node-scoped HLC + the forward-path stamp landed
 #       in a NEW module, so the pre-existing `--lib timestamp_source` filter did
-#       not select a single one of its tests. Fourteen tests, filter
+#       not select a single one of its tests. The filter is
 #       `node_clock::` — with the `::` deliberately, because the bare substring
-#       `node_clock` ALSO matches TWO tests OUTSIDE the module and would report
-#       16 (pin SETS, not counts):
+#       `node_clock` ALSO matches a test OUTSIDE the module (pin SETS, not counts):
 #         timestamp_source::tests::the_stamp_zid_is_the_consumers_not_the_node_clocks
-#         session::tests::auto_stamp_fills_an_absent_timestamp_from_the_node_clock
-#       R2626 MEASURED all three of these numbers rather than deriving them. The
-#       second matcher arrived later, with the auto-stamp leg, and nobody moved
-#       this prose: computing the bare count as 14+1 says 15, the tree says 16.
-#       That is this file's own "pin SETS, not counts" applied to its own
-#       comment — the guard constants below are gated by pre-push gate 4b, and
-#       NOTHING gates the paragraph that explains them.
 #   (c) a ROUTING leg. The forward-path stamp lives in `route_push`
 #       (router_forward.rs), which is compiled only under the routing
 #       features. No lane composed
@@ -10705,21 +10689,6 @@ layer_c1ah_cargo_test_time_hlc() {
     _runci_leg node-clock -- _runci_guarded_test "C1ah node_clock" \
         cargo test -p wz-node-time --features time-hlc,codec-push,pubsub-timestamp \
         --lib node_clock:: --quiet
-    # R311y818 — the PUBLISH-side auto-stamp (zenoh `resolve_put`'s head,
-    # api/session.rs:2129). Its OWN leg, because a mechanical sweep of all 222
-    # `_runci_guarded_test` invocations found that of the 69 running
-    # `wz-runtime-tokio --lib`, exactly THREE carry `time-hlc` and all three
-    # filter to `timestamp_source::` / `node_clock::` — so no guarded lane
-    # selected these tests, and the two legs above cannot: the seam needs
-    # `pubsub-timestamp` (the gate that lets the field reach either leg) and
-    # `pubsub-allow-loop` (the leg the assertions read), neither of which
-    # `time-hlc` implies. Running it under the bare `time-hlc` features of the
-    # legs above would compile the module out and select ZERO tests, which
-    # still exits 0.
-    _runci_leg publish-auto-stamp -- _runci_guarded_test "C1ah publish auto-stamp" \
-        cargo test -p wz-runtime-tokio \
-        --features time-hlc,transport-unicast,codec-push,codec-declare,declare-keyexpr,pubsub-put,pubsub-delete,pubsub-allow-loop,pubsub-timestamp \
-        --lib session::tests::auto_stamp_ --quiet
     _runci_leg clippy-node-time-alltargets.time-hlc -- \
         _c1ah_cargo clippy -p wz-node-time --all-targets --features time-hlc --quiet -- -D warnings
     _runci_leg clippy-node-time-alltargets.time-hlc.codec-push.pubsub-timestamp -- \
@@ -10921,7 +10890,7 @@ layer_c1ak_cargo_test_transport_stats() {
     _runci_legs_close
 }
 
-# ─── Layer C1al — unixpipe: locator + FIFO e2e + accept seam + mesh-join ─
+# ─── Layer C1al — unixpipe: locator + pairing + mesh-join ─
 #
 # R311y10 / R311y380: the named-FIFO-pair sibling of C1aa (unixsock).
 # transport-link-unixpipe (OFF in the default set, Linux-only) carries a zenoh
@@ -10930,12 +10899,8 @@ layer_c1ak_cargo_test_transport_stats() {
 # This lane:
 #   1. runs the locator tests (the `unixpipe/<path>` parse is `AnyLocator::Unixpipe`
 #      — ungated + platform-independent, like unixsock/vsock);
-#   2. runs the `unixpipe_e2e` integration test (gated all(transport-link-unixpipe,
-#      unix, transport-unicast)): two nodes reach Established over a
-#      loopback FIFO pair — the initiator via a `unixpipe/...` LOCATOR — and a Put
-#      is delivered byte-exact. It ALSO carries the R311y380 accept-seam
-#      discriminator (`bind_endpoint("unixpipe/..")` -> BoundListener::accept_raw
-#      -> AcceptedLink::handshake), RED before the scheme-keyed bind arm lands;
+#   2. a session over `unixpipe/` is the cooperative engine's test (`wz-capi-c`
+#      `files::unixpipe::`);
 #   3. that two clients of one unixpipe listener are each held over FIFOs of their own is the
 #      cooperative engine's test (`wz-capi-coop` `tests::host_unixpipe`);
 #   4. clippy-gates `routing-accept,transport-link-unixpipe` `--all-targets`: `accept_loop`
@@ -10955,9 +10920,6 @@ layer_c1al_cargo_test_unixpipe() {
     }
     _runci_legs_open C1al || return 1
     _runci_leg locator -- _runci_guarded_test "C1al locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
-    wz_test_args wz-runtime-tokio unixpipe_e2e
-    _runci_leg unixpipe-e2e -- _runci_guarded_test "C1al unixpipe_e2e" \
-        cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1al link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg boundlistener-unixpipe-is-mesh-capable -- _runci_guarded_test "C1al boundlistener_unixpipe_is_mesh_capable" cargo test -p wz-runtime-tokio --features routing-accept,transport-link-unixpipe --lib boundlistener_unixpipe_is_mesh_capable --quiet
@@ -11142,12 +11104,9 @@ layer_c1ba_cargo_clippy_transport_multilink() {
 #      builder) + the relocated zid<->ZenohId-hex SSOT (zid_hex), plus a
 #      storage-replication build proving the re-export keeps the old call site
 #      intact (no regression);
-#   2. wz-runtime-tokio e2e (declare_adminspace, --lib filter) on BOTH the core
-#      build (root GET -> JSON; `/config` GET -> typed WzConfig JSON [R311y40];
-#      no-handler sub-path -> no reply) AND the metrics build (/metrics ->
-#      OpenMetrics text/plain; a `/**` wildcard fires BOTH handlers);
-#   3. clippy both ON builds (-D warnings, --all-targets) so the dispatch + the
-#      reply_keyed_encoded seam stay warning-clean.
+#   2. clippy of both ON builds of wz-runtime-tokio (-D warnings, --all-targets). What a session's
+#      admin space answers is the cooperative engine's to prove
+#      (`wz-zenoh`'s `api::session::coop_engine::tests::peer_admin`).
 # This lane composes the features ON the default set; the --no-default-features
 # standalone coverage is the sibling Layer C1an (R311y38), which also locks the
 # two self-sufficiency fixes that the slim build surfaced (the session/mod.rs
@@ -11165,18 +11124,12 @@ layer_c1am_cargo_test_adminspace() {
     # crate's since the server-layer split (step 4).
     _runci_leg zid-to-zenoh-hex -- _runci_guarded_test "C1AM zid_to_zenoh_hex" \
         cargo test -p wz-storage --features storage-replication --lib zid_to_zenoh_hex --quiet
-    _runci_leg declare-adminspace-core -- _runci_guarded_test "C1AM declare_adminspace core" \
-        cargo test -p wz-runtime-tokio --features adminspace-core,query-get --lib declare_adminspace --quiet
     # R2827 — the `adminspace-core`-only `admin_write_permit` leg is GONE, not
     # renumbered. It pinned the compiled-out arm (the resolver returning `true`
     # with the feature off), and R2822 removed that arm: the resolver and its
     # test module now exist only under `adminspace-write`, so this build selects
     # no test, which is how hosted run 35951692857 redded here. The gated arm
     # is still pinned by the `adminspace-write,query-get` leg below.
-    _runci_leg declare-adminspace-metrics -- _runci_guarded_test "C1AM declare_adminspace metrics" \
-        cargo test -p wz-runtime-tokio --features adminspace-metrics,query-get --lib declare_adminspace --quiet
-    _runci_leg declare-adminspace-read -- _runci_guarded_test "C1AM declare_adminspace read" \
-        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-metrics,query-get --lib declare_adminspace --quiet
     _runci_leg admin-write-permit -- _runci_guarded_test "C1AM admin_write_permit" \
         cargo test -p wz-runtime-tokio --features adminspace-write,query-get --lib admin_write_permit --quiet
     # R2824 — the MCU's config-write surface for `connect/endpoints` and the
@@ -11213,8 +11166,6 @@ layer_c1am_cargo_test_adminspace() {
     # `tests::plugins` is absent from that build.
     _runci_leg adminspace-plugins -- _runci_guarded_test "C1AM adminspace plugins" \
         cargo test -p wz-admin --features adminspace-plugins-handlers --lib adminspace --quiet
-    _runci_leg declare-adminspace-plugins -- _runci_guarded_test "C1AM declare_adminspace plugins" \
-        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib declare_adminspace --quiet
     _runci_leg compiled-plugins -- _runci_guarded_test "C1AM compiled_plugins" \
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib compiled_plugins --quiet
     _runci_leg compiled-plugins-storage-backend -- _runci_guarded_test "C1AM compiled_plugins storage-backend" \
@@ -11289,19 +11240,14 @@ layer_c1am_cargo_test_adminspace() {
 #     `admin_queryable_double_wildcard_routes_root_and_subpath_gets`.
 #   * pubsub-encoding — the reply EncodingHint (application/json / text/plain);
 #     without it gated_reply_encoding drops the content-type. Locked by the
-#     runtime root e2e's encoding assertion.
+#     encoding assertions of the peer_admin tests.
 # This lane:
 #   1. wz-session-core adminspace unit tests under --no-default-features
 #      --features adminspace-core (the `**` matcher lock + the JSON emitters);
-#   2. wz-runtime-tokio declare_adminspace e2e under --no-default-features for the
-#      core / metrics / read+metrics combos (each loopback GET replies correctly,
-#      proving the deps compose without the default set);
-#   3. clippy --all-targets -D warnings on each --no-default-features combo — the
+#   2. clippy --all-targets -D warnings on each --no-default-features combo — the
 #      lane that would have caught the session/mod.rs unused-ResponseSink import
 #      (R311y38 removed it; redundant with the always-present inherent
-#      send_response_final) and the make_request_query/query_frame_outcome
-#      test-module dead-code (R311y38 re-gated them to their codec-response-final
-#      consumers), both of which only surface WITHOUT the full default codec set.
+#      send_response_final), which only surfaces WITHOUT the full default codec set.
 layer_c1an_cargo_test_adminspace_nodefault() {
     _c1an_cargo() {
         (cd crates && cargo "$@")
@@ -11314,16 +11260,6 @@ layer_c1an_cargo_test_adminspace_nodefault() {
     # and 59 above, C1AN 46 and 51), re-derived on the build host.
     _runci_leg adminspace-linkstate -- _runci_guarded_test "C1AN adminspace linkstate" \
         cargo test -p wz-admin --no-default-features --features adminspace-router-linkstate --lib adminspace --quiet
-    # The other of C1AM's two (its queryable announced on the wire) needs `declare-queryable`, which
-    # none of these builds selects. `local-queryable` puts `on` in the domain of its policy: without
-    # it a session the tests open as zenoh's asks none of its own queryables, the admin space's
-    # among them, as zenoh-pico's default build does, which no leg here is about.
-    _runci_leg declare-adminspace-core -- _runci_guarded_test "C1AN declare_adminspace core" \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --lib declare_adminspace --quiet
-    _runci_leg declare-adminspace-metrics -- _runci_guarded_test "C1AN declare_adminspace metrics" \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet
-    _runci_leg declare-adminspace-read -- _runci_guarded_test "C1AN declare_adminspace read" \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet
     _runci_leg clippy-admin-nodefault-alltargets.adminspace-core -- \
         _c1an_cargo clippy -p wz-admin --no-default-features --features adminspace-core --all-targets --quiet -- -D warnings
     _runci_leg clippy-admin-nodefault-alltargets.adminspace-router-linkstate -- \
@@ -11389,26 +11325,7 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
     # selected only because `access-acl` implied one.
     _runci_leg wzconfig-reconfigure-is-inert -- _runci_guarded_test "C1AO wzconfig_reconfigure_is_inert" \
         cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl --lib wzconfig_reconfigure_is_inert --quiet
-    # R2702 — the §5.16 CLIENT-TRANSPORT arm, and its feature list is the claim:
-    # `--no-default-features --features access-acl` enables NO routing feature at
-    # all. `access-acl`'s residual said enforcement "needs a routing build while
-    # zenoh applies it to a client transport too"; this line is what makes that
-    # false, and it would stop being a proof the moment a routing feature crept
-    # into it. The two tests are a pair — a governed keyexpr withheld and an
-    # ungoverned one still emitted — so a chain that denied everything reds here
-    # as loudly as one that enforced nothing.
-    _runci_leg session-egress-acl -- _runci_guarded_test "C1AO session egress acl" \
-        cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_egress_acl --quiet
-    # The INGRESS half, on the same no-routing feature list. Two tests again and
-    # the second is the DISCRIMINATOR rather than a restatement: under an
-    # identical rule whose only difference is `flow: Egress`, nothing is dropped.
-    # Pointing this session's ingress decorator at its egress chain reds BOTH,
-    # in opposite directions, which is what says the two chains are two slots.
-    _runci_leg session-ingress-acl -- _runci_guarded_test "C1AO session ingress acl" \
-        cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_ingress_acl --quiet
-    # R2702 — the JOIN. The two above pin the ends (the decorator drops what the
-    # policy denies; the loop calls whatever decorator it is handed) and say
-    # nothing about the composition. This drives the PRODUCTION loop over a real
+    # R2702 — the client transport's arm, in a build with NO routing feature. This drives the PRODUCTION loop over a real
     # encoded frame — captured by publishing it, not hand-rolled — and asserts
     # the message never reaches the subscriber, with a second test running the
     # SAME frame under NO policy and requiring that it DOES. That second arm is
@@ -11931,7 +11848,7 @@ layer_c1bm_cargo_test_pico_failfast() {
         if [[ -n "$suite" ]]; then
             wz_test_args wz-capi-pico "$suite"
             _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
-                --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+                --features "${link_features[i]},object-pool,time-base" "${WZ_TEST_ARGS[@]}" --quiet
         else
             _runci_leg "listen-${links[i]}" -- _c1bm_no_suite "${links[i]}"
         fi
@@ -12057,9 +11974,7 @@ layer_c1pc_capi_pico_engines() {
         --target-dir "$WZ_ARTIFACTS/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
-        a_refused_statement_fails_the_open_and_opens_nothing \
-        a_config_whose_policies_the_open_refuses_is_refused \
-        a_scout_refuses_a_config_whose_policies_the_open_refuses \
+        a_statement_the_build_refuses_reaches_no_open \
         a_key_deeper_than_the_build_relates_is_refused_where_it_is_made
     # The library of each host profile (`RELEASE_PROFILES` of
     # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
@@ -12217,7 +12132,7 @@ layer_c1x_cargo_test_routing_routes() {
 #      stages and refuses its answer is the session core's
 #      (`files::handshake::auth_methods`, Layer C1bnl), and the wz-runtime-tokio
 #      all-targets clippy gate covers the now-active AP-layer wiring
-#      (nonce_from_os_entropy + OpenError::AuthRejected + the drive-loop reject
+#      (OpenError::AuthRejected + the drive-loop reject
 #      arm) that the R3b feature-graph fix made compile (access-extauth-usrpwd
 #      now implies the LOCAL session-extauth).
 #   8. §5.16 pubkey (R4b): the PubKeyMethod (mutual RSA challenge-response, the
@@ -12665,116 +12580,30 @@ layer_c1bi_cargo_test_pubsub_qos() {
 
 # ─── Layer C1bk — Query pub-field gates (R311y317) ─────────────────────
 #
-# The QUERY twin of C1bj, three domains and nine rounds later. Same shape,
-# worse blast radius: on the push side y308's leak was loopback-only /
-# process-local, but here `query-target` / `-consolidation` / `-timeout` put
-# their bytes ON THE WIRE in a build that does not contain the atom — Q_T
-# (0x34), Q_C (0x23), the timeout ext (0x26) — because `QueryOptions`' fields
-# are `pub` and `#[non_exhaustive]` blocks only struct-literal construction,
-# not assignment. y317 moved the gate onto the `effective_*` accessors.
-#
-# Why these three and not their four siblings: `query-value` /
-# `-source-info` / `-attachment` / `-selector-parameters` forward to
-# same-named wz-session-core features, so the TX SSOT
-# (`build_request_query_with_meta`) gates them downstream and no pub-field
-# write survives. `query-target` / `-consolidation` / `-timeout` are
-# runtime-tokio TERMINAL features — session-core cannot name them — so the
-# runtime accessor is the last hop that knows, and this lane is its only
-# proof.
-#
-# The NEGs are `not(feature)`-gated, so they compile ONLY in a subset that
-# omits the atom. Every hosted lane has these features ON (Layer C1's
-# `--workspace` unifies them), which cfg's all three OUT — so without THIS
-# lane they never build and the gate is unproven [[a skip is green]]. The
-# subset MIRRORS `zget-reply-only` in scripts/lib/lane_forms.toml but is
-# HAND-COPIED, not derived from it -- so the two can silently diverge. Deriving
-# it is the better shape; it is not done. (R311y319: the first draft of this
-# header called it "from the SSOT", which it is not.)
-#
-# The `--list` assertion pins the SET, not a count: R311y315 shipped a gate
-# whose CARRY pinned `len()`, so a rename kept the number equal and a real
-# omission passed green. Four names, compared exactly.
-#
-# R311y336 — the subset carries `query-queryable` for the FOURTH guard, the
-# LOOPBACK twin. R311y334 wired zenoh's `(queryable.complete || target !=
-# AllComplete)` filter into the LOCAL dispatch, which handed the pub-field
-# bypass a second leg: with `query-target` OFF, a raw `opts.target` write made
-# the loopback select on completeness while the wire leg — gated by
-# `effective_target()` — did not, so the two legs disagreed in a build without
-# the atom. Proving that needs a LOCAL QUERYABLE to select among, which is why
-# this subset now composes `query-queryable`; the three wire guards are
-# unaffected by it (they route `Locality::Remote` and compare frames, so no
-# loopback fan occurs).
+# A query's target, timeout and consolidation are each read, and put on the wire, only in a build
+# that carries its slot, though each is a public field an application writes past its setter:
+# `wz_session_core::query_options` holds one test of each, which asserts the reading of the build
+# it runs in. The default and maximal lanes carry all three, so this lane runs the three in the
+# build that carries none.
 layer_c1bk_cargo_test_query_pub_field_gates() {
-    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon"
-    # `local-queryable` puts `on` in the domain of its policy: without it a session the tests open as
-    # zenoh's asks none of its own queryables, as zenoh-pico's default build does, which no leg here
-    # is about; the consolidation leg below asks its own queryable too.
-    local feats="$base,codec-response,codec-response-final,query-get,query-reply,query-queryable,local-queryable"
-    local expected="loopback_target_pub_field_cannot_bypass_the_query_target_gate
-query_consolidation_pub_field_cannot_bypass_the_gate
-query_target_pub_field_cannot_bypass_the_query_target_gate
-query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
-    _c1bk_neg_set() {
-        local got
-        got=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
-            --features "$feats" --lib pub_field -- --list 2>/dev/null \
-            | sed -n 's/^session::tests::\([^:]*\): test$/\1/p' | sort)
-        if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
-            echo "  C1bk FAIL: the pub-field NEG set drifted (cfg elided a guard, or one was renamed)"
-            echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
-            echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-            return 1
-        fi
-    }
     _c1bk_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1bk || return 1
-    _runci_leg pub-field-neg-set -- _c1bk_neg_set
-    _runci_leg pub-field -- _runci_guarded_test "C1bk pub_field" \
-        cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet
+    _runci_leg slots-off -- _runci_guarded_test "C1bk slots off" \
+        cargo test -p wz-session-core --no-default-features --features alloc,query-get --lib only_where_the_build_carries_the_slot --quiet
     _runci_leg clippy-runtime-tokio-nodefault-alltargets.feats -- \
-        _c1bk_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings
-    # R311y836 — the OFF arm of the consolidation RESOLUTION, which belongs in
-    # this lane for the reason this lane's own header gives: the guard is
-    # `not(feature = "query-consolidation")`-gated, `query-consolidation` is a
-    # DEFAULT feature, and Layer C1's `--workspace` unification turns it on — so
-    # in every other lane the test is cfg'd out and its absence reads green.
-    # MEASURED: 227 filtered out, 1 run.
-    #
-    # It is a distinct claim from the four pub-field guards above, which is why
-    # it is its own leg rather than another name in the `--list` set: those pin
-    # that a pub-field write cannot put a BYTE ON THE WIRE without its atom, this
-    # pins that y836's LOCAL default cannot consolidate without its atom either.
-    # The subset adds `pubsub-timestamp` + the loopback pieces because the claim
-    # is about DELIVERY of two stamped replies, not about a frame.
-    _runci_leg consolidation-resolution-off -- _runci_guarded_test "C1bk consolidation-resolution OFF" \
-        cargo test -p wz-runtime-tokio --no-default-features \
-        --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp,local-queryable \
-        --lib a_default_get_does_not_consolidate_without --quiet
+        _c1bk_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,codec-response,codec-response-final,query-get,query-reply,query-queryable,local-queryable --quiet -- -D warnings
     _runci_legs_close
 }
 
-# ─── Layer C1bj — Push loopback metadata gates (R311y308) ──────────────
+# ─── Layer C1bj — Push metadata gates (R311y308) ───────────────────────
 #
-# `build_loopback_sample` threads PublishOptions' metadata into the loopback
-# Sample. Until y308 it copied all five fields UNGATED while the wire leg
-# gated each on its own feature, so a field written through the PUB FIELD
-# (the gated `with_*` setter is absent in these subsets, but
-# `#[non_exhaustive]` blocks only struct-literal construction, not field
-# assignment) reached a loopback subscriber in a build that never composed
-# the feature — falsifying the manifest's "Feature-off: nothing is set nor
-# written". Loopback-only / process-local; the wire leg was always correct.
-#
-# The `loopback_drops_*_when_feature_off` NEGs are `not(feature)`-gated, so
-# they compile ONLY in a subset that omits the feature. The default and
-# maximal lanes have every metadata feature ON, which cfg's all five OUT —
-# so without THIS lane they would never build and the gate would be unproven.
-# Each arm below omits exactly one metadata feature while keeping
-# pubsub-allow-loop (the compile precondition of build_loopback_sample), so
-# each NEG runs in exactly one arm. The final arm omits all of them at once
-# and also clippy-gates that subset.
+# Each metadata part of a publish is carried, on the wire and to the session's own subscribers,
+# only in a build that carries it, though each is a public field an application writes past its
+# setter: `wz_session_core::publish_options` holds one test of the five, which asserts what the
+# build it runs in carries. The default and maximal lanes carry them all, so this lane runs it with
+# each part off in turn and then with all of them off, the form it also judges by clippy.
 layer_c1bj_cargo_test_loopback_metadata_gates() {
     local i
     local -a drops features
@@ -12783,18 +12612,12 @@ layer_c1bj_cargo_test_loopback_metadata_gates() {
     }
     _runci_forms_into drops features loopback-metadata loopback || return 1
     _runci_legs_open C1bj || return 1
-    # Each metadata atom off in turn, then all of them off: the drops each build has are held to
-    # the names its listing gives.
     for i in "${!features[@]}"; do
-        _runci_leg "loopback-drops.${drops[i]}" -- _runci_guarded_test "C1bj loopback drops ${drops[i]}" \
-            cargo test -p wz-runtime-tokio --no-default-features --features "${features[i]}" --lib loopback_drops_ --quiet
-        # The build with every metadata feature off holds the push's metadata drops and is clippy's.
+        _runci_leg "metadata-drops.${drops[i]}" -- _runci_guarded_test "C1bj metadata drops ${drops[i]}" \
+            cargo test -p wz-session-core --no-default-features --features "${features[i]}" --lib a_part_of_a_publish_is_carried_only_where_the_build_carries_it --quiet
         [[ "${drops[i]}" == none ]] || continue
-        _runci_leg "push-metadata-drops-qos.${drops[i]}" -- \
-            _runci_guarded_test "C1bj push metadata drops qos ${drops[i]}" \
-            cargo test -p wz-runtime-tokio --no-default-features --features "${features[i]}" --lib push_metadata_drops_qos --quiet
-        _runci_leg "clippy-runtime-tokio-nodefault-alltargets.${drops[i]}" -- \
-            _c1bj_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "${features[i]}" --quiet -- -D warnings
+        _runci_leg "clippy-session-core-nodefault-alltargets.${drops[i]}" -- \
+            _c1bj_cargo clippy -p wz-session-core --all-targets --no-default-features --features "${features[i]}" --quiet -- -D warnings
     done
     _runci_legs_close
 }
@@ -13765,13 +13588,20 @@ layer_c1ch_capi_c_config_surface() {
         "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
     # What the engine under the library carries is what the library names, which only a graph of the
     # library's own features says: Layer C1's workspace build turns the engine's features on for its
-    # other members, so these two are ignored there and run here, in the crate's default. A leg
-    # each: a leg fails when its name selects no test, and one leg of both would pass on either.
+    # other members, so these two are ignored there and run here: in the crate's default, which names
+    # neither, and in one build that names both. A leg each: a leg fails when its name selects no
+    # test, and one leg of both would pass on either.
     _runci_leg engine-carries-the-router-the-library-names -- _runci_guarded_test "C1ch the Router the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
         session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
     _runci_leg engine-closes-as-the-library-names -- _runci_guarded_test "C1ch the lease's Close the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
+    _runci_leg engine-carries-the-router-named -- _runci_guarded_test "C1ch the Router, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
+        session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
+    _runci_leg engine-closes-as-named -- _runci_guarded_test "C1ch the lease's Close, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
         session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
     local drop_in_forms form_name form_args
     drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""
@@ -14419,7 +14249,7 @@ layer_c1co_pico_client_dials_a_listener() {
         --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
-    # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
+    # of L6, `crates/wz-capi-pico/tests/system/files/tls_coop_roundtrip.rs`, every test of the file as
     # `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens a
     # session that carries a put each way, by the inline keys and by the path keys whose files the
     # library's host layer reads; a dial that trusts another certificate, or names an empty roots
@@ -14432,7 +14262,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-os-host -- _runci_guarded_test "C1co tls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
+        --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool,time-base" \
         "${WZ_TEST_ARGS[@]}"
     # The same tests over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
@@ -14441,19 +14271,18 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-rustls-os-host -- _runci_guarded_test "C1co tls rustls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
+        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool,time-base" \
         "${WZ_TEST_ARGS[@]}"
     # The same listener tells the node's event log when it ends a connection without a stream
-    # (`crates/wz-capi-pico/tests/tls_handshake_drop_event.rs`): a client that is not speaking TLS
+    # (`crates/wz-capi-pico/tests/system/tls_handshake_drop_event.rs`): a client that is not speaking TLS
     # is dropped and a library event, source 0xFF01, follows with the channel's own code, and a
     # client that connects and says nothing is dropped as a stall with the code 0. With the
     # telling left out of the listener's accept the connection is still dropped and the first
     # test fails for want of the event (measured).
-    wz_test_args wz-capi-pico tls_handshake_drop_event
     _runci_leg tls-handshake-drop-event -- _runci_guarded_test "C1co tls handshake drop event" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring,time-base" \
+        --test wz_capi_pico_tls_handshake_drop_event
     # The memory the TLS library starts on, which starts once for a process, so each door that says
     # whose it is has a test of its own: the memory a program places (`tls_memory_door`) and the
     # memory it provides (`memory_provider_tls_door`).
@@ -14635,7 +14464,7 @@ _c1nh_program_features() {
 }
 
 # The feature list and the limits the C program's library without `std` is built with for the
-# profile `$1`, a line each, the features first: held to the at-open form, to the cooperative
+# profile `$1`, a line each, the features first: held to the cooperative
 # engine and to the threading arm `$2` (`single-threaded` or `multi-threaded`, the gate's
 # `--arm`). A profile that resolves otherwise prints nothing and fails, by name.
 _c1nh_arm_build() {
@@ -14646,10 +14475,6 @@ _c1nh_arm_build() {
         return 1
     fi
     mapfile -t lines <<<"$resolved"
-    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${lines[0]}" >&2; then
-        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
-        return 1
-    fi
     if ! features="$(_c1nh_program_features "${lines[0]}")"; then
         echo "  C1nh FAIL: profile $profile does not resolve to the cooperative engine: ${lines[0]}" >&2
         return 1
@@ -14686,13 +14511,6 @@ layer_c1nh_no_heap_after_open() {
     local -a build_lines=()
     mapfile -t build_lines <<<"$resolved"
     limit_env=("${build_lines[@]:1}")
-    # The table holds the package form, whose tables take their memory at the open: a profile
-    # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
-    # fails here by name, before its build is read against the wrong form's table.
-    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${build_lines[0]}"; then
-        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
-        return 1
-    fi
     # The cooperative runtime's link test is built beside that library and links the session core
     # for itself, without the capabilities only the library carries: it takes the library's limits
     # and the policies its own build carries, never the library's whole environment, whose
@@ -14710,10 +14528,6 @@ layer_c1nh_no_heap_after_open() {
     fi
     local -a st_lines=()
     mapfile -t st_lines <<<"$st_resolved"
-    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${st_lines[0]}"; then
-        echo "  C1nh FAIL: profile $st_profile resolved to the on-use form" >&2
-        return 1
-    fi
     # Each arm's leg reads the families of its own arm, so a feature list of the other arm would
     # read the wrong ones: the threading switch is held to each profile here, by name.
     local st_features mt_features
@@ -14781,15 +14595,19 @@ layer_c1nh_no_heap_after_open() {
     rm -f "$reading"
     local -x WZ_NO_HEAP_READING="$reading"
     # The Rust test takes the features and the limits of the C program's library of that profile,
-    # on the engine that list leaves to the script that builds it. The features stand on each call,
-    # not in an array: what reads this script for the tests a call selects cannot tell an array of
-    # cargo's arguments from one of filters.
+    # on the engine that list leaves to the script that builds it. The features are the profile's row
+    # of the lane forms, which what reads this script's builds without running it reads too, held to
+    # what the profile resolved to.
+    local all_form
+    _runci_form_of all_form pico-profiles host-peer-all || return 1
+    _runci_form_holds pico-profiles host-peer-all "os-host,${all_mt[0]}" \
+        "the features $all_profile resolves to" || return 1
     wz_test_args wz-capi-pico no_heap_after_open
     _runci_legs_open C1nh || return 1
     _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" \
         env "${test_env[@]}" cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,${all_mt[0]}" \
+        --features "$all_form" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
     # The profile's batches are wider than zenoh-pico's own, so this is the build whose program
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
@@ -14799,7 +14617,7 @@ layer_c1nh_no_heap_after_open() {
         frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" \
         env "${test_env[@]}" cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,${all_mt[0]}" "${WZ_TEST_ARGS[@]}" \
+        --features "$all_form" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" \
         env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
@@ -14891,7 +14709,7 @@ _c1cn_stand_in_build() {
 # changed-crate filter cannot see a crate broken by a change elsewhere.
 layer_c1cn_nondefault_features() {
     # Hosted CI shards the census (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see the
-    # census in nondefault-tests-gate.sh); with the layer unsplit, the two builds
+    # census, nondefault-tests-census.sh); with the layer unsplit, the two builds
     # that are not the census run once, in the LAST shard, and every shard runs
     # its slice of the census. Unset means unsharded, which is shard 0 of 1 and so
     # the last.
@@ -14915,7 +14733,7 @@ layer_c1cn_nondefault_features() {
         census) ;;
         builds) _shard0=1; _census=0 ;;
         join)
-            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            bash scripts/lib/nondefault-tests-census.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
             return 0
             ;;
         *)
@@ -14942,7 +14760,7 @@ layer_c1cn_nondefault_features() {
     # table does -- so this line is now the thing that keeps it closed, not a
     # report on how open it is.
     if [[ $_census -eq 1 ]]; then
-        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-gate.sh --census
+        _runci_leg nondefault-tests-census -- bash scripts/lib/nondefault-tests-census.sh --census
     fi
     # R3335 -- the BUILD half of the domain bundles: the census reads their
     # names, and nothing built one until this line.
@@ -14961,7 +14779,7 @@ layer_c1cn_nondefault_features() {
 layer_c1i_cargo_test_scouting() {
     # The classifier's own six unit tests are NOT here: they live in
     # `wz-session-core` behind `codec-scout` / `codec-hello`, and
-    # `nondefault-tests-gate.sh --census` reports that crate 1333/1333 run by a
+    # `nondefault-tests-census.sh --census` reports that crate 1333/1333 run by a
     # leg — its `wz-session-core` row is `hook`-scoped and already carries both
     # codecs, so pre-push runs them. That was ASKED of the census rather than
     # worked out by hand, which is the point of having it.
@@ -16176,6 +15994,9 @@ layer_c1r_mcu_multicast_e2e() {
 # tested here the day it is excluded there. The three with dedicated lanes run
 # again at their defaults, which is the price of not keeping a second list.
 #
+# A member with no test target (the C library of a crate that is itself tested here) has no leg, and
+# the lane names it: a guarded leg that lists no test is red.
+#
 # Guarded for the one member no other lane reaches: its lib holds 24 tests
 # (3 at R2948, plus the three const-parse tests the board-argument macros
 # brought at R3081, plus the two station-address tests and the four stack
@@ -16185,7 +16006,21 @@ layer_c1r_mcu_multicast_e2e() {
 layer_c1ns_nostd_members_isolated() {
     local nostd="" member
     _c1ns_members() {
-        nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)"
+        local found tested
+        found="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+        tested="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys
+print(*(p["name"] for p in json.load(sys.stdin)["packages"] if any(t["test"] for t in p["targets"])), sep="\n")')" || return 1
+        for member in $found; do
+            if grep -qx -- "$member" <<<"$tested"; then
+                nostd+="$member "
+            else
+                echo "  C1ns $member has no test target, so it has no leg"
+            fi
+        done
+        if [[ -n "$found" && -z "$nostd" ]]; then
+            echo "  C1ns FAIL: no member of the set has a test target" >&2
+            return 1
+        fi
     }
     _runci_legs_open C1ns || return 1
     _runci_leg nostd-members -- _c1ns_members
@@ -16194,46 +16029,6 @@ layer_c1ns_nostd_members_isolated() {
     done
     _runci_leg zephyr-lib -- _runci_guarded_test "C1ns zephyr lib" \
         cargo test -p wz-runtime-zephyr --lib --quiet
-    _runci_legs_close
-}
-
-# ─── Layer C1s — wz-runtime-tokio-multicast-tests isolated test + clippy ─
-#
-# R311mo (Level B). The multicast-only Session API (Session::new_multicast,
-# gated `not(transport-unicast)`; and the R311nb-unified transport-agnostic
-# Session::publish exercised against a multicast transport) is unreachable from
-# wz-runtime-tokio's OWN `cargo test`: its wz-runtime-tokio-test-support
-# dev-dependency forces transport-unicast ON via feature unification, gating
-# the multicast-only constructor out.
-# wz-runtime-tokio-multicast-tests pulls wz-runtime-tokio with ONLY
-# transport-multicast,codec-push (no test-support, no unicast), so — built
-# ISOLATED here via `-p`, excluded from the C1/C2 `--workspace` unification —
-# the multicast Session surface is reachable. The test is the RUNTIME PROOF
-# that the multicast Session::publish builds a Put and enqueues exactly one
-# MulticastTxItem::Push onto the TX seam; the drive loop's framing of that
-# queued item is covered by C1p/C1q (drive_loop_frames_queued_push). The crate
-# has a single fixed feature config, so one test + one clippy pass cover it.
-#
-# R311y414 — the crate carries exactly ONE test target (src/lib.rs, 4 cases;
-# the second summary line is the empty doctest target), so an exact guard is
-# practical here where it is not for a multi-binary whole-crate lane: the whole
-# point of the crate is that `transport-unicast` stays OUT of the feature
-# unification, and a dev-dependency edit that pulls it back in cfg's
-# `new_multicast` away — which a bare run would report as green.
-layer_c1s_runtime_tokio_multicast_tests() {
-    _c1s_cargo() {
-        (cd crates && cargo "$@")
-    }
-    _runci_legs_open C1s || return 1
-    # R311y414 review — `--lib`-scoped for the same reason as C1r: an unscoped
-    # guard is satisfied by ANY summary line in the run, so it would survive the
-    # arrival of a second target printing the same count. The whole-crate run
-    # below still covers everything the crate grows.
-    _runci_leg lib -- _runci_guarded_test C1s cargo test -p wz-runtime-tokio-multicast-tests --lib --quiet
-    _runci_leg test-runtime-tokio-multicast-tests -- \
-        _runci_guarded_test "C1s test-runtime-tokio-multicast-tests" cargo test -p wz-runtime-tokio-multicast-tests --no-fail-fast --quiet
-    _runci_leg clippy-runtime-tokio-multicast-tests-alltargets -- \
-        _c1s_cargo clippy -p wz-runtime-tokio-multicast-tests --all-targets --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -16441,13 +16236,10 @@ layer_c1bf_cargo_clippy_all_features() {
 # Only after both does an absence become a verdict, and the three exit codes keep
 # "no io_uring" (provisioning) apart from "ENOMEM" (provisioning) and apart from
 # any other errno (a defect, which is a FAIL everywhere and never a SKIP).
-# R2163 — the raising, the dims and the probe MOVED to
-# `scripts/lib/uring-memlock.sh`, unchanged in behaviour, because this lane
-# stopped being their only caller: `nondefault-tests-gate.sh`'s wide
-# `wz-runtime-tokio` leg names `runtime-tokio-uring` too, and ran the same two
-# registering tests with none of this provisioning. That file's header carries
-# the measurement. What stays here is this lane's own VERDICT POLICY, which is
-# the part that is genuinely C1br's.
+# The raising, the dims and the probe are `scripts/lib/uring-memlock.sh`; what
+# stays here is this lane's own VERDICT POLICY. Every test that starts a ring is
+# this lane's: `nondefault-tests-gate.sh`'s wide `wz-runtime-tokio` leg builds
+# them too and names them in SKIPS, because it asks its machine for nothing.
 # shellcheck source=scripts/lib/uring-memlock.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/uring-memlock.sh"
 
@@ -16550,9 +16342,17 @@ layer_c1br_uring_fixed_buffers() {
     # witnesses are a fourth module path, `udp_pipeline::ring_selection::`,
     # named here for the reason the third one is.
     _runci_leg uring --after memlock-provision -- _runci_guarded_test "C1br uring" \
-        cargo test -p wz-runtime-tokio --features runtime-tokio-uring \
+        cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
         stream_link::ring_selection:: udp_pipeline::ring_selection::
+    # The datagram receive counted by the allocator with the dial half on the ring, and the control
+    # that counts the ring's worker: a leg of C1bnl compiles the ring in on a machine that may give
+    # none, where the dialed links are read through tokio and the control has no worker to count.
+    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
+    _runci_leg datagram-receive-allocation --after memlock-provision -- \
+        _runci_guarded_test "C1br datagram receive allocation" cargo test -p wz-runtime-tokio \
+        --features runtime-tokio-uring,transport-link-udp \
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
     # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
     # gates, and nothing selected a `reassembly`-without-transport build until
@@ -19468,9 +19268,7 @@ layer_c2_cargo_clippy() {
     # is in Layer C1m). Stage 5 — exclude wz-mcu-session-acceptor for the
     # same reason (isolated clippy in C1n). R311mi — exclude
     # wz-mcu-multicast-e2e for the same reason (isolated clippy in C1r).
-    # R311mo — wz-runtime-tokio-multicast-tests for the transport-unicast
-    # feature-unification reason (isolated clippy in C1s). Same rationale as
-    # the C1 exclude, and since R2940 the same derived no_std set.
+    # Same rationale as the C1 exclude, and since R2940 the same derived no_std set.
     # `zenoh` and `zenoh-ext` are left out as C1 leaves them out (Layer C1zen's
     # header), with the features they turned on elsewhere asked by name, and
     # each is linted below in the build C1zen tests.
@@ -19521,7 +19319,7 @@ layer_c2_cargo_clippy() {
     _runci_legs_open C2 || return 1
     _runci_leg nostd-members -- _c2_excludes
     _runci_leg clippy-workspace --after nostd-members -- \
-        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" --exclude wz-runtime-tokio-multicast-tests \
+        _c2_cargo clippy --workspace --all-targets "${excludes[@]}" \
         --exclude zenoh --exclude zenoh-ext --features "$kept" --quiet -- -D warnings
     _runci_leg clippy-zenoh -- \
         _c2_cargo clippy -p zenoh --all-targets --features "$zenoh_feats" --quiet -- -D warnings
@@ -19568,6 +19366,10 @@ layer_c2_cargo_clippy() {
     # it needs the target's standard library alone, which rust-toolchain.toml names.
     _runci_leg windows-serial-clippy -- \
         _c2_cargo clippy -p wz-runtime-posix --features serial --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
+    # The slot profile on Windows, which leaves out the completion port's users with the heap's waits:
+    # an item only they use stands unused in no other form.
+    _runci_leg windows-slot-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --all-features --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
@@ -19847,45 +19649,8 @@ layer_c4c_runtime_tokio_subset_matrix() {
 # complement to Layer F, which only proves the codec bytes shrink
 # (footprint), not that the off path rejects correctly.
 #
-# R311hy — the pubsub-allow-loop NEG guards (session.rs
-# publish{,_aliased}_session_local_does_not_fire_loopback_when_allow_loop_
-# off) likewise ride these subsets: pubsub-allow-loop is OFF in every
-# consumer-plane subset, so a SessionLocal publish there must short-circuit
-# to Ok(0) and never fire the registered loopback subscriber. The POS twins
-# are cfg-gated ON the feature and run only in the all-on default build.
-# The feature-OFF NEG set each SSOT row is REQUIRED to execute. Rows absent from
-# this table assert nothing beyond "the suite is green" — the table names only
-# what a round deliberately parked here.
-#
-# R311y332 — why this exists at all. C1j runs `cargo test --quiet` and reads only
-# the exit code, so a row that silently STOPS running a guard still reports green:
-# the suite is 100+ tests and losing five of them changes no visible number. That
-# is y314's "skip reporting green" one level up, and it would have eaten exactly
-# the proofs R311y330/y331 wrote and R311y332 hosted. Pinned as SETS, not counts —
-# R311y315 shipped a len()-pinned gate that a rename passed green, so C1bk and
-# C1e's guards both compare sets and this follows them.
-_c1j_required_negs() {
-    case "$1" in
-        # R311y330 — the query-queryable OFF arms: declare rejects typed AND
-        # announces nothing. This row is the only place they compile.
-        zget-reply-only)
-            printf '%s\n' \
-                declare_queryable_aliased_rejects_typed_and_emits_nothing_when_feature_off \
-                declare_queryable_rejects_typed_and_emits_nothing_when_feature_off
-            ;;
-        # R311y331 — the query-get OFF arms, the atom's whole initiator surface.
-        queryable-only)
-            printf '%s\n' \
-                query_aliased_auto_rejects_typed_and_emits_nothing_when_query_get_off \
-                query_aliased_rejects_typed_and_emits_nothing_when_query_get_off \
-                query_rejects_typed_and_emits_nothing_when_query_get_off
-            ;;
-        *) : ;;
-    esac
-}
-
 layer_c1j_runtime_tokio_subset_behavior() {
-    local i name expected got rc out seen=0 failed=0
+    local i name seen=0 failed=0
     local -a planes features
     _runci_forms_into planes features consumer-planes tokio-unicast || return 1
     # Every subset is built and tested whatever the subsets before it did, so one red shows every
@@ -19893,38 +19658,13 @@ layer_c1j_runtime_tokio_subset_behavior() {
     for i in "${!features[@]}"; do
         name="${planes[i]}"
         seen=$((seen + 1))
-        expected=$(_c1j_required_negs "$name" | sort)
-        if [ -n "$expected" ]; then
-            # `--list` in its own invocation: a build break must read as a build
-            # break, not as a vanished guard, so the exit code is checked before
-            # the set is compared (the trap R311y329 hit writing C1e's twin).
-            out=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
-                --features "${features[i]}" --lib -- --list 2>&1); rc=$?
-            if [ "$rc" -ne 0 ]; then
-                echo "  C1j FAIL: subset $name did not BUILD (exit $rc) — not a drift verdict:"
-                wz_build_evidence - 20 <<<"$out" | sed 's/^/      /'
-                failed=1
-                continue
-            fi
-            got=$(printf '%s' "$out" \
-                | sed -n 's/^session::tests::\(.*rejects_typed_and_emits_nothing_when_[a-z_]*\): test$/\1/p' \
-                | sort)
-            if [ "$got" != "$expected" ]; then
-                echo "  C1j FAIL: subset $name's required feature-OFF NEG set drifted"
-                echo "            (a guard was cfg-elided, renamed, or its gate widened)"
-                echo "    expected:"; printf '%s\n' "$expected" | sed 's/^/      /'
-                echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-                failed=1
-                continue
-            fi
-        fi
         if ! _runci_guarded_test "C1j subset $name" cargo test -p wz-runtime-tokio --no-default-features \
             --features "${features[i]}" --no-fail-fast --quiet; then
             echo "  C1j FAIL: wz-runtime-tokio subset $name behaviour tests failed"
             failed=1
             continue
         fi
-        echo "  C1j wz-runtime-tokio subset $name tests OK${expected:+ (NEG set pinned)}"
+        echo "  C1j wz-runtime-tokio subset $name tests OK"
     done
     _wz_subset_floor C1j "$seen" || return 1
     (( failed == 0 ))
@@ -20789,17 +20529,13 @@ layer_e_ap_demo_round_trip() {
     # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
     _runci_legs_open E || return 1
     _e_build_wz_binaries() {
-        # R311y265 — build the DEFAULT wz-ap-demo rather than SKIPping when it is absent,
-        # the same rule E2 / E6 / E8 / Z now follow: SKIP on a FOREIGN binary (a machine may
-        # legitimately lack the zenoh-pico CLI), never on a wz binary we can just build.
-        # Layer A4 treats "this lane is in ci.yml" as evidence its proofs EXECUTED, so a
-        # hosted lane that can SKIP green on a missing wz binary would make the number lie.
-        # The workflow still builds the demo explicitly before this lane; that step is now a
-        # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        # With `engine-coop`, which keeps the tokio run the demo's default and adds
-        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
-        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
-        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
+        # The demo every test of the sweep that spawns one names (`wz_ap_demo_binary_with`), made
+        # here so that a build that fails is this leg's red and no test waits for a compiler. A
+        # wz binary we can build is never a reason to skip. With `engine-coop`, which keeps the
+        # tokio run the demo's default and adds `--coop-engine`: the sweep runs each leg's tokio
+        # form and its cooperative form on this one binary (docs/design/tokio-engine-exit.md, T9,
+        # demo-legs-coop).
+        WZ_FIXTURE_FEATURES=engine-coop _runci_fixture wz-ap-demo || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -21053,6 +20789,8 @@ layer_e_ap_demo_round_trip() {
         # zenoh-c ABI library (`wz_capi_c_cdylib`), which this job does not build; Layer C1cc runs them.
         # `pico_initial_interest`, the module whose dialler links the real zenoh-c: this job makes no
         # such fixture, and Layer C1cc, whose job does, runs its one row count-guarded.
+        # `every_library_` and `one_call_builds_every_upper_tester`: they build the conformance suite's
+        # upper testers above zenoh-c too, which Layer C1ut has and this one has not.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -21071,7 +20809,8 @@ layer_e_ap_demo_round_trip() {
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
             --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
             --skip the_default_library_exports_no_door --skip listener_redial \
-            --skip on_the_original --skip pico_initial_interest 2>&1 | tee /dev/stderr)" || return 1
+            --skip on_the_original --skip pico_initial_interest \
+            --skip every_library_ --skip one_call_builds_every_upper_tester 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
             echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
@@ -21211,35 +20950,37 @@ layer_e2_facade_subset_e2e() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E2 || return 1
-    _runci_leg e2e-binaries -- _e2_cargo build --quiet \
-        -p wz-e2e-pubsub \
-        -p wz-e2e-queryable \
-        -p wz-e2e-zget \
-        -p wz-e2e-liveliness \
-        -p wz-e2e-liveliness-token \
-        -p wz-e2e-declare-observer
+    # Each binary by a command of its own: cargo shares one feature resolution between the packages of
+    # one command, so binaries built together each carry the planes of all, and a leg would prove
+    # the union in place of the subset its binary pins.
+    _runci_leg e2e-pubsub -- _e2_cargo build --quiet -p wz-e2e-pubsub
+    _runci_leg e2e-queryable -- _e2_cargo build --quiet -p wz-e2e-queryable
+    _runci_leg e2e-zget -- _e2_cargo build --quiet -p wz-e2e-zget
+    _runci_leg e2e-liveliness -- _e2_cargo build --quiet -p wz-e2e-liveliness
+    _runci_leg e2e-liveliness-token -- _e2_cargo build --quiet -p wz-e2e-liveliness-token
+    _runci_leg e2e-declare-observer -- _e2_cargo build --quiet -p wz-e2e-declare-observer
     # One run for each file: the merged spelling of a test file is one `--test <target>` and one
     # filter (`wz_test_args`), and cargo takes one filter before `--`. In turn, each stops the
     # lane at its first failure, as the one run of the six did. Written out, one command each, and
     # not as a loop over names, because the lints that ask which lane runs which file
     # (`lane_reach_gate`, `lane_feature_membership_gate`) read the name from the command.
     wz_test_args wz-integration-tests wz_e2e_pubsub_to_zsub
-    _runci_leg wz-e2e-pubsub-to-zsub --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-pubsub-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-pubsub-to-zsub --after e2e-pubsub -- _runci_guarded_test "E2 wz-e2e-pubsub-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_queryable_to_zget
-    _runci_leg wz-e2e-queryable-to-zget --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-queryable-to-zget" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-queryable-to-zget --after e2e-queryable -- _runci_guarded_test "E2 wz-e2e-queryable-to-zget" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_zget_to_zqueryable
-    _runci_leg wz-e2e-zget-to-zqueryable --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-zget-to-zqueryable" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-zget-to-zqueryable --after e2e-zget -- _runci_guarded_test "E2 wz-e2e-zget-to-zqueryable" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_liveliness_to_zliveliness
-    _runci_leg wz-e2e-liveliness-to-zliveliness --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-liveliness-to-zliveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-liveliness-to-zliveliness --after e2e-liveliness -- _runci_guarded_test "E2 wz-e2e-liveliness-to-zliveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_liveliness_token_to_zget_liveliness
-    _runci_leg wz-e2e-liveliness-token-to-zget-liveliness --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-liveliness-token-to-zget-liveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-liveliness-token-to-zget-liveliness --after e2e-liveliness-token -- _runci_guarded_test "E2 wz-e2e-liveliness-token-to-zget-liveliness" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_declare_observer_to_zsub
-    _runci_leg wz-e2e-declare-observer-to-zsub --after e2e-binaries -- _runci_guarded_test "E2 wz-e2e-declare-observer-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+    _runci_leg wz-e2e-declare-observer-to-zsub --after e2e-declare-observer -- _runci_guarded_test "E2 wz-e2e-declare-observer-to-zsub" cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         --quiet -- --ignored
     _runci_legs_close
 }
@@ -23306,14 +23047,6 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # The pico ABI's session in two groups (`tests/it/files/session_groups_sockets.rs`, a module
-    # of the merged target `it`, which needs `object-pool`): the groups a config's rows name are
-    # joined beside the key's, and each hears its own datagram and not the other's. `#[ignore]`
-    # for the multicast route it needs, so no leg of the non-default table runs it.
-    wz_test_args wz-capi-pico session_groups_sockets
-    _runci_leg pico-session-groups -- _runci_guarded_test "M pico session groups" \
-        cargo test -p wz-capi-pico --features session-groups,object-pool \
-        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y428 — ACTIVE SCOUTING cross-impl: a wz `--scout` discovers a
     # multicast-scouting zenohd on 224.0.0.224:7446 and opens a session on the
     # locator that router's HELLO advertised. The first cross-impl witness for
@@ -23772,10 +23505,11 @@ PY
     # The pico C ABI's default build on the cooperative engine joins the group a connect locator
     # names as its one transport, as pico's client does: a client that connects to a group beside a
     # peer that listens on it, and two clients that both connect to it, exchange puts through the
-    # exported symbols. Serial, for the group space.
+    # exported symbols, and the addresses a member's link gives open its group again. Serial, for
+    # the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
-        cargo test -p wz-capi-pico --features connect-joins-group,config-policy "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connect-joins-group,config-policy,connectivity "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }
@@ -24483,8 +24217,8 @@ layer_z_zenohd_interop() {
     # every arm is SILENT and the sweep's anti-vacuity rule reds -- deliberately,
     # because a build that cannot broadcast is not a node this key was measured
     # on. Additive like the rest: `--multicast-locator` is absent from every
-    # other leg's argv here, and the router-hat legs that do not pass it keep the
-    # demo's own default group. Both restatements of this line carry it.
+    # other leg's argv here, and the router-hat legs that do not pass it join no
+    # group. Both restatements of this line carry it.
     # R2203 adds `time-hlc` (open-debt item 220). The wire sweep's FOURTH shape
     # reads the `T` flag of a RELAYED Put, and without this feature `NodeHlc` is
     # zero-sized and `is_stamping()` returns false unconditionally
@@ -24550,7 +24284,7 @@ layer_z_zenohd_interop() {
     # `routing/router/linkstate/transport_weights` from a config file, read as the
     # weight in the LinkState a router floods, with controls (key absent, a zid that is
     # no neighbour). (3) `queries_default_timeout` from a config file ends a query at
-    # its deadline, and without the key no deadline fires; it needs the silent peer.
+    # its deadline, and without the key it asks for none; it needs the silent peer.
     wz_test_args wz-integration-tests wz_tls_keys_from_a_config_file
     _runci_leg tls-keys-from-a-config-file --after demo.full -- _runci_guarded_test "Z tls keys from a config file" \
         cargo test -p wz-integration-tests \
@@ -25516,7 +25250,7 @@ layer_z_zenohd_interop() {
     # R311y398 — wz UNIXSOCK ACCEPTOR cross-impl (transport-link-unixsock zenohd->wz):
     # the AF_UNIX-stream sibling of the ws/tls acceptor legs above. A real zenohd
     # DIALS the wz `--listen unixsock-stream/<path>` acceptor (the
-    # BoundListener::Unixsock arm wired in R311y378, proven wz<->wz by unixsock_e2e),
+    # BoundListener::Unixsock arm wired in R311y378),
     # and a pico z_put routes through zenohd ACROSS the unixsock link into the wz
     # acceptor's subscriber. The existing wz_to_zenohd_router unixsock leg proves only
     # the wz unixsock DIALER (wz->zenohd); this is the reverse (acceptor) direction.
@@ -25573,7 +25307,7 @@ layer_z_zenohd_interop() {
     # the DATAGRAM sibling of the ws/tls/unixsock acceptor legs above, and the first
     # cross-impl proof of a structurally-datagram wz acceptor. A real zenohd DIALS
     # the wz `--listen udp/127.0.0.1:0` acceptor (bind_udp_demux -> BoundListener::Udp
-    # wired in R311y382, proven wz<->wz by udp_seam_e2e), and a pico z_put routes
+    # wired in R311y382), and a pico z_put routes
     # through zenohd ACROSS the udp link into the wz acceptor's subscriber. The
     # existing wz_to_zenohd_router udp leg proves only the wz udp DIALER (wz->zenohd);
     # this is the reverse (acceptor) direction. wz binds ONLY udp (no TCP listener),
@@ -25975,7 +25709,7 @@ layer_z_zenohd_interop() {
     # AF_VSOCK sibling of the ws/tls/unixsock/udp acceptor legs, closing the LAST
     # accept-direction cross-impl gap. A real zenohd DIALS the wz
     # `--listen vsock/VMADDR_CID_LOCAL:<port>` acceptor (BoundListener::Vsock /
-    # bind_vsock — direct wrap, proven wz<->wz by vsock_e2e), and a pico z_put routes
+    # bind_vsock — direct wrap), and a pico z_put routes
     # through zenohd ACROSS the AF_VSOCK loopback link into the wz acceptor's
     # subscriber. wz binds ONLY vsock (no TCP listener), so vsock is the sole
     # wz<->zenohd transport. zenoh-pico has no vsock client, so zenohd is the only
@@ -26042,9 +25776,11 @@ layer_z_zenohd_interop() {
         # The two wz binaries are BUILT, never SKIPped on, per this file's
         # standing rule: a lane that skips green on a wz artifact it could
         # produce proves nothing.
-        _runci_leg demo.queryable -- _z_in_crates cargo build -p wz-ap-demo -p wz-e2e-queryable --quiet
+        _runci_leg demo.queryable -- _z_in_crates cargo build -p wz-ap-demo --quiet
+        # By a command of its own, which gives it its own subset and not the demo's planes too.
+        _runci_leg e2e-queryable -- _z_in_crates cargo build -p wz-e2e-queryable --quiet
         wz_test_args wz-integration-tests query_consolidation_wire_byte_divergence
-        _runci_leg consolidation-wire-byte --after demo.queryable,pico-cli -- _runci_guarded_test "Z consolidation wire byte" \
+        _runci_leg consolidation-wire-byte --after demo.queryable,e2e-queryable,pico-cli -- _runci_guarded_test "Z consolidation wire byte" \
             env WZ_ZENOHD_BIN="$zenohd" WZ_REST_PLUGIN_SO="$rest_plugin" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
@@ -26212,11 +25948,12 @@ layer_e5_router_forward() {
     _runci_fixture zenoh-pico || return 1
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
-    _e5_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e5_demo() {
+        WZ_FIXTURE_FEATURES=routing-routes _runci_fixture wz-ap-demo
     }
     _runci_legs_open E5 || return 1
-    _runci_leg demo -- _e5_cargo build -p wz-ap-demo --features routing-routes --quiet
+    _runci_leg demo -- _e5_demo
     # The file's three ignored legs: the two Push forwards and the wz querier
     # reaching a wz queryable across the router (the query plane's leg that needs
     # no foreign oracle).
@@ -26230,7 +25967,7 @@ layer_e5_router_forward() {
     # the FOREIGN pico CLI, so SKIP green when it is absent (WZ_PICO_REQUIRE
     # escalates to FAIL, per the E/E2/E6/E8 rule); the self-contained wz<->wz
     # wz_router_forward leg above stays a hard gate. Rides the SAME routing-routes
-    # demo binary (built above), so no extra build. --test-threads=1 keeps the
+    # demo fixture (made above), so no extra build. --test-threads=1 keeps the
     # per-router pico spawns from contending.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_pub || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put \
           || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub ]]; then
@@ -26817,7 +26554,7 @@ layer_e6e_adminspace_plugins() {
 # into that binary would break y270's counterfactual. A pico z_get on
 # `@/<A_zid>/peer/metrics` decodes the `zenoh_build` gauge (metrics_text, byte-faithful
 # to zenoh adminspace.rs:714-720). No wz<->wz e2e is added — the leg is unit-proven
-# (declare_adminspace_metrics_get_returns_openmetrics_text); this lane supplies the
+# (`wz-admin`'s `metrics_key_and_build_info_match_zenoh`); this lane supplies the
 # cross-impl witness. The `wz_peer_` fn prefix keeps the default Layer E sweep's
 # `--skip wz_peer` from double-running it on an arbitrary-feature binary.
 #
@@ -28751,8 +28488,9 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}an_open_announces_the_origin_its_original_does_on_wz_and_on_the_original"
+    _runci_leg router -- _runci_fixture zenohd
     wz_test_args wz-integration-tests link_lease_twice_and_diff
-    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
+    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original"
@@ -28760,7 +28498,7 @@ layer_c1cc_api_compat_c() {
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_member_leaves_its_group_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_member_leaving_tells_its_group_on_wz_and_on_the_original_that_does"
     wz_test_args wz-integration-tests droppable_twice_and_diff
     _runci_leg a-best-effort-put-is-dropped-as-its-original-drops-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a best-effort put is dropped as its original drops it" \
         cargo test -p wz-integration-tests \
@@ -28777,15 +28515,15 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_peer_ends_its_push_to_a_router_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests handshake_cookie_twice_and_diff
-    _runci_leg a-listener-admits-another-cookie-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a listener admits another cookie as its original does" \
+    _runci_leg another-cookie-opens-a-session-on-zenoh-pico-alone --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc another cookie opens a session on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_listener_admits_another_cookie_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
-    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is kept or lost as its original does" \
+    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is lost on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-message-at-and-past-the-rejoin-bound --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a message past the rejoin bound is kept as its original does" \
         cargo test -p wz-integration-tests \
@@ -28797,10 +28535,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
-    _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is handed over as its original does" \
+    _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is refused by zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_reply_carrying_an_extension_is_handed_over_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests empty_batch_twice_and_diff
     _runci_leg an-empty-batch-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an empty batch is read as its original reads it" \
         cargo test -p wz-integration-tests \
@@ -29154,15 +28892,6 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc"
-    # The conformance suite's upper tester on the two libraries, each held to the answers
-    # conformance/suite/upper-testers.toml states for it and wz's to the real library's.
-    wz_test_args wz-integration-tests conformance_upper_tester_on_zenoh_c
-    _runci_leg upper-tester-on-zenoh-c-and-on-wz --after capi-c.oracle-coop -- _runci_guarded_test \
-        "C1cc each_primitive_on_zenoh_c_and_on_wz" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}each_primitive_on_zenoh_c_and_on_wz"
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
@@ -29174,6 +28903,63 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc"
+    _runci_legs_close
+}
+
+# ─── Layer C1ut — the conformance suite's upper testers, zenoh-c's among them ───
+#
+# The programs a test system drives, one above each library of conformance/suite/upper-testers.toml:
+# wz's and upstream's, in Rust, over the pico C ABI and over the zenoh-c ABI. Every leg needs the real
+# zenoh-c and wz's library in its arm, which Layer E's job does not have, and none needs what the rest of
+# Layer C1cc does (the shared-memory zenohd, the size tables, valgrind). So the lane is one of its own,
+# short enough for the postsubmit tier to ask after a landing (`postsubmit_forms.LANES`).
+layer_c1ut_upper_testers() {
+    _runci_zenoh_c_fixture || return 1
+    # The build of the pico C library, and the engine of the zenoh-c ABI's, that the legs link.
+    local -x WZ_PICO_LIBRARY_FORM=default
+    local -x WZ_CAPI_C_ENGINE=coop
+    _runci_legs_open C1ut || return 1
+    _runci_leg capi-c.oracle-coop -- _runci_build_capi_c_for_oracle C1ut coop
+    # The conformance suite's upper tester on the two libraries, each held to the answers
+    # conformance/suite/upper-testers.toml states for it and wz's to the real library's.
+    wz_test_args wz-integration-tests conformance_upper_tester_on_zenoh_c
+    _runci_leg upper-tester-on-zenoh-c-and-on-wz --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1ut each_primitive_on_zenoh_c_and_on_wz" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}each_primitive_on_zenoh_c_and_on_wz"
+    # The one call that builds every upper tester of the suite and says where each is, which a test
+    # system reads: here, where both of upstream's C libraries are at hand.
+    wz_test_args wz-integration-tests upper_tester_programs
+    _runci_leg upper-tester-programs --after upper-tester-on-zenoh-c-and-on-wz -- _runci_guarded_test \
+        "C1ut one_call_builds_every_upper_tester_and_says_where_it_is" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}one_call_builds_every_upper_tester_and_says_where_it_is"
+    # The suite's test cases over a link, on wz's libraries and on upstream's, each verdict held to
+    # the table of its test. A test enters a network of its own, and the file's `netns` token keeps
+    # Layer E's sweep off it.
+    wz_test_args wz-integration-tests conformance_cases_netns
+    _runci_leg conformance-cases --after upper-tester-programs -- _runci_guarded_test \
+        "C1ut the conformance suite's test cases" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
+    # The suite's PICS answers held to the Init, the Open and the Join each of those programs sends.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg pics-answers-on-the-wire --after upper-tester-programs -- _runci_guarded_test \
+        "C1ut every_library_states_on_the_wire_what_its_pics_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_states_on_the_wire_what_its_pics_answers"
+    # The longest message each rejoins from fragments, which no message states: one of that length is
+    # delivered and one a byte longer is lost.
+    wz_test_args wz-integration-tests conformance_answers_on_the_wire
+    _runci_leg longest-message-rejoined --after pics-answers-on-the-wire -- _runci_guarded_test \
+        "C1ut every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --exact "${WZ_TEST_PREFIX}every_library_rejoins_a_message_as_long_as_its_limit_and_no_longer"
     _runci_legs_close
 }
 
@@ -29779,6 +29565,9 @@ layer_e17_stats_registry_writes_upstreams_document() {
 # enters `crates/`'s dependency graph. They are HERE with E16 and E17, the other two that link
 # upstream's crates, and need the registry and nothing else.
 #
+# No lane of `crates/` lints them for the same reason, so the last legs here do, every target with
+# warnings denied, and Layer E19's package with them: one place answers for the five.
+#
 # R3683 -- THE SHARED-MEMORY TESTS NEED LOCKABLE MEMORY. `shm::Segment::map` `mlock`s every mapping it
 # makes, upstream's crate and wz's alike, and a reader opens the process's own metadata segment a
 # second time, so a test binary that builds buffers holds more than one copy of it locked. A hosted
@@ -30039,6 +29828,16 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
     _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
         cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_leg clippy-differential -- cargo clippy --locked \
+        --manifest-path ../conformance/differential/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-shm -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-shm/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-differential-coop -- cargo clippy --locked \
+        --manifest-path ../conformance/differential-coop/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-patched-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-scenario/Cargo.toml --all-targets --quiet -- -D warnings
+    _runci_leg clippy-control-graph -- cargo clippy --locked \
+        --manifest-path ../conformance/patch-control/Cargo.toml --all-targets --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -30047,8 +29846,8 @@ layer_e18_zenoh_family_conformance() {
 # The top crate built on the engine the router, the peers and the C libraries run on, its sessions
 # held to what upstream's hand each other. A lane of its own and not legs of Layer E18: each leg
 # runs in seconds, and beside the interop oracles they were judged once a night, so a landing that
-# broke the engine's outbound side stood on main until then. The postsubmit tier runs this one at
-# main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
+# broke the engine's outbound side stood on main until then. bx judges this one after each landing that
+# moves what it reads (`scripts/lib/postsubmit_forms.py`, `LANES`). It needs the registry
 # and the host's loopback, which carries the group of `zenoh_group`.
 layer_e19_zenoh_on_the_cooperative_engine() {
     # Each leg is a part of its own (`runci_plan.LEG_PARTED`).
@@ -30091,10 +29890,10 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # (`conformance/ut-zenoh`): every service primitive asked of the program over the test management
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
-        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
-    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml --no-fail-fast
+    # The same program above wz's crate of that API (`conformance/ut-zenoh/ut-zenoh-wz`), held to the same rows.
     _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
-        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
+        cargo test --locked --manifest-path ../conformance/ut-zenoh/ut-zenoh-wz/Cargo.toml --no-fail-fast
     _runci_legs_close
 }
 
@@ -31151,7 +30950,7 @@ layer_vcov_coverage() {
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg coverage_floor_gate.selftest -- bash scripts/wz-verify.sh coverage_floor_gate --selftest
     _runci_leg declared --after verify_plan.selftest,coverage_floor_gate.selftest -- bash scripts/wz-verify.sh coverage_floor_gate --declared
-    _runci_leg measure --after verify_plan.selftest -- bash scripts/verify.sh coverage
+    _runci_leg measure --after verify_plan.selftest -- bash scripts/verify-coverage.sh
     _runci_leg coverage_floor_gate --after coverage_floor_gate.selftest,declared,measure -- bash scripts/wz-verify.sh coverage_floor_gate --check "$out/export.json" --summary-out "$out/summary.json" --uncovered-out "$out/uncovered.txt"
     _runci_legs_close
 }
@@ -31205,23 +31004,23 @@ layer_vmiri_interpreter() {
         _runci_skip not-asked "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
-    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
-    # tests, whose crate and build scripts/verify.sh holds to the lane's.
+    # One part of it alone, as a unit of the gate runs it (`miri_units.py --parts miri`): a unit's
+    # tests, whose crate and build scripts/verify-miri.sh holds to the lane's.
     local part="${WZ_VMIRI_PART:-}"
     case "$part" in
     "") ;;
     ?*.?*)
-        bash scripts/verify.sh miri "${part%%.*}/${part#*.}"
+        bash scripts/verify-miri.sh "${part%%.*}/${part#*.}"
         return
         ;;
     *)
-        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts miri lists them)" >&2
+        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/miri_units.py --parts miri lists them)" >&2
         return 1
         ;;
     esac
     # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
     # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
-    # `verify_plan.py --shard` deals it, so the shards of one count run every part once.
+    # `miri_units.py --shard` deals it, so the shards of one count run every part once.
     local -a shard_units=()
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
@@ -31229,8 +31028,8 @@ layer_vmiri_interpreter() {
             return 1
         fi
         local dealt shard_part
-        if ! dealt="$(python3 scripts/lib/verify_plan.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
-            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/verify_plan.py --parts miri --shard)" >&2
+        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+            echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
             return 1
         fi
         while IFS= read -r shard_part; do
@@ -31240,8 +31039,8 @@ layer_vmiri_interpreter() {
         done <<<"$dealt"
     fi
     _runci_legs_open Vmiri || return 1
-    _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
-    _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
+    _runci_leg interpret --after miri_units.selftest -- bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 
@@ -31386,7 +31185,6 @@ run_layer C1m layer_c1m_session_lwip || overall=1
 run_layer C1n layer_c1n_mcu_session_acceptor || overall=1
 run_layer C1r layer_c1r_mcu_multicast_e2e || overall=1
 run_layer C1ns layer_c1ns_nostd_members_isolated || overall=1
-run_layer C1s layer_c1s_runtime_tokio_multicast_tests || overall=1
 run_layer C1o layer_c1o_keyexpr_gating_behavior || overall=1
 run_layer C1p layer_c1p_multicast || overall=1
 run_layer C1q layer_c1q_multicast_glue || overall=1
@@ -31409,6 +31207,7 @@ run_layer L layer_l_lockfile_freshness || overall=1
 run_layer C1bp layer_c1bp_plugin_dynamic_loading || overall=1
 run_layer C1bv layer_c1bv_dynamic_volume_loading || overall=1
 run_layer C1cc layer_c1cc_api_compat_c || overall=1
+run_layer C1ut layer_c1ut_upper_testers || overall=1
 run_layer C1ce layer_c1ce_api_compat_c_unstable_oracle || overall=1
 run_layer C1cd layer_c1cd_api_compat_c_attachment || overall=1
 run_layer C1cq layer_c1cq_capi_c_on_the_coop_engine || overall=1

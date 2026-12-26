@@ -86,8 +86,8 @@ pub fn findings_in(text: &str) -> Vec<(usize, String)> {
 fn sources(corpus: &Corpus) -> Vec<&String> {
     let prefix = format!("{CRATES}/");
     let mut paths: Vec<&String> = corpus
-        .entries()
-        .keys()
+        .entries_in(&[format!("{prefix}**/*.rs")])
+        .map(|(path, _)| path)
         .filter(|p| {
             p.ends_with(".rs")
                 && p.strip_prefix(&prefix)

@@ -1,0 +1,13 @@
+title = "the table of what was said is read once for one entry"
+design = "docs/size/steps/decl-say.md"
+section = "2"
+status = "branch"
+branch = "drx-say-1225"
+change = "Idacf4e54d6745f053542d4821c5d2c4bfb1cf5d4"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SAY-1"]
+estimate = [-60, 60]
+deletes = ["the drop of a former row's debt beside the one the table drops its entries by"]
+# Measured with SAY-1 (its row has the sum): no symbol of the told table moves.

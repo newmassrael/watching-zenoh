@@ -772,16 +772,22 @@ impl SourceKey {
 }
 
 /// The row of `source`, met now, made when it has none: `None` when every row holds samples back or
-/// waits on a get.
+/// waits on a get. While `every_history` is asked for, a source something of which was delivered
+/// keeps its row too: forgotten, its history would be handed on once more by that get's replies.
 // Out of line: a sample's, a beacon's and a token's meeting of their source are this one body.
 #[cfg(feature = "advanced-recovery")]
 #[inline(never)]
 fn meet<'a>(
     sources: &'a mut Sources<SourceKey, SourceState>,
     source: &SourceKey,
+    every_history: bool,
     now_ms: u64,
 ) -> Option<Met<'a, SourceState>> {
-    sources.entry_met(source, || SourceState::new(now_ms), |_, row| row.idle())
+    sources.entry_met(
+        source,
+        || SourceState::new(now_ms),
+        |_, row| row.idle() && !(every_history && row.last_delivered.is_some()),
+    )
 }
 
 /// `n` rounded up to [`SPAN_ALIGN`]; `None` past the address space.
@@ -1525,6 +1531,11 @@ pub struct State {
     /// change is therefore not merely reassuring, it is the proof.
     #[cfg(feature = "advanced-history")]
     global_pending_queries: usize,
+    /// Whether a publisher's history was not asked for, for want of a row for its get or for its
+    /// source: one get of every publisher's history is owed ([`Self::owe_history`]), counted
+    /// above meanwhile, so what is live is held back for it as for one that is out.
+    #[cfg(feature = "engine-host")]
+    history_owed: bool,
     /// R2503 — the pending buffer's CEILING, from the same config the history
     /// GET's `_max` selector uses. `usize::MAX` when the user set no bound,
     /// which is upstream's own answer rather than a wz choice:
@@ -1610,6 +1621,8 @@ impl State {
             retransmission: false,
             #[cfg(feature = "advanced-history")]
             global_pending_queries: 0,
+            #[cfg(feature = "engine-host")]
+            history_owed: false,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
             #[cfg(feature = "advanced-recovery")]
@@ -1701,6 +1714,7 @@ impl State {
             left_empty(core::ptr::addr_of_mut!((*at).lost));
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
+            left_empty(core::ptr::addr_of_mut!((*at).history_owed));
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
             core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -1724,6 +1738,7 @@ impl State {
                 lost: _,
                 retransmission: _,
                 global_pending_queries: _,
+                history_owed: _,
                 max_history_depth: _,
                 source_jobs: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -1936,19 +1951,15 @@ impl State {
 /// arms of upstream's one `handle_sample` would otherwise be forked again at each path:
 ///
 /// * WITH `source_info` — the SEQUENCED arm, keyed by the publisher's `(zid, eid)` and ordered
-///   by the sample's number. A zid outside `1..=16` bytes names no source
-///   ([`wz_session_core::sample::SourceInfo`]'s own contract) and takes the next arm.
+///   by the sample's number.
 /// * WITH a timestamp — the TIMESTAMPED arm
 ///   (`zenoh-ext/src/advanced_subscriber.rs` @ `} else if let Some(timestamp) = sample.timestamp() {`),
 ///   keyed by the timestamp's id and ordered by its time.
 /// * WITH neither — nothing to order by and nothing to de-duplicate against: `None`, and the
 ///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
 fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
-    let sequenced = sample
-        .source_info()
-        .and_then(|info| info.source_id().map(|id| (id, info.sn)));
-    if let Some((source, sn)) = sequenced {
-        return Some((SourceKey::Sequenced(source), u64::from(sn)));
+    if let Some(info) = sample.source_info() {
+        return Some((SourceKey::Sequenced(info.source_id()), u64::from(info.sn())));
     }
     sample
         .timestamp_hint()
@@ -2084,7 +2095,7 @@ impl State {
             tag,
             made,
             value: state,
-        }) = meet(sources, &source, now_ms)
+        }) = meet(sources, &source, held_for_history, now_ms)
         else {
             // Every row holds samples back or waits on a get: a source with none goes on as it
             // came, ordered by nothing.
@@ -2531,7 +2542,7 @@ impl State {
             tag,
             made,
             value: state,
-        } = meet(&mut self.sources, &key, now_ms)?;
+        } = meet(&mut self.sources, &key, global_pull_in_flight, now_ms)?;
         // R2621 — a beacon is the publisher saying it is still there, which is
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
@@ -2620,15 +2631,17 @@ impl State {
     /// none, opens one more get. Every token asks, a get of the source out or not, as both
     /// upstreams' liveliness callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
     /// `// we should query with the appropriate range to avoid unnecessary retransmissions`).
-    /// None when every row is busy: the history of a source with none is not asked for.
+    /// None when every row is busy: the history of a source with none is not asked for by a get of
+    /// its own.
     #[cfg(feature = "advanced-history")]
     pub(super) fn late_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
+        let every_history = self.global_pending_queries != 0;
         let (sources, mut out) = self.parts();
         let Met {
             tag,
             made,
             value: state,
-        } = meet(sources, source, now_ms)?;
+        } = meet(sources, source, every_history, now_ms)?;
         // A sequenced source first met by its token asks for its periodic job before its history
         // is asked for, as zenoh-pico's liveliness callback spawns it
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
@@ -2651,6 +2664,34 @@ impl State {
     #[cfg(feature = "advanced-history")]
     pub fn open_global_history_slot(&mut self) {
         self.global_pending_queries += 1;
+    }
+
+    /// A publisher's history was not asked for, for want of a row: one get of every publisher's is
+    /// owed, however many publishers were passed over, numbered or not, since its key reaches each
+    /// one's cache and a source that has a row takes nothing of its own again. Until that get ends
+    /// the machine holds back what it holds back while one is out, so a history that comes late is
+    /// not older than what was delivered: the debt is counted once, by the call that makes it
+    /// unless `counted` says the count it was taken up with ([`Self::takes_owed_history`]) is
+    /// still held.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn owe_history(&mut self, counted: bool) {
+        if !core::mem::replace(&mut self.history_owed, true) && !counted {
+            self.global_pending_queries += 1;
+        }
+    }
+
+    /// Whether the get of the owed history may go out: it may, once no other get of every
+    /// publisher's history is out, whose end comes here again. Its get is counted beside the debt's
+    /// own count, which its asker gives back once it knows whether the get was taken, so a refused
+    /// one lets nothing go.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn takes_owed_history(&mut self) -> bool {
+        let takes = self.history_owed && self.global_pending_queries == 1;
+        if takes {
+            self.history_owed = false;
+            self.global_pending_queries = 2;
+        }
+        takes
     }
 }
 

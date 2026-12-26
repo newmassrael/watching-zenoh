@@ -64,6 +64,9 @@ cc = "1"
 # the zenoh-pico-sys pin.
 bindgen = "0.72.1"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true
 

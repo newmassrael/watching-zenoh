@@ -144,25 +144,27 @@ fn role_read(
 /// A Hello whose chain carries an unknown extension, under each preset's rule: one not marked
 /// mandatory (`0x05`) is taken under both, and a mandatory one (`0x15`) is read past under the
 /// zenoh preset's rule and refuses the Hello under the zenoh-pico preset's, as each upstream's
-/// reader does. Turned red by a read that ignores its rule, or one that refuses an entry that is
+/// reader does; a build without `scouting-ext-read-past` refuses it whatever it is asked. Turned
+/// red by a read that ignores its rule, or one that refuses an entry that is
 /// not mandatory.
 #[test]
 fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     let plain = hello_with_ext(0x05);
     let mandatory = hello_with_ext(0x15);
-    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+    for &rule in ScoutingExtRule::HELD {
         assert!(
             role_read(&plain, rule, crate::ext_admit::ChainRules::BUILD).is_some(),
             "{rule:?} refused a Hello whose extension is not mandatory"
         );
     }
-    assert!(
+    assert_eq!(
         role_read(
             &mandatory,
             ScoutingExtRule::ReadPast,
             crate::ext_admit::ChainRules::BUILD
         )
         .is_some(),
+        cfg!(feature = "scouting-ext-read-past"),
         "the zenoh preset reads past a mandatory extension of a Hello"
     );
     assert!(
@@ -219,7 +221,7 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
         ScoutingExtRule::Refuse,
         "zenoh-pico's until asked"
     );
-    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+    for &rule in ScoutingExtRule::HELD {
         table.read_chains_by(rule, crate::ext_admit::ChainRules::BUILD);
         table.clear();
         assert_eq!(table.chains(), rule, "a cleared table keeps its rule");
@@ -260,7 +262,7 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
         ChainRules::PICO,
         "zenoh-pico's until asked"
     );
-    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+    for &rule in ScoutingExtRule::HELD {
         assert!(
             role_read(&reserved, rule, ChainRules::PICO).is_some(),
             "{rule:?}"
@@ -310,7 +312,7 @@ fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
         ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast,
         "the build's until asked"
     );
-    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+    for &rule in ScoutingExtRule::HELD {
         list.read_chains_by(rule, ChainRules::PICO);
         assert_eq!(
             list.stage(&mandatory, false),

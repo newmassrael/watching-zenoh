@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a put's options state of a sample is read back off the sample: the timestamp and the source
-//! identity. Each is stated on a put a session of the simulated world (`crate::sim_world`) makes to
+//! identity, and what an advanced publisher's options state. Each is stated on a put a session of the simulated world (`crate::sim_world`) makes to
 //! its own subscriber, which hears it inside the call, so what is read is the option's value and
 //! nothing of a link's.
 
@@ -210,4 +210,185 @@ fn a_source_identity_set_on_a_put_comes_back_on_the_sample() {
     assert_eq!(said.samples.load(SeqCst), 2);
     undeclare_subscriber(subscriber);
     world.end([session]);
+}
+
+/// What an advanced publisher's program states of a put, its encoding, its attachment and its
+/// timestamp, comes back on the sample, and what it moved in is taken; the timestamp of a delete
+/// comes back on the delete. A put and a delete that state nothing go out with the publisher's own
+/// stamp and nothing else, and a put on no publisher takes what it was moved all the same. Turned
+/// red by a door that drops one of the options, or one that leaves the encoding it was moved with
+/// its caller.
+#[cfg(all(
+    feature = "advanced",
+    feature = "timestamping",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+#[test]
+fn what_an_advanced_publication_states_comes_back_on_the_sample() {
+    use crate::abi::{
+        z_moved_encoding_t, z_owned_encoding_t, z_owned_string_t, z_sample_kind_t,
+        Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    };
+    use crate::advanced::{
+        ze_advanced_publisher_delete, ze_advanced_publisher_delete_options_default,
+        ze_advanced_publisher_delete_options_t, ze_advanced_publisher_loan,
+        ze_advanced_publisher_put, ze_advanced_publisher_put_options_default,
+        ze_advanced_publisher_put_options_t, ze_declare_advanced_publisher,
+        ze_loaned_advanced_publisher_t, ze_moved_advanced_publisher_t,
+        ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
+    };
+    use crate::encoding::{z_encoding_from_str, z_encoding_to_string, z_internal_encoding_check};
+    use crate::result::Z_ENULL;
+    use crate::sample::{
+        z_sample_attachment, z_sample_encoding, z_sample_kind, z_sample_timestamp,
+    };
+    use crate::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
+    use crate::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
+
+    /// A sample's kind, its encoding's label, its attachment's length and its timestamp's time.
+    type Stated = (z_sample_kind_t, String, Option<usize>, Option<u64>);
+
+    unsafe fn stated(sample: *const z_loaned_sample_t) -> Stated {
+        // SAFETY: the sample is live for the call, and what it lends with it; the text is a local.
+        unsafe {
+            let mut text: z_owned_string_t = std::mem::zeroed();
+            z_encoding_to_string(z_sample_encoding(sample), &mut text);
+            let lent = z_string_loan(&text);
+            let label = std::slice::from_raw_parts(z_string_data(lent).cast(), z_string_len(lent));
+            let label = String::from_utf8(label.to_vec()).expect("a label is text");
+            z_string_drop((&mut text as *mut z_owned_string_t).cast());
+            let attachment = z_sample_attachment(sample);
+            let stamp = z_sample_timestamp(sample);
+            (
+                z_sample_kind(sample),
+                label,
+                (!attachment.is_null()).then(|| crate::bytes::z_bytes_len(attachment)),
+                (!stamp.is_null()).then(|| z_timestamp_ntp64_time(stamp)),
+            )
+        }
+    }
+
+    /// A put through `publisher` that states all three, the encoding it was moved gone after it.
+    unsafe fn put_stating_all(
+        publisher: *const ze_loaned_advanced_publisher_t,
+        stamp: &z_timestamp_t,
+    ) -> ZResult {
+        // SAFETY: the options are a local the default writes whole, and what they point at stands
+        // for the call.
+        unsafe {
+            let mut encoding: z_owned_encoding_t = std::mem::zeroed();
+            assert_eq!(
+                z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()),
+                Z_OK
+            );
+            let mut attachment = payload_of(5);
+            let mut payload = payload_of(3);
+            let mut options: ze_advanced_publisher_put_options_t = std::mem::zeroed();
+            ze_advanced_publisher_put_options_default(&mut options);
+            options.put_options.encoding =
+                (&mut encoding as *mut z_owned_encoding_t).cast::<z_moved_encoding_t>();
+            options.put_options.attachment =
+                (&mut attachment as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>();
+            options.put_options.timestamp = std::ptr::from_ref(stamp).cast();
+            let answered = ze_advanced_publisher_put(
+                publisher,
+                (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                &mut options,
+            );
+            assert!(
+                !z_internal_encoding_check(&encoding),
+                "the put took the encoding"
+            );
+            answered
+        }
+    }
+
+    each_alone(|world, session| {
+        let (subscriber, said) = noting(&session, stated);
+        let heard = || said.last.lock().unwrap().take().expect("a sample");
+        // SAFETY: every handle and every option is a local of the test's, live for its calls.
+        unsafe {
+            let mut stamp: z_timestamp_t = std::mem::zeroed();
+            assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
+            let time = z_timestamp_ntp64_time(&stamp);
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            let declared = on_key(KEY, |ke| {
+                ze_declare_advanced_publisher(
+                    z_session_loan(&*session),
+                    &mut publisher,
+                    ke,
+                    std::ptr::null_mut(),
+                )
+            });
+            assert_eq!(declared, Z_OK);
+            let lent = ze_advanced_publisher_loan(&publisher);
+
+            assert_eq!(put_stating_all(lent, &stamp), Z_OK);
+            assert_eq!(
+                heard(),
+                (
+                    Z_SAMPLE_KIND_PUT,
+                    "text/plain".to_owned(),
+                    Some(5),
+                    Some(time)
+                )
+            );
+            let mut payload = payload_of(3);
+            assert_eq!(
+                ze_advanced_publisher_put(
+                    lent,
+                    (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let (kind, label, attachment, own) = heard();
+            assert_eq!(
+                (kind, label.as_str(), attachment),
+                (Z_SAMPLE_KIND_PUT, "zenoh/bytes", None),
+                "a put that states nothing"
+            );
+            assert!(own.is_some_and(|own| own != time), "the publisher's stamp");
+
+            let mut options: ze_advanced_publisher_delete_options_t = std::mem::zeroed();
+            ze_advanced_publisher_delete_options_default(&mut options);
+            assert!(
+                options.timestamp.is_null(),
+                "a delete is unstamped by default"
+            );
+            options.timestamp = std::ptr::from_ref(&stamp).cast();
+            assert_eq!(ze_advanced_publisher_delete(lent, &mut options), Z_OK);
+            let (kind, _, attachment, at) = heard();
+            assert_eq!(
+                (kind, attachment, at),
+                (Z_SAMPLE_KIND_DELETE, None, Some(time))
+            );
+            assert_eq!(
+                ze_advanced_publisher_delete(lent, std::ptr::null_mut()),
+                Z_OK
+            );
+            let (kind, _, attachment, last) = heard();
+            assert_eq!(
+                (kind, attachment),
+                (Z_SAMPLE_KIND_DELETE, None),
+                "a delete that states nothing"
+            );
+            assert!(
+                last.is_some_and(|last| last != time) && last != own,
+                "the publisher's next stamp"
+            );
+
+            assert_eq!(put_stating_all(std::ptr::null(), &stamp), Z_ENULL);
+            assert_eq!(said.samples.load(SeqCst), 4);
+            assert_eq!(
+                ze_undeclare_advanced_publisher(
+                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                        .cast::<ze_moved_advanced_publisher_t>()
+                ),
+                Z_OK
+            );
+        }
+        undeclare_subscriber(subscriber);
+        world.end([session]);
+    });
 }

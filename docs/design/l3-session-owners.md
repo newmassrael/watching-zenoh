@@ -84,8 +84,8 @@ What stays in `sessions` is the engine's session work: `engine` itself (the decl
 assembly of the tables, the close), `engine::{replay, told, registry, push, open, ...}`. A module is
 placed whole, so a body of session work in a moved module (`group::tell_group`, the group's tell of
 the declarations) counts in transport until its step moves it into L3, where it counts in sessions.
-The ledger's `transition` names each moved rule; its `rebased` record is written from one build of
-that commit.
+The ledger's `transition` named each moved rule, its `rebased` record written from one build of
+that commit, until a hosted run had read both boundaries.
 
 The same rule places the session core's multicast session in transport (coordinator, 2026-12-15): the
 group's member table and its rows (`multicast_dispatch`, `multicast_peer_rows`, `member_row`), the

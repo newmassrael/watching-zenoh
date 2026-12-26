@@ -333,6 +333,19 @@ mod tests {
         assert_eq!(AdminStated::of(&stated).metadata_json, r#"{"name":"b"}"#);
     }
 
+    /// The `config` leg reports the members the document states, in its order, and no other: a
+    /// section it leaves out, a traffic rule or a limit the build runs or lacks among them, is not
+    /// reported as an empty one. Turned red by a rendering that adds the build's defaults.
+    #[test]
+    fn the_config_reports_what_the_document_states_and_nothing_else() {
+        let config =
+            config(r#"{ mode: "peer", metadata: { name: "a" }, adminspace: { enabled: true } }"#);
+        assert_eq!(
+            config.statement().config_json,
+            r#"{"mode":"peer","metadata":{"name":"a"},"adminspace":{"enabled":true}}"#
+        );
+    }
+
     /// A secret the document states is held through a write to another key and answered to no query.
     /// Turned red by a write that changes the document the queries are answered with.
     #[test]
@@ -395,6 +408,31 @@ mod tests {
         // The control: a write the reader takes is applied after the refused ones.
         assert_eq!(put(&mut config, "metadata", "1"), Written::Applied);
         assert_eq!(config.statement().metadata_json, "1");
+    }
+
+    /// A write names one key and carries one value: a value that carries a second member, and a key
+    /// segment that would close the name it stands in, are refused, and the member each would have
+    /// written stays as it was. The CONTROL is the same key's plain value. Turned red by a value or
+    /// a key placed in the document's text unread.
+    #[test]
+    fn a_write_that_smuggles_a_second_member_writes_nothing() {
+        const READ: &str = "adminspace/permissions/read";
+        let mut config = config(&format!("{{ {WRITABLE} }}"));
+        let before = config.statement();
+        for (sub, text) in [
+            (READ, r#"true, "write": false"#),
+            (READ, r#"true }, "mode": "client""#),
+            (r#"adminspace/permissions/read": true, "write"#, "false"),
+        ] {
+            let written = put(&mut config, sub, text);
+            assert!(
+                matches!(written, Written::Refused(_)),
+                "{sub} = {text}: {written:?}"
+            );
+            assert_eq!(*config.statement(), *before, "{sub} = {text}");
+        }
+        assert_eq!(put(&mut config, READ, "false"), Written::Applied);
+        assert_eq!(put(&mut config, "metadata", "1"), Written::Applied);
     }
 
     /// Without the write permission nothing is written, and the permission is the one the

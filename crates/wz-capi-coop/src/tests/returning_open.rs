@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session whose open returned before its links (`link-activation` `at-first-run`): its first
+//! step begins them and the steps after it complete them, each waiting no longer than its caller
+//! said; no other call opens one; the time the config gives the connection counts from the first
+//! step; and links that do not come up end the session, why kept for the program.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list.
+
+#[cfg(any(feature = "session-state", feature = "threads"))]
+use wz_capi_port::StepRefused;
+use wz_capi_port::{ListenerAsk, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::sink::SampleRef;
+
+use super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
+use super::CatchAll;
+#[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
+use crate::{CoopConfig, OpenPersistence, OpenRetry};
+use crate::{CoopLinks, EngineHold, Session};
+#[cfg(any(feature = "session-state", feature = "threads"))]
+use crate::{OpenError, OpenUntil};
+
+/// The session `config` makes, its open returned before its links.
+fn returned(sim: &Sim, config: super::Stated) -> EngineHold<SimEngine> {
+    let engine = sim.assembled(config);
+    engine.hold_links_to_first_step();
+    engine
+}
+
+/// Declare a subscriber on `key` of `engine`.
+fn subscribe<L: CoopLinks + 'static>(engine: &Session<L, super::sim::SetClock>, key: &str) {
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a row is free");
+}
+
+/// A session never stepped sends nothing, whatever time passes and whatever the program declares;
+/// its first step, bounded at nothing, sends the dial's first message and returns before any
+/// answer; the steps after it bring the link up, and its first replay carries what was declared
+/// before it. Turned red by an open or a declaration that begins the links, or by a first step that
+/// waits for the handshake.
+#[test]
+fn the_first_step_begins_the_links_and_no_other_call_does() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        subscribe(&engine, "demo/a");
+        sim.advance_ms(600_000);
+        for _ in 0..8 {
+            sim.turn();
+        }
+        assert_eq!(
+            sim.addressed_to(STAND_IN_AT),
+            0,
+            "seed {seed:#x}: a session never stepped sent something"
+        );
+
+        let from_us = sim.clock().now_us();
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert!(
+            sim.addressed_to(STAND_IN_AT) > 0,
+            "seed {seed:#x}: the first step dialled nothing"
+        );
+        assert_eq!(
+            sim.clock().now_us(),
+            from_us,
+            "seed {seed:#x}: the first step waited"
+        );
+        assert!(
+            engine.peer_identities().is_empty(),
+            "seed {seed:#x}: the first step returned with the handshake done"
+        );
+        sim.steps_until(&engine, 0, "the declaration to be carried", || {
+            router.seen(|s| s.subscribers.len()) == 1
+        });
+        assert_eq!(engine.peer_identities().len(), 1, "seed {seed:#x}");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A program that reads its session and makes no step of its own completes the opening by its
+/// reads, as `zp_read` drives a session of a single-threaded build. Turned red by a read that
+/// answers for want of a link before it opens one (`Session::read_took`).
+#[test]
+fn a_programs_reads_complete_the_opening() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        engine.driven_by_program();
+        subscribe(&engine, "demo/a");
+        assert!(
+            SessionDrive::read(&*engine, true).is_ok(),
+            "seed {seed:#x}: the read that begins the links"
+        );
+        sim.reads_until(&engine, "the declaration to be carried", || {
+            router.seen(|s| s.subscribers.len()) == 1
+        });
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// The keys the replay tests declare subscribers on: `count` of them, each `padding` bytes past its
+/// number.
+fn keys(count: usize, padding: usize) -> Vec<String> {
+    let tail = "k".repeat(padding);
+    (0..count).map(|n| format!("demo/{n}/{tail}")).collect()
+}
+
+/// What a router was told of a session's declarations: the kind of each, the key expressions' and
+/// the subscribers' ids and how each subscriber named its key, all in the order they arrived.
+type Told = (
+    Vec<&'static str>,
+    Vec<u64>,
+    Vec<u64>,
+    Vec<(u16, Option<String>)>,
+);
+
+/// What `router` was told ([`Told`]).
+fn told(router: &super::sim::StandIn) -> Told {
+    router.seen(|s| {
+        (
+            s.declared_kinds.clone(),
+            s.keyexprs.clone(),
+            s.subscribers.clone(),
+            s.subscriber_names.clone(),
+        )
+    })
+}
+
+/// Declare a key expression and a subscriber on each of `keys` of `engine`.
+fn declare_all(engine: &SimEngine, keys: &[String]) -> wz_capi_port::KeyHold {
+    let hold = SessionApi::acquire_keyexpr(engine, "demo/named").expect("a row is free");
+    for key in keys {
+        subscribe(engine, key);
+    }
+    hold
+}
+
+/// A session that declares before its links are up tells its router the declarations one that
+/// declares after them tells it, each once: what the open that waits and the open that returns
+/// first differ in is when they leave. The CONTROL is that the router was told every one of them.
+/// Turned red by a replay that leaves a declaration out, tells one twice or tells it another way.
+#[test]
+fn both_opens_tell_the_router_the_same_declarations() {
+    each_seed(|seed| {
+        let keys = keys(4, 4);
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let _hold = declare_all(&engine, &keys);
+        sim.steps_until(&engine, 0, "the declarations", || {
+            router.seen(|s| s.subscribers.len()) == keys.len()
+        });
+        sim.rest(&engine);
+        let waited = told(&router);
+        assert_eq!(
+            (waited.1.len(), waited.2.len()),
+            (1, keys.len()),
+            "CONTROL: seed {seed:#x}: {waited:?}"
+        );
+        SessionDrive::close(&*engine);
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        let _hold = declare_all(&engine, &keys);
+        sim.steps_until(&engine, 0, "the declarations", || {
+            router.seen(|s| s.subscribers.len()) == keys.len()
+        });
+        sim.rest(&engine);
+        assert_eq!(told(&router), waited, "seed {seed:#x}");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// How many datagrams the open that returned sent its router by the time `keys` were told and the
+/// session was at rest, and what the router was told.
+#[cfg(not(wz_told_at_once))]
+fn replayed(seed: u64, keys: &[String]) -> (usize, Told) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = returned(&sim, sim.config());
+    let _hold = (!keys.is_empty()).then(|| declare_all(&engine, keys));
+    sim.steps_until(&engine, 0, "the link and its declarations", || {
+        !engine.peer_identities().is_empty() && router.seen(|s| s.subscribers.len()) == keys.len()
+    });
+    sim.rest(&engine);
+    let sent = sim.addressed_to(STAND_IN_AT);
+    let told = told(&router);
+    SessionDrive::close(&*engine);
+    (sent, told)
+}
+
+/// The declarations made before the link is up leave in one frame once it is. Those one batch does
+/// not hold leave in as many as hold them, in the order they were made. The CONTROL is the session
+/// that declared nothing, whose datagrams are the handshake's. Turned red by a replay that sends a
+/// frame a declaration, or by one that loses or reorders what passes the end of a batch.
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn the_declarations_of_an_open_that_returned_leave_together() {
+    each_seed(|seed| {
+        let (handshake, nothing) = replayed(seed, &[]);
+        assert!(nothing.0.is_empty(), "CONTROL: seed {seed:#x}: {nothing:?}");
+
+        let (sent, told) = replayed(seed, &keys(4, 4));
+        assert_eq!(told.2.len(), 4, "seed {seed:#x}");
+        assert_eq!(sent - handshake, 1, "seed {seed:#x}: one frame");
+
+        // The router's batch is 1,024 bytes.
+        let long = keys(8, 200);
+        let (sent, told) = replayed(seed, &long);
+        let named: Vec<_> = told.3.into_iter().filter_map(|(_, rest)| rest).collect();
+        assert_eq!(named, long, "seed {seed:#x}: every one, in its order");
+        assert_eq!(sent - handshake, 2, "seed {seed:#x}: two batches of keys");
+    });
+}
+
+/// The frame of a replay its link lost is no declaration told: the link that lost it is ended, and
+/// the one dialled next is told them all. The one frame is lost as the stack refuses it once the
+/// router opened the link and before the session read that it did, so the declarations were each
+/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, and
+/// the refusal met by the replay. Turned red by a replay that counts what a lost frame held as
+/// told (`Reach::scatter`).
+#[cfg(all(
+    feature = "query",
+    feature = "declaration-refusal-excludes",
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_replay_whose_frame_is_lost_ends_its_link() {
+    use super::sim::SESSION_HOST;
+    use wz_runtime_coop::datagram_loss::DatagramLoss;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled_ip(sim.config());
+        engine.hold_links_to_first_step();
+        for key in keys(3, 4) {
+            subscribe(&engine, &key);
+        }
+        sim.steps_with_time(&engine, 10, "the router to open the link", || {
+            router.establishes_unread()
+        });
+        assert_eq!(
+            engine.faces_up(),
+            0,
+            "CONTROL: seed {seed:#x}: the session has not read it"
+        );
+        // Past a keep-alive, one byte long, which may leave before the replay.
+        sim.refuse_next_datagram_of(SESSION_HOST, 1, DatagramLoss::Oversize);
+        sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
+        assert!(
+            !sim.owes_a_refusal(SESSION_HOST),
+            "CONTROL: seed {seed:#x}: the replay met the refusal"
+        );
+        assert_eq!(
+            engine.excluded_faces(),
+            1,
+            "seed {seed:#x}: the link that lost the replay left the view"
+        );
+    });
+}
+
+/// The steps that open a session, the first and those that complete the handshake and the first
+/// replay, take nothing of the heap but what a link takes whenever it comes up
+/// (`listener_heap::link_blocks`: none, but in a build whose links' batches are its pipeline's).
+/// Turned red by an opening that makes its memory at the step rather than at the open. The CONTROL
+/// is the link those steps brought up.
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
+    use super::listener_heap::{link_blocks, FACES_LIE_IN_THE_OPENS_MEMORY};
+    use super::redial_heap::counted;
+    if !FACES_LIE_IN_THE_OPENS_MEMORY {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.assembled_ip(sim.config());
+        engine.hold_links_to_first_step();
+        let mut taken = counted(|| {
+            let _ = SessionDrive::step_once(&*engine, 0);
+        });
+        for _ in 0..200 {
+            sim.turn();
+            taken += counted(|| {
+                let _ = SessionDrive::step_once(&*engine, 0);
+            });
+        }
+        assert_eq!(
+            engine.peer_identities().len(),
+            1,
+            "CONTROL: seed {seed:#x}: the steps brought the link up"
+        );
+        assert_eq!(
+            taken,
+            link_blocks(false),
+            "seed {seed:#x}: the opening's steps allocated"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A client of nobody that is given `within_ms` to connect.
+#[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
+fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
+    sim.config().with(|config| CoopConfig {
+        open_timeout_ms: 100,
+        persistence: OpenPersistence {
+            connect: OpenRetry::For { ms: within_ms },
+            ..config.persistence
+        },
+        ..config
+    })
+}
+
+/// The time the config gives the connection counts from the first step, however long the program
+/// waited before it, and is the time an open that waits is given: the CONTROL is that open, which
+/// counts from its call, its call and its first step being one. Either fails as unreachable. Turned
+/// red by a retry whose time counts from the open that returned, which the first step would find
+/// over.
+#[cfg(any(feature = "session-state", feature = "threads"))]
+#[test]
+fn the_time_of_the_connection_counts_from_the_first_step() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.spend_idle_waits();
+        let engine = sim.assembled(unanswered(&sim, 1_000));
+        let from_us = sim.clock().now_us();
+        let waited = engine.open_links_until(OpenUntil::LinkUp);
+        let given_us = sim.clock().now_us() - from_us;
+        assert!(
+            matches!(waited, Err(OpenError::Unreachable(_))) && given_us >= 1_000_000,
+            "CONTROL: seed {seed:#x}: {waited:?} after {given_us} us"
+        );
+
+        let sim = Sim::new(seed);
+        sim.spend_idle_waits();
+        let engine = returned(&sim, unanswered(&sim, 1_000));
+        sim.advance_ms(600_000);
+        let from_us = sim.clock().now_us();
+        sim.reads_until(&engine, "the session to be given up", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert_eq!(
+            sim.clock().now_us() - from_us,
+            given_us,
+            "seed {seed:#x}: another time than the open that waits is given"
+        );
+        assert_eq!(
+            engine.opening_failed(),
+            waited.err(),
+            "seed {seed:#x}: another refusal than the open that waits answers"
+        );
+    });
+}
+
+/// Links that do not come up end the session: the step that finds it answers closed, as every one
+/// after it does, what the open would have answered is kept, and the close of the ended session
+/// keeps it no more than the program's reading of it. The CONTROLs are a session still opening and
+/// one whose links came up, neither failed. Turned red by a failure of the steps' opening kept
+/// nowhere, or by one told of a session that did open.
+#[cfg(any(feature = "session-state", feature = "threads"))]
+#[test]
+fn links_that_do_not_come_up_end_the_session_and_say_why() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = returned(&sim, unanswered(&sim, 200));
+        assert_eq!(
+            engine.opening_failed(),
+            None,
+            "CONTROL: seed {seed:#x}: not stepped yet"
+        );
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert_eq!(
+            engine.opening_failed(),
+            None,
+            "CONTROL: seed {seed:#x}: still opening"
+        );
+        let mut answered = Ok(());
+        for _ in 0..1_000 {
+            sim.advance_ms(10);
+            answered = SessionDrive::step_once(&*engine, 0);
+            if answered.is_err() {
+                break;
+            }
+        }
+        assert_eq!(answered, Err(StepRefused::Closed), "seed {seed:#x}");
+        assert!(SessionDrive::is_closed(&*engine), "seed {seed:#x}");
+        assert!(
+            matches!(engine.opening_failed(), Some(OpenError::Unreachable(_))),
+            "seed {seed:#x}: {:?}",
+            engine.opening_failed()
+        );
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "seed {seed:#x}: and every step after"
+        );
+        SessionDrive::close(&*engine);
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        sim.steps_until(&engine, 0, "the link", || {
+            !engine.peer_identities().is_empty()
+        });
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link's end to end the session", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert_eq!(
+            engine.opening_failed(),
+            None,
+            "CONTROL: seed {seed:#x}: ended after its links came up"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A session told to fail on an endpoint it does not reach is ended by its steps with an open's
+/// partial connectivity where one dialled besides the dial role's answers nobody, its first link
+/// up; the CONTROL is not told so and stays open. Turned red by an opening the steps call done once
+/// the dial role's link is up (`Session::settle_opening`).
+#[cfg(all(
+    feature = "listen",
+    any(feature = "session-state", feature = "threads")
+))]
+#[test]
+fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
+    each_seed(|seed| {
+        for required in [false, true] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    dial_set: crate::DialSet::Every,
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    open_timeout_ms: 300,
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::Once,
+                        connect_required: required,
+                        ..config.persistence
+                    },
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{STAND_IN_AT}"),
+                    "udp/10.0.0.77:7447".to_owned(),
+                ]);
+            let engine = returned(&sim, config);
+            for _ in 0..200 {
+                if SessionDrive::step_once(&*engine, 0).is_err() {
+                    break;
+                }
+                sim.turn();
+                sim.advance_ms(10);
+            }
+            assert_eq!(
+                (SessionDrive::is_closed(&*engine), engine.opening_failed()),
+                (required, required.then_some(OpenError::PartialConnectivity)),
+                "seed {seed:#x}: required: {required}"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A close before the first step ends a session that has no link: nothing is ever sent, and a step
+/// after it answers closed. A close with the handshake under way lets the dial go and sends no
+/// Close, as no link of it came up. Neither is a failed opening. The CONTROL is the close of the
+/// session once open, whose router reads its Close. Turned red by a first step that opens links on
+/// a closed session, or by a close that sends on a link still in its handshake.
+#[cfg(all(feature = "push", any(feature = "session-state", feature = "threads")))]
+#[test]
+fn a_close_before_the_links_are_up_sends_no_close() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "seed {seed:#x}"
+        );
+        assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "seed {seed:#x}");
+        assert_eq!(engine.opening_failed(), None, "seed {seed:#x}");
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        let sent = sim.addressed_to(STAND_IN_AT);
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            sim.addressed_to(STAND_IN_AT),
+            sent,
+            "seed {seed:#x}: a close with no link up sent something"
+        );
+        sim.turns_to_rest();
+        assert!(!router.read_a_close(), "seed {seed:#x}");
+        assert_eq!(engine.opening_failed(), None, "seed {seed:#x}");
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        sim.steps_until(&engine, 0, "the link", || {
+            !engine.peer_identities().is_empty()
+        });
+        SessionDrive::close(&*engine);
+        sim.turns_until("the router to read the Close", || router.read_a_close());
+    });
+}
+
+/// A put before the session is open sends nothing and keeps nothing, answered as its policy says of
+/// a session with no link (`send-without-link`): refused as its link lost or taken as sent to
+/// nobody. The CONTROL is the put once the link is up, which reaches the router alone. Turned red
+/// by a put that begins the links, or by one kept for a link that comes up later.
+#[cfg(feature = "push")]
+#[test]
+fn a_put_before_the_links_are_up_is_answered_as_with_no_link() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::policy::SendWithoutLink;
+    use wz_session_core::publish_options::PublishOptions;
+    let put = |engine: &SimEngine| {
+        engine.publish_on_wire_all(
+            "demo/a",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+    };
+    for (without_link, answered) in [
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+        (SendWithoutLink::Accept, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let under = |sim: &Sim, config: super::Stated| {
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_send_without_link(without_link)
+                    .expect("the test build's domain holds every value");
+                let engine = sim.assembled_under(config, policy);
+                engine.hold_links_to_first_step();
+                engine
+            };
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = under(&sim, sim.config());
+            assert_eq!(put(&engine), answered, "seed {seed:#x}: not stepped yet");
+            assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "seed {seed:#x}");
+            SessionDrive::step_once(&*engine, 0).expect("the first step");
+            assert_eq!(put(&engine), answered, "seed {seed:#x}: still opening");
+            sim.steps_until(&engine, 0, "the link", || {
+                !engine.peer_identities().is_empty()
+            });
+            sim.rest(&engine);
+            assert!(put(&engine).is_ok(), "CONTROL: seed {seed:#x}");
+            sim.rest(&engine);
+            assert_eq!(
+                router.seen(|s| s.pushes),
+                1,
+                "seed {seed:#x}: the put made on the link alone"
+            );
+            SessionDrive::close(&*engine);
+        });
+    }
+}
+
+/// A get before the session is open asks nobody and is over within its call, its callback let go;
+/// on the session a failed opening ended it is refused as closed. The CONTROL is the get once the
+/// link is up, asked of the router. Whoever drives the session. Turned red by a get kept for a link
+/// that comes up later, or one that begins the links.
+#[cfg(feature = "query")]
+#[test]
+fn a_get_before_the_links_are_up_asks_nobody() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{Refusal, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let holds = |seed: u64, driven: bool| {
+        let returned = |sim: &Sim, config| {
+            let engine = returned(sim, config);
+            if driven {
+                engine.driven_by_program();
+            }
+            engine
+        };
+        let drops = Arc::new(AtomicUsize::new(0));
+        let get = |engine: &SimEngine| {
+            let dropped = Dropped(Arc::clone(&drops));
+            let opts = super::get::remote_get();
+            let order = wz_capi_port::GetOrder {
+                keyexpr: "demo/g/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(opts.ask()),
+                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                filter: None,
+            };
+            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &dropped;
+            });
+            engine.issue_get(&order, None, callback)
+        };
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = returned(&sim, sim.config());
+        assert_eq!(get(&engine), Ok(0), "seed {seed:#x}: not stepped yet");
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "seed {seed:#x}");
+        assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "seed {seed:#x}");
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert_eq!(get(&engine), Ok(0), "seed {seed:#x}: still opening");
+        assert_eq!(drops.load(Ordering::SeqCst), 2, "seed {seed:#x}");
+        sim.steps_until(&engine, 0, "the link", || {
+            !engine.peer_identities().is_empty()
+        });
+        assert_eq!(get(&engine), Ok(1), "CONTROL: seed {seed:#x}");
+        SessionDrive::close(&*engine);
+
+        let sim = Sim::new(seed);
+        let engine = returned(&sim, unanswered(&sim, 200));
+        while SessionDrive::step_once(&*engine, 0).is_ok() {
+            sim.advance_ms(10);
+        }
+        assert_eq!(
+            get(&engine),
+            Err(Refusal::Closed),
+            "seed {seed:#x}: a get on the session its opening ended"
+        );
+        SessionDrive::close(&*engine);
+    };
+    each_seed(move |seed| {
+        for driven in [false, true] {
+            holds(seed, driven);
+        }
+    });
+}

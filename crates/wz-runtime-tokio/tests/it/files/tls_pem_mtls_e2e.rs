@@ -4,8 +4,7 @@
 
 //! R311og — mutual-TLS (mTLS) + cert-PEM-loading end to end.
 //!
-//! Two follow-ups to the R311oa plain-TLS e2e (`tls_e2e`), proven together
-//! because they compose: the production [`wz_runtime_tokio::tls_config`] PEM
+//! Two features proven together because they compose: the production [`wz_runtime_tokio::tls_config`] PEM
 //! loaders build the rustls configs, and the mTLS knob (client presents a cert
 //! / server requires one) is just their optional argument.
 //!
@@ -69,7 +68,7 @@ use wz_runtime_tokio::tls_config::{
 use wz_runtime_tokio::tls_pipeline::{accept_tls, dial_tls};
 use wz_runtime_tokio_test_support::loopback_mtls_pems;
 
-// The wz<->wz TLS open-both-to-Established drive is shared with `tls_e2e` via
+// The wz<->wz TLS open-both-to-Established drive is shared with `tls_keylog_e2e` via
 // the per-binary `tests/tls_harness/` module (R311oi SSOT — see its docs for
 // why this is a subdir module, not the test-support crate).
 #[path = "../../tls_harness/mod.rs"]
@@ -84,7 +83,7 @@ use tls_harness::{open_both_to_established, open_both_to_established_with_zids};
 /// client-auth enforcement — are decided entirely by whether the handshake
 /// succeeds. Parameterising `server_name` lets a caller dial a name the cert does
 /// or does not carry. Local to this file (both users live here), so it stays out
-/// of the shared `tls_harness` module that `tls_e2e` also includes.
+/// of the shared `tls_harness` module that `tls_keylog_e2e` also includes.
 async fn tls_handshake_pair(
     server_config: Arc<ServerConfig>,
     client_config: Arc<ClientConfig>,

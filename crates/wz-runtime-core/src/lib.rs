@@ -108,6 +108,9 @@
 #![no_std]
 #![deny(missing_docs)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 

@@ -438,7 +438,7 @@ fn both_crates_give_up_the_dense_form_at_the_same_load() {
             if holes > 0 {
                 ops.extend((0..holes).map(|h| Op::Remove(h * (n / holes))));
             }
-            for k in 16..=n.saturating_add(24).min(255) {
+            for k in 16..=n + 24 {
                 let mut ops = ops.clone();
                 ops.push(Op::Push(k));
                 let (a, b) = (up::map_run(&ops), wz::map_run(&ops));

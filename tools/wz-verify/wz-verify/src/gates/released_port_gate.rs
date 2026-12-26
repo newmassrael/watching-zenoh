@@ -319,6 +319,32 @@ fn braces_close(text: &str, opened: usize) -> Option<usize> {
     None
 }
 
+/// The body of the closure or async block whose `move` ends at `at`: between its braces, or, of a
+/// closure whose body is an expression, up to the bracket or comma that ends the expression.
+fn moved_body(text: &str, at: usize) -> Option<Span> {
+    let skip = |from: usize| text.len() - py::lstrip(&text[from..]).len();
+    let params = skip(at);
+    if text[params..].starts_with('|') {
+        let body = skip(params + 1 + text[params + 1..].find('|')? + 1);
+        if !text[body..].starts_with(['{', '-']) {
+            let mut depth: i64 = 0;
+            for (i, b) in text.bytes().enumerate().skip(body) {
+                match b {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    _ => {}
+                }
+                if depth < 0 || (depth == 0 && matches!(b, b',' | b';')) {
+                    return Some((body, i));
+                }
+            }
+            return None;
+        }
+    }
+    let opened = at + text[at..].find('{')?;
+    Some((opened, braces_close(text, opened)?))
+}
+
 /// Whether the socket named `sock` is still owned by something after `pos`.
 fn held(text: &str, lit: &str, block: Span, pos: usize, sock: &str) -> bool {
     let word = Re::new(&format!(r"\b{}\b", pyre::escape(sock)), pyre::NONE);
@@ -346,14 +372,8 @@ fn held(text: &str, lit: &str, block: Span, pos: usize, sock: &str) -> bool {
     }
     for m in MOVE.finditer(sl(text, pos, block.1)) {
         let at = pos + m.end();
-        let Some(opened) = text[at..].find('{').map(|i| at + i) else {
-            continue;
-        };
-        if opened >= block.1 {
-            continue;
-        }
-        if let Some(close) = braces_close(text, opened) {
-            if close > 0 && word.search(sl(lit, opened, close)).is_some() {
+        if let Some((opened, close)) = moved_body(text, at) {
+            if opened < block.1 && word.search(sl(lit, opened, close)).is_some() {
                 return true;
             }
         }
@@ -570,8 +590,7 @@ fn sites(rel: &str, raw: &str) -> Vec<Site> {
 /// Every member of the tree, the files in the order of their paths.
 fn population(corpus: &Corpus) -> Result<Vec<Site>, String> {
     let mut files: Vec<&wz_corpus::SourceFile> = corpus
-        .files()
-        .iter()
+        .files_in(&["crates/**/*.rs"])
         .filter(|f| f.path().starts_with("crates/") && f.path().ends_with(".rs"))
         .collect();
     files.sort_by(|a, b| a.path().cmp(b.path()));
@@ -687,6 +706,16 @@ const FIXTURES: &[(&str, &str, usize)] = &[
     (
         "pair wildcard",
         "async fn t() {\n    let (_, addr) = bind_loopback().await;\n    dial(addr);\n}\n",
+        1,
+    ),
+    (
+        "move closure whose body is one expression",
+        "fn relay() -> String {\n    let listener = TcpListener::bind(\"127.0.0.1:0\").unwrap();\n    let at = listener.local_addr().unwrap();\n    std::thread::spawn(move || serve(&listener));\n    format!(\"tcp/{at}\")\n}\n",
+        0,
+    ),
+    (
+        "a socket named after the one expression of a move closure",
+        "fn relay() -> SocketAddr {\n    let listener = TcpListener::bind(\"127.0.0.1:0\").unwrap();\n    let at = listener.local_addr().unwrap();\n    std::thread::spawn(move || serve());\n    look(&listener);\n    at\n}\n",
         1,
     ),
     (

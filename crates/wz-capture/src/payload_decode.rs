@@ -87,7 +87,7 @@ pub struct Declarations<'a> {
     /// The row being written now, when the walker says which row it is: the
     /// other half of that key, and where a transfer a piece of it begins
     /// begins. See [`Self::at_row`].
-    row: core::cell::Cell<Option<RowAt>>,
+    row: core::cell::Cell<Option<WalkedRow>>,
     /// Whether a row of the list entered went by whose pieces no walk read,
     /// for a list that has no number to keep that under.
     row_unread: core::cell::Cell<bool>,
@@ -141,11 +141,13 @@ pub struct Declarations<'a> {
 
 /// The row a walker is at.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RowAt {
+pub(crate) struct WalkedRow {
     /// Its produced-index in its list.
     pub(crate) produced: u64,
     /// The packet that completed it, where the walk knows it.
     pub(crate) packet: Option<usize>,
+    /// The packet its place in capture order is named by.
+    pub(crate) order_packet: usize,
     /// The capture's instant for it, in nanoseconds.
     pub(crate) observed_at_ns: Option<u64>,
     /// Its sequence number, as [`Begun::seq`](crate::transfer_ledger::Begun::seq)
@@ -309,7 +311,7 @@ impl<'a> Declarations<'a> {
     /// a transfer one of its pieces begins begins there, and a row the ledger
     /// has joined the pieces of before, behind the list's frontier, is read back
     /// from what it kept and joins nothing a second time.
-    pub(crate) fn at_row(&self, row: RowAt) {
+    pub(crate) fn at_row(&self, row: WalkedRow) {
         self.row.set(Some(row));
         self.segment_row.set(Some((row.produced, 0)));
     }
@@ -333,17 +335,13 @@ impl<'a> Declarations<'a> {
     }
 
     /// How far the list at `list` has been joined in order.
-    pub(crate) fn pieces_frontier(&self, list: usize) -> crate::segment_chain::Frontier {
+    pub(crate) fn pieces_frontier(&self, list: usize) -> u64 {
         self.pieces.borrow().frontier(list)
     }
 
-    /// A walk joined the list at `list` in order up to `frontier`.
-    pub(crate) fn pieces_walked_up_to(
-        &self,
-        list: usize,
-        frontier: crate::segment_chain::Frontier,
-    ) {
-        self.pieces.borrow_mut().walked_up_to(list, frontier);
+    /// A walk joined the list at `list` in order up to the row `produced`.
+    pub(crate) fn pieces_walked_up_to(&self, list: usize, produced: u64) {
+        self.pieces.borrow_mut().walked_up_to(list, produced);
     }
 
     /// Let go of what was joined of the rows of `list` older than `first_held`.
@@ -566,7 +564,7 @@ impl<'a> Declarations<'a> {
             (produced, ordinal)
         });
         let mut ledger = self.pieces.borrow_mut();
-        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list).produced);
+        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list));
         let kept = behind
             .and_then(|(produced, ordinal)| ledger.segments().recall(list, produced, ordinal));
         let (verdict, begun) = match kept {
@@ -586,6 +584,9 @@ impl<'a> Declarations<'a> {
                 // read, may have begun in them.
                 let known = whole || verdict.missing.is_empty();
                 let row = self.row.get();
+                if let Some(row) = row {
+                    ledger.joined_at(list, from_low, (row.order_packet, row.produced));
+                }
                 let begun = ledger.segments_mut().began(&verdict, || Begun {
                     at: row.filter(|_| known).map(|row| At {
                         produced: row.produced,
@@ -635,13 +636,16 @@ impl<'a> Declarations<'a> {
             (produced, ordinal)
         });
         let mut ledger = self.pieces.borrow_mut();
-        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list).produced);
+        let behind = at.filter(|(produced, _)| *produced < ledger.frontier(list));
         if let Some(kept) = behind
             .and_then(|(produced, ordinal)| ledger.segments().recall_close(list, produced, ordinal))
         {
             return Some(kept);
         }
         let ended = ledger.segments_mut().close(list, from_low, request);
+        if let Some(row) = self.row.get() {
+            ledger.joined_at(list, from_low, (row.order_packet, row.produced));
+        }
         if let Some((produced, ordinal)) = at {
             ledger
                 .segments_mut()
@@ -1477,6 +1481,9 @@ pub fn write_misbindings<W: DocOut>(declarations: Option<&Declarations<'_>>, out
 pub struct KeyexprAt<'a> {
     direction: Direction,
     spaces: &'a KeyexprSpaces,
+    /// Where the row, or the record of it being read, stands among the
+    /// declarations.
+    place: crate::key_place::KeyPlace,
     /// R2062 (open-debt item 478) — WHO sent this row, when the caller knows.
     ///
     /// `None` by default and set with [`Self::published_by`], so a caller that
@@ -1488,7 +1495,8 @@ pub struct KeyexprAt<'a> {
 }
 
 impl<'a> KeyexprAt<'a> {
-    /// A row travelling `direction`, resolved against `spaces`.
+    /// A row travelling `direction`, resolved against `spaces` where that
+    /// stands. A record of the row's batch is read where it stands in the batch.
     ///
     /// A constructor rather than public fields, because the pair is one fact:
     /// a caller that could supply one without the other could hand over a
@@ -1497,7 +1505,16 @@ impl<'a> KeyexprAt<'a> {
         Self {
             direction,
             spaces,
+            place: spaces.here(),
             publisher: None,
+        }
+    }
+
+    /// This, for record `record` of the row.
+    pub(crate) fn at_record(self, record: usize) -> Self {
+        Self {
+            place: self.place.at_record(record),
+            ..self
         }
     }
 
@@ -2248,7 +2265,7 @@ pub fn subtree_keyexpr_reference<'f>(
                     } else {
                         at.direction.peer()
                     };
-                    at.spaces.resolve_parts(space, id, suffix)
+                    at.spaces.resolve_parts(at.place, space, id, suffix)
                 }
                 // No `mapping` node: the walk records one only where the
                 // header has an M bit, and this is the key expression a
@@ -2257,7 +2274,9 @@ pub fn subtree_keyexpr_reference<'f>(
                 // so a row and the references to the id it mints cannot
                 // disagree. Defaulting to `0` here would have read the
                 // receiver's table alone.
-                None => at.spaces.resolve_declared_parts(at.direction, id, suffix),
+                None => at
+                    .spaces
+                    .resolve_declared_parts(at.place, at.direction, id, suffix),
             };
             let outcome = match resolved {
                 Ok(keyexpr) if !keyexpr.is_empty() => Ok(keyexpr),
@@ -2287,7 +2306,7 @@ pub fn subtree_keyexpr_reference<'f>(
     }
     if let FieldValue::Nested(children) = &field.value {
         let mut first_miss = None;
-        for child in children {
+        for (child, at) in each_where_it_reads(field, children, at) {
             match subtree_keyexpr_reference(child, at) {
                 Some(found @ KeyReference { outcome: Ok(_), .. }) => return Some(found),
                 Some(miss) => first_miss = first_miss.or(Some(miss)),
@@ -2297,6 +2316,21 @@ pub fn subtree_keyexpr_reference<'f>(
         return first_miss;
     }
     None
+}
+
+/// The `children` of `field`, each with where it reads its keys: a record of a
+/// batch behind the records before it, and any other child where `field` does. The
+/// batch of a `Frame` is the one nested group the walkers name `payload`.
+fn each_where_it_reads<'f, 'a>(
+    field: &'f Field,
+    children: &'f [Field],
+    at: KeyexprAt<'a>,
+) -> impl Iterator<Item = (&'f Field, KeyexprAt<'a>)> {
+    let batch = field.name == "payload";
+    children.iter().enumerate().map(move |(record, child)| {
+        let at = if batch { at.at_record(record) } else { at };
+        (child, at)
+    })
 }
 
 /// The payload BYTES anywhere under `field`.
@@ -2356,7 +2390,7 @@ struct MessageNode<'a> {
 /// bytes, which is exactly the defect that doc warns about for `payload`.
 fn message_node<'a>(field: &'a Field, at: KeyexprAt<'_>) -> Option<MessageNode<'a>> {
     if let FieldValue::Nested(children) = &field.value {
-        for child in children {
+        for (child, at) in each_where_it_reads(field, children, at) {
             if let Some(found) = message_node(child, at) {
                 return Some(found);
             }
@@ -2823,7 +2857,6 @@ fn encoding_text(declared: Encoding<'_>) -> Option<String> {
 /// The schema's bytes in lower-case hex when they are not UTF-8, and `None`
 /// for every other declaration, whose schema [`encoding_text`] spells.
 fn schema_hex(declared: Encoding<'_>) -> Option<String> {
-    use core::fmt::Write as _;
     let Encoding::Known {
         schema: Some(schema),
         ..
@@ -2834,10 +2867,8 @@ fn schema_hex(declared: Encoding<'_>) -> Option<String> {
     if core::str::from_utf8(schema).is_ok() {
         return None;
     }
-    let mut hex = String::with_capacity(schema.len() * 2);
-    for byte in schema {
-        let _ = write!(hex, "{byte:02x}");
-    }
+    let mut hex = String::new();
+    wz_session_core::doc_out::hex_onto(schema, &mut hex);
     Some(hex)
 }
 

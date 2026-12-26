@@ -1,30 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# wz-e2e-harness — shared scaffolding for the single-purpose wz-e2e-*
-# facade-subset e2e binaries (wz-e2e-pubsub / -queryable / -liveliness /
-# -liveliness-token).
+# wz-e2e-harness: the session the single-purpose wz-e2e-* binaries run on.
 #
-# Each wz-e2e-* binary is a SEPARATE crate so it can pin EXACTLY its
-# plane's interop-coherent facade subset in its own Cargo.toml (a Cargo
-# feature subset cannot be pinned per-[[bin]]). But the ACCEPTOR
-# scaffolding every one of them runs — bind + accept one peer, open the
-# session to Established, run a plane-specific setup, drive the FSM until
-# terminal / SIGTERM, tear down — is identical. This lib holds that
-# scaffolding so the binaries carry ONLY their plane-specific setup
-# closure (publish burst / declare_queryable / declare_liveliness_
-# subscriber / declare_token), not 150 lines of copy-pasted boilerplate
-# each.
+# Each wz-e2e-* binary is a crate of its own, so it can pin its plane's facade subset in its own
+# manifest: a Cargo feature subset cannot be pinned per [[bin]]. What every one of them does before
+# and after its plane (open the session from a document, step it, end with its peer) is this lib.
 #
-# Subset-pinning is preserved: this lib depends on `wz` with ONLY the
-# handshake-core features that ALL four binaries already pin (the
-# intersection of their subsets). Cargo feature unification then resolves
-# `wz` in each binary's build graph to (core ∪ that binary's plane), so
-# the harness adds nothing a binary did not already select — each binary
-# still composes under exactly its own minimal subset. The harness source
-# itself only uses the handshake-core API surface (accept_and_open_session
-# / Session::new / drive_session_until_terminal / the observer), never a
-# plane method, so it compiles under the core alone.
+# The lib names the handshake core of the facade alone, which every binary pins too, and nothing of
+# a plane, so a binary built by itself has the core and its own plane. Packages built in ONE cargo
+# command share one feature resolution, so each binary is built by a command of its own
+# (scripts/run-ci.sh, Layer E2): built together, each would carry the planes of all.
 
 [package]
 name = "wz-e2e-harness"
@@ -35,19 +21,11 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "Shared acceptor scaffolding for the wz-e2e-* facade-subset e2e binaries."
+description = "The cooperative session the wz-e2e-* facade-subset e2e binaries run on."
 
 [dependencies]
-# The handshake-core subset that is the INTERSECTION of all wz-e2e-*
-# binaries' pinned subsets — no plane features (codec-push / query-* /
-# pubsub-* / liveliness-*). Feature unification re-adds each binary's
-# plane in that binary's build graph; this dep never widens a binary's
-# subset because every binary already pins this exact core.
-# R311kl — transport-batching left the intersection: the INIT batch_size
-# negotiation is core transport now, so the foreign handshake no longer
-# needs the feature and no wz-e2e-* binary pins it.
 wz = { path = "../wz", default-features = false, features = [
-    "runtime-tokio",
+    "runtime-coop-host",
     "transport-unicast",
     "transport-link-tcp",
     "transport-keepalive",
@@ -61,20 +39,21 @@ wz = { path = "../wz", default-features = false, features = [
     "keyexpr-literal",
     "keyexpr-canon",
 ] }
-# The acceptor session-open params share the zenoh-1.5.0 interop
-# wire-negotiation profile with the in-process zenohd interop e2e; that
-# profile's SSOT is `zenoh_interop_session_init_params` in the test-support
-# crate. Acceptable as a non-dev dep here because every wz-e2e-* binary is
-# CI-only test infrastructure (driven by Layer E2), never a packaged artifact,
-# so the "no fixtures in production builds" contract is preserved. Crucially it
-# widens no binary's subset: test-support pins wz-runtime-tokio with only
-# {transport-unicast, transport-link-tcp, session-unicast-{open,accept},
-# codec-{frame,keep-alive,init-body,open-body,close}, keyexpr-canon}, all of
-# which every wz-e2e-* binary already pins, so feature unification adds nothing.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
-tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time", "signal"] }
+# What the engine's open plan reads and its doors take, which the facade does not name. A closure of
+# the binary's is a callback of the engine under `shared-sinks`.
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["std", "shared-sinks"] }
+wz-open-plan = { path = "../wz-open-plan", features = ["open-plan"] }
+wz-runtime-posix = { path = "../wz-runtime-posix" }
+# The document is zenoh's, so the limits it leaves unstated are zenoh's too: its default batch opens.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "limits-zenoh",
+    "original-zenoh",
+] }
 log = "0.4"
 env_logger = "0.11"
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

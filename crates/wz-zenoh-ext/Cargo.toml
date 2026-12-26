@@ -99,6 +99,7 @@ flume = { version = "0.11.1", optional = true }
 wz-host-test-support = { path = "../wz-host-test-support" }
 # The simulated world the tests open their sessions in.
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["test-support"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests whose subject is the host itself, as one executable named after the package.
 [[test]]

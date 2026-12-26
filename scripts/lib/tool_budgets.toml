@@ -352,6 +352,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."cargo_locks.py"]
+mem_mb = 512
+where = "local"
+
+[tool."cargo_locks.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."cargo_workspaces.py"]
 mem_mb = 512
 where = "local"
@@ -508,6 +516,14 @@ mem_mb = 512
 where = "local"
 
 [tool."derive_outputs_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."derive_rehearsal.py"]
+mem_mb = 512
+where = "local"
+
+[tool."derive_rehearsal.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -689,6 +705,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."first_error.py"]
+mem_mb = 128
+where = "local"
+
+[tool."first_error.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."fixtures.py"]
 mem_mb = 512
 where = "local"
@@ -760,6 +785,18 @@ where = "local"
 
 [tool."gate_reason_claims.py --selftest"]
 mem_mb = 1536
+where = "local"
+
+[tool."gate_turn.py"]
+mem_mb = 512
+where = "local"
+
+[tool."gate_turn.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."git_scratch.py"]
+mem_mb = 512
 where = "local"
 
 [tool."git_tree.py"]
@@ -895,12 +932,29 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."land_compiles.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_compiles.py --selftest"]
+mem_mb = 144
+where = "local"
+
 [tool."land_flow_stats.py"]
 mem_mb = 512
 where = "local"
 
 [tool."land_flow_stats.py --selftest"]
 mem_mb = 128
+where = "local"
+
+# --make holds the bx it runs and the words of it.
+[tool."land_making.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_making.py --selftest"]
+mem_mb = 192
 where = "local"
 
 [tool."land_preflight.py"]
@@ -948,6 +1002,14 @@ where = "bx"
 
 [tool."lane_digest.py --selftest"]
 mem_mb = 256
+where = "local"
+
+[tool."lane_forms.py"]
+mem_mb = 512
+where = "local"
+
+[tool."lane_forms.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."lane_graph.py"]
@@ -1029,6 +1091,14 @@ where = "local"
 
 [tool."leg_output.py --selftest"]
 mem_mb = 128
+where = "local"
+
+[tool."leg_run.py"]
+mem_mb = 512
+where = "local"
+
+[tool."leg_table.py"]
+mem_mb = 512
 where = "local"
 
 [tool."leg_tree.py"]
@@ -1116,6 +1186,14 @@ mem_mb = 512
 where = "local"
 
 [tool."miri_inventory.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."miri_units.py"]
+mem_mb = 512
+where = "local"
+
+[tool."miri_units.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1608,6 +1686,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."run_tests.py"]
+mem_mb = 512
+where = "local"
+
+[tool."run_tests.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."run_text.py"]
 mem_mb = 512
 where = "local"
@@ -1750,6 +1836,15 @@ mem_mb = 512
 where = "local"
 
 [tool."size_image.py --selftest"]
+mem_mb = 128
+where = "local"
+
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."size_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_inputs.py --selftest"]
 mem_mb = 128
 where = "local"
 

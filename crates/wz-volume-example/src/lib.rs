@@ -42,6 +42,9 @@
 //! itself; resolving a separate symbol makes the count evidence about the vtable
 //! rather than evidence from it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs;
 use std::io::Write;

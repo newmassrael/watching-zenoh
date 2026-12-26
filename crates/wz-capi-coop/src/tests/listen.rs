@@ -375,6 +375,9 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
             )
             .expect("the engine has queryables in this build");
         }
+        sim.turns_until("the listener to hear of both queryables", || {
+            listener.peers_answering("demo/g/*") == 2
+        });
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
         let ended = Arc::new(Mutex::new(0usize));
         struct End(Arc<Mutex<usize>>);
@@ -1187,7 +1190,7 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
 
 /// [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`] where reads run
 /// beside each other: the read that lets the handshake go turns its face beside the reader's seat
-/// and serves the session's entry there (`Session::serve_stepped`), so no turn in the seat tells
+/// and serves the session's entry there (`Session::session_turn`), so no turn in the seat tells
 /// the next wait that the port is to be waited on again. Turned red by a seat that keeps the
 /// session's entries across a pass that left a row lent (`Session::lead`), whose waits leave out
 /// the port the handshake held. Run under each seed of `SEEDS`.
@@ -1826,7 +1829,7 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         ] {
             put(sender, key, b"before");
             for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
-                sim.refuse_next_datagram_of(from, loss);
+                sim.refuse_next_datagram_of(from, 0, loss);
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -2057,7 +2060,7 @@ fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// each backlog more than a run takes, and, where the links share the pool, a face passed over for
 /// want of a buffer, which only a buffer kept past a run's bound brings: the puts are small, so a
 /// buffer holds more of them than a run takes. Turned red by a read that steps one face twice or
-/// passes over a face that holds input (`Session::turn_rows`), or by a run with no bound, which
+/// passes over a face that holds input (`Session::pump`), or by a run with no bound, which
 /// spends its buffer and gives it back, so no face waits for the pool. Run under each seed of
 /// `SEEDS`.
 #[test]
@@ -2158,23 +2161,6 @@ fn a_listener_that_dials_nothing_reads_its_clients_face_alone() {
             1,
             "the client's face alone is read, turned or stepped with no look"
         );
-    });
-}
-
-/// A listener that dials nothing makes no row of its faces at its open where the tables take their
-/// memory on use, and the first client's face makes the first. CONTROL: the client's row. Turned
-/// red by an open that makes the first row whoever takes it (`direct::count_face_rows`).
-#[cfg(wz_on_use)]
-#[test]
-fn an_on_use_listener_makes_its_first_row_at_its_first_client() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        // One face at most: a port with room for another makes the next one's row as it looks.
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
-        assert_eq!(listener.faces_made(), 0, "no row at the open");
-        let _client = world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("the client's face", || listener.faces_up() == 1);
-        assert_eq!(listener.faces_made(), 1, "CONTROL: the client's row");
     });
 }
 
@@ -4939,11 +4925,10 @@ fn read_until_untaken(listener: &IpEngine) {
     }
 }
 
-/// A peer's declaration owes the session's turn where a filter of the session meets it, and
-/// changes nothing a read's wait names, so the wait after it finds the session's entries as the
-/// one before left them and takes no lock (`SessionWaits::KEPT`). CONTROL: the declaration is
-/// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
-/// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
+/// A peer's declaration on a filter of the session's changes nothing a read's wait names, so the
+/// wait after it finds the session's entries as the one before left them and takes no lock
+/// (`SessionWaits::KEPT`). CONTROL: the declaration is read and opens the filter. Turned red by a
+/// declaration that has the next wait put them anew. Run under each seed of `SEEDS`.
 // The seat's read of an established face, which no read makes where the team's threads own the
 // faces (`owners`).
 #[cfg(not(wz_owners))]
@@ -4966,11 +4951,10 @@ fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
             .expect("a session with ids left declares")
             .id;
         read_until_untaken(&listener);
-        let services = listener.services();
         let _told = counting(&client, KEY);
         let mut reads = 0;
-        while listener.write_filter_active(filter) || listener.services() == services {
-            assert!(reads < READS, "CONTROL: the declaration's turn");
+        while listener.write_filter_active(filter) {
+            assert!(reads < READS, "CONTROL: the declaration read");
             SessionDrive::read(&*listener, false).expect("the session is open");
             reads += 1;
         }
@@ -5532,36 +5516,55 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
     });
 }
 
-/// A peer's declaration a step with no look reads is served by the session's own entry at the end
-/// of that step's pass, at the clock the declaration came at, with no look at the face: a
-/// declaration on a key one of the session's write filters meets moves a count the bookkeeping
-/// follows (`MatchingRead::written`), which the session's due word reads as owed now
-/// (`Timing::quiet_due_us`), and the pass's end reads the word (`Session::end_pass`). The client
-/// declares a subscriber while the listener is quiet, which lands in the listener's link at once.
-/// CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
-/// red by an end of the pass that serves the session only where it hands the buffer back
-/// (`Session::end_pass`'s `came`), which leaves the count to a whole pass at the session's
-/// bound of 10 s, or by a look at the face to serve it. Run under each seed of `SEEDS`.
+/// A write filter of `listener`'s on `demo/late/**` with a matching listener on it, and what that
+/// listener was told, each with the world's clock then: what its own declaration owes the session
+/// served, and its faces quiet.
+fn watched_filter(sim: &Sim, listener: &IpEngine) -> Arc<wz_host_sync::Mutex<Vec<(bool, u64)>>> {
+    let filter = listener
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/late/**",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+    let (into, clock) = (told.clone(), sim.clock());
+    listener
+        .declare_filter_matching_listener(
+            filter,
+            wz_capi_port::MatchingSink::shared(move |matching| {
+                into.lock().push((matching, clock.now_us()));
+            }),
+        )
+        .expect("a session with rows left declares");
+    listener.read_as_task().expect("the session is open");
+    read_until_quiet(listener, 1);
+    told
+}
+
+/// A peer's declaration that opens a filter tells the filter's matching listener in the step that
+/// read it, by the hold that judged the filters, and owes the session's own entry nothing: neither
+/// that entry nor a look at the face runs for it. The client declares a subscriber while the
+/// listener is quiet, which lands in the listener's link at once. CONTROL: the read's quiet pass
+/// waited and its wait came back at the declaration. Turned red by a write of
+/// the faces' tables that owes the bookkeeping (`Timing::quiet_due_us`), by a verdict judged with
+/// no listener's status read beside it (`Declarations::write_verdicts_at`), or by a step that lets
+/// go of the declaration's hold without telling (`DirectSink::let_go`), whose listener the
+/// session's entry tells. Run under each seed of `SEEDS`.
 #[test]
-fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_no_wait() {
+fn a_declaration_a_step_reads_tells_its_listener_and_owes_the_sessions_entry_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
-        listener
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/late/**",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares");
-        // What the filter's own declaration owes the session is served first.
-        listener.read_as_task().expect("the session is open");
-        read_until_quiet(&listener, 1);
+        let told = watched_filter(&sim, &listener);
+        assert!(told.lock().is_empty(), "CONTROL: no match yet");
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
         let services = listener.services();
+        let turns = listener.takes.session_turns.load(Ordering::Relaxed);
         let looks = looks_of(&listener);
         let before = sim.clock().now_us();
         let _late = counting(&client, "demo/late/**");
@@ -5570,16 +5573,45 @@ fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_
             listener.takes.quiet_ends_ready.load(Ordering::Acquire) > ready,
             "CONTROL: the quiet pass's wait came back at the declaration"
         );
-        assert!(
-            listener.services() > services,
-            "the session's entry served the declaration"
-        );
         assert_eq!(
-            listener.takes.served_at_us.load(Ordering::Relaxed),
-            before,
-            "the entry served it with no wait"
+            *told.lock(),
+            [(true, before)],
+            "the listener was told with no wait"
         );
-        assert_eq!(looks_of(&listener), looks, "no look at the face served it");
+        assert_eq!(listener.services(), services, "the bookkeeping ran");
+        assert_eq!(
+            listener.takes.session_turns.load(Ordering::Relaxed),
+            turns,
+            "the session's own entry ran"
+        );
+        assert_eq!(looks_of(&listener), looks, "a look at the face was made");
+    });
+}
+
+/// A filter whose last peer's link goes tells its matching listener so once, though the hold that
+/// took the link down tells no one itself: what it left owed is the session's due, which the
+/// session's own entry pays. CONTROL: the listener was told the match before. Turned red by a due
+/// that does not read what a hold left owed (`Timing::quiet_due_us`), or by an entry that serves
+/// it and tells no one (`Session::serve_session`). Run under each seed of `SEEDS`.
+#[test]
+fn a_lost_link_tells_the_listener_its_match_ended() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
+        let told = watched_filter(&sim, &listener);
+        let _late = counting(&client, "demo/late/**");
+        listener.read_as_task().expect("the session is open");
+        let told = || told.lock().iter().map(|told| told.0).collect::<Vec<_>>();
+        assert_eq!(told(), [true], "CONTROL: told the match");
+        SessionDrive::close(&*client);
+        const READS: usize = 64;
+        let mut reads = 0;
+        while told().len() < 2 {
+            assert!(reads < READS, "told the match's end");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(told(), [true, false]);
     });
 }
 
@@ -6209,7 +6241,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
 /// or passes over (a face left with the seat, `Session::give_owner`), a second wait of the owner
 /// (a wait bounded at nothing, `Session::owned_wait_ms`), a turn whole or a walk of the rows a
 /// message costs (`Session::step_lent` reached as a gathered pass), a lock take more or less
-/// (`Session::serve_stepped` taking the lock where the session's entry did not come), or a run's
+/// (`Session::session_turn` taking the lock where the session's entry did not come), or a run's
 /// end that takes the lock after the callback (`DirectSink::drain_pushes`). Run under each seed of
 /// `SEEDS`.
 #[cfg(all(
@@ -6574,16 +6606,28 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 refused, 0,
                 "CONTROL: seed {seed:#x}: {side}: an answer was refused"
             );
-            // What the open and the declarations left owed is settled by the first trips: the
-            // first that turns no face whole begins the steady run.
+            // What the open and the declarations left owed is settled by the first trips; the first
+            // Push is read whole under the session's lock, and the second tells its key under it, once
+            // (`Session::name_repeat`). The first steady trip begins the steady run.
             let Some(settled) = trips[..SETTLING]
                 .iter()
-                .position(|(work, _)| work.turns == 0)
+                .position(|(work, _)| *work == ONE_TRIP)
             else {
+                let unsteady: Vec<Work> = trips.iter().map(|(work, _)| *work).collect();
                 panic!(
-                    "seed {seed:#x}: {side}: each of {SETTLING} round trips turned a face whole"
+                    "seed {seed:#x}: {side}: none of {SETTLING} round trips was steady: \
+                     {unsteady:?}"
                 );
             };
+            let unsteady = trips[..settled]
+                .iter()
+                .filter(|(work, _)| work.turns == 0)
+                .count();
+            assert!(
+                unsteady <= 2,
+                "seed {seed:#x}: {side}: {unsteady} trips that turned no face whole cost more than a \
+                 steady one"
+            );
             for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
                 assert_eq!(*work, ONE_TRIP, "seed {seed:#x}: {side}: trip {n}");
                 assert_eq!(
@@ -6711,7 +6755,6 @@ mod searches {
     use super::super::sim::every_schedule;
     use super::*;
     use std::cell::Cell;
-    use std::rc::Rc;
     use wz_host_sync::model::scope;
     use wz_host_sync::Parker;
     use wz_session_core::policy::ConcurrentReads;
@@ -6778,27 +6821,22 @@ mod searches {
         takes.faces_owned.load(Ordering::SeqCst) - takes.owned_given_back.load(Ordering::SeqCst)
     }
 
-    /// A face whose owner's step found a send of another thread under way on the face's link goes
-    /// back to the seat, which steps it at once, whichever of the two ends first: the send's let go
-    /// tells the owner while the owner owns the face, and the seat's wait names no room of the link
-    /// of a face that waits so (`ReadFacts::waits_for_place`). The send is the listener's own put,
-    /// held in its write until the owner's step hands out the client's put; the callback runs inside
-    /// the step, so the send may end before the step looks at the link, and the face then stays the
-    /// owner's. CONTROL: the owner read the put in every schedule, and the search met both ends: a
-    /// face given back, and a face kept. The put after is heard with the clock standing. Turned red
-    /// by a give-back that wakes no driver of the seat (`Session::back_owned`), where the send ends
-    /// between the owner's look at the link and its give-back: the driver waits on, the seat free,
-    /// to its bound, the put unread. A verdict taken as the callback returns, before the step is
-    /// over, would call the face given back in the schedules that keep it.
+    /// A face whose owner's step found a send of another thread under way on the face's link stays
+    /// its owner's, which reads what comes next at once, whichever of the two ends first. The send is the listener's own put, held in its write
+    /// until the owner's step hands out the client's put; the callback runs inside the step, so the
+    /// send may end before the step looks at the link. CONTROL: the owner read the put in every
+    /// schedule, and the search met both ends: a step that found the place held, and one that found
+    /// it free. The put after is heard with the clock standing. Turned red by a face given back to
+    /// the seat for that wait (`Session::ownable`).
     #[test]
-    fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once() {
+    fn a_face_whose_owner_finds_a_send_under_way_is_read_by_that_owner_at_once() {
         /// More turns than the world needs to carry one put across, the clock standing.
         const TURNS: usize = 64;
         /// Turns beside the owner's step that leave the seat's driver waiting to its bound: the
         /// first takes the connection, and what it owes ends the wait after it at once.
         const BESIDE_TURNS: usize = 4;
-        let (backs, kepts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (seen_backs, seen_kepts) = (backs.clone(), kepts.clone());
+        let (held, free) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen_held, seen_free) = (held.clone(), free.clone());
         every_schedule(move |sim| {
             let (engine, endpoint) = teamed(sim);
             let listener = sim.hand_team(engine, 1);
@@ -6842,10 +6880,11 @@ mod searches {
                 1,
                 "CONTROL: the owner read the put"
             );
-            let met = if owned(&listener) == 0 {
-                &seen_backs
+            assert_eq!(owned(&listener), 1, "the face stays its owner's");
+            let met = if listener.face_waits_for_place(0) {
+                &seen_held
             } else {
-                &seen_kepts
+                &seen_free
             };
             met.fetch_add(1, Ordering::SeqCst);
             put(&client, "demo/up/x", b"3");
@@ -6863,89 +6902,11 @@ mod searches {
             }
         });
         assert!(
-            backs.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the owner gave the face back"
+            held.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the owner found the place held"
         );
         assert!(
-            kepts.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the send ended before the step looked at the link"
-        );
-    }
-
-    /// The same give-back while the read task waits, which holds the seat as it waits and steps a
-    /// face only where its row is due or its link has input: the face given back is due at once,
-    /// where the send that let go of the link told the owner. CONTROL: the owner owned the face and
-    /// read the put in every schedule, and the search met a face given back and a face kept. The put
-    /// after is heard before the read's next wait at rest, the clock standing. Turned red by a
-    /// give-back that leaves the face's due as it was (`Session::back_owned`), where the send ends
-    /// between the owner's look at the link and its give-back: no wait names the link, the put
-    /// unread.
-    #[test]
-    fn a_face_given_back_while_the_read_task_waits_is_stepped_at_once() {
-        let (backs, kepts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (seen_backs, seen_kepts) = (backs.clone(), kepts.clone());
-        every_schedule(move |sim| {
-            let (engine, endpoint) = teamed(sim);
-            let (sending, stepping) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
-            let heard = hearing(&engine, &stepping);
-            let client = arrived(sim, &engine, 1, || {
-                sim.open_ip_on(host(3), client_of(&endpoint))
-            });
-            let _answered = counting(&client, "demo/down/**");
-            let _client = sim.beside(&client);
-            let listener = Rc::new(sim.hand_owners(engine.clone(), 1));
-            let armed = Rc::new(Cell::new(false));
-            let (send_begun, step_begun, send_armed) = (sending.clone(), stepping, armed.clone());
-            sim.beside_stream_writes(move || {
-                if send_armed.replace(false) {
-                    send_begun.unpark();
-                    step_begun.park();
-                }
-            });
-            let (team, clock) = (listener.clone(), sim.clock());
-            let (backs, kepts) = (seen_backs.clone(), seen_kepts.clone());
-            sim.read_task_at_each_rest(&engine, move |rest| {
-                if rest > 0 {
-                    assert_eq!(
-                        heard.load(Ordering::SeqCst),
-                        2,
-                        "the put after the step, read before the read waits at rest again"
-                    );
-                    return false;
-                }
-                assert_eq!(owned(&team), 1, "CONTROL: the client's face, owned");
-                put(&client, "demo/up/x", b"1");
-                let now_us = clock.now_us();
-                let mut owner = team.take_owner();
-                armed.set(true);
-                scope(|threads| {
-                    let sending = sending.clone();
-                    let stepped = threads.spawn(move || {
-                        sending.park();
-                        owner.turn(now_us, &mut Vec::new());
-                        owner
-                    });
-                    put(&team, "demo/down/x", b"2");
-                    team.give_owner_back(stepped.join());
-                });
-                assert_eq!(
-                    heard.load(Ordering::SeqCst),
-                    1,
-                    "CONTROL: the owner read the put"
-                );
-                let met = if owned(&team) == 0 { &backs } else { &kepts };
-                met.fetch_add(1, Ordering::SeqCst);
-                put(&client, "demo/up/x", b"3");
-                true
-            });
-            sim.stop_beside_stream_writes();
-        });
-        assert!(
-            backs.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the owner gave the face back"
-        );
-        assert!(
-            kepts.load(Ordering::SeqCst) > 0,
+            free.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the send ended before the step looked at the link"
         );
     }

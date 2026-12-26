@@ -59,10 +59,8 @@ Two kinds of variant, by that flag:
 
 Each variant has its own. The sha256 of a manifest: one `file <sha256> <path>` line for each of
 the variant's files (`Variant.files`) and one
-`pin <KEY>=<value>` line for each pin the recipe takes from the workflow that installs the lint
-binaries on the hosted runners (PINS_YML, the variant's `pins`), sorted. The pins are read rather than the whole
-workflow because the image depends on the two lint binaries' versions,
-not on the rest of a file that changes every day. So a change to one variant's recipe moves that
+`pin <KEY>=<value>` line for each pin the recipe takes from the lint binaries' pin file (PINS_FILE, the
+variant's `pins`), sorted: the pins and not the file, whose prose is no input of an image. So a change to one variant's recipe moves that
 variant's hash and line alone, and a change to a shared file moves every variant that shares it.
 Every tracked file under scripts/image is a recipe file of a variant or the lock, so a file added
 there is classified before it can change an image unseen.
@@ -73,7 +71,7 @@ Two populations, compared both ways, the shape apt_package_census.py has for the
 
   * what the LANES name: every package of every `.github/apt-packages/*/*.list`, every package of
     runci_plan.py's LANE_PACKAGES, and the package that provides each program of its lane command
-    tables (PROGRAM_PACKAGE; the two lint binaries are DOWNLOADED at the pins PINS_YML states, and
+    tables (PROGRAM_PACKAGE; the two lint binaries are DOWNLOADED at the pins PINS_FILE states, and
     rustup is RECIPE_INSTALLED at the Containerfile's own pin);
   * what the IMAGE carries: the packages.list of each variant whose `lanes` is set.
 
@@ -107,9 +105,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # The sibling modules the census reads (apt_package_census, runci_plan), under `python3 -I` too.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 BX_TOML = "bx.toml"
-# The workflow whose Layer 0 job installs the lint binaries on the hosted runners, and so states
-# their pins; bx.toml's [tools.shellcheck] reads the same file.
-PINS_YML = ".github/workflows/nightly.yml"
+# The lint binaries' pins, which hosted Layer 0 and bx.toml's [tools.shellcheck] install by too.
+PINS_FILE = "scripts/lint-binaries.pins"
 IMAGE_DIR = "scripts/image"
 # The script that builds every variant: it holds the BuildKit pin and the export options, which
 # decide the bytes of every blob, so it is an input of each.
@@ -117,8 +114,7 @@ BUILD_SH = f"{IMAGE_DIR}/build.sh"
 TOOLCHAIN = "rust-toolchain.toml"
 APT_LISTS = ".github/apt-packages"
 
-# The pins the recipe takes from PINS_YML, which installs the same binaries on the hosted runners
-# (one source: bx.toml's [tools.shellcheck] reads the same key).
+# The pins the recipe takes from PINS_FILE.
 CI_PINS = ("ACTIONLINT_SHA256", "ACTIONLINT_VERSION", "SHELLCHECK_SHA256", "SHELLCHECK_VERSION")
 
 
@@ -126,7 +122,7 @@ CI_PINS = ("ACTIONLINT_SHA256", "ACTIONLINT_VERSION", "SHELLCHECK_SHA256", "SHEL
 @dataclass(frozen=True)
 class Variant:
     """One image the lock holds a line for (see "The variants"): the key columns that select its
-    line, the recipe files it shares, the pins it takes from PINS_YML, and whether the package
+    line, the recipe files it shares, the pins it takes from PINS_FILE, and whether the package
     census holds its list against the lanes."""
 
     key: tuple[str, ...]
@@ -159,7 +155,7 @@ class Variant:
 
 
 # The environment this tree's lanes build in: the toolchain rust-toolchain.toml pins and the lint
-# binaries at PINS_YML's pins, held against the lanes both ways.
+# binaries at PINS_FILE's pins, held against the lanes both ways.
 BUILD = Variant(("noble", "build"), (TOOLCHAIN, BUILD_SH), CI_PINS, lanes=True)
 # An environment another tree picks by its own declaration, the list its contract (see "The
 # variants"): the build variant's base image and snapshot, a C and C++ compiler held to one version
@@ -167,7 +163,7 @@ BUILD = Variant(("noble", "build"), (TOOLCHAIN, BUILD_SH), CI_PINS, lanes=True)
 REFERENCE = Variant(("noble", "reference"), (BUILD_SH,))
 VARIANTS = (BUILD, REFERENCE)
 
-# Programs a lane asks for that the recipe downloads at a PINS_YML pin, by the prefix of the pin.
+# Programs a lane asks for that the recipe downloads at a PINS_FILE pin, by the prefix of the pin.
 DOWNLOADED = {"actionlint": "ACTIONLINT", "shellcheck": "SHELLCHECK"}
 
 # Programs a lane asks for that the Containerfile installs from a release at a pin of its own, by
@@ -177,7 +173,7 @@ DOWNLOADED = {"actionlint": "ACTIONLINT", "shellcheck": "SHELLCHECK"}
 # image holds that nightly.
 RECIPE_INSTALLED = {"rustup": "RUSTUP"}
 
-# The package that provides each program a lane command table names (runci_plan.lane_commands).
+# The package that provides each program a lane command table names (runci_plan.LANE_COMMANDS).
 PROGRAM_PACKAGE = {
     "ar": "binutils",
     "arm-none-eabi-ar": "binutils-arm-none-eabi",
@@ -364,23 +360,22 @@ def lock_findings(text: str, recipes: dict[tuple[str, ...], str]) -> list[str]:
 
 
 def ci_pins(text: str, keys: tuple[str, ...] = CI_PINS) -> dict[str, str]:
-    """Each pin of `keys` as PINS_YML states it: one value, however many steps state it."""
+    """Each pin of `keys` as PINS_FILE states it, in the one line it has."""
     out = {}
     for key in keys:
-        values = set(re.findall(rf'^\s*{key}:\s*"([^"]+)"\s*$', text, re.M))
+        values = re.findall(rf"^{key}=(\S+)$", text, re.M)
         if len(values) != 1:
-            raise ValueError(f"{PINS_YML} states {key} {len(values)} ways "
-                             f"({', '.join(sorted(values))}); the recipe takes the one value "
-                             "its install steps use")
-        out[key] = values.pop()
+            raise ValueError(f"{PINS_FILE} states {key} {len(values)} times "
+                             f"({', '.join(values)}); the recipe takes the value of one line")
+        out[key] = values[0]
     return out
 
 
 def variant_pins(root: Path, variant: Variant) -> dict[str, str]:
-    """The pins `variant` takes from PINS_YML; none read when it takes none."""
+    """The pins `variant` takes from PINS_FILE; none read when it takes none."""
     if not variant.pins:
         return {}
-    return ci_pins((root / PINS_YML).read_text(encoding="utf-8"), variant.pins)
+    return ci_pins((root / PINS_FILE).read_text(encoding="utf-8"), variant.pins)
 
 
 def recipe_manifest(root: Path = ROOT, variant: Variant = BUILD) -> str:
@@ -493,11 +488,11 @@ def lane_names(root: Path = ROOT) -> Named:
     for lane, pkgs in runci_plan.LANE_PACKAGES.items():
         for p in pkgs:
             named.packages.setdefault(p, set()).add(f"lane {lane}")
-    for lane, progs in runci_plan.lane_commands().items():
+    for lane, progs in runci_plan.LANE_COMMANDS.items():
         for p in progs:
             named.programs.setdefault(p, set()).add(lane)
     if not named.programs:
-        raise ValueError("runci_plan.lane_commands() names no program: the reader stopped reading")
+        raise ValueError("runci_plan.LANE_COMMANDS names no program: the reader stopped reading")
     return named
 
 
@@ -530,7 +525,7 @@ def census(image: set[str], named: Named, pins: dict[str, str], containerfile: s
         if prog in downloaded:
             for key in (downloaded[prog] + "_VERSION", downloaded[prog] + "_SHA256"):
                 if key not in pins:
-                    findings.append(f"the image downloads `{prog}` at a pin of {PINS_YML}, which "
+                    findings.append(f"the image downloads `{prog}` at a pin of {PINS_FILE}, which "
                                     f"states no {key}")
                 if key not in args:
                     findings.append(f"the image downloads `{prog}`, and {containerfile_path} declares "
@@ -818,14 +813,12 @@ def selftest() -> int:
     expect(any("is not" in f for f in lock_findings(f"noble build {rec} sha256:XY\n", recipes)),
            "a digest that is not 64 hex digits is a finding")
 
-    ci = ('env:\n  SHELLCHECK_VERSION: "1.0"\n  SHELLCHECK_SHA256: "s"\n'
-          '  ACTIONLINT_VERSION: "2"\n  ACTIONLINT_SHA256: "a"\n')
+    ci = "# SHELLCHECK_VERSION=0.9\nSHELLCHECK_VERSION=1.0\nSHELLCHECK_SHA256=s\nACTIONLINT_VERSION=2\nACTIONLINT_SHA256=a\n"
     expect(ci_pins(ci) == {"ACTIONLINT_SHA256": "a", "ACTIONLINT_VERSION": "2",
                            "SHELLCHECK_SHA256": "s", "SHELLCHECK_VERSION": "1.0"},
-           "the workflow's pins")
-    expect(ci_pins(ci + '  SHELLCHECK_VERSION: "1.0"\n')["SHELLCHECK_VERSION"] == "1.0",
-           "a pin stated twice with one value")
-    refused(lambda: ci_pins(ci + '  SHELLCHECK_VERSION: "1.1"\n'), "a pin stated two ways")
+           "the file's pins")
+    refused(lambda: ci_pins(ci + "SHELLCHECK_VERSION=1.0\n"), "a pin stated twice")
+    refused(lambda: ci_pins(ci.replace("SHELLCHECK_VERSION=1.0", "SHELLCHECK_VERSION=")), "an empty pin")
     refused(lambda: ci_pins(ci.replace("ACTIONLINT_SHA256", "OTHER")), "a pin not stated")
 
     expect(snapshot_epoch("FROM x\nARG APT_SNAPSHOT=20261115T000000Z\n") == 1794700800,
@@ -839,13 +832,12 @@ def selftest() -> int:
     pair = (tool, bare)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / ".github/workflows").mkdir(parents=True)
         for rel in sorted({f for v in pair for f in v.files}):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(f"{rel}\n")
         for v in pair:
             (root / v.containerfile).write_text(f"# {v.name}\nARG APT_SNAPSHOT=20261115T000000Z\n")
-        (root / PINS_YML).write_text(ci)
+        (root / PINS_FILE).write_text(ci)
 
         def hashes() -> tuple[str, str]:
             return recipe_hash(root, tool), recipe_hash(root, bare)
@@ -870,12 +862,12 @@ def selftest() -> int:
         shared = hashes()
         expect(shared[0] != tooled[0] and shared[1] != tooled[1],
                "a file both variants share moves both")
-        (root / PINS_YML).write_text(ci.replace('"1.0"', '"1.1"'))
+        (root / PINS_FILE).write_text(ci.replace("=1.0", "=1.1"))
         pinned = hashes()
         expect(pinned[0] != shared[0] and pinned[1] == shared[1],
                "a pin moves the variant that takes it alone")
-        (root / PINS_YML).write_text(ci.replace('"1.0"', '"1.1"') + "jobs: {}\n")
-        expect(hashes() == pinned, "the rest of the workflow moves no hash")
+        (root / PINS_FILE).write_text(ci.replace("=1.0", "=1.1") + "# a word\n")
+        expect(hashes() == pinned, "the prose of the pin file moves no hash")
         expect(build_args(root, tool)[0] == "SOURCE_DATE_EPOCH=1794700800"
                and len(build_args(root, tool)) == 1 + len(CI_PINS), "the build variant's arguments")
         expect(build_args(root, bare) == ["SOURCE_DATE_EPOCH=1794700800"],

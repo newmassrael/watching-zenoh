@@ -54,11 +54,9 @@ use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
-#[cfg(feature = "app-link-lend")]
-use wz_session_core::app_link_table::StreamHold;
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, HeldTable, LinkHandle, LinkInterest,
-    OpenProgress, StreamRead, DATAGRAM_MAX,
+    OpenProgress, StreamHold, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{
     AppTransport, RowsLease, Sent, SessionTransport, TransportHold,
@@ -86,9 +84,9 @@ use crate::session_drive::{
     LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
-#[cfg(feature = "app-link-lend")]
-use crate::stream_link::HeldInput;
-use crate::stream_link::{DialPeer, Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
+use crate::stream_link::{
+    DialPeer, HeldInput, Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY,
+};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
 use wz_session_core::entropy::EntropyHolding;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -1105,14 +1103,29 @@ impl Held {
         }
     }
 
-    /// [`Self::send_datagram`], answered as a datagram socket's send is: a datagram goes whole or
-    /// not at all, and one the program cannot take now is dropped, as a socket whose buffer is
-    /// full drops it.
+    /// [`Self::send_datagram`], answered as a datagram socket's send is ([`whole`]): one the
+    /// program cannot take now is dropped, as a socket whose buffer is full drops it.
     fn send_whole(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
-        match self.send_datagram(datagram)? {
-            taken if taken == datagram.len() => Ok(()),
-            0 => Err(AppLinkError::WouldBlock),
-            _ => Err(AppLinkError::Failed),
+        whole(datagram, self.send_datagram(datagram)?)
+    }
+
+    /// [`Self::send_whole`] of a link that keeps the datagram the program did not take: one offered
+    /// from a thread that may not call the program is not counted, the drive thread's next step
+    /// offering it.
+    fn send_kept(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
+        whole(datagram, self.send_once(datagram)?)
+    }
+
+    /// [`Self::send_whole`], made again each time the program has room until it takes the datagram.
+    /// Ended while it waits, the link answers the next offer with its end.
+    fn send_held(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
+        loop {
+            match self.send_whole(datagram) {
+                Err(AppLinkError::WouldBlock) => {
+                    self.wait_for(DATAGRAM_ROOM_WAIT_MS, Awaited::Writable);
+                }
+                sent => return sent,
+            }
         }
     }
 
@@ -1170,6 +1183,16 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         self.transport.release(self.handle);
+    }
+}
+
+/// A datagram socket's answer to a send of `datagram` the program took `taken` bytes of: a
+/// datagram goes whole or not at all.
+fn whole(datagram: &[u8], taken: usize) -> Result<(), AppLinkError> {
+    match taken {
+        taken if taken == datagram.len() => Ok(()),
+        0 => Err(AppLinkError::WouldBlock),
+        _ => Err(AppLinkError::Failed),
     }
 }
 
@@ -1472,6 +1495,10 @@ impl LinkWaits for AppWaits {
         self.transport.marks()
     }
 
+    fn calls_program_here(&self, alone: bool) -> bool {
+        self.transport.calls_program_here(alone)
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {
@@ -1575,12 +1602,15 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    // The program's stack receives into one place of the link's storage while the link reads the
-    // other, so nothing is copied between them (`HeldTable::hold_stream`).
-    #[cfg(feature = "app-link-lend")]
-    const HOLDS_INPUT: bool = true;
+    // The link reads what the program handed in where its queue holds it, while the program hands in
+    // more behind it (`HeldTable::hold_stream`).
+    fn holds_its_input(&self) -> bool {
+        let handle = self.held.handle;
+        self.held
+            .transport
+            .with(|table| table.reads_in_place(handle))
+    }
 
-    #[cfg(feature = "app-link-lend")]
     fn hold_input(
         &self,
         _right: crate::read_right::ReadRight<'_>,
@@ -1607,14 +1637,14 @@ impl StreamSocket for AppStreamSocket {
         Ok(Some(unsafe { HeldInput::over(run) }))
     }
 
-    #[cfg(feature = "app-link-lend")]
-    fn let_go_input(&self, read: usize) {
+    fn let_go_input(&self, read: usize) -> bool {
         let handle = self.held.handle;
-        let due = self
+        let (due, more) = self
             .held
             .transport
             .with(|table| table.let_go_stream(handle, read));
         self.held.transport.perform(due);
+        more
     }
 
     fn shutdown(&self) {
@@ -1665,7 +1695,7 @@ where
             peer,
             reads_sources: on.is_none(),
         };
-        Opening::datagram(socket, Some(peer))?
+        Opening::datagram(socket, Some(peer))?.holding()
     } else {
         Opening::stream(AppStreamSocket {
             held,
@@ -1741,7 +1771,9 @@ where
     const NAMES_ANSWER: bool = true;
 }
 
-/// A datagram link over the program's transport: this engine's [`DatagramSocket`] over a link.
+/// A datagram link over the program's transport: this engine's [`DatagramSocket`] over a link. Its
+/// send answers at once: a datagram the program has no room for is refused, and the link over the
+/// socket keeps it and offers it again (`Opening::holding`).
 pub struct AppDatagramSocket {
     held: Held,
     /// Where each datagram is said to come from when the program names no source.
@@ -1794,9 +1826,8 @@ impl DatagramSocket for AppDatagramSocket {
         }
     }
 
-    /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
-    /// and the link takes the next once the program has room (`send_to` below); a closed or
-    /// failed link is the writer's end.
+    /// A datagram the program does not take now found no room, which a link that keeps such a
+    /// datagram offers again and any other loses; a closed or failed link is the writer's end.
     fn lost_datagram(error: &AppLinkError) -> Option<DatagramLoss> {
         matches!(error, AppLinkError::WouldBlock).then_some(DatagramLoss::NoRoom)
     }
@@ -1816,7 +1847,15 @@ impl DatagramSocket for AppDatagramSocket {
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
-        self.held.send_whole(bytes)
+        self.held.send_kept(bytes)
+    }
+
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        self.held.room_within(timeout_us)
+    }
+
+    fn send_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::AppLink(self.held.handle))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -2080,8 +2119,9 @@ impl AppGroupSocket {
     }
 }
 
-/// How long one wait of a blocking send for the program's room lasts before it is made again.
-const GROUP_ROOM_WAIT_MS: u64 = 1_000;
+/// How long one wait of a blocking send of a datagram for the program's room lasts before it is made
+/// again.
+const DATAGRAM_ROOM_WAIT_MS: u64 = 1_000;
 
 impl DatagramSocket for AppGroupSocket {
     type Error = AppLinkError;
@@ -2126,16 +2166,19 @@ impl DatagramSocket for AppGroupSocket {
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
-        let waits = self.waits.swap(false, Ordering::Relaxed);
-        loop {
-            match self.held.send_whole(bytes) {
-                // Ended while it waits, the link answers the next offer with its end.
-                Err(AppLinkError::WouldBlock) if waits => {
-                    self.held.wait_for(GROUP_ROOM_WAIT_MS, Awaited::Writable);
-                }
-                sent => return sent,
-            }
+        if self.holds {
+            self.held.send_kept(bytes)
+        } else if self.waits.swap(false, Ordering::Relaxed) {
+            self.held.send_held(bytes)
+        } else {
+            self.held.send_whole(bytes)
         }
+    }
+
+    #[cfg(wz_room_promises)]
+    fn hold_next_send(&self) {
+        let waits = !self.holds && !self.held.transport.waits_are_looks();
+        self.waits.store(waits, Ordering::Relaxed);
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -2466,6 +2509,24 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
 }
 
 impl<N: CountKind, P: PlacedSockets, E> AppLinks<N, P, E> {
+    /// Make the listener of `port`, which the program opened at `at`, and hand it to `keep`.
+    #[inline(never)]
+    fn keep_port(
+        &self,
+        port: Port,
+        at: IpLocator,
+        keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        keep(AppListener {
+            port,
+            at,
+            rx: self.rx_of(at.proto),
+            lent: self.lent,
+            place: self.place,
+            sockets: PhantomData,
+        })
+    }
+
     /// Ask the program for the link a dial of `endpoint` opens, `to` being what the endpoint's
     /// text reads as, its buffers claimed first, so a session whose tables are full asks it for
     /// none; they go back with an open that ends refused. The dial is made here once, where `keep`
@@ -2595,16 +2656,21 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
-        crate::stream_link::refuse_stated_buffers(endpoint)?;
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+    }
+
+    // The listener is made and kept once the program's own open returned, in a frame of its own: no
+    // room of it lies under the program's code.
+    fn listen_in(
+        &self,
+        at: Locator,
+        endpoint: &str,
+        keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        crate::stream_link::refuse_stated_options(endpoint)?;
         let (at, kind) = kind_at(at, AppLinkKind::StreamListen, AppLinkKind::DatagramListen)?;
-        Ok(AppListener {
-            port: begin_endpoint(&self.transport, &self.waits, kind, endpoint)?.opened()?,
-            at,
-            rx: self.rx_of(at.proto),
-            lent: self.lent,
-            place: self.place,
-            sockets: PhantomData,
-        })
+        let port = begin_endpoint(&self.transport, &self.waits, kind, endpoint)?.opened()?;
+        self.keep_port(port, at, keep)
     }
 
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
@@ -2891,6 +2957,18 @@ mod tests {
             dial(Locator::udp(PEER), "udp/192.0.2.9:7447#iface=lo"),
             Err(LinkOpenError::Unsupported)
         ));
+        #[cfg(feature = "link-socket-place")]
+        for key in ["iface=lo", "bind=192.0.2.1:0", "dscp=8"] {
+            let placed = alloc::format!("tcp/192.0.2.9:7447#{key}");
+            assert!(matches!(
+                dial(Locator::tcp(PEER), &placed),
+                Err(LinkOpenError::Unsupported)
+            ));
+            assert!(matches!(
+                links.open_listener_for(Locator::tcp(PEER), &placed),
+                Err(LinkOpenError::Unsupported)
+            ));
+        }
         #[cfg(feature = "stream-socket-buffers")]
         {
             let sized = "tcp/192.0.2.9:7447#so_rcvbuf=4096";
@@ -3047,8 +3125,7 @@ mod tests {
     }
 
     impl AppLinks {
-        /// The links with a wake of the heap, as a session whose tables take their memory on use
-        /// lends them at its open: what the links a test drives with no session park on.
+        /// The links with a wake of the heap: what the links a test drives with no session park on.
         fn woken(mut self) -> Self {
             assert_eq!(self.lend_heap_wake(), Ok(()));
             self
@@ -3421,8 +3498,10 @@ mod tests {
         );
     }
 
+    /// The socket's send takes a datagram whole or refuses it whole, and is made of no program
+    /// that said it would block until it says it is writable.
     #[test]
-    fn a_datagram_goes_whole_or_is_dropped() {
+    fn a_datagram_goes_whole_or_is_refused() {
         let (script, transport) = transport();
         let mut socket = AppDatagramSocket::dial(
             &session(&transport, 64),
@@ -3457,11 +3536,11 @@ mod tests {
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
     }
 
-    /// A datagram the program does not take now is lost alone, which the link's driver answers as
-    /// a full buffer and not as its writer's end; a send on a link the program closed is the
-    /// writer's end. Turned red by a `lost_datagram` that reads every refused send alike.
+    /// A datagram the program does not take now found no room, which is not its writer's end; a
+    /// send on a link the program closed is. Turned red by a `lost_datagram` that reads every
+    /// refused send alike.
     #[test]
-    fn a_datagram_the_program_does_not_take_now_is_lost_and_ends_nothing() {
+    fn a_datagram_the_program_does_not_take_now_ends_nothing() {
         let (script, transport) = transport();
         let socket = AppDatagramSocket::dial(
             &session(&transport, 64),
@@ -3489,6 +3568,47 @@ mod tests {
             None,
             "{closed:?}"
         );
+    }
+
+    /// The program answers a datagram that it would block: the link keeps it, answers its sender
+    /// that it was sent, has no room for the next, and calls the program for nothing until it says
+    /// it is writable; told the time then, it sends the same bytes, once. Turned red by a link that
+    /// loses what the program refuses (`Opening::holding`).
+    #[test]
+    fn a_datagram_link_sends_the_same_bytes_once_the_program_has_room() {
+        use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};
+        use wz_session_core::reliability::Reliability;
+        let (script, transport) = transport();
+        let links = AppLinks::new(session(&transport, 64)).woken();
+        let udp = links
+            .open_initiator(Locator::udp(PEER))
+            .expect("a datagram link");
+        let handle = port_of(&script, AppLinkKind::Datagram);
+        let link = &**udp.sink();
+        let sent = || script.sent.lock().unwrap().clone();
+        let room = || {
+            let wait = RoomWait::Drop { wait_us: 0 };
+            link.wait_for_room(wz_session_core::qos::Priority::Data, wait)
+                .room
+        };
+        link.pace_to(1_000);
+        assert_eq!(room(), LinkRoom::Free, "CONTROL: nothing kept yet");
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        assert_eq!(
+            link.send_blocking(b"kept", Reliability::BestEffort),
+            LinkSendOutcome::Sent
+        );
+        assert!(link.paced_due_us().is_some(), "the link asks for the time");
+        assert_eq!(room(), LinkRoom::Congested);
+        link.pace_to(5_000);
+        assert!(sent().is_empty(), "the program did not say it is writable");
+        transport.event(handle, ProgramEvent::Writable).unwrap();
+        link.pace_to(6_000);
+        assert_eq!(sent(), b"kept");
+        assert_eq!(link.paced_due_us(), None, "nothing kept");
+        assert_eq!(room(), LinkRoom::Free);
+        link.pace_to(9_000);
+        assert_eq!(sent(), b"kept", "once");
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the
@@ -5003,9 +5123,10 @@ mod tests {
         rows: usize,
         queue: wz_session_core::limit_binding::Quota,
     ) -> (Vec<RowRoom>, LentRows) {
-        use wz_session_core::app_link_table::LentQueues;
+        use wz_session_core::app_link_table::{LentQueues, QueueRows};
         const { assert!(core::mem::align_of::<RowRoom>() >= wz_session_core::bounded::ARENA_ALIGN) };
-        let bytes = LentQueues::bytes(rows, 0, queue).expect("within the address space");
+        let links = QueueRows::of(rows, 0, queue);
+        let bytes = LentQueues::bytes(links).expect("within the address space");
         let mut room: Vec<RowRoom> = (0..bytes.div_ceil(16).max(1))
             .map(|_| RowRoom([0; 16]))
             .collect();
@@ -5015,7 +5136,7 @@ mod tests {
         let at = NonNull::from(room.as_mut_slice()).cast::<u8>();
         // SAFETY: the storage is aligned as an arena's, of the bytes the lend reaches, zero, and
         // kept by the caller past every table it is lent to; its heap block does not move with it.
-        let lent = unsafe { LentQueues::over(at, rows, 0, queue).kept_by(hold) };
+        let lent = unsafe { LentQueues::over(at, links).kept_by(hold) };
         (room, lent)
     }
 
@@ -5215,11 +5336,97 @@ mod tests {
     }
 
     /// `batch` behind its length, as a stream carries it.
-    #[cfg(feature = "app-link-lend")]
     fn framed(batch: &[u8]) -> Vec<u8> {
         let mut wire = u16::try_from(batch.len()).unwrap().to_le_bytes().to_vec();
         wire.extend_from_slice(batch);
         wire
+    }
+
+    /// A batch the program handed in is lent to the session where the link's queue holds it, and
+    /// stays as it was while the callback hands the next in, which is read after it. Turned red by
+    /// a read into the link's buffer, and by a queue let go of before the callback returned.
+    #[test]
+    fn a_batch_handed_in_is_read_where_the_queue_holds_it() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 32));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let handle = port_of(&script, AppLinkKind::StreamDial);
+        transport
+            .received(handle, &framed(b"first"), None)
+            .expect("taken");
+        let StreamHold::Bytes { at, .. } = transport.with(|table| table.hold_stream(handle, None))
+        else {
+            panic!("bytes lie there");
+        };
+        // SAFETY: two bytes into the run, within it.
+        let written = unsafe { at.as_ptr().add(2) }.cast_const();
+        assert!(link.pump().recv_with(&mut |batch| {
+            assert_eq!(batch.as_ptr(), written);
+            transport
+                .received(handle, &framed(b"second"), None)
+                .expect("room behind it");
+            assert_eq!(batch, b"first");
+        }));
+        assert!(link.pump().holds_input());
+        let mut next = Vec::new();
+        assert!(link
+            .pump()
+            .recv_with(&mut |batch| next.extend_from_slice(batch)));
+        assert_eq!(next, b"second");
+        assert!(!link.pump().holds_input());
+    }
+
+    /// Batches handed in without a pause are read in order, each whole, and the only ones copied
+    /// are those the end of the queue's storage cuts. Turned red by a batch lost or read twice
+    /// at the cut, by a buffer that reads on past the batch it was given (`StreamFlow::room_end`),
+    /// and by a program told full and never told it drained.
+    #[test]
+    fn only_a_batch_cut_at_the_queues_end_is_copied() {
+        use crate::session_drive::SessionDatagramLink as _;
+        const BOUND: usize = 1024;
+        const BATCH: usize = 98;
+        const BATCHES: usize = 500;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, BOUND));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let handle = port_of(&script, AppLinkKind::StreamDial);
+        let batch_of = |n: usize| -> Vec<u8> { (0..BATCH).map(|i| (n * 7 + i) as u8).collect() };
+        let (mut sent, mut read, mut copied, mut turns) = (0usize, 0usize, 0usize, 0usize);
+        let mut block = None;
+        while read < BATCHES {
+            turns += 1;
+            assert!(turns < BATCHES * 10, "stands still after {read}");
+            // The queue is never read empty, so its front stays where the last read left it.
+            while sent < BATCHES
+                && transport
+                    .received(handle, &framed(&batch_of(sent)), None)
+                    .is_ok()
+            {
+                sent += 1;
+            }
+            let from = *block.get_or_insert_with(|| {
+                match transport.with(|table| table.hold_stream(handle, None)) {
+                    StreamHold::Bytes { at, .. } => at.as_ptr() as usize,
+                    other => panic!("{other:?}"),
+                }
+            });
+            assert!(link.pump().recv_with(&mut |batch| {
+                assert_eq!(batch, batch_of(read), "batch {read}");
+                if !(from..from + BOUND).contains(&(batch.as_ptr() as usize)) {
+                    copied += 1;
+                }
+                read += 1;
+            }));
+        }
+        assert!(!link.pump().holds_input(), "read to the last byte");
+        let unit = BATCH + 2;
+        let ends = (1..)
+            .map(|n| n * BOUND)
+            .take_while(|end| *end < BATCHES * unit);
+        let cut = ends.filter(|end| end % unit != 0).count();
+        assert_eq!(cut, 47, "CONTROL: the storage's ends that lie in a batch");
+        assert_eq!(copied, cut);
     }
 
     /// A batch the program's stack received into a lent place is lent to the session where it was
@@ -5234,9 +5441,10 @@ mod tests {
         let links = AppLinks::new(session(&transport, 64));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let mut stack = Stack::of(&script, &transport);
-        let first = stack.place.unwrap().at;
+        let mut places = Vec::new();
         for n in 0..6u8 {
             let at = stack.place.expect("a place is free at every commit").at;
+            places.push(at.as_ptr() as usize);
             stack.receive(&framed(&[n; 9]));
             let mut lent = None;
             assert!(link
@@ -5247,22 +5455,50 @@ mod tests {
             assert_eq!(lent, Some((written, vec![n; 9])));
             assert!(!link.pump().recv_with(&mut |_| panic!("one was sent")));
         }
-        assert!(
-            stack.place.unwrap().at == first || stack.place.unwrap().len == 32,
-            "a front of the two"
-        );
-        assert!(!link.pump().lends_until_next_receive());
+        let first = places[0];
+        assert_eq!(places[..5], [0, 11, 22, 33, 44].map(|at| first + at));
+        assert_eq!(places[5], first, "nine bytes behind are no quarter of 64");
     }
 
-    /// Receives that fill each place to its end, as a peer that never pauses makes them, are read
-    /// in order, each batch whole, and the only batches copied are those cut at a place's end: one
-    /// a place at the most. Turned red by a batch lost or read twice at a cut, by a buffer that
-    /// reads on past the batch it was given (`StreamFlow::room_end`), whose batches are then all
-    /// copied, and by a program told full and never told it drained.
+    /// A session done with a batch is told what its stack handed in while it read it, and hands on;
+    /// what comes in once none was left is the next receive's to find. Turned red by a table that
+    /// answers the let go of a link as it stood before the hold (`HeldTable::let_go_stream`), by a
+    /// socket that drops the answer (`AppStreamSocket::let_go_input`), and by a let go that leaves
+    /// the mark down over what came in behind it.
     #[cfg(feature = "app-link-lend")]
     #[test]
-    fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
-        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
+    fn a_session_done_with_a_batch_is_told_what_came_in_meanwhile() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 256));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        stack.receive(&framed(&[1; 9]));
+        let first = link.pump().next_unit().expect("a batch came in");
+        stack.receive(&framed(&[2; 9]));
+        let second = link.pump().unit_after(first).expect("the second is held");
+        // SAFETY: the link stands, and the unit is over below.
+        assert_eq!(unsafe { second.bytes() }, [2; 9]);
+        assert_eq!(link.pump().unit_after(second).err(), Some(false));
+        assert!(!link.pump().holds_input());
+        stack.receive(&framed(&[3; 9]));
+        assert!(link.pump().holds_input(), "marked behind the let go");
+        let third = link.pump().next_unit().expect("the third came in");
+        // SAFETY: as above.
+        assert_eq!(unsafe { third.bytes() }, [3; 9]);
+        link.pump()
+            .unit_over(third, crate::session_drive::AfterUnit::Passed);
+    }
+
+    /// Receives that fill the queue to its storage's end, as a peer that never pauses makes them,
+    /// are read in order, each batch whole, and the only batches copied are those cut at that end.
+    /// Turned red by a batch lost or read twice at a cut, by a buffer that reads on past the batch
+    /// it was given (`StreamFlow::room_end`), whose batches are then all copied, and by a program
+    /// told full and never told it drained.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn receives_that_fill_the_queue_copy_only_the_batch_cut_at_its_end() {
+        use crate::session_drive::SessionDatagramLink as _;
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
         const BATCHES: usize = 500;
@@ -5279,31 +5515,71 @@ mod tests {
             assert!(turns < BATCHES * 10, "stands still after {read}");
             stack.drained();
             sent += stack.receive(&wire[sent..]);
-            sent += stack.receive(&wire[sent..]);
-            link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
+            let mut next = link.pump().next_unit();
+            while let Some(unit) = next {
+                // SAFETY: the link stands, and the unit is over below.
+                let batch = unsafe { unit.bytes() };
                 assert_eq!(batch, batch_of(read), "batch {read}");
                 if !(block..block + BOUND).contains(&(batch.as_ptr() as usize)) {
                     copied += 1;
                 }
                 read += 1;
-                AfterUnit::ReadOn
-            }));
+                next = match link.pump().unit_after(unit) {
+                    Ok(unit) => Some(unit),
+                    Err(more) => {
+                        assert_eq!(more, link.pump().holds_input(), "after {read}");
+                        None
+                    }
+                };
+            }
         }
         assert_eq!(sent, wire.len());
         assert!(!link.pump().holds_input(), "read to the last byte");
-        let (place, unit) = (BOUND / 2, BATCH + 2);
-        let ends = (1..).map(|n| n * place).take_while(|end| *end < wire.len());
-        let cut = ends.filter(|end| end % unit != 0).count();
-        assert_eq!(cut, 94, "CONTROL: the places' ends that lie in a batch");
+        let ends = (1..).map(|n| n * BOUND).take_while(|end| *end < wire.len());
+        let cut = ends.filter(|end| end % (BATCH + 2) != 0).count();
+        assert_eq!(cut, 47, "CONTROL: the storage's ends that lie in a batch");
         assert_eq!(copied, cut);
     }
 
-    /// A batch longer than both places arrives over as many receives as it takes and is read whole
+    /// Receives of any length, each batch read as the stack goes on with the next, are read in
+    /// order wherever a run lent or the storage ends. Turned red by a run lent over bytes held, by
+    /// a rest passed over that is read, and by a batch cut between two runs that is lost.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn receives_cut_anywhere_are_read_in_order_while_the_stack_goes_on() {
+        use crate::session_drive::SessionDatagramLink as _;
+        const BATCHES: usize = 400;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 256));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        let batch_of =
+            |n: usize| -> Vec<u8> { (0..n % 53 + 1).map(|i| (n * 7 + i) as u8).collect() };
+        let wire: Vec<u8> = (0..BATCHES).flat_map(|n| framed(&batch_of(n))).collect();
+        let (mut sent, mut read, mut turns, mut full) = (0usize, 0usize, 0usize, 0usize);
+        while read < BATCHES {
+            turns += 1;
+            assert!(turns < BATCHES * 10, "stands still after {read}");
+            stack.drained();
+            let to = wire.len().min(sent + turns * 31 % 97 + 1);
+            sent += stack.receive(&wire[sent..to]);
+            full += usize::from(stack.place.is_none());
+            link.pump().recv_with(&mut |batch| {
+                assert_eq!(batch, batch_of(read), "batch {read}");
+                read += 1;
+            });
+        }
+        assert_eq!(sent, wire.len());
+        assert!(!link.pump().holds_input(), "read to the last byte");
+        assert!(full > 0, "CONTROL: the stack found none free");
+    }
+
+    /// A batch longer than the queue arrives over as many receives as it takes and is read whole
     /// from the link's buffer. Turned red by a cut part that holds its place while the rest finds
     /// none, which stands still.
     #[cfg(feature = "app-link-lend")]
     #[test]
-    fn a_batch_longer_than_every_place_is_collected_in_the_links_buffer() {
+    fn a_batch_longer_than_the_queue_is_collected_in_the_links_buffer() {
         use crate::session_drive::SessionDatagramLink as _;
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 7));
@@ -5326,19 +5602,19 @@ mod tests {
     #[cfg(feature = "app-link-lend")]
     #[test]
     fn a_kept_batch_keeps_its_place() {
-        use crate::session_drive::{AfterUnit, OnUnit, SessionDatagramLink as _};
+        use crate::session_drive::{AfterUnit, SessionDatagramLink as _};
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 16));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let mut stack = Stack::of(&script, &transport);
         stack.receive(&framed(b"abcdef"));
         let mut lent = Vec::new();
-        assert!(link.pump().lend(OnUnit::new(&mut |unit: &[u8], _: bool| {
-            lent.push(unit.as_ptr());
-            AfterUnit::Keep
-        })));
-        assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "the other place");
-        assert!(stack.place.is_none(), "neither place is free");
+        let unit = link.pump().next_unit().expect("a whole batch");
+        // SAFETY: the link stands, and the unit is over below.
+        lent.push(unsafe { unit.bytes() }.as_ptr());
+        assert!(link.pump().unit_over(unit, AfterUnit::Keep));
+        assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "behind it");
+        assert!(stack.place.is_none(), "none is free");
         assert!(link.pump().holds_input());
         assert!(link.pump().recv_with(&mut |unit| {
             assert_eq!(unit, b"abcdef");
@@ -5582,6 +5858,41 @@ mod tests {
             ));
         }
         transport.release_drive(word);
+    }
+
+    /// A port's listener is handed to its keeper once the program opened the port: one the program
+    /// refuses reaches no keeper, and one its keeper refuses is closed on the program, its refusal
+    /// the listen's answer. The CONTROL is a port kept, which the program is not told to close.
+    /// Turned red by a keeper asked before the program answered, or by a refused listener left
+    /// open.
+    #[test]
+    fn a_port_is_handed_to_its_keeper_once_the_program_opened_it() {
+        for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
+            let endpoint = alloc::format!("{at}");
+            let (script, transport) = transport();
+            let links = AppLinks::new(session(&transport, 64)).woken();
+            let mut kept = None;
+            let answer = links.listen_in(at, &endpoint, |listener| {
+                kept = Some(listener);
+                Ok(())
+            });
+            assert_eq!(answer, Ok(()), "CONTROL: {at}");
+            assert!(kept.is_some(), "CONTROL: {at}");
+            assert!(script.closes.lock().unwrap().is_empty(), "CONTROL: {at}");
+
+            let refused = links.listen_in(at, &endpoint, |_| Err(LinkOpenError::Exhausted));
+            assert_eq!(refused, Err(LinkOpenError::Exhausted), "{at}");
+            assert_eq!(script.closes.lock().unwrap().len(), 1, "{at}");
+
+            *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
+            let mut asked = false;
+            let refused = links.listen_in(at, &endpoint, |_| {
+                asked = true;
+                Ok(())
+            });
+            assert_eq!(refused, Err(LinkOpenError::Refused), "{at}");
+            assert!(!asked, "a refused port reaches no keeper: {at}");
+        }
     }
 
     /// A stream port kept under way hands out the streams the program accepts on it once it
@@ -6600,11 +6911,49 @@ mod tests {
             });
         }
 
-        /// On a transport bound to the test's thread, a datagram sent on another thread is not sent and
-        /// is counted; the drive thread's is sent. Turned red by a datagram dropped with no count, and
-        /// by one sent off the drive thread.
+        /// A sender that waits for room behind the datagram its link keeps is woken once the program
+        /// says it is writable, and that datagram leaves before the sender's own.
         #[test]
-        fn a_datagram_off_the_drive_thread_is_counted_not_sent() {
+        fn a_sender_behind_a_kept_datagram_waits_until_the_program_is_writable() {
+            use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};
+            use wz_session_core::reliability::Reliability;
+            check(|| {
+                let (script, transport) = transport();
+                let links = AppLinks::new(session(&transport, 64)).woken();
+                let udp = links
+                    .open_initiator(Locator::udp(PEER))
+                    .expect("a datagram link");
+                let handle = port_of(&script, AppLinkKind::Datagram);
+                let link = &**udp.sink();
+                let sends = |bytes: &[u8]| {
+                    assert_eq!(
+                        link.send_blocking(bytes, Reliability::Reliable),
+                        LinkSendOutcome::Sent
+                    );
+                };
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                sends(b"kept,");
+                scope(|threads| {
+                    let program = threads.spawn(|| {
+                        transport.event(handle, ProgramEvent::Writable).unwrap();
+                    });
+                    let wait = RoomWait::Block {
+                        wait_us: 10_000_000,
+                    };
+                    let answer = link.wait_for_room(wz_session_core::qos::Priority::Data, wait);
+                    assert_eq!(answer.room, LinkRoom::Free);
+                    sends(b"next");
+                    program.join();
+                });
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"kept,next");
+            });
+        }
+
+        /// On a transport bound to the test's thread, a datagram offered on another thread is not
+        /// sent there, and is refused for its link to keep and not counted as lost; the drive
+        /// thread's is sent. Turned red by a count of what the link keeps (`Held::send_kept`).
+        #[test]
+        fn a_datagram_off_the_drive_thread_is_refused_for_its_link_to_keep() {
             check(|| {
                 let (script, transport) = bindable();
                 let socket = AppDatagramSocket::dial(
@@ -6617,14 +6966,43 @@ mod tests {
                 let sent = scope(|threads| threads.spawn(|| socket.send_to(PEER, b"x")).join());
                 assert_eq!(sent, Err(AppLinkError::WouldBlock));
                 assert!(script.sent.lock().unwrap().is_empty());
-                assert_eq!(transport.take_sends_not_made(), 1);
+                assert_eq!(transport.take_sends_not_made(), 0, "its link keeps it");
                 assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
-                assert_eq!(
-                    transport.take_sends_not_made(),
-                    0,
-                    "CONTROL: the drive thread's datagram is not counted"
+                transport.release_drive(word);
+            });
+        }
+
+        /// A group's datagram sent off the drive thread is counted where the group's link does not
+        /// keep it, and not where it does, the drive thread's next step sending it there. CONTROL:
+        /// the drive thread's own is sent and not counted. Turned red by a count of what the link
+        /// keeps.
+        #[test]
+        fn a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost() {
+            check(|| {
+                let (script, transport) = bindable();
+                let held = Arc::new(
+                    link_up(
+                        &session(&transport, 64),
+                        &AppWaits::new(transport.clone()),
+                        AppLinkKind::Datagram,
+                        Locator::udp(PEER),
+                    )
+                    .expect("the program answers up"),
                 );
+                let word = transport.bind_drive().expect("the test's thread binds");
+                for (keeps, counted) in [(false, 1), (true, 0)] {
+                    let socket = AppGroupSocket::new(Arc::clone(&held), keeps);
+                    let off =
+                        scope(|threads| threads.spawn(|| socket.send_to(UNNAMED, b"x")).join());
+                    assert_eq!(off, Err(AppLinkError::WouldBlock));
+                    assert!(script.sent.lock().unwrap().is_empty());
+                    assert_eq!(transport.take_sends_not_made(), counted, "keeps {keeps}");
+                }
+                let socket = AppGroupSocket::new(held, false);
+                assert_eq!(socket.send_to(UNNAMED, b"y"), Ok(()));
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
+                assert_eq!(transport.take_sends_not_made(), 0, "CONTROL");
                 transport.release_drive(word);
             });
         }

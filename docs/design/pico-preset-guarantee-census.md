@@ -85,7 +85,7 @@ defconfig alone. The two differ only in these lines:
 | Kconfig line | zenoh-pico preset | twin (`host-peer`) | whose switch |
 |---|---|---|---|
 | role | `CONFIG_WZ_ROLE_CLIENT=y` | `CONFIG_WZ_ROLE_PEER=y` | zenoh-pico's (its `mode`) |
-| table memory | `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` | `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` | wz's form (D12), the preset's too since `docs/size/steps/tables-at-open.md` |
+| table memory | at the open, every build's one form | the same | none: wz's form (D12, `docs/size/steps/tables-at-open.md`) |
 | engine | cooperative, the build's default | `CONFIG_WZ_ENGINE_COOP=y`, the same | none |
 | `CONFIG_WZ_CAP_ADVANCED` | `n` | `y` | zenoh-pico's |
 | `CONFIG_WZ_CAP_UNSTABLE_API` | `n` | `y` | zenoh-pico's |

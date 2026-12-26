@@ -52,6 +52,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// The word unused stack is painted with. Odd and not a small integer, so a
 /// real stack slot is unlikely to hold it by accident.
 pub const PAINT: u32 = 0xCCCC_CCCC;

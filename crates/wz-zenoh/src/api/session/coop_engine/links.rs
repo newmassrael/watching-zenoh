@@ -32,18 +32,18 @@
 //! (`transport_unixsock-stream`) and vsock sockets on Linux (`transport_vsock`); a build without
 //! them refuses such an endpoint by its scheme.
 
-#[cfg(feature = "transport_tls")]
-use wz_capi_coop::secure_material::endpoint_tls;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-use wz_capi_coop::secure_material::{material_of, Material, MaterialRefused, Secure};
+use wz_capi_coop::secure_material::{
+    endpoint_tls, listener_at, material_of, Material, MaterialRefused, Secure,
+};
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-use wz_capi_coop::tls::{HostTlsError, MaterialCause, MaterialError, MaterialPart, PemError};
+use wz_capi_coop::tls::{
+    HostTlsError, LinkRefused, MaterialCause, MaterialError, MaterialPart, PemError,
+};
 use wz_open_plan::open_plan::OpenPlan;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-use wz_open_plan::open_plan::{EndpointMaterial, TlsUnread};
+use wz_open_plan::open_plan::{EndpointMaterial, StatedEndpoints, TlsUnread};
 use wz_open_plan::zenoh_config::LinkSocketBuffers;
-#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-use wz_open_plan::zenoh_config::SecretEndpoints;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_session_core::policy::SessionPolicy;
@@ -215,11 +215,9 @@ pub(super) struct HostPlan {
     tls_unread: TlsUnread,
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     endpoint_tls: Vec<EndpointMaterial>,
-    /// The endpoints, by the rows the endpoints' own material names them at.
-    #[cfg(feature = "transport_tls")]
-    connect: SecretEndpoints,
+    /// The endpoints the plan opens, by the rows the endpoints' own material names them at.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    listen: SecretEndpoints,
+    stated: StatedEndpoints,
 }
 
 impl HostPlan {
@@ -242,10 +240,11 @@ impl HostPlan {
             tls_unread: core::mem::take(&mut plan.tls_unread),
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
             endpoint_tls: core::mem::take(&mut plan.endpoint_tls),
-            #[cfg(feature = "transport_tls")]
-            connect: plan.connect.clone(),
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            listen: plan.listen.clone(),
+            stated: StatedEndpoints {
+                connect: plan.connect.clone(),
+                listen: plan.listen.clone(),
+            },
         }
     }
 }
@@ -275,11 +274,12 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<
     type Refused = zenoh_result::Error;
 
     fn links(
-        links: Links,
+        links: wz_session_core::placed::ValueWritten<'_, Links>,
         _clock: &super::SessionClock,
         place: &mut core::mem::MaybeUninit<Links>,
     ) {
-        place.write(links);
+        // SAFETY: the engine's place of its links, apart from where the open kept these.
+        unsafe { links.move_to(place.as_mut_ptr()) };
     }
 
     fn parts(
@@ -354,22 +354,23 @@ fn host_made(
     let material = material(plan)?;
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let at_link = plan.session_policy.tls_material_at_link();
+    // Each `tls/` or `quic/` endpoint that stated material of its own is made of it, as zenoh makes
+    // each link of its endpoint's keys laid over the session's.
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    let tls = wz_platform::tls_material::SessionTls {
+        session: material.tls.clone().into_owned(),
+        endpoints: endpoint_tls(
+            &plan.stated.connect,
+            &plan.stated.listen,
+            &plan.endpoint_tls,
+            at_link,
+            CARRIED_SECURE,
+        )
+        .map_err(|refused| zerror!("{refused}"))?,
+    };
     #[cfg(feature = "transport_tls")]
     let links = {
         let timeout_ms = plan.accept_timeout_ms;
-        // Each `tls/` endpoint that stated material of its own is made of it, as zenoh makes each
-        // link of its endpoint's keys laid over the session's.
-        let tls = wz_platform::tls_material::SessionTls {
-            session: material.tls.clone().into_owned(),
-            endpoints: endpoint_tls(
-                &plan.connect,
-                &plan.listen,
-                &plan.endpoint_tls,
-                at_link,
-                CARRIED_SECURE,
-            )
-            .map_err(|refused| zerror!("{refused}"))?,
-        };
         let made = if at_link {
             SecureChannel::from_session_at_link(
                 TcpDial::of_layer(plan.link_socket_buffers.tls())
@@ -387,9 +388,10 @@ fn host_made(
                 timeout_ms,
                 clock,
             )
+            .map_err(whole)
         };
         links.with_tls(made.map_err(|refused| {
-            in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {
+            in_upstreams_words(plan, &material, refused).unwrap_or_else(|refused| {
                 zerror!("`transport/link/tls` cannot make the `tls/` link's channel: {refused}")
                     .into()
             })
@@ -398,16 +400,19 @@ fn host_made(
     #[cfg(feature = "transport_quic")]
     let quic_tls = {
         let made = if at_link {
-            wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials)
+            wz_capi_coop::quic::HostQuic::from_session_at_link(&tls, material.dials)
         } else {
-            wz_capi_coop::quic::quic_tls(&material.tls)
+            wz_capi_coop::quic::HostQuic::from_session(&tls).map_err(whole)
         };
         made.map_err(|refused| {
-            in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {
+            in_upstreams_words(plan, &material, refused).unwrap_or_else(|refused| {
                 zerror!("`transport/link/tls` cannot make the `quic/` link's TLS: {refused}").into()
             })
         })?
     };
+    #[cfg(feature = "transport_quic")]
+    wz_capi_coop::quic::listeners_tuned(&plan.stated.listen)
+        .map_err(|refused| zerror!("{refused}"))?;
     // Every link the session reads is the one type the host's links are: a socket of another
     // family, a line, a FIFO pair or a QUIC connection is placed as their variant where the build
     // opens it.
@@ -473,16 +478,26 @@ fn material(plan: &HostPlan) -> ZResult<Material<'_>> {
     material_of(
         &plan.tls,
         &plan.tls_unread,
-        &plan.listen,
+        &plan.stated.listen,
         &plan.endpoint_tls,
         CARRIED_SECURE,
     )
     .map_err(|refused| zerror!("{refused}").into())
 }
 
+/// The refusal of material read whole at the open, which names no listener.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+fn whole<R>(refused: R) -> LinkRefused<R> {
+    LinkRefused {
+        listener: None,
+        refused,
+    }
+}
+
 /// The refusal of the open for `refused`, in upstream's words where upstream's listener says
-/// its own: material read at the link (`at_link`), where the only half that refuses the value is
-/// the listener's, and a PEM of it that makes nothing, as upstream's server reads its chain, its
+/// its own: material read at the link (the session's `tls-material-at-link` policy), where the only
+/// half that refuses the value is a listener's, the session's first or the endpoint's whose own
+/// material it is (`LinkRefused::listener`), and a PEM of it that makes nothing, as upstream's server reads its chain, its
 /// key and the roots of mutual TLS (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
 /// `.map_err(|err| zerror!("Error processing server certificate: {err}."))?;`,
 /// `.map_err(|err| zerror!("Error processing server key: {err}."))?;`,
@@ -493,11 +508,18 @@ fn material(plan: &HostPlan) -> ZResult<Material<'_>> {
 /// `refused` where upstream has no words of its own for it.
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 fn in_upstreams_words<E>(
+    plan: &HostPlan,
     material: &Material<'_>,
-    at_link: bool,
-    refused: HostTlsError<E, MaterialError>,
+    refused: LinkRefused<HostTlsError<E, MaterialError>>,
 ) -> Result<zenoh_result::Error, HostTlsError<E, MaterialError>> {
-    let Some((secure, addr)) = material.listener.filter(|_| at_link) else {
+    let LinkRefused { listener, refused } = refused;
+    let listener = match listener.and_then(|row| plan.stated.listen.get(row)) {
+        // Its material was judged at this address before it was made (`endpoint_tls`).
+        Some(own) => listener_at(own, CARRIED_SECURE).ok().flatten(),
+        None => material.listener,
+    };
+    let Some((secure, addr)) = listener.filter(|_| plan.session_policy.tls_material_at_link())
+    else {
         return Err(refused);
     };
     let error = match refused {

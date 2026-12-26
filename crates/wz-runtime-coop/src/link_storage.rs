@@ -78,8 +78,8 @@ const fn serial_room(_: usize) -> usize {
 
 /// Where the buffers of a heap profile's link come from ([`CountKind::Buffers`]), as what opens
 /// a link holds it: the tables a session lent, claimed a link at a time, or the heap. A type, not
-/// only a value, so a kind whose sessions never lend their links tables opens each over buffers
-/// of its own ([`HeapBuffers`]), and its links' drivers hold those and name no store of a table.
+/// only a value, so a kind whose sessions lend their links every table names no maker of the heap
+/// ([`LentBuffers`]).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub trait BufferSource<F: CellFlag>: Copy + Default {
     /// Whether a link's buffers may be taken of the heap, which may have no room for them
@@ -241,119 +241,6 @@ impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         let tx = self.0.as_ref().and_then(LinkTables::claim_sending);
         Ok((RxRegion::absent(), tx.ok_or(LinkOpenError::Exhausted)?))
-    }
-}
-
-/// Every link's buffers its own, allocated as it opens and given back with it: the source of a
-/// kind whose sessions take their links' memory as each link opens
-/// ([`OnHeap`](crate::link_cells::OnHeap)). Sized by the session that lends it
-/// ([`Self::sized`]), each link holds what that session's tables would lend it, whatever the stack
-/// asks: the batch the session advertises bounds every frame either way, so a link pays its batch
-/// and not the largest a stack could take. Unsized, as a stack holds it before a session lends it
-/// one, each link holds the stack's own shape ([`TxRegion::for_link`]).
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-#[derive(Debug)]
-pub struct HeapBuffers<F: CellFlag = Cell<bool>> {
-    /// The bytes of a link's receive buffer, how many frames its ring holds, and the bytes of
-    /// each frame.
-    sized: Option<(usize, usize, usize)>,
-    /// The form of the links' flags, of which the source holds nothing.
-    flag: core::marker::PhantomData<fn() -> F>,
-}
-
-// Not derived: a derive would ask `F: Copy` and `F: PartialEq`, and an atomic flag is neither.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> Clone for HeapBuffers<F> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> Copy for HeapBuffers<F> {}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> Default for HeapBuffers<F> {
-    fn default() -> Self {
-        Self::of(None)
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> PartialEq for HeapBuffers<F> {
-    fn eq(&self, other: &Self) -> bool {
-        self.sized == other.sized
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> Eq for HeapBuffers<F> {}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> HeapBuffers<F> {
-    /// Buffers of the shape `sized` states, or of the stack's own shape.
-    const fn of(sized: Option<(usize, usize, usize)>) -> Self {
-        Self {
-            sized,
-            flag: core::marker::PhantomData,
-        }
-    }
-
-    /// Every link a receive buffer of `bytes` and a ring of `slots` frames of `bytes` to encode
-    /// its frames into, as a session's tables lend each link buffers of their length.
-    pub const fn sized(bytes: usize, slots: usize) -> Self {
-        Self::slotted(bytes, slots, bytes)
-    }
-
-    /// Every link a receive buffer of `rx` bytes and a ring of `slots` frames of `slot_len`
-    /// bytes, as a session's tables lend them where its links frame less than they read.
-    pub const fn slotted(rx: usize, slots: usize, slot_len: usize) -> Self {
-        Self::of(Some((rx, slots, slot_len)))
-    }
-
-    /// The receive buffer's length, and the frames and their length, of a link that opens now:
-    /// the session's shape where it states one, the stack's ask otherwise.
-    fn shape(&self, rx: usize, tx: TxAsk) -> (usize, usize, usize) {
-        match self.sized {
-            Some(sized) => sized,
-            None => {
-                let (slots, slot_len) = tx.shape(rx);
-                (rx, slots, slot_len)
-            }
-        }
-    }
-}
-
-/// Each link's ring its own, as no other link shares it.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
-    #[inline(always)]
-    fn tables(&self) -> Option<&LinkTables<F>> {
-        None
-    }
-
-    #[inline(always)]
-    fn buffers_for(
-        &self,
-        rx: usize,
-        tx: TxAsk,
-    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
-        let no_room = LinkOpenError::NoMemory;
-        let (rx_len, slots, slot_len) = self.shape(rx, tx);
-        let rx = RxRegion::try_heap(rx_len).ok_or(no_room)?;
-        let tx = TxRegion::try_heap(slots, slot_len).ok_or(no_room)?;
-        Ok((rx, tx))
-    }
-
-    #[inline(always)]
-    fn lending_buffers(
-        &self,
-        lent: usize,
-        tx: TxAsk,
-    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
-        let (_, slots, slot_len) = self.shape(lent, tx);
-        let tx = TxRegion::try_heap(slots, slot_len).ok_or(LinkOpenError::NoMemory)?;
-        Ok((RxRegion::absent(), tx))
     }
 }
 
@@ -932,11 +819,8 @@ pub(crate) mod tests {
     }
 
     /// Each source of a link's buffers opens a link where it says: of the tables a session lent
-    /// while it lent some, none past them; of the link's own while it lent none; of the link's own
-    /// always for the heap's source, whose links hold a store that names no table, of the
-    /// stack's shape until a session sizes the source and of the session's batch and slots after,
-    /// whatever the stack asks. Turned red by a lent source that allocates past its tables, or a
-    /// heap source that claims a table or hands buffers of another length than its size says.
+    /// while it lent some, none past them; of the link's own while it lent none. Turned red by a
+    /// source that allocates past the tables it was lent.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn each_buffer_source_opens_a_link_where_it_says() {
@@ -957,41 +841,6 @@ pub(crate) mod tests {
             48,
             "CONTROL: lent no tables, a link's buffers are its own"
         );
-
-        let heap = HeapBuffers::default();
-        assert!(<HeapBuffers as BufferSource<Cell<bool>>>::tables(&heap).is_none());
-        // The heap's links hold a buffer and slots of their own, typed so: no store of a table.
-        let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
-            .expect("the link's own");
-        assert_eq!(rx.capacity(), 48);
-        assert!(!rx.is_pooled(), "a buffer of its own, no table's");
-        assert_eq!((tx.slots(), tx.slot_len()), (SESSION_TX_SLOTS, 48));
-        assert!(matches!(
-            crate::table_tests::refused(|| {
-                <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
-            }),
-            Err(wz_session_core::transport_refusal::LinkOpenError::NoMemory)
-        ));
-
-        // Sized by a session, a link holds its batch and its slots, not the stack's ask.
-        let sized = HeapBuffers::sized(32, 1);
-        let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&sized, 48, 4, 64)
-            .expect("the link's own, of the session's size");
-        assert_eq!(rx.capacity(), 32);
-        assert_eq!((tx.slots(), tx.slot_len()), (1, 32));
-        assert!(matches!(
-            crate::table_tests::refused(|| {
-                <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&sized, 48, 4, 64)
-            }),
-            Err(wz_session_core::transport_refusal::LinkOpenError::NoMemory)
-        ));
-
-        // Slotted apart from its buffer, a link frames into slots of their own length.
-        let slotted = HeapBuffers::slotted(32, 1, 24);
-        let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&slotted, 48, 4, 64)
-            .expect("the link's own, of the session's sizes");
-        assert_eq!(rx.capacity(), 32);
-        assert_eq!((tx.slots(), tx.slot_len()), (1, 24));
     }
 
     /// The source of the lent tables alone opens a link of the tables a session lent and of

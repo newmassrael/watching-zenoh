@@ -18,11 +18,10 @@
 //! tell them which links to read run here as they run on a host. The stand-in's end waits in its
 //! own loop, as the stand-in of the host tests does.
 //!
-//! An end receives as the host's datagram link does (`StreamFlow` over a datagram socket): it lends
-//! each datagram from a
-//! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
-//! told to keep again from there, as the session reads a record's parts where its link lent them
-//! (`tests::in_place`).
+//! An end receives as the host's datagram link does (`StreamFlow` over a datagram socket): it
+//! hands each datagram in a buffer of its own, where the datagram lies until the session is done
+//! with it, and hands one it was told to keep again from there, as the session reads a record's
+//! parts where its link holds them (`tests::in_place`).
 //!
 //! A datagram end names no wait for its room and has room at once, as the UDP link it stands in
 //! for does: a socket takes a datagram whole. A stream has room unless the test withholds the room
@@ -109,8 +108,8 @@ use wz_runtime_coop::session_drive::LinkListener;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
-    AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, KeepDial, LinkProto, LinkWait, LinkWaits,
-    Locator, OnUnit, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
+    AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, HeldUnit, KeepDial, LinkProto, LinkWait,
+    LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
     StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{
@@ -185,6 +184,14 @@ const DISORDER_STREAM: u64 = 0x4449_534f_5244_4552;
 /// The most waits in a row the schedule lets pass before one turns the world.
 const MOST_DEFERRED_WAITS: u64 = 2;
 
+/// One read of the clock in this many moves it, where the test has reads move it.
+#[cfg(all(feature = "push", feature = "listen"))]
+const CLOCK_MOVES_IN: u64 = 4;
+
+/// Below how many microseconds such a read moves the clock.
+#[cfg(all(feature = "push", feature = "listen"))]
+const CLOCK_MOVES_US: u64 = 30_000;
+
 /// The most datagrams queued at an end that one arriving on a network that disorders goes ahead of.
 const MOST_OVERTAKEN: u64 = 2;
 
@@ -209,7 +216,19 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
 
 /// The drawn sample of [`every_schedule`] alone: of a scenario whose sessions pass so many points
 /// that every schedule of one preemption takes minutes, which a test run by name searches whole.
-#[cfg(all(feature = "router", feature = "threads", feature = "model"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "model",
+    any(
+        feature = "router",
+        all(
+            wz_atomic_tx,
+            feature = "group",
+            feature = "app-transport",
+            any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+        )
+    )
+))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
     search_schedules(false, test);
 }
@@ -273,10 +292,33 @@ impl SetClock {
     fn advance_us(&self, us: u64) {
         self.0.fetch_add(us, Ordering::SeqCst);
     }
+
+    /// Where the test has reads of the clock move it (`Sim::move_clock_as_read`): one read in
+    /// `CLOCK_MOVES_IN` that the session under test makes finds up to `CLOCK_MOVES_US` gone, in
+    /// which the rest of the world went on, as a thread of a loaded host finds its clock after
+    /// another took its processor.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fn move_as_read(&self) {
+        let by = WORLD.with(|world| {
+            let moved = world.clock_moved.get().filter(|_| !world.turning.get())?;
+            if world.draw(CLOCK_MOVES_IN) > 0 {
+                return None;
+            }
+            let by = world.draw(CLOCK_MOVES_US);
+            world.clock_moved.set(Some(moved + by));
+            Some(by)
+        });
+        if let Some(by) = by {
+            self.advance_us(by);
+            answer_inside_the_write();
+        }
+    }
 }
 
 impl ClockSource for SetClock {
     fn now_us(&self) -> u64 {
+        #[cfg(all(feature = "push", feature = "listen"))]
+        self.move_as_read();
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -432,6 +474,9 @@ struct NetState {
     /// again at (`Sim::fill_group_for`).
     #[cfg(feature = "group")]
     full_groups: BTreeMap<SocketAddr, u64>,
+    /// The hosts whose datagram sockets have no room for a datagram (`Sim::fill_datagrams_of`).
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    full_hosts: BTreeSet<IpAddr>,
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
     sent_to_groups: BTreeMap<SocketAddr, usize>,
@@ -440,6 +485,12 @@ struct NetState {
     named: BTreeMap<String, (usize, Vec<IpAddr>)>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
+    /// The dialled stream ends whose connection is still being made (`Sim::answer_dials_late`): none
+    /// has room until the world next turns, as a host's stack answers a connect it has not made yet.
+    opening: BTreeSet<usize>,
+    /// Whether a dial's connection is still being made as the dial returns
+    /// (`Sim::answer_dials_late`).
+    answers_late: bool,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
     /// ended, bytes written or read. What a turn reads to tell whether an engine it stepped moved.
     moves: u64,
@@ -462,16 +513,23 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
-    /// The hosts whose sockets refuse their next datagram, each with what the refusal says of it
-    /// (`Sim::refuse_next_datagram_of`).
-    #[cfg(all(
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "udp-listen"
+    /// The hosts whose sockets refuse their next datagram longer than a length, each with that
+    /// length and what the refusal says of it (`Sim::refuse_next_datagram_of`).
+    #[cfg(any(
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        ),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
     ))]
-    refused: BTreeMap<IpAddr, DatagramLoss>,
+    refused: BTreeMap<IpAddr, (usize, DatagramLoss)>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
     #[cfg(feature = "fragment-pacing")]
@@ -503,6 +561,9 @@ struct NetState {
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
+    /// Whether a stream ends as a host's TCP ends it (`Sim::close_as_tcp`).
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    closes_as_tcp: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -532,9 +593,9 @@ struct NetState {
     /// (`Sim::fail_writes_of`), as a socket whose sending half the stack shut.
     failed_writes: BTreeSet<SocketAddr>,
     /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
-    /// its streams carried away from it, by the stream end's handle.
+    /// its streams carried away from it, by the stream end's handle, write by write.
     recorded_from: Option<IpAddr>,
-    recorded: BTreeMap<usize, Vec<u8>>,
+    recorded: Vec<(usize, Vec<u8>)>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -708,6 +769,12 @@ impl NetState {
         until.is_some_and(|&until| self.clock.now_us() < until)
     }
 
+    /// Whether the datagram sockets of `host` are full (`Sim::fill_datagrams_of`).
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    fn host_is_full(&self, host: IpAddr) -> bool {
+        self.full_hosts.contains(&host)
+    }
+
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
@@ -725,6 +792,9 @@ impl NetState {
         #[cfg(feature = "group")]
         if let Some(sender) = self.senders.get(&id) {
             return !self.group_is_full(sender.group);
+        }
+        if self.opening.contains(&id) {
+            return false;
         }
         self.streams.get(&id).is_none_or(|end| {
             self.failed_writes.contains(&end.local)
@@ -879,6 +949,9 @@ impl NetState {
         if self.ended_after_answer.contains(&(host, to)) {
             self.end_after_write.insert(accepted);
         }
+        if self.answers_late {
+            self.opening.insert(dialled);
+        }
         self.moves += 1;
         Ok((dialled, local))
     }
@@ -988,6 +1061,17 @@ impl NetState {
         Some((id, end.local, end.peer))
     }
 
+    /// What each stream of the recorded host carried away from it, in the order the streams were
+    /// made.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    fn recorded_streams(&self) -> Vec<Vec<u8>> {
+        let mut streams = BTreeMap::<usize, Vec<u8>>::new();
+        for (id, bytes) in &self.recorded {
+            streams.entry(*id).or_default().extend_from_slice(bytes);
+        }
+        streams.into_values().collect()
+    }
+
     /// Write `bytes` from the stream end `id` to the other end: how many the stream took, as
     /// many as the other end's window holds (all of them where no window is set), no more than a
     /// cut of its peer allows (after which the peer's room is withheld), or none while the room of
@@ -1037,10 +1121,7 @@ impl NetState {
         let bytes = &bytes[..went];
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
-                self.recorded
-                    .entry(id)
-                    .or_default()
-                    .extend_from_slice(bytes);
+                self.recorded.push((id, bytes.to_vec()));
             }
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
@@ -1112,6 +1193,15 @@ impl NetState {
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
+        #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+        if self.closes_as_tcp {
+            let other = self.streams.get(&id).map(|end| end.other);
+            if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
+                other.ended = true;
+                self.moves += 1;
+            }
+            return;
+        }
         self.end_stream(id);
     }
 
@@ -1127,12 +1217,33 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
+        #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+        if self.closes_as_tcp {
+            let unread = self
+                .streams
+                .get(&id)
+                .filter(|end| !end.inbox.is_empty())
+                .map(|end| end.other);
+            if let Some(end) = unread.and_then(|other| self.streams.get_mut(&other)) {
+                end.inbox.clear();
+            }
+            self.reset.extend(unread);
+        }
         self.end_stream(id);
         self.streams.remove(&id);
         self.stream_claims.remove(&id);
         self.silenced.remove(&id);
         self.reset.remove(&id);
         self.sends_lost.remove(&id);
+        self.opening.remove(&id);
+    }
+
+    /// Make the connections still being made (`Sim::answer_dials_late`): whether there was one.
+    fn answer_opening(&mut self) -> bool {
+        let answered = !self.opening.is_empty();
+        self.opening.clear();
+        self.moves += u64::from(answered);
+        answered
     }
 
     /// Let go of the listener `listener`: its address is free, and the connections it had not
@@ -1192,6 +1303,7 @@ impl Net {
             owner_waits,
             tx: TxRegion::heap(SESSION_TX_SLOTS, DEFAULT_LINK_MTU),
             rx: RefCell::new(Vec::new()),
+            out: Cell::new(false),
             kept: Cell::new(false),
         };
         CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)
@@ -1392,9 +1504,11 @@ pub(super) struct SimEnd {
     binding: PeerBinding<SocketAddr>,
     owner_waits: bool,
     tx: TxRegion,
-    /// The datagram the last receive lent, which lies here until the next receive.
+    /// The datagram the session was last handed, which lies here until the next receive.
     rx: RefCell<Vec<u8>>,
-    /// Whether the datagram lent is kept, for the next receive to lend again.
+    /// Whether the session holds that datagram.
+    out: Cell<bool>,
+    /// Whether that datagram is kept, for the next receive to hand again.
     kept: Cell<bool>,
 }
 
@@ -1501,64 +1615,42 @@ impl BoxedLinkDriver for SimEnd {
 impl SessionDatagramLink for SimEnd {
     fn service(&self) {}
 
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
-            f(unit);
-            AfterUnit::Passed
-        }))
-    }
-
-    fn lend(&self, mut f: OnUnit<'_>) -> bool {
-        // A receive from inside `f` finds the buffer lent and reads nothing.
-        let Ok(mut rx) = self.rx.try_borrow_mut() else {
-            return false;
-        };
-        WORLD.with(|world| world.receives.set(world.receives.get() + 1));
+    fn next_unit(&self) -> Option<HeldUnit> {
+        // A receive while the session holds a unit reads nothing.
+        if self.out.get() {
+            return None;
+        }
         if !self.kept.replace(false) {
-            let Some(datagram) = self.next_admitted() else {
-                return false;
-            };
-            *rx = datagram;
+            *self.rx.borrow_mut() = self.next_admitted()?;
             uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
-        // Unless the test has the world's links keep nothing (`Sim::links_keep_nothing`), as a link
-        // that receives into no buffer of its own does.
-        let keeps = WORLD.with(|world| {
+        self.out.set(true);
+        WORLD.with(|world| {
             world.lending.set(true);
             world.lends.set(world.lends.get() + 1);
-            !world.keeps_nothing.get()
         });
-        let after = f.call(rx.as_slice(), keeps);
-        WORLD.with(|world| {
-            world.lending.set(false);
-            // A datagram is a receive of its own: what a session answers is counted alone.
-            if after == AfterUnit::ReadOn {
-                world.read_ons.set(world.read_ons.get() + 1);
-            }
-        });
-        assert!(
-            keeps || after != AfterUnit::Keep,
-            "a session has a link keep what the link said it keeps"
-        );
+        // SAFETY: the end's buffer is written by a receive alone, and none runs until the unit is
+        // over.
+        Some(unsafe { HeldUnit::at(&self.rx.borrow(), 0) })
+    }
+
+    fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
+        assert!(self.out.replace(false), "a unit is over once");
+        WORLD.with(|world| world.lending.set(false));
         self.kept.set(after == AfterUnit::Keep);
-        true
+        self.kept.get()
+    }
+
+    // A datagram is a receive of its own: what a session answers is counted alone.
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+        WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
+        Err(self.unit_over(unit, AfterUnit::Passed))
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the
     // next receive lends it again.
     fn holds_input(&self) -> bool {
         self.kept.get()
-    }
-
-    // The buffer is the end's own, written by a receive alone, so there is nothing to let go of;
-    // unless the test has the world's links leave nothing (`Sim::links_lend_again`).
-    fn leave_lent(&self) -> bool {
-        WORLD.with(|world| !world.keeps_nothing.get() && !world.lends_again.get())
-    }
-
-    // The buffer is written by a receive alone, so what a receive lent lies there until the next.
-    fn lends_until_next_receive(&self) -> bool {
-        true
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -1690,6 +1782,18 @@ pub(super) fn turn_beside() {
     WORLD.with(World::moved);
 }
 
+/// Turn the world until it answered what the session under test just wrote, inside that write
+/// (`Sim::beside_stream_writes`): the answer lies at the session's end before the write returns, as
+/// on a host whose one processor runs the peer first. Nothing beside a write of the world's own turn.
+#[cfg(all(feature = "push", feature = "listen"))]
+pub(super) fn answer_inside_the_write() {
+    if WORLD.with(|world| world.turning.get()) {
+        return;
+    }
+    while turn_world() {}
+    WORLD.with(World::moved);
+}
+
 /// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
 /// borrow of the simulation reaches: inside a callback of the session.
 #[cfg(all(
@@ -1724,6 +1828,25 @@ pub(super) fn departure_causes(
         "an open session watches its faces' rows"
     );
     causes
+}
+
+/// What the streams of the tapped address of this thread's world carried so far, as `Sim::tapped`
+/// answers it, where no borrow of the simulation reaches: inside what a test set at a point of the
+/// close.
+#[cfg(all(
+    feature = "push",
+    feature = "connectivity",
+    wz_joins_apart,
+    wz_face_places,
+    debug_assertions
+))]
+pub(super) fn tapped_beside() -> StreamTap {
+    WORLD
+        .with(World::net)
+        .state()
+        .tapped
+        .clone()
+        .unwrap_or_default()
 }
 
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
@@ -1762,16 +1885,11 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "threads",
         feature = "model",
         not(wz_told_at_once)
-    )
+    ),
+    all(feature = "router", feature = "liveliness", feature = "model")
 ))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
-    WORLD
-        .with(World::net)
-        .state()
-        .recorded
-        .values()
-        .cloned()
-        .collect()
+    WORLD.with(World::net).state().recorded_streams()
 }
 
 /// Lift the bound [`Sim::bound_streams`] put on this thread's world's streams, where no borrow of
@@ -1793,13 +1911,18 @@ pub(super) fn unbound_streams() {
 /// End the stream whose end is bound at `at` both ways on this thread's world, as
 /// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
 /// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
-/// sender waits for room on another.
+/// sender waits for room on another, or on that one.
 #[cfg(all(
-    feature = "publish-targets",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
+    feature = "threads",
+    any(
+        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable"
+        )
+    )
 ))]
 pub(super) fn end_stream_beside(at: SocketAddr) {
     let net = WORLD.with(World::net);
@@ -1848,6 +1971,15 @@ fn run_beside_the_last_receive(net: &Net, at: SocketAddr) {
             None
         }
     });
+    if let Some(beside) = beside {
+        beside();
+    }
+}
+
+/// Run what was set beside the drop of the session's stream (`Sim::beside_the_link_drop`), once,
+/// on the thread that lets it go, before the world lets go of it.
+fn run_beside_the_link_drop() {
+    let beside = WORLD.with(|world| world.beside_drop.borrow_mut().take());
     if let Some(beside) = beside {
         beside();
     }
@@ -2638,7 +2770,13 @@ pub(super) enum SocketRefused {
             feature = "queryable",
             feature = "threads",
             feature = "udp-listen"
-        )
+        ),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        ),
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen")
     ))]
     Datagram(DatagramLoss),
 }
@@ -2724,15 +2862,32 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         if !self.takes_for_group() {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
-        #[cfg(all(
-            feature = "push",
-            feature = "query",
-            feature = "queryable",
-            feature = "threads",
-            feature = "udp-listen"
+        #[cfg(any(
+            all(
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                feature = "udp-listen"
+            ),
+            all(
+                feature = "query",
+                feature = "declaration-refusal-excludes",
+                not(wz_told_at_once)
+            )
         ))]
-        if let Some(loss) = self.net.state().refused.remove(&self.local.ip()) {
-            return Err(SocketRefused::Datagram(loss));
+        {
+            let mut state = self.net.state();
+            let host = self.local.ip();
+            let refused = state.refused.get(&host).copied();
+            if let Some((_, loss)) = refused.filter(|(past, _)| bytes.len() > *past) {
+                state.refused.remove(&host);
+                return Err(SocketRefused::Datagram(loss));
+            }
+        }
+        #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+        if self.net.state().host_is_full(self.local.ip()) {
+            return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
         self.net.deliver(self.local, to, bytes);
         Ok(())
@@ -2760,7 +2915,13 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "queryable",
                     feature = "threads",
                     feature = "udp-listen"
-                )
+                ),
+                all(
+                    feature = "query",
+                    feature = "declaration-refusal-excludes",
+                    not(wz_told_at_once)
+                ),
+                all(feature = "push", wz_atomic_tx, feature = "udp-listen")
             ))]
             SocketRefused::Datagram(loss) => Some(*loss),
         }
@@ -2774,11 +2935,18 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         false
     }
 
-    // Room its group has not is a wait that spends its whole bound and finds none, after what the
-    // test set beside it; asked with no bound, a look.
-    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    // Room its group or its host has not is a wait that spends its whole bound and finds none, after
+    // what the test set beside it; asked with no bound, a look.
+    #[cfg(any(
+        all(feature = "group", feature = "multicast-send-hold"),
+        all(feature = "push", wz_atomic_tx)
+    ))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
-        let room = || self.net.state().has_room(WaitOn::Socket(self.id));
+        #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+        let full = || self.net.state().host_is_full(self.local.ip());
+        #[cfg(not(all(feature = "push", wz_atomic_tx, feature = "udp-listen")))]
+        let full = || false;
+        let room = || !full() && self.net.state().has_room(WaitOn::Socket(self.id));
         if room() {
             return (true, 0);
         }
@@ -2819,6 +2987,8 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         found: &mut [SocketAddr],
     ) -> usize {
         uncounted(|| {
+            // A host written as an address is read and looked up nowhere, as a host's resolver does.
+            let written = name.host().parse().ok();
             let net = WORLD.with(World::net);
             let mut state = net.state();
             let said: &[IpAddr] = match state.named.get_mut(name.host()) {
@@ -2827,7 +2997,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     *unanswered -= 1;
                     &[]
                 }
-                None => &[],
+                None => written.as_slice(),
             };
             found
                 .iter_mut()
@@ -2991,6 +3161,10 @@ impl StreamSocket for SimStream {
         }
     }
 
+    fn connected(&mut self) -> Result<bool, StreamReset> {
+        Ok(!self.net.state().opening.contains(&self.id))
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
         let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
         if taken > 0 {
@@ -3055,6 +3229,13 @@ impl StreamSocket for SimStream {
         fn room_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(self.id))
         }
+
+        // The end of a connect is told as room, as a host's stack tells it.
+        fn opening_wait(&self) -> Option<LinkWait> {
+            self.room_wait().map(LinkWait::room)
+        }
+
+        const NAMES_OPENING: bool = true;
     }
 }
 
@@ -3077,6 +3258,9 @@ impl SimStream {
 
 impl Drop for SimStream {
     fn drop(&mut self) {
+        if self.local.ip() == SESSION_HOST {
+            run_beside_the_link_drop();
+        }
         uncounted(|| self.net.state().release_stream(self.id));
     }
 }
@@ -3133,6 +3317,9 @@ struct World {
     /// What the test runs inside the receive that leaves a datagram end none waiting
     /// (`Sim::beside_the_last_receive`).
     beside_receive: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs inside the next drop of a stream of the session's host
+    /// (`Sim::beside_the_link_drop`).
+    beside_drop: RefCell<Option<Box<dyn FnOnce()>>>,
     /// What the test runs inside the next pause of a put's admission retry
     /// (`Sim::beside_a_retry_pause`).
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
@@ -3183,18 +3370,15 @@ struct World {
     /// Whether a wait at rest (`SimWaits::at_rest`) spends its bound of the clock
     /// (`Sim::spend_idle_waits`).
     spends_idle: Cell<bool>,
+    /// How far the reads of the clock moved it, where the test has them move it
+    /// (`Sim::move_clock_as_read`).
+    #[cfg(all(feature = "push", feature = "listen"))]
+    clock_moved: Cell<Option<u64>>,
     /// Whether a wait the test's thread makes blocks as a host's does (`Sim::waits_block`).
     blocks: Cell<bool>,
-    /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
-    keeps_nothing: Cell<bool>,
-    /// Whether the world's links leave unsaid that a datagram passed over lies on
-    /// (`Sim::links_lend_again`).
-    lends_again: Cell<bool>,
-    /// How often the world's links were asked to receive (`Sim::receives`).
-    receives: Cell<usize>,
-    /// How many datagrams they lent, one lent again counted again (`Sim::lends`).
+    /// How many datagrams the world's links lent (`Sim::lends`).
     lends: Cell<usize>,
-    /// Whether a link of the world is lending a datagram now (`link_lends`).
+    /// Whether a session holds a datagram of a link of the world now (`link_lends`).
     lending: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
     read_ons: Cell<usize>,
@@ -3237,11 +3421,17 @@ fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
     })
 }
 
-/// Whether a link of this thread's world is lending a datagram now: what a callback asks to know
-/// that it runs under its link's receive.
-#[cfg(all(feature = "push", feature = "queryable"))]
+/// Whether a datagram of a link of this thread's world is held by its session now: what a callback
+/// asks to know that the bytes it is handed lie in the link still.
+#[cfg(all(feature = "queryable", any(feature = "push", feature = "query")))]
 pub(super) fn link_lends() -> bool {
     WORLD.with(|world| world.lending.get())
+}
+
+/// [`Sim::lends`] with no hold of the simulation, for a callback.
+#[cfg(all(feature = "push", feature = "queryable"))]
+pub(super) fn links_lent() -> usize {
+    WORLD.with(|world| world.lends.get())
 }
 
 /// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
@@ -3530,7 +3720,7 @@ fn turn_world() -> bool {
     let first = WORLD.with(|world| world.draw(turned.len() as u64));
     turned.rotate_left(usize::try_from(first).unwrap_or(0));
     let was_turning = WORLD.with(|world| world.turning.replace(true));
-    let mut moved = false;
+    let mut moved = net.as_ref().is_some_and(|net| net.state().answer_opening());
     for one in &turned {
         moved |= match one {
             Turned::StandIn(stand_in) => stand_in.turn(),
@@ -3637,13 +3827,13 @@ impl Sim {
             world.turn_in.set(0);
             world.beside.borrow_mut().take();
             world.beside_receive.borrow_mut().take();
+            world.beside_drop.borrow_mut().take();
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
+            #[cfg(all(feature = "push", feature = "listen"))]
+            world.clock_moved.set(None);
             world.blocks.set(false);
-            world.keeps_nothing.set(false);
-            world.lends_again.set(false);
-            world.receives.set(0);
             world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
@@ -3794,11 +3984,48 @@ impl Sim {
     }
 
     /// The session `config` makes on the simulated network with none of its links opened, as the
-    /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
+    /// ABI makes one it holds back to the program's start (`Prepared::hold_links_to_start`).
     pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_under(config, policy)
+    }
+
+    /// [`Self::assembled`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn assembled_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        self.assembled_over(self.links(), config, policy)
+    }
+
+    /// [`Self::assembled`] over the IP links the engine's own stack makes on the world's sockets,
+    /// which lie where the session's memory gives them a place.
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
+    pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session `config` makes over `links` under `policy`, none of its links opened.
+    fn assembled_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3806,7 +4033,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
@@ -4099,23 +4326,6 @@ impl Sim {
         }
     }
 
-    /// [`Self::open`] in the memory and by the plan `storage` names (`Session::open_made_in`):
-    /// the open whose reservations a test counts.
-    #[cfg(wz_on_use)]
-    pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
-        &self,
-        config: crate::tests::Stated,
-        storage: crate::arena::OpenStorage<S>,
-    ) -> EngineHold<SimEngine> {
-        self.try_open_made_in(
-            self.entropy(),
-            config,
-            wz_session_core::policy::SessionPolicy::defaults(),
-            storage,
-        )
-        .expect("the session opens")
-    }
-
     /// The open of `Session::open_made_in` on the simulated network and the simulation's
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
@@ -4406,10 +4616,23 @@ impl Sim {
         group: SocketAddr,
         answer: Option<(u8, SocketAddr)>,
     ) -> HelloResponder {
+        self.hello_responder_naming(
+            group,
+            answer.map(|(zid, at)| (zid, vec![format!("udp/{at}")])),
+        )
+    }
+
+    /// [`Self::hello_responder`], whose Hello names each of the locators given with the zid.
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    pub(super) fn hello_responder_naming(
+        &self,
+        group: SocketAddr,
+        answer: Option<(u8, Vec<String>)>,
+    ) -> HelloResponder {
         let socket = SimUdpSocket::bind(group).expect("nothing else holds the group's address");
         let inner = Rc::new(ResponderInner {
             socket,
-            hello: answer.map(|(zid, at)| hello_of(zid, format!("udp/{at}"))),
+            hello: answer.map(|(zid, locators)| hello_of(zid, locators)),
             scouts: Cell::new(0),
             last_scout: RefCell::new(Vec::new()),
             net: self.net.clone(),
@@ -4757,6 +4980,20 @@ impl Sim {
         }
     }
 
+    /// From now on a shutdown of a stream's end ends what that end sends and leaves it to read its
+    /// peer to the peer's own end, and an end let go of with bytes unread resets the stream, its
+    /// peer losing what it had not read, as a host's TCP does (RFC 9293 3.6, RFC 1122 4.2.2.13).
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    pub(super) fn close_as_tcp(&self) {
+        self.net.state().closes_as_tcp = true;
+    }
+
+    /// How many ends of streams the world's hosts hold.
+    #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+    pub(super) fn stream_ends(&self) -> usize {
+        self.net.state().streams.len()
+    }
+
     /// From now on keep what each stream end of `host` writes, stream by stream
     /// ([`Self::recorded_writes`]).
     #[cfg(all(feature = "listen", feature = "push"))]
@@ -4768,7 +5005,28 @@ impl Sim {
     /// in the order the streams were made.
     #[cfg(all(feature = "listen", feature = "push"))]
     pub(super) fn recorded_writes(&self) -> Vec<Vec<u8>> {
-        self.net.state().recorded.values().cloned().collect()
+        self.net.state().recorded_streams()
+    }
+
+    /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
+    /// the order they were made across all of them: the stream's place in [`Self::recorded_writes`],
+    /// and the bytes. What tells which of two peers was sent something first.
+    #[cfg(all(
+        feature = "gossip",
+        feature = "listen",
+        feature = "push",
+        feature = "threads",
+        feature = "model",
+        not(wz_told_at_once)
+    ))]
+    pub(super) fn recorded_in_order(&self) -> Vec<(usize, Vec<u8>)> {
+        let state = self.net.state();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, _)| *id).collect();
+        state
+            .recorded
+            .iter()
+            .map(|(id, bytes)| (streams.range(..*id).count(), bytes.clone()))
+            .collect()
     }
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
@@ -4939,30 +5197,58 @@ impl Sim {
         self.net.state().withheld_datagrams.remove(&peer);
     }
 
-    /// The next datagram a socket of `host` sends is refused as `loss` says, as a host's stack
-    /// refuses one it has no buffer for (`EAGAIN`, `ENOBUFS`) or one too long (`EMSGSIZE`).
-    #[cfg(all(
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "udp-listen"
+    /// The next datagram longer than `past` bytes a socket of `host` sends is refused as `loss`
+    /// says, as a host's stack refuses one it has no buffer for (`EAGAIN`, `ENOBUFS`) or one too
+    /// long (`EMSGSIZE`).
+    #[cfg(any(
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        ),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
     ))]
-    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, loss: DatagramLoss) {
-        self.net.state().refused.insert(host, loss);
+    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, loss: DatagramLoss) {
+        self.net.state().refused.insert(host, (past, loss));
     }
 
     /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
     /// datagram.
-    #[cfg(all(
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "udp-listen"
+    #[cfg(any(
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "udp-listen"
+        ),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
     ))]
     pub(super) fn owes_a_refusal(&self, host: IpAddr) -> bool {
         self.net.state().refused.contains_key(&host)
+    }
+
+    /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
+    /// one whose send buffer is full.
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    pub(super) fn fill_datagrams_of(&self, host: IpAddr) {
+        self.net.state().full_hosts.insert(host);
+    }
+
+    /// Give the datagram sockets of `host` the room back [`Self::fill_datagrams_of`] took.
+    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    pub(super) fn drain_datagrams_of(&self, host: IpAddr) {
+        self.net.state().full_hosts.remove(&host);
     }
 
     /// For `us` of the world's clock from now no socket that sends to `group` has room for a
@@ -5001,6 +5287,14 @@ impl Sim {
             .members
             .get(&group)
             .map_or(0, BTreeSet::len)
+    }
+
+    /// Run `beside` once, on this thread, inside the next drop of a stream of the session's host,
+    /// before the world lets go of it: the session takes the link apart there, so what another
+    /// thread calls meanwhile meets it half gone.
+    #[cfg(all(feature = "push", feature = "threads", feature = "model"))]
+    pub(super) fn beside_the_link_drop(&self, beside: impl FnOnce() + 'static) {
+        WORLD.with(|world| *world.beside_drop.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// Run `beside` once, on this thread, inside the next receive of a datagram end that leaves it
@@ -5150,13 +5444,18 @@ impl Sim {
     /// retry makes between two of its passes (`Session::retry_pause`): what a test runs while the
     /// retry waits to offer the put again, as a peer that starts reading meanwhile.
     #[cfg(all(
-        debug_assertions,
         feature = "admission-retry",
         feature = "listen",
-        feature = "query",
-        feature = "queryable",
         feature = "threads",
-        wz_face_places
+        any(
+            all(feature = "push", feature = "model", not(wz_in_place)),
+            all(
+                debug_assertions,
+                feature = "query",
+                feature = "queryable",
+                wz_face_places
+            )
+        )
     ))]
     pub(super) fn beside_a_retry_pause(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside_retry_pause.borrow_mut() = Some(Box::new(beside)));
@@ -5192,7 +5491,8 @@ impl Sim {
             not(wz_dial_alone),
             wz_runtime_link_owes,
             feature = "push"
-        )
+        ),
+        all(feature = "push", feature = "listen")
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
         WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
@@ -5219,10 +5519,33 @@ impl Sim {
             not(wz_dial_alone),
             wz_runtime_link_owes,
             feature = "push"
-        )
+        ),
+        all(feature = "push", feature = "listen")
     ))]
     pub(super) fn stop_beside_stream_writes(&self) {
         WORLD.with(|world| world.beside_writes.borrow_mut().take());
+    }
+
+    /// From now on the reads the session under test makes of the clock move it at the schedule's
+    /// draw, the rest of the world going on meanwhile (`SetClock::move_as_read`).
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn move_clock_as_read(&self) {
+        WORLD.with(|world| world.clock_moved.set(Some(0)));
+    }
+
+    /// How far the reads of the clock have moved it (`Self::move_clock_as_read`), which move it no
+    /// more from here on.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn clock_moved_us(&self) -> u64 {
+        WORLD.with(|world| world.clock_moved.take()).unwrap_or(0)
+    }
+
+    /// From now on a dial of the world's streams returns with its connection still being made, which
+    /// the world's next turn makes: the dial's answer is found by the wait of a read, as a connect
+    /// on a host whose stack has not answered it yet.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn answer_dials_late(&self) {
+        self.net.state().answers_late = true;
     }
 
     /// From now on a wait at rest, one that found none of its inputs ready on a turn made while
@@ -5241,7 +5564,7 @@ impl Sim {
     /// rest (`Self::beside_idle_wait`) or spends its bound and finds nothing
     /// (`SimWaits::ready_when_blocked`). No wait ends early on a turn the schedule deferred, so
     /// each wait of a read on the test's thread is one a read task on a host makes.
-    fn waits_block(&self) {
+    pub(super) fn waits_block(&self) {
         WORLD.with(|world| world.blocks.set(true));
     }
 
@@ -5306,39 +5629,14 @@ impl Sim {
         );
     }
 
-    /// Have the world's links say they keep no datagram from now on (`OnUnit`): a read that stops part-way cannot read on from where it stopped, as on a link that receives
-    /// into no buffer of its own.
-    #[cfg(all(
-        feature = "listen",
-        feature = "reassembly-router",
-        not(feature = "grow-with-peers")
-    ))]
-    pub(super) fn links_keep_nothing(&self) {
-        WORLD.with(|world| world.keeps_nothing.set(true));
-    }
-
-    /// Have the world's links leave no datagram passed over where it was lent
-    /// (`SessionDatagramLink::leave_lent`), as a link does whose socket has it back as the lend
-    /// ends, so a session has them keep one it left a query of and lend it again.
-    #[cfg(all(feature = "push", feature = "queryable"))]
-    pub(super) fn links_lend_again(&self) {
-        WORLD.with(|world| world.lends_again.set(true));
-    }
-
-    /// How often the world's links were asked to receive (`SessionDatagramLink::recv_with`),
-    /// whether or not anything was there.
-    #[cfg(all(feature = "push", feature = "queryable"))]
-    pub(super) fn receives(&self) -> usize {
-        WORLD.with(|world| world.receives.get())
-    }
-
     /// How many datagrams the world's links lent, one kept and lent again counted again.
     #[cfg(all(feature = "push", feature = "queryable"))]
     pub(super) fn lends(&self) -> usize {
-        WORLD.with(|world| world.lends.get())
+        links_lent()
     }
 
-    /// How many datagrams the world's links were answered to read on from (`AfterUnit::ReadOn`).
+    /// How many datagrams the world's links were asked to read on from
+    /// (`SessionDatagramLink::unit_after`).
     #[cfg(feature = "push")]
     pub(super) fn read_ons(&self) -> usize {
         WORLD.with(|world| world.read_ons.get())
@@ -5672,11 +5970,14 @@ impl Sim {
 
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
     /// other link its thread reads unread.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    #[cfg(any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ),
+        all(feature = "listen", feature = "push", not(feature = "threads"))
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
         self.net.state().stream_waits
@@ -5985,6 +6286,7 @@ impl Drop for Sim {
                 world.beside_idle.borrow_mut().take(),
                 world.beside.borrow_mut().take(),
                 world.beside_receive.borrow_mut().take(),
+                world.beside_drop.borrow_mut().take(),
             )
         });
         drop(handed);
@@ -6710,12 +7012,12 @@ impl ResponderInner {
     }
 }
 
-/// The Hello of a router that is the node `zid` (four bytes of it) naming `locator`, as a node's
+/// The Hello of a router that is the node `zid` (four bytes of it) naming `locators`, as a node's
 /// scouting answers a Scout with it.
 #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
-fn hello_of(zid: u8, locator: String) -> Vec<u8> {
+fn hello_of(zid: u8, locators: Vec<String>) -> Vec<u8> {
     use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
-    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], vec![locator])
+    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], locators)
         .expect("a zid of four bytes is a node's");
     hello_datagram(&identity).expect("a zid of four bytes fits the Hello")
 }
@@ -6858,21 +7160,20 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
     // SAFETY: as above.
     let reference = unsafe { pump.reference() };
     let end: &SimEnd = &reference;
-    assert!(
-        end.lends_until_next_receive(),
-        "what an end lends stays where it lies until its next receive"
-    );
     net.deliver(peer, STAND_IN_AT, b"first");
     net.deliver(stranger, STAND_IN_AT, b"stray");
     net.deliver(peer, STAND_IN_AT, b"second");
     net.deliver(peer, STAND_IN_AT, b"third");
 
-    let mut lent = None;
-    assert!(end.lend(OnUnit::new(&mut |datagram: &[u8], kept: bool| {
-        assert!(kept, "an end keeps a datagram it is told to");
-        lent = Some((datagram.as_ptr(), datagram.to_vec()));
-        AfterUnit::Keep
-    })));
+    let unit = end.next_unit().expect("a datagram waits");
+    assert!(
+        end.next_unit().is_none(),
+        "one unit is out, and none other is handed"
+    );
+    // SAFETY: the end stands, and the unit is over below.
+    let datagram = unsafe { unit.bytes() };
+    let lent = Some((datagram.as_ptr(), datagram.to_vec()));
+    assert!(end.unit_over(unit, AfterUnit::Keep));
     assert_eq!(
         lent.as_ref().map(|(_, bytes)| bytes.as_slice()),
         Some(&b"first"[..])

@@ -28,8 +28,8 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
-    let read = hook.judged(cursor, |cursor, hook| {
-        RequestView::decode_with(cursor, &mut out.view, hook)
+    let read = hook.read(cursor, |reader, hook| {
+        RequestView::read_into_with(reader, &mut out.view, hook)
     });
     hook.admitted(read)
 }
@@ -100,12 +100,6 @@ mod tests {
     /// The reader against the codec over `bytes`: the same view and the same end, or the same
     /// refusal.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        // The rule names no Put and no Del of a Request in a build without them, whose chains the
-        // reader judges as their documents say.
-        #[cfg(not(feature = "request-put-del"))]
-        if through_the_codec(bytes).is_ok_and(|read| read.2 == ExtAdmission::Unjudged) {
-            return;
-        }
         assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
     }
 
@@ -164,14 +158,25 @@ mod tests {
 
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges the
     /// codec's view: the same view, the same end, the same verdict; and with another record behind
-    /// it, as a frame holds them, the same. Turned red by a reader that reads a field the codec
-    /// does not, or by a document that states another message's admission.
+    /// it, as a frame holds them, the same. A Put and a Del are refused by both, as an arm not
+    /// built, in a build without `request-put-del`, and read in one with it. Turned red by a reader
+    /// that reads a field the codec does not, by a document that states another message's
+    /// admission, or by an arm refused where it is built.
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x1cu8, 3, 1, 0x01, 1, b'n'];
         let mut refused = 0usize;
+        let mut unbuilt = 0usize;
         for shape in shapes() {
-            let (_, length, verdict) = through_the_codec(&shape).expect("the codec reads it");
+            let (_, length, verdict) = match through_the_codec(&shape) {
+                Ok(read) => read,
+                Err(error) => {
+                    assert_eq!(error, CodecError::VariantArmNotBuilt, "{shape:02x?}");
+                    agree(&shape, &shape);
+                    unbuilt += 1;
+                    continue;
+                }
+            };
             assert_eq!(length, shape.len(), "{shape:02x?}");
             agree(&shape, &shape);
             match verdict.refusal() {
@@ -179,10 +184,7 @@ mod tests {
                     assert_eq!(reading(&shape).err(), Some(refusal), "{shape:02x?}");
                     refused += 1;
                 }
-                None => assert!(
-                    verdict == ExtAdmission::Unjudged || reading(&shape).is_ok(),
-                    "{shape:02x?}"
-                ),
+                None => assert!(reading(&shape).is_ok(), "{shape:02x?}"),
             }
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
@@ -197,6 +199,16 @@ mod tests {
             refused >= least,
             "the corpus holds chains the rule refuses: {refused}"
         );
+        let publications = bodies()
+            .iter()
+            .filter(|body| matches!(body[0] & 0x1f, 0x01 | 0x02))
+            .count();
+        let left_out = if cfg!(feature = "request-put-del") {
+            0
+        } else {
+            publications
+        };
+        assert_eq!(unbuilt, left_out, "the publications of the corpus alone");
     }
 
     /// A binding that held a Request read before is read into as it is, and reads each Request as
@@ -280,38 +292,43 @@ mod tests {
         }
     }
 
-    /// The source info, the value and the attachment entries of the Request's Query's chain, as
-    /// the Query's view kept them; none for any other body.
+    /// The source its source info says, and the value and the attachment entries of a Query's
+    /// chain.
     #[cfg(all(feature = "storage-profile", feature = "request-query"))]
-    fn query_kept<'f>(
-        view: &RequestView<'f>,
-    ) -> [Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>; 3] {
+    type QueryExts<'f> = (
+        Option<crate::sample::SourceRef<'f>>,
+        Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+        Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+    );
+
+    /// The source, the value and the attachment of the Request's Query's chain, as the Query's
+    /// view kept them; none for any other body.
+    #[cfg(all(feature = "storage-profile", feature = "request-query"))]
+    fn query_kept<'f>(view: &RequestView<'f>) -> QueryExts<'f> {
         match &view.body {
-            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => [
-                query.source_info.as_option().cloned(),
+            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => (
+                crate::sample::kept_source_info(query.source_info.as_option()),
                 query.value.as_option().cloned(),
                 query.attachment.as_option().cloned(),
-            ],
-            _ => [None, None, None],
+            ),
+            _ => (None, None, None),
         }
     }
 
     /// The same entries as walks of the Query's chain find them, each the last of its identity.
     #[cfg(all(feature = "storage-profile", feature = "request-query"))]
-    fn query_walked<'f>(
-        view: &RequestView<'f>,
-    ) -> [Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>; 3] {
-        use crate::ext_header::body_eid::{QUERY_ATTACHMENT, QUERY_VALUE, SOURCE_INFO};
+    fn query_walked<'f>(view: &RequestView<'f>) -> QueryExts<'f> {
+        use crate::ext_header::body_eid::{QUERY_ATTACHMENT, QUERY_VALUE};
         use crate::ext_view::{last_by_eid_in, walked};
         let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) = &view.body else {
-            return [None, None, None];
+            return (None, None, None);
         };
         let chain = || walked(query.extensions.as_option().map(core::ops::Deref::deref));
-        [
-            last_by_eid_in(chain(), SOURCE_INFO),
+        (
+            crate::sample::extract_source_info_in(chain()),
             last_by_eid_in(chain(), QUERY_VALUE),
             last_by_eid_in(chain(), QUERY_ATTACHMENT),
-        ]
+        )
     }
 
     /// The target, the QoS and the timestamp stack's entries of the Request's own chain, as its

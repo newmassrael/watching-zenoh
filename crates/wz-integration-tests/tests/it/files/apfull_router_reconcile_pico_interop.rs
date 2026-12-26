@@ -44,9 +44,9 @@
 //! AP-full binary (multicast compiled in, group live) relays `0 data push(es)` and
 //! the payload never arrives. The claim in leg 1 therefore binds to the reconcile.
 //!
-//! Both legs pin `--multicast-locator` to a group of their own. The default group is
-//! machine-wide, and a router-hat belonging to some other lane joining it would make
-//! leg 2 an absence-assertion over a shared resource — the shape a flaky test has.
+//! Both legs pin `--multicast-locator` to a group of their own: a router-hat belonging to
+//! some other lane joining it would make leg 2 an absence-assertion over a shared
+//! resource — the shape a flaky test has.
 //!
 //! ## Honest scope
 //!

@@ -553,6 +553,6 @@ fn the_comparison_sees_a_segment_that_differs() {
     other.pop();
     assert_ne!(a, other);
     assert_ne!(wz::arrays(), wz::posix_segments());
-    let r = catch_unwind(AssertUnwindSafe(|| wz::chunks()));
+    let r = catch_unwind(AssertUnwindSafe(wz::chunks));
     assert!(r.is_ok());
 }

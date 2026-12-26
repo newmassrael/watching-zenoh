@@ -39,14 +39,12 @@
 //! build that stamped its own timestamp or source_info on every reply would
 //! pass ARM 1 for a reason that has nothing to do with the options.
 //!
-//! ARM 3 (Del) asserts the delete-reply half, which carries a DIFFERENT set on
-//! purpose: the timestamp and source_info ride a Del body (`_Z_FLAG_Z_D_T`, and
-//! `has_source_info` is computed before the `_is_put` split), while the
-//! attachment does NOT (`has_attachment = pshb->_is_put && ..`,
-//! `vendor/zenoh-pico/src/protocol/codec/message.c:263`). So ARM 3 asserts the
-//! two that ride AND the absence of the one that does not — the absence is
-//! upstream parity, not a wz gap, and pinning it stops a later round from
-//! "fixing" a field the codec discards.
+//! ARM 3 (Del) asserts the delete-reply half: the timestamp, the source_info and
+//! the attachment, each a field of zenoh's Del body
+//! (`commons/zenoh-protocol/src/zenoh/del.rs` @ `pub ext_attachment: Option<ext::AttachmentType>,`).
+//! zenoh-pico writes no attachment on a Del
+//! (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `bool has_attachment = pshb->_is_put`),
+//! a defect wz does not follow.
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the
 //! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
@@ -259,9 +257,7 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, ctx: *mut c_void) 
                 Z_OK
             );
         }
-        // ARM 3 — the Del reply: timestamp + source_info ride, attachment does
-        // not (and the attachment is still SET here, so its absence downstream
-        // is a measurement rather than an assumption).
+        // ARM 3 — the Del reply: the timestamp, the source_info and the attachment.
         _ => {
             let mut attachment = std::mem::zeroed();
             assert_eq!(
@@ -426,23 +422,18 @@ fn reply_options_metadata_crosses_the_wire_on_both_arms() {
             "a default-options reply carries no encoding and reads the default one"
         );
 
-        // ARM 3 — the Del reply. Timestamp and source_info ride; the
-        // attachment does NOT, and it was SET, so this is a measurement of the
-        // `_is_put` gate rather than of an unset field.
+        // ARM 3 — the Del reply. All that was set rides.
         let (kind, _enc, time, sn, att) = got[2].clone();
         assert_eq!(kind, Z_SAMPLE_KIND_DELETE, "arm 3 is a Del reply");
         assert_eq!(
-            (time, sn),
-            (Some(PROBE_TIME), Some(PROBE_SN + 1)),
-            "a Del reply carries its timestamp and source_info — both ride the \
-             Del body (`_Z_FLAG_Z_D_T`; `has_source_info` precedes the \
-             `_is_put` split)"
-        );
-        assert_eq!(
-            att, None,
-            "a Del reply carries NO attachment even though the options set one \
-             — `has_attachment = pshb->_is_put && ..` (message.c:263). Upstream \
-             pico drops it the same way; this is parity, not a gap"
+            (time, sn, att),
+            (
+                Some(PROBE_TIME),
+                Some(PROBE_SN + 1),
+                Some("del-side-band".len())
+            ),
+            "a Del reply carries the timestamp, the source_info and the \
+             attachment the options set"
         );
 
         z_undeclare_queryable_compat(&mut queryable);

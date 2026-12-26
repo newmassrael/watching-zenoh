@@ -25,6 +25,8 @@
 //!   - mixed     → position of last non-zero byte + 1
 //!   - all-non-zero → 16 (loop exits at the first byte)
 
+use wz_test_panics as _;
+
 use zenoh_pico_sys::{_z_id_len, _z_id_t};
 
 #[test]

@@ -1245,6 +1245,204 @@ found as a limit of a session is, by an order of the ids made at build: 6.0 rows
 at most of 122, where 61.5 and 122 were read. One body makes the order of both tables and one walk
 halves it.
 
+#### 7.3.6 What a walk does beside the text (OD-1)
+
+At `7b92df0fe0d` the door of a document of two statements takes 5,414 in the second session's
+prepare, `DocumentRows::read` 4,338 of them (M). The names are 47 bytes and the two strings
+the rest of the text, so most of it is not the reading of a byte:
+
+| body | instructions there (M) | what it does beside the text |
+|---|---:|---|
+| `Lexer::next_member` | 1,265 | past its names, cuts the text as a `str` for each byte it moves by, and tests where a character ends |
+| `Lexer::skip_trivia` | 366 | a call for each blank, nine of which are one space |
+| `ValueNames::place_of` | 387 | passes the names before the one it finds a byte at a time |
+| `LimitSet::stated` | 374 | two iterators flattened into one, for one limit |
+| `compose_snapshots` | 716 | reads the whole of each set of policies, and the door's own set states none |
+
+A byte the walk has matched is taken as the character it is, which leaves no end of one to test, and
+a blank is passed over where it is met: the call is made for a comment. A set of policies keeps the
+place past the last it states, which ends a walk of it and makes one that states nothing no walk at
+all. The names of a policy's values are passed over a word at a time. A limit's walk is one loop
+over the words. The expected gain is 1,200 of the second session's open call (E), which loses by 114
+(M) where the open returns before its links.
+
+#### 7.3.7 A stated policy judged alone, in place (OD-2)
+
+At `64b3542ba49` `zext_config_set_policy` takes 1,525 in each session's prepare, 1,529 in the build
+of several threads (M), to write one byte. It copied what the config states of its policies, stated
+the one in the copy, composed the whole of the copy as the open does and moved it back:
+
+| what the call held | instructions there (M) | after |
+|---|---:|---|
+| `ValueNames::place_of` | 277 | stays: the value's name found |
+| `compose_snapshots` | 273 | goes |
+| the check of UTF-8 | 225 | goes: bytes are compared with bytes |
+| copies | 202 | go |
+| the statements of the document cloned | 183 | goes |
+| `PolicyEntry::place_by` | 172 | stays: the policy's name found |
+
+The composition selects each policy by that policy's row alone: whether a stage after the build
+decides it, and whether the build's domain has the value. No statement changes what is said of
+another, and every door keeps what composes, so the composition said again what the last door had
+said of all the rest. `PolicySet::admit` asks the two questions of the one row before it writes, so
+a refusal has nothing to put back and the config stays as it was byte for byte.
+
+A profile states limits as well, which the key ids of a document are counted against, so
+`zext_config_set_profile` still composes, until 7.3.8; it does so where the statements lie, and
+puts back the profile that was named, one word.
+
+One answer moves: a policy that is no UTF-8 beside a null value is `Z_ERR_NULL`, where the policy
+was judged first and answered `Z_ERR_CONFIG_INVALID_VALUE`. The expected gain is 880 of the call (E),
+in the prepare of every session.
+
+#### 7.3.8 A document judged as it is read, a profile when it is built (OD-3)
+
+At `759a5e3106c` a session's prepare under a profile whose document states a dictionary spends
+3,307 in `compose_snapshots`, in three calls (M): the profile's door, the document's and the open.
+In the plain cell the document's door alone composes, 331 (M). The composition writes both
+snapshots whole, and a door reads one answer of it: whether anything was refused. What it can
+still refuse, once each statement was judged by its own row, is two things.
+
+| what a door asked the composition | who answers now |
+|---|---|
+| is each policy and each limit of the text one the open selects | the reader, by the row it found the name in: `PolicySet::admit_once`, `LimitSet::admit` |
+| does the build have each value the profile states, and only a session's limits | the build: `Profile::composes`, a constant of the profile's row |
+| are the document's key ids within `MAX_SHARED_KEY_IDS` | `PlacedLayers::max_shared_key_ids`: that limit of the document, else of the profile, else the base's |
+
+- The first document a config is handed is read where the config holds it, and a refusal empties
+  the rows. What the config held was taken out of it and put back, and there is nothing to take
+  out before the first. A second document still sets the first aside, in a frame of its own.
+- The bodies that go: `resolve_snapshots` in the two doors, `DocumentRows::check_key_ids` with its
+  second judgement at the open, `PolicySet::state_once`, and `LimitSet::state` from every image.
+
+One answer moves: a document with two faults, a statement the build refuses and a `zext/e2e` of a
+shape this form does not take, is `Z_ERR_CONFIG_INVALID_VALUE`, where the second was judged first
+and answered `ZEXT_ERR_UNSUPPORTED`. The expected gain is about 640 of the document's 3,245 in the
+plain cell and 2,200 under a profile (E). What is left of the composition is the open's.
+
+#### 7.3.9 A document's words read whole, its keys kept as text (OD-4)
+
+At `fa15374d30a` the reader of a document takes 2,375 of a session's prepare in the plain cell, and
+under a profile whose document states a dictionary the first session's prepare spends 17,155 in
+four bodies of the lexer (M, the second at `98fd073e542`). A name was read a letter at a time, and
+an id sought by halving a table of every length.
+
+| body | plain cell (M) | profile, first session (M) | after |
+|---|---:|---:|---|
+| `Lexer::next_member`, `Lexer::string` | 961 | 13,984 | the end of a run is asked a word at a time (`run_len`) |
+| `Lexer::number`, `number_as_u64` | 228 | 3,171 | a number of decimal digits alone is read in one pass (`Lexer::digits`) |
+| `LimitEntry::place_by`, `PolicyEntry::place_by` | 366 | | only ids as long as the one asked for are compared (`IdOrder`) |
+| `ValueNames::place_of_bytes` | 277 | | a name that differs is passed from where it differs, not read again |
+| `Walk::read_members`, `Walk::read_node` | 761 | | a member found hands what its reader does with it, not the row copied |
+
+- The grammar and the refusals stay. A number with a sign, a fraction, an exponent or an `x`, and
+  one past a `u64`, is read as before, by the text.
+- `DocumentKeys` kept each key's value for all three modes and a lexer for each list. The frame of
+  `apply_document` was 2,208 B before and is after (M): the rows of keys and of listener entries
+  are what fills it, still to be made smaller. It keeps the text of each value, checked as the
+  document is read, and the value is read again where the key is written, when the mode is known. A
+  document that states keys pays that second reading; the cells' documents state none.
+- The bodies that go: `BARE_NAME` and `is_in_bare_name`, `Lists` with `lists_below`, and the ids'
+  length compared at each step of a search.
+
+The expected gain is about 1,400 of the plain cell's prepare in one thread, 240 in several, and
+9,000 of the first session's under the profile (E). Each is the bodies' count times 0.78, the part
+of the last step's count that was measured.
+
+#### 7.3.10 A config's policies composed as they are stated (OD-5), its reading under no frame of the assembly (OD-6)
+
+An open composed its config's layers each time: `compose_snapshots` is 331 of the plain cell's
+prepare in one thread and 1,102 to 1,605 under a profile (M), and the doors had judged every one of
+those statements before.
+
+- The config holds the snapshot its doors composed (`StatedPolicies`): the policies, and two sets of
+  bits that say which of them the document and the doors stated. A door writes its value at the
+  policy's place; the open reads the snapshot where it lies.
+- Each profile's snapshot, and a config's that states nothing, is a row made when the build is
+  compiled (`Profile::each_over`), and a profile's limits are written by their places.
+- The order of the layers stays: the build, the profile, the document, the doors. A profile named
+  after a policy was stated is composed again under what the bits say was stated.
+- No door keeps a statement the build refuses, so no open refuses one. The open's own answer for
+  such a statement had no config that reached it, and goes with its tests.
+- What the config holds of its policies is 86 B where two sets of 74 B were (E).
+
+| body that goes | what did its work |
+|---|---|
+| `compose_snapshots`, `resolve_placed_into`, `PlacedLayers` | the snapshot the config holds |
+| `PolicySet::admit`, `admit_once`, `admit_at` | `StatedPolicies::admit`, `admit_of_document` |
+| `write_policy_set`, `write_limit_set`, `write_placed_limits` | `PolicyEntry::carry`, `LimitSet::write_over`, `Profile::write_limits` |
+
+The expected gain is about 330 of the plain cell's prepare and 1,250 under a profile (E).
+
+The open's deepest stack at `2505b20893b` is 3,904 B (M), 240 over that at `fa15374d30a`: `place_in`
+grew from 928 to 1,328 when the assembly's two steps came into its frame, and it stood under
+`read_open_in`, 1,504. The first step now reads the config and then calls the assembly
+(`assemble_read`), so neither frame stands under the other. What the reading answers lies in the
+session's block already, so nothing is copied for it. At `65c63f53d6f` the reading's path is
+2,976 B and the assembly's 3,176, the deepest (M): `assemble_read` is 1,344 of it, under which
+three calls are about as deep as each other, the build's 1,056, the prepare's 832 and
+`state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
+1,746 under the profile (M).
+
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-20)
+
+Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
+plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
+the whole line is gone.
+
+- **OD-7, a document read before is not read again.** A config's place goes back to its pool with
+  the policies it composed and a text room past its values, and the next config takes the lowest
+  free place, the same one. The pool keeps one word that says the place still holds a document of
+  policies and limits alone; the word goes when the place is taken by anything else. The next
+  document of the same bytes, stated on a config that stated the same before it, takes the policies
+  as they lie. No memory is added but the word. A text with no room is not kept, nor one that
+  states a key, an endpoint or a credential. 1,900 and, with the dictionary's own keeping, 4,235.
+- **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
+  place in the table and an offset in the text (8 B), and the listener entries one checked slice
+  read again where they are written. `apply_document` 2,208 B to about 320.
+- **OD-9, the assembly without what the build prepares.** A policy value's name is compared with
+  those of its length only (300), the config's dials are counted once and only where the kind reads
+  them, and a config let go drops what it filled (300). What `assemble_read` hands the build is
+  written in the session's own place by the build's lane, which counts its 300 and the 336 B of
+  frame; the images OD-5 and OD-6 added go with that hand-over, not here.
+- **OD-10, a row of a key list read by the shape of the row before.** The names of a row and their
+  order are the same in each row: their bytes are compared at once, and a row that differs is read
+  as now, so the grammar stays. About 3,000 of a first session's 24 rows. Built with the
+  dictionary's rows, by the lane that holds them.
+- **OD-11, withdrawn.** The open's values as rows of one table: of the 948 instructions the two
+  bodies run, about 40 look a value up. The rest carry answers and refusals, which a table does not
+  shorten.
+- **OD-12, withdrawn.** A refusal's code behind one cold door is OD-14's: a body no config of the
+  session asks for is not entered, so its refusals are not laid beside the open's.
+- **OD-13, the plan of a config kept with its place.** The judgement of the policies, the limits,
+  the session's kind and its links' layers answers the same for a config that states the same. It is
+  parted from the endpoints and the session's id, which differ, and its answer stays in the config's
+  place under OD-7's one word. No memory is added. About 110 lines of a second session, some of them
+  the build's lane's.
+- **OD-14, a statement asked for once.** A config answers once whether it states any table, and the
+  open enters the body that admits them only then. `read_open_in` is 89 lines as it is laid, 56
+  without what no config of the cells states, and `place_in` 69 and 50.
+- **OD-15, an endpoint read in one pass.** Nine bodies walk the text of an endpoint again and again,
+  55 lines (M): one pass writes its scheme, its address, its port and where its options lie, about
+  20 (E). The old bodies go with their last callers.
+- **OD-16, the pools' layout read where it lies.** `Reserved::lay` copies the build's plan, a
+  constant, into the head of the region, 24 code lines and 18 data lines of a process's first
+  session (M). The head keeps the plan's address, and the C locale is made by the first door that
+  reads a number.
+- **OD-17, an unstated limit is not written.** The numbers of a config's limits are read only under
+  the bit that says each was stated, so a config that states none writes the bits alone: 114
+  instructions of a prepare, the set zeroed as the config is made and again as its document is read.
+- **OD-18, the plan of the build's own policies as a constant** is the build's lane's, counted there.
+- **OD-19, the assembly's two halves run one after the other.** The config's half makes the
+  engine's input and the links' parts in the open's room and returns; the engine's half prepares
+  the session and makes its handle. The open's deepest chain in one thread is 3,144 B (M) with
+  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E).
+- **OD-20, one loop over the document's one table.** The table names what each member is read into,
+  but eight members open their own object, find their own names and step over their own commas. A
+  row of the table says the value's form and its place, and one loop writes it there. The document
+  is 240 code lines of a first session's prepare under a profile (M), about 111 so (E). The grammar
+  and the refusals stay.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |

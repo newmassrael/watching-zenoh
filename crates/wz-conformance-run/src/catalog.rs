@@ -8,7 +8,8 @@ use std::fmt;
 use std::time::Duration;
 
 use wz_conformance_lt::pixit::{
-    ComponentEnd, TestLinkPixit, IUT_LOCATORS, LT_LOCATORS, TEST_LINK_INTERFACE,
+    ComponentEnd, TestLinkPixit, GROUP_INTERFACE, GROUP_LOCATOR, IUT_LOCATORS, LT_LOCATORS,
+    TEST_LINK_INTERFACE,
 };
 use wz_conformance_suite::ats::{
     case_name, case_needs, executions, guard_duration, AtsFile, CaseNeeds, Execution,
@@ -103,13 +104,6 @@ pub enum Refused {
         /// What the PICS says of it, if it says anything.
         why: Option<String>,
     },
-    /// The lower tester cannot make a link the case opens.
-    NoLink {
-        /// The link's name.
-        link: String,
-        /// Why.
-        why: String,
-    },
     /// The suite's own files do not hold together.
     Suite(String),
 }
@@ -134,7 +128,6 @@ impl fmt::Display for Refused {
                 write!(f, "the PICS does not answer {item}: {question}")?;
                 why.iter().try_for_each(|why| write!(f, " ({why})"))
             }
-            Refused::NoLink { link, why } => write!(f, "the test link {link}: {why}"),
             Refused::Suite(why) => write!(f, "the suite: {why}"),
         }
     }
@@ -312,11 +305,8 @@ impl Catalog {
                 _ => false,
             };
         }
-        pixit.extend(links.iter().filter_map(|link| match link.end {
-            End::Accepts => Some(LT_LOCATORS.to_string()),
-            End::Dials => Some(IUT_LOCATORS.to_string()),
-            End::Group => None,
-        }));
+        let placing = links.iter().flat_map(|link| places(end_of(link.end)));
+        pixit.extend(placing.map(ToString::to_string));
         let unmet = self.unmet(execution, pics);
         Ok(Reading {
             entry: CaseEntry {
@@ -391,17 +381,7 @@ impl Catalog {
         }
         let mut links = Vec::new();
         for link in &entry.links {
-            let end = match link.end {
-                End::Accepts => ComponentEnd::Accepts,
-                End::Dials => ComponentEnd::Dials,
-                End::Group => {
-                    return Err(Refused::NoLink {
-                        link: link.name.clone(),
-                        why: "is a multicast group's, which the lower tester does not join"
-                            .to_string(),
-                    })
-                }
-            };
+            let end = end_of(link.end);
             links.push(PlacedLink {
                 name: link.name.clone(),
                 end,
@@ -417,24 +397,29 @@ impl Catalog {
 
     /// Where `pixit` places a test link whose lower tester end is `end`.
     fn placed(&self, end: ComponentEnd, pixit: &Pixit) -> Result<TestLinkPixit, Refused> {
-        let locator = match end {
-            ComponentEnd::Accepts => LT_LOCATORS,
-            ComponentEnd::Dials => IUT_LOCATORS,
-        };
-        self.pixit_answer(locator, pixit)?;
+        for item in places(end) {
+            self.pixit_answer(item, pixit)?;
+        }
         if pixit.contains_key(TEST_LINK_INTERFACE) {
             self.pixit_answer(TEST_LINK_INTERFACE, pixit)?;
         }
         let place = TestLinkPixit::from_items(pixit);
-        let why = match place.address(end) {
-            Ok(address) if address.port() != 0 => return Ok(place),
-            Ok(_) => "port 0 is no port the other end can dial".to_string(),
-            Err(error) => error.to_string(),
-        };
-        Err(Refused::Invalid {
-            item: locator.to_string(),
+        let invalid = |item: &str, why: String| Refused::Invalid {
+            item: item.to_string(),
             why,
-        })
+        };
+        let locator = places(end)[0];
+        let address = place.address(end);
+        let address = address.map_err(|error| invalid(locator, error.to_string()))?;
+        if address.port() == 0 {
+            let why = "port 0 is no port the other end can dial".to_string();
+            return Err(invalid(locator, why));
+        }
+        if end == ComponentEnd::Group {
+            let group = place.group();
+            group.map_err(|error| invalid(GROUP_INTERFACE, error.to_string()))?;
+        }
+        Ok(place)
     }
 
     /// The environment's answer to the PIXIT item `id`, which the case reads.
@@ -484,6 +469,24 @@ impl Catalog {
     }
 }
 
+/// The end of a link the lower tester makes where its component takes `end`.
+fn end_of(end: End) -> ComponentEnd {
+    match end {
+        End::Accepts => ComponentEnd::Accepts,
+        End::Dials => ComponentEnd::Dials,
+        End::Group => ComponentEnd::Group,
+    }
+}
+
+/// The PIXIT items that place a link whose lower tester end is `end`, its locator's first.
+fn places(end: ComponentEnd) -> &'static [&'static str] {
+    match end {
+        ComponentEnd::Accepts => &[LT_LOCATORS],
+        ComponentEnd::Dials => &[IUT_LOCATORS],
+        ComponentEnd::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
+    }
+}
+
 /// The one answer `answer` to the item `id`, with what `pixit` states of it.
 fn resolved(
     proforma: &PicsProforma,
@@ -518,13 +521,14 @@ fn links_of(needs: &CaseNeeds, lower: &[LowerComponent]) -> Result<Vec<LinkEntry
 }
 
 #[cfg(test)]
-mod tests {
-    use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement};
+pub(crate) mod tests {
+    use wz_codegen_build::data_dir;
+    use wz_conformance_suite::{answer, expected, AnswerFile, Catalogue, Statement};
 
     use super::*;
 
     /// The answers of a default build of one ABI family.
-    fn pics(abi: &str) -> Pics {
+    pub(crate) fn pics(abi: &str) -> Pics {
         let suite = Suite::committed().unwrap();
         let statement = Statement::defaults(&Catalogue::committed().unwrap(), abi);
         answer(
@@ -543,8 +547,13 @@ mod tests {
     }
 
     /// An environment that answers what every case reads of a pico-family build.
-    fn environment() -> Pixit {
-        pixit(&[(LT_LOCATORS, "tcp/127.0.0.1:7447")])
+    pub(crate) fn environment() -> Pixit {
+        pixit(&[
+            (LT_LOCATORS, "tcp/127.0.0.1:7447"),
+            (IUT_LOCATORS, "tcp/127.0.0.1:7448"),
+            (GROUP_LOCATOR, "udp/224.0.0.224:7446#iface=lo"),
+            (GROUP_INTERFACE, "127.0.0.1"),
+        ])
     }
 
     fn invalid(item: &str, refused: &Refused) -> String {
@@ -557,31 +566,55 @@ mod tests {
     #[test]
     fn every_case_is_listed_with_what_it_needs() {
         let listed = cases(&pics("pico")).unwrap();
+        let expected = expected::read(&data_dir("conformance/suite/ats/expected")).unwrap();
+        let expected: Vec<&str> = expected.iter().map(|(id, _)| id.as_str()).collect();
         let ids: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "TP-INIT-1",
-                "TP-INIT-2",
-                "TP-INIT-3",
-                "TP-OPEN-1",
-                "TP-EXT-1",
-                "TP-EXT-2"
-            ]
-        );
+        assert_eq!(ids, expected);
+        let structure = Structure::committed().unwrap();
         for case in &listed {
-            assert_eq!(case.selected, Selected::Yes, "{case:?}");
-            assert_eq!(case.configuration, "CF-UC-IUT-DIALS");
+            let one: &[&str] = &["link"];
+            let mut purposes = structure.all_purposes();
+            let purpose = purposes.find(|purpose| purpose.id == case.id).unwrap();
+            assert_eq!(case.configuration, purpose.configuration);
+            let (links, end) = match purpose.configuration.as_str() {
+                "CF-UC-IUT-DIALS" => (one, End::Accepts),
+                "CF-UC-LT-DIALS" => (one, End::Dials),
+                "CF-MC-GROUP" => (one, End::Group),
+                "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-ROUTER-THREE" => (&["lt1", "lt2", "lt3"][..], End::Dials),
+                "CF-UC-TWO-DIAL" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
+                other => panic!("{}: {other} is no configuration of a case yet", case.id),
+            };
+            // A pico-family build routes for no one, answers no Interest and has no channels of
+            // priorities.
+            let unmet: Vec<&str> = match &case.selected {
+                Selected::Yes => Vec::new(),
+                Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
+            };
+            let expected: &[&str] = match purpose.configuration.as_str() {
+                "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
+                _ if case.id.starts_with("TP-INT-") => &["N-INTEREST"],
+                _ if purpose.selection.as_deref() == Some("T-QOS") => &["T-QOS"],
+                _ => &[],
+            };
+            assert_eq!(unmet, expected, "{case:?}");
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
-            assert_eq!(
-                case.links,
-                [LinkEntry {
-                    name: "link".to_string(),
-                    end: End::Accepts,
-                }]
-            );
-            assert_eq!(case.needs, [LT_LOCATORS]);
+            let links: Vec<LinkEntry> = links
+                .iter()
+                .map(|name| LinkEntry {
+                    name: name.to_string(),
+                    end,
+                })
+                .collect();
+            assert_eq!(case.links, links);
+            let placing: &[&str] = match end {
+                End::Accepts => &[LT_LOCATORS],
+                End::Dials => &[IUT_LOCATORS],
+                End::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
+            };
+            assert_eq!(case.needs, placing);
         }
     }
 
@@ -600,10 +633,11 @@ mod tests {
     #[test]
     fn an_excluded_case_is_listed_with_the_answers_that_exclude_it() {
         let mut pics = pics("pico");
+        let every = cases(&pics).unwrap().len();
         pics.insert("T-INITIATOR".to_string(), PicsAnswer::Support(false));
         pics.remove("T-STREAM-LINK");
         let listed = cases(&pics).unwrap();
-        assert_eq!(listed.len(), 6);
+        assert_eq!(listed.len(), every, "an excluded case is listed too");
         let Selected::No(unmet) = &listed[0].selected else {
             panic!("selected");
         };
@@ -654,6 +688,28 @@ mod tests {
         );
         assert_eq!(link.place.lt_locator.as_deref(), Some("tcp/127.0.0.1:7447"));
         assert_eq!(link.place.interface, None);
+    }
+
+    #[test]
+    fn a_link_the_lower_tester_dials_is_placed_by_the_implementation_s_locator() {
+        let prepared = prepare("TP-OPEN-2", &pics("pico"), &environment()).unwrap();
+        let [link] = prepared.links() else {
+            panic!("one link");
+        };
+        assert_eq!(link.end, ComponentEnd::Dials);
+        assert_eq!(
+            link.place.iut_locator.as_deref(),
+            Some("tcp/127.0.0.1:7448")
+        );
+        assert_eq!(
+            prepared.parameters()["X_IUT_LOCATORS"],
+            "tcp/127.0.0.1:7448"
+        );
+        let of_the_lower_tester = pixit(&[(LT_LOCATORS, "tcp/127.0.0.1:7447")]);
+        assert!(matches!(
+            prepare("TP-OPEN-2", &pics("pico"), &of_the_lower_tester),
+            Err(Refused::Missing { item, .. }) if item == IUT_LOCATORS
+        ));
     }
 
     #[test]
@@ -761,18 +817,37 @@ mod tests {
     }
 
     #[test]
-    fn a_multicast_group_s_link_is_no_link_of_the_lower_tester() {
-        let catalog = Catalog::committed().unwrap();
-        let executions = catalog.executions().unwrap();
-        let mut reading = catalog.reading(&executions[0], &pics("pico")).unwrap();
-        reading.entry.links[0].end = End::Group;
-        let refused = catalog
-            .prepare(reading, &pics("pico"), &environment())
-            .unwrap_err();
-        assert!(
-            matches!(&refused, Refused::NoLink { link, .. } if link == "link"),
-            "{refused:?}"
-        );
+    fn a_multicast_group_is_placed_by_its_locator_and_the_lower_tester_s_interface() {
+        let pics = pics("pico");
+        let prepared = prepare("TP-JOIN-1", &pics, &environment()).unwrap();
+        let [link] = prepared.links() else {
+            panic!("one link");
+        };
+        assert_eq!(link.end, ComponentEnd::Group);
+        let group = link.place.group().unwrap();
+        assert_eq!(group.address().to_string(), "224.0.0.224:7446");
+        let handed = &prepared.parameters()["X_GROUP_LOCATOR"];
+        assert_eq!(handed, "udp/224.0.0.224:7446#iface=lo");
+        for (item, answer, why) in [
+            (GROUP_LOCATOR, "tcp/224.0.0.224:7446", "is udp, not tcp"),
+            (GROUP_LOCATOR, "udp/127.0.0.1:7446", "no multicast group"),
+            (GROUP_INTERFACE, "lo", "neither an interface's index"),
+            (GROUP_INTERFACE, "1", "an IPv4 group"),
+        ] {
+            let mut environment = environment();
+            environment.insert(item.to_string(), answer.to_string());
+            let refused = prepare("TP-JOIN-1", &pics, &environment).unwrap_err();
+            let said = invalid(item, &refused);
+            assert!(said.contains(why), "{answer}: {said}");
+        }
+        for item in [GROUP_LOCATOR, GROUP_INTERFACE] {
+            let mut environment = environment();
+            environment.remove(item);
+            assert!(matches!(
+                prepare("TP-JOIN-1", &pics, &environment),
+                Err(Refused::Missing { item: missing, .. }) if missing == item
+            ));
+        }
     }
 
     #[test]

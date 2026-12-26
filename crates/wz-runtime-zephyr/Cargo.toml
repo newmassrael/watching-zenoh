@@ -79,6 +79,9 @@ kernel-heap = []
 # `wz-runtime-coop`'s selector, which is the instance the facade pulls too.
 session-slot = ["wz-runtime-coop/session-slot"]
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true
 

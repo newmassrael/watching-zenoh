@@ -12,12 +12,14 @@
 # after a space the form it is asked in. `said` is the result and, after a colon, the reason the
 # program gives; an indication is `Ok` where the test has read one and held it to what was sent. A
 # request that opens a session is asked in the form the test configurations need it in: the mode,
-# then `connect-to` or `listen-on`, then `datagram` or `group` on a link that is no stream. What no
-# row asks is not built, or not shown to be.
+# then `connect-to` or `listen-on`, then `datagram` or `group` on a link that is no stream; and once
+# with `max-message-size` beside them. What no row asks is not built, or not shown to be.
 #
 # `said` has one answer for each kind of library that answers in its own way, and a tester
 # `reads` them in its order: its answer to a row is the first of them the row has. A tester's
-# `answers` are the ones the PICS has for its library; a tester that reads none is not written.
+# `answers` are the ones the PICS has for its library, or `unanswered` says why it has none and no
+# purpose is judged above it; its `fixture` (scripts/lib/fixtures.toml) builds its program. A tester that reads none is not written and names no fixture. The example
+# `build_upper_testers` of that crate builds every program and prints where each is.
 
 format = "wz-conformance-upper-testers"
 format_version = 1
@@ -31,12 +33,16 @@ rows = [
     { asks = "PUBLISHER-DECLARE priority congestion express", said = { every = "Ok" } },
     { asks = "PUBLISHER-DECLARE priority 8", said = { every = "InvalidArgument: priority: the API has 1 to 7" } },
     { asks = "PUBLISHER-PUT encoding attachment", said = { every = "Ok" } },
-    { asks = "PUBLISHER-PUT timestamp", said = { rust = "Ok", c-api = "Unsupported: timestamp-time: the C API makes a timestamp of its session alone" } },
+    { asks = "TIMESTAMP-NEW", said = { every = "Ok" } },
+    { asks = "PUBLISHER-PUT timestamp", said = { every = "Ok" } },
+    { asks = "PUBLISHER-PUT timestamp of another clock", said = { rust = "Ok", c-api = "Unsupported: timestamp-time: the C API makes a timestamp of its session alone" } },
+    { asks = "PUBLISHER-DELETE timestamp", said = { every = "Ok" } },
     { asks = "PUBLISHER-DELETE attachment", said = { rust = "Ok", c-api = "Unsupported: attachment: the C API deletes with none" } },
     { asks = "PUBLISHER-DELETE", said = { every = "Ok" } },
     { asks = "periodic-put", said = { every = "Ok" } },
     { asks = "PUBLISHER-UNDECLARE", said = { every = "Ok" } },
     { asks = "PUBLISHER-DECLARE reliability", said = { every = "Ok", without-unstable = "Unsupported: reliability: this build has no unstable API" } },
+    { asks = "PUBLISHER-DECLARE advanced", said = { every = "Ok", without-unstable = "Unsupported: advanced: this build has no advanced publisher" } },
     { asks = "SESSION-PUT encoding attachment priority congestion express", said = { every = "Ok" } },
     { asks = "SESSION-PUT priority 0", said = { every = "InvalidArgument: priority: the API has 1 to 7" } },
     { asks = "SESSION-DELETE", said = { every = "Ok" } },
@@ -47,6 +53,7 @@ rows = [
     { asks = "QUERYABLE-DECLARE complete", said = { every = "Ok" } },
     { asks = "QUERY-REPLY keyexpr", said = { every = "Ok" } },
     { asks = "QUERY-END", said = { every = "Ok" } },
+    { asks = "QUERY-REPLY sample-kind attachment", said = { every = "Ok" } },
     { asks = "QUERY-REPLY is-error keyexpr", said = { every = "Unsupported: keyexpr: an error reply names none" } },
     { asks = "QUERY-REPLY is-error", said = { every = "Ok" } },
     { asks = "QUERY", said = { every = "Ok" } },
@@ -64,6 +71,9 @@ rows = [
     { asks = "KEYEXPR-UNDECLARE after SESSION-CLOSE", said = { rust = "Failed: session closed", c-api = "Failed: the session is closed" } },
     { asks = "SESSION-OPEN peer listen-on port 0", said = { every = "InvalidArgument: listen-on: port 0 is none the lower tester can dial" } },
     { asks = "SESSION-OPEN peer listen-on", said = { every = "Ok" } },
+    { asks = "SESSION-OPEN peer listen-on group", said = { every = "Ok" } },
+    { asks = "SESSION-OPEN client connect-to datagram", said = { every = "Ok" } },
+    { asks = "SESSION-OPEN client connect-to max-message-size", said = { every = "Ok", pico = "Unsupported: max-message-size: the library is built with it" } },
     { asks = "reset", said = { every = "Ok" } },
 ]
 
@@ -72,6 +82,7 @@ id = "zenoh"
 library = "Upstream zenoh's crate."
 implementation = "zenoh"
 answers = { file = "answers/zenoh.toml" }
+fixture = "upper-tester-zenoh"
 reads = ["rust", "every"]
 
 [[tester]]
@@ -79,6 +90,7 @@ id = "wz-zenoh"
 library = "wz's crate of zenoh's Rust API, on the cooperative engine."
 implementation = "wz"
 answers = { file = "answers/wz.toml", abi = "rust" }
+fixture = "upper-tester-wz-zenoh"
 reads = ["rust", "every"]
 
 [[tester]]
@@ -87,6 +99,7 @@ library = "zenoh-pico as its own CMake configures it, the build its answers are 
 implementation = "zenoh-pico"
 abi = "zenoh-pico"
 answers = { file = "answers/zenoh-pico.toml" }
+fixture = "upper-tester-zenoh-pico"
 reads = ["without-unstable", "without-local", "pico", "c-api", "every"]
 
 [[tester]]
@@ -94,6 +107,8 @@ id = "zenoh-pico-reference"
 library = "zenoh-pico with the unstable API and without local delivery, the build wz's library is compared with."
 implementation = "zenoh-pico"
 abi = "zenoh-pico"
+answers = { file = "answers/zenoh-pico.toml" }
+fixture = "upper-tester-zenoh-pico-reference"
 reads = ["without-local", "pico", "c-api", "every"]
 
 [[tester]]
@@ -101,6 +116,8 @@ id = "zenoh-pico-integration"
 library = "zenoh-pico with the unstable API and local delivery."
 implementation = "zenoh-pico"
 abi = "zenoh-pico"
+unanswered = "it is the build of zenoh-pico's own tests, which sets the batch and message sizes those tests need, and no library of wz is compared with it"
+fixture = "upper-tester-zenoh-pico-integration"
 reads = ["pico", "c-api", "every"]
 
 [[tester]]
@@ -109,6 +126,7 @@ library = "wz's C library of zenoh-pico's API."
 implementation = "wz"
 abi = "zenoh-pico"
 answers = { file = "answers/wz.toml", abi = "pico" }
+fixture = "upper-tester-wz-pico"
 reads = ["without-local", "pico", "c-api", "every"]
 
 [[tester]]
@@ -116,6 +134,8 @@ id = "zenoh-c"
 library = "zenoh-c as upstream publishes it, with the unstable API."
 implementation = "zenoh-c"
 abi = "zenoh-c"
+answers = { file = "answers/zenoh-c.toml" }
+fixture = "upper-tester-zenoh-c"
 reads = ["zenoh-c", "c-api", "every"]
 
 [[tester]]
@@ -124,4 +144,5 @@ library = "wz's C library of zenoh-c's API, in the form of the zenoh-c it is com
 implementation = "wz"
 abi = "zenoh-c"
 answers = { file = "answers/wz.toml", abi = "c" }
+fixture = "upper-tester-wz-zenoh-c"
 reads = ["zenoh-c", "c-api", "every"]

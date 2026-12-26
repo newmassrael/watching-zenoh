@@ -18,6 +18,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::fault::Fault;
+
 /// Which way octets crossed a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -27,7 +29,17 @@ pub enum Direction {
     FromImplementation,
 }
 
-/// The link octets crossed.
+/// What carries the octets of a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    /// A TCP connection.
+    Tcp,
+    /// UDP datagrams, each read or written whole.
+    Udp,
+}
+
+/// The link octets crossed, which of a multicast group is told apart by way: it names the two
+/// addresses of the datagram.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TappedLink {
     /// The system port of the link.
@@ -36,9 +48,13 @@ pub struct TappedLink {
     /// it (`X-TEST-LINK-INTERFACE`): a label, which the lower tester binds nothing to. None for a
     /// link no PIXIT placed.
     pub interface: Option<String>,
-    /// The lower tester's end of the connection.
+    /// What carries them.
+    pub carrier: Carrier,
+    /// The lower tester's end of the connection; of a datagram read from a multicast group, the
+    /// group.
     pub local: SocketAddr,
-    /// The implementation's end of the connection.
+    /// The implementation's end of the connection; of a datagram written to a multicast group, the
+    /// group.
     pub peer: SocketAddr,
 }
 
@@ -47,9 +63,9 @@ pub struct TappedLink {
 /// It is called on the thread that read or wrote the octets, so a tap that blocks holds that link
 /// for as long.
 pub trait Tap: Send + Sync {
-    /// `octets`, never empty, crossed `link` `direction`, `at` after the run's logical 0 on
-    /// the clock the adapter was made on: read just before a write and just after a read. A
-    /// message the run receives is timed by the same reading as the read of its last piece, so
+    /// `octets`, empty only for a datagram that holds none, crossed `link` `direction`, `at`
+    /// after the run's logical 0 on the clock the adapter was made on: read just before a write
+    /// and just after a read. A message the run receives is timed by the same reading as the read of its last piece, so
     /// the run's instant of it and the tap's are one.
     ///
     /// An error says the tap did not keep them. A refused call is counted as any other.
@@ -86,6 +102,8 @@ pub struct Crossed {
     /// Where its octets are; none for a message no octets of a link carried: a value of an
     /// adapter control port, or a send that was not carried.
     pub octets: Option<TapSpan>,
+    /// What kept a send from being carried; none for a message that crossed.
+    pub unsent: Option<Fault>,
 }
 
 /// The messages that crossed the adapter, in the order they crossed, shared with the caller

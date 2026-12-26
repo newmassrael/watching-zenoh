@@ -11,7 +11,7 @@
 //! closes a cycle is the deadlock, reported then, by whichever test took the second order, with
 //! the place each order was taken. This is the kernel's lockdep (validated lock classes, one
 //! graph of their order) and the debug-build deadlock detection of Abseil's `Mutex`, applied to
-//! [`super::PlainMutex`], [`super::PlainRwLock`] and [`super::PlainCell`].
+//! [`super::PlainMutex`] and [`super::PlainRwLock`].
 //!
 //! - A lock's CLASS is the place it was made (`#[track_caller]` on its constructor): one lock a
 //!   struct holds, made once per instance of the struct, is one class across every instance, so

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers' rows of the session's tables as a read finds them with nothing of the session
-//! held (`pinned`'s `hand_push_apart`), where a read team's threads read the session's links at
+//! held (`repeats`), where a read team's threads read the session's links at
 //! once (`wz_pushes_apart`): the tables tell each subscriber's row as it is written and before it
 //! goes, and whether their key gate asks anything of a peer's message (`RowsPublished`), and this
 //! keeps what they told in two lists, one read while the other is written (left-right).
@@ -36,7 +36,7 @@ use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
 
 use wz_platform::os;
-use wz_session_core::caps::MAX_SUBSCRIPTIONS;
+use wz_session_core::caps;
 use wz_session_core::session_tables::RowsPublished;
 
 use crate::engine::table_rows::{EngineTable, UnmadeRows};
@@ -63,11 +63,9 @@ pub(crate) struct PublishedRows<Row> {
     woken: os::Condvar,
     /// How many changes were begun, counted before a list is written: a run of Pushes stands on
     /// it (`repeats`), and calls no row past the telling that it goes.
-    #[cfg(wz_push_runs)]
     moves: AtomicUsize,
     /// The events a run of Pushes ends at before its next Push: each change begun, and what the
     /// session tells besides ([`Self::cut`]).
-    #[cfg(wz_push_runs)]
     cuts: AtomicUsize,
     /// The spins writers waited for readers, and the times one slept on the gate.
     #[cfg(test)]
@@ -77,7 +75,8 @@ pub(crate) struct PublishedRows<Row> {
 }
 
 /// The rows of one list: each a row it names, and that row's place.
-pub(in crate::engine) type NamedRows<Row> = UnmadeRows<(usize, *const Row), MAX_SUBSCRIPTIONS>;
+pub(in crate::engine) type NamedRows<Row> =
+    UnmadeRows<(usize, *const Row), { caps::MAX_SUBSCRIPTIONS }>;
 /// The rows of the two lists, which the engine's open hands their maker.
 pub(in crate::engine) type ListRows<Row> = [NamedRows<Row>; 2];
 
@@ -92,13 +91,12 @@ struct RowList<Row> {
     /// The rows named, at most the build's bound of subscribers, to which the tables hold their
     /// subscribers' rows. A row told past it leaves the lists short of a row for good, and a
     /// reader then pins under the session's hold instead (`Reading::rows`).
-    rows: EngineTable<(usize, *const Row), MAX_SUBSCRIPTIONS>,
+    rows: EngineTable<(usize, *const Row), { caps::MAX_SUBSCRIPTIONS }>,
     /// A row was told that the list had no room for: it names fewer than the tables hold.
     short: bool,
     /// Whether the key gate admits a peer's message without asking anything of it.
     gate_open: bool,
     /// How many changes were written here: `PublishedRows::moves` once none is under way.
-    #[cfg(wz_push_runs)]
     moves: usize,
 }
 
@@ -128,9 +126,7 @@ impl<Row> PublishedRows<Row> {
             Side::init_at(addr_of_mut!((*at).first), first);
             Side::init_at(addr_of_mut!((*at).second), second);
             addr_of_mut!((*at).asleep).write(AtomicBool::new(false));
-            #[cfg(wz_push_runs)]
             addr_of_mut!((*at).moves).write(AtomicUsize::new(0));
-            #[cfg(wz_push_runs)]
             addr_of_mut!((*at).cuts).write(AtomicUsize::new(0));
             #[cfg(test)]
             addr_of_mut!((*at).spins).write(AtomicUsize::new(0));
@@ -150,21 +146,18 @@ impl<Row> PublishedRows<Row> {
 
     /// How many changes were begun by now, read with no list held: a row reached in a list of as
     /// many ([`Reading::moves`]) was told nothing of since.
-    #[cfg(wz_push_runs)]
     #[inline]
     pub(in crate::engine) fn moves(&self) -> usize {
         self.moves.load(Ordering::SeqCst)
     }
 
     /// How many events a run of Pushes ends at were told by now ([`Self::cut`]).
-    #[cfg(wz_push_runs)]
     #[inline]
     pub(in crate::engine) fn cuts(&self) -> usize {
         self.cuts.load(Ordering::SeqCst)
     }
 
     /// Tell a run of Pushes to end before its next Push, told after what it ends for is written.
-    #[cfg(wz_push_runs)]
     pub(in crate::engine) fn cut(&self) {
         self.cuts.fetch_add(1, Ordering::SeqCst);
     }
@@ -230,11 +223,8 @@ impl<Row> PublishedRows<Row> {
     /// Write `change` into both lists, the one no reader holds first, readers turned to it and
     /// waited off the other before that one is written. Called by the tables' holder alone.
     fn change(&self, mut change: impl FnMut(&mut RowList<Row>)) {
-        #[cfg(wz_push_runs)]
         self.moves.fetch_add(1, Ordering::SeqCst);
-        #[cfg(wz_push_runs)]
         self.cut();
-        #[cfg(wz_push_runs)]
         let mut change = |list: &mut RowList<Row>| {
             change(list);
             list.moves = list.moves.wrapping_add(1);
@@ -271,7 +261,6 @@ impl<Row> Side<Row> {
             addr_of_mut!((*list).rows).write(rows.table());
             addr_of_mut!((*list).short).write(false);
             addr_of_mut!((*list).gate_open).write(false);
-            #[cfg(wz_push_runs)]
             addr_of_mut!((*list).moves).write(0);
         }
     }
@@ -325,9 +314,16 @@ impl<Row> Reading<'_, Row> {
     }
 
     /// How many changes the list holds.
-    #[cfg(wz_push_runs)]
     pub(in crate::engine) fn moves(&self) -> usize {
         self.list().moves
+    }
+
+    /// The row the list names `at`th ([`Self::rows`]), while it stands at the same count of changes
+    /// ([`Self::moves`]).
+    #[inline]
+    pub(in crate::engine) fn row_at(&self, at: usize) -> Option<&Row> {
+        // SAFETY: as `Self::rows`'s.
+        self.list().rows.get(at).map(|&(_, row)| unsafe { &*row })
     }
 
     /// The rows the list names, with their places, in the order of their places; `None` for a list
@@ -442,10 +438,8 @@ mod tests {
                 (list.rows.len(), list.short, list.gate_open),
                 (0, false, false)
             );
-            #[cfg(wz_push_runs)]
             assert_eq!(list.moves, 0);
         }
-        #[cfg(wz_push_runs)]
         assert_eq!((lists.moves(), lists.cuts()), (0, 0));
         let rows = [1u32, 2, 3];
         let mut to = lists.told();
@@ -511,7 +505,6 @@ mod tests {
     /// before one names fewer than were begun by the time the row it tells of goes, and one taken
     /// after names as many, whichever side the readers are turned to. Turned red by a count moved
     /// once the lists are written, or by one written to one side alone.
-    #[cfg(wz_push_runs)]
     #[test]
     fn a_change_is_counted_before_a_list_is_written_and_once_in_each() {
         let lists = lists();

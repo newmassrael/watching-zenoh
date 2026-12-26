@@ -534,7 +534,8 @@ if [[ -n "$staged_lock_subject" ]] || (( merge_follows )); then
         if _merge_owes 'these locks'; then
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
         else
-            echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
+            echo "  python3 scripts/lib/cargo_locks.py --write refreshes those that build a crate of" >&2
+            echo "  another workspace. Any other in its own directory, with no version moved, staged:" >&2
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
             echo "  (a workspace that holds wz under its root is refreshed in its layout," >&2
             echo "  scripts/lib/pinning_layout.py --lay-out, and its lock copied back)" >&2
@@ -672,10 +673,11 @@ fi
 # A test a layer's record names goes only by a row of deploy/test-sets/removed.toml,
 # and the lane that ran next was who found a missing one, in a change of someone else
 # (scripts/lib/test_sets.py, "drops"). The commit that takes the fn away is asked
-# here, by its Rust files against its parent. A merge is not asked: what the other
+# here, by its Rust files against its parent, and the test a row's reason names is
+# asked to stand ("which test holds the promise now"). A merge is not asked: what the other
 # side took away is that side's, and the landing asks the whole item
 # (land_preflight.py).
-staged_tests=$(_staged_matching '^crates/.+\.rs$') || exit 1
+staged_tests=$(_staged_matching '^(crates/.+\.rs|deploy/test-sets/removed\.toml)$') || exit 1
 if [[ -n "$staged_tests" ]] && (( ! merge_concludes )) && git rev-parse -q --verify HEAD >/dev/null; then
     python3 -I scripts/lib/test_sets.py --check --range 'HEAD..:' || exit 1
 fi
@@ -754,7 +756,7 @@ if ! wz_change_gates "$change_tree" 'pre-commit'; then
     fi
 fi
 
-# ─── Check 16: a package's header the reference export or a package refuses (2026-12-15) ─
+# ─── Check 16: a package's header or example the reference export or a package refuses (2026-12-15) ─
 # grades: index-content
 #
 # A public type of a package's header with no comment, a type or a constant
@@ -763,14 +765,16 @@ fi
 # a lane runs its compiler), fail the reference export a
 # package makes of the headers (scripts/lib/capi_manual.py --check), and a word
 # of the core's design or a core name in one refuses every package
-# (scripts/lib/pico_windows_package.py --check); both were asked by Layer C0
+# (scripts/lib/pico_windows_package.py --check, which holds the headers and the
+# examples of a package to its threading arm too); both were asked by Layer C0
 # alone, after the landing, and on 2026-12-15 three such types reached main.
 # They are asked here of the tree of the index (scripts/lib/tree_run.py: the
 # tree written out once, each gate's own copy run over it and judged by its own
-# exit code), when the commit moves a package's header or what judges one. A
-# checkout whose zenoh-pico is not at the staged gitlink is told so and the
-# package's check passed to Layer C0.
-staged_shipped=$(_staged_matching '^(crates/[^/]+/include/|deploy/capi-reference|scripts/lib/(capi_manual|capi_abi_baseline_gate|capi_headers|shipped_names|pico_windows_package|abi_register|tree_run|git_tree)\.py$)') || exit 1
+# exit code), when the commit moves a package's header, a C program of the pico
+# ABI (a package's examples are among them) or what judges one. A checkout whose
+# zenoh-pico is not at the staged gitlink is told so and the package's check
+# passed to Layer C0.
+staged_shipped=$(_staged_matching '^(crates/[^/]+/include/|crates/wz-capi-pico/(examples|tests)/c/|deploy/capi-reference|scripts/lib/(capi_manual|capi_abi_baseline_gate|capi_headers|shipped_names|pico_windows_package|abi_register|tree_run|git_tree)\.py$)') || exit 1
 if [[ -n "$staged_shipped" ]]; then
     if ! shipped_tree="$(git write-tree)"; then
         echo "pre-commit: git could not write the tree of the index." >&2
@@ -787,7 +791,7 @@ if [[ -n "$staged_shipped" ]]; then
     if (( shipped_rc == 3 )); then
         echo "  what was not run here Layer C0 judges after the landing" >&2
     elif (( shipped_rc )); then
-        echo "  Write what each finding above asks of the package's header, and stage it." >&2
+        echo "  Write what each finding above asks of the package's header or example, and stage it." >&2
         exit 1
     fi
 fi

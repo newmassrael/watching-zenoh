@@ -115,9 +115,7 @@ use crate::id_map::{IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
-use crate::keyexpr_match::{
-    keyexpr_intersects_asked, keyexpr_intersects_text_with, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS,
-};
+use crate::keyexpr_match::{keyexpr_intersects_asked, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -484,7 +482,7 @@ struct PeerNaming<P: Storage = Profile> {
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
-    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// How an id neither declared space holds is read in the build's key table: as the receive of
     /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
     /// unread until it does.
@@ -579,8 +577,7 @@ struct InterestSide<P: Storage = Profile> {
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
     /// shares (`INTEREST_SHAPE`), so a face holds the interests its peer asked and not the most it
-    /// could; on the on-use one the rows are taken at the first interest, each a row of the
-    /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
+    /// could.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     rows: InterestTable<P>,
     /// What the answers could not do, counted rather than dropped in silence; see
@@ -773,7 +770,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{KeptNaming, LentPush, NotKept};
+pub use in_place::LentPush;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -784,6 +781,28 @@ mod repeated_push;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 pub use repeated_push::{FrameRepeat, RepeatedPush};
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod kept_names;
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use kept_names::KeptNames;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod placed_names;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own
@@ -916,6 +935,12 @@ impl<P: Storage> InboundSubInterest<P> {
         {
             true
         }
+    }
+
+    /// Whether the row's FUTURE half asks for a subscriber on `key`, by itself or aggregated.
+    #[cfg(feature = "declare-undeclare")]
+    fn asks_for(&self, key: &str) -> bool {
+        self.keeps_future() && subscription_matches_interest(key, Some(&*self.keyexpr))
     }
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
@@ -2129,8 +2154,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // for this dispatch.
         //
         // Cautious defaults: dedup is skipped when own_zid is unset,
-        // when source_info is absent, when source_info's prefix is
-        // empty (sentinel / malformed record), or when is_remote is
+        // when source_info is absent, or when is_remote is
         // false (loopback is the authoritative source — no dedup
         // needed and applying it here would silently suppress
         // legitimate fires). The two are compared as zids: a longer
@@ -2138,8 +2162,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // trailing zero bytes are no part of either.
         if is_remote {
             if let (Some(own), Some(info)) = (self.own_zid(), sample.source_info.as_ref()) {
-                let prefix = info.zid_prefix();
-                if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
+                if crate::peer_target::names_node(own, info.zid()) {
                     return None;
                 }
             }
@@ -2884,23 +2907,19 @@ impl<C, P: Storage> SubscriberRows
 /// hears the session is found, so a publisher with no subscriber in its own process, which asks
 /// this once per message, is answered without taking the key apart.
 pub(crate) fn any_local_match<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let mut key_facts = None;
+    let mut key = AskedKey::new(key);
+    // On the fixed backing a keyexpr or a pattern deeper than the chunk bound matches nothing; the
+    // facts say so and the matcher applies the bound.
     rows.any_row(|row| {
-        if !row.origin.allows_local() {
-            return false;
-        }
-        let facts = *key_facts.get_or_insert_with(|| KeyFacts::of(key));
-        // On the fixed backing a keyexpr or a pattern deeper than the chunk bound matches
-        // nothing; the facts say so and the matcher applies the bound.
-        keyexpr_intersects_text_with(row.pattern, row.facts, key, facts)
+        row.origin.allows_local() && keyexpr_intersects_asked(row.pattern, row.facts, &mut key)
     })
 }
 
 /// [`any_local_match`] over every row, whatever origin it accepts.
 #[cfg(feature = "shared-application-half")]
 pub(crate) fn any_local_match_any_origin<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let facts = KeyFacts::of(key);
-    rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
+    let mut key = AskedKey::new(key);
+    rows.any_row(|row| keyexpr_intersects_asked(row.pattern, row.facts, &mut key))
 }
 
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller
@@ -3457,59 +3476,6 @@ impl SubscriberPeer<crate::bounded::Static> {
 // value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
 
-#[cfg(feature = "alloc")]
-impl SubscriberPeer<crate::bounded::OnUse> {
-    /// The rows the peer's alias table is counted to, which its first alias takes: the quota it is
-    /// held to ([`Self::limit_aliases_to`]) when it was stated with no alias held, the build's
-    /// `MAX_PEER_KEYEXPR_ALIASES` before.
-    #[cfg(feature = "storage-profile")]
-    pub fn alias_rows(&self) -> usize {
-        self.naming.aliases.capacity()
-    }
-}
-
-/// The alias table of a peer's side on use.
-#[cfg(all(test, feature = "alloc", feature = "storage-profile"))]
-mod on_use_alias_tests {
-    use super::SubscriberPeer;
-    use crate::bounded::OnUse;
-    use crate::limit_binding::{LimitSpec, Quota};
-    use crate::limits::{MaxPeerKeyexprAliases, MaxPeerKeyexprAliasesHeld};
-
-    /// A side whose alias table holds no alias is counted to the quota it is held to, above the
-    /// build's `MAX_PEER_KEYEXPR_ALIASES` (a group's face) or under it, so its first alias takes
-    /// that many rows. Turned red by a `limit_aliases_to` that stores the quota alone
-    /// (`PeerIds::recount` left out), whose table keeps the build's rows.
-    #[test]
-    fn an_on_use_alias_table_is_counted_to_its_quota() {
-        let mut side = SubscriberPeer::<OnUse>::default();
-        let build = crate::caps::MAX_PEER_KEYEXPR_ALIASES;
-        assert_eq!(
-            side.alias_rows(),
-            build,
-            "CONTROL: the build's rows before a quota"
-        );
-        let others = [build.saturating_mul(2), 1];
-        if MaxPeerKeyexprAliases::DOMAIN.is_singleton() {
-            // A build that keeps the build's value alone refuses every other quota itself.
-            for rows in others.into_iter().filter(|rows| *rows != build) {
-                assert!(MaxPeerKeyexprAliasesHeld::select(Quota::at_most(rows)).is_err());
-            }
-            return;
-        }
-        let quota = others
-            .into_iter()
-            .find_map(|rows| MaxPeerKeyexprAliasesHeld::select(Quota::at_most(rows)).ok())
-            .expect("a domain of more than one value holds one of these quotas");
-        side.limit_aliases_to(quota);
-        assert_eq!(
-            Some(side.alias_rows()),
-            quota.get().most(),
-            "the table is counted to its quota"
-        );
-    }
-}
-
 impl SubscriberPeer<Profile> {
     /// An empty side of this build's storage profile, for a session that has heard
     /// nothing yet. `const` where the profile is the static policy, so a session slot
@@ -3534,6 +3500,31 @@ impl<P: Storage> crate::table_view::KeyedTable for SubscriberPeer<P> {
 /// What its set lends of the peer's aliases and interests, to read: each operation lent the
 /// set's key handle.
 impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
+    /// Whether the peer, told a subscriber only as its Interests ask, is told one on `key` itself:
+    /// a plain FUTURE Interest of its asks for it. What it holds of the others is
+    /// [`Self::each_aggregate_told`]'s.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn tells_itself(self, key: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.tells_itself(keys, key)
+    }
+
+    /// Hand `each` the id and the key of every declaration the peer holds in answer to an
+    /// AGGREGATE Interest of its.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn each_aggregate_told(self, each: &mut dyn FnMut(u32, &str)) {
+        let (table, keys) = self.parts();
+        table.each_aggregate_told(keys, each);
+    }
+
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
     /// observer fans the table into.
     ///
@@ -3800,11 +3791,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
     /// (`alias_refusals`), and the aliases already held are kept, as a lowered soft
-    /// limit keeps what it holds. A table that holds no alias and whose rows are counted when it is
-    /// made is counted to `quota` too ([`PeerIds::recount`]), so a quota above the build's
-    /// (a group's face, which holds every member's) has the rows to hold it, and to the rows it
-    /// was made with for a quota of no most ([`PeerIds::recount_as_made`]), so a place a group's
-    /// face held is counted as a peer's again for its next face whatever the quota bounds.
+    /// limit keeps what it holds.
     #[cfg(feature = "storage-profile")]
     pub fn limit_aliases_to(&mut self, quota: crate::limits::MaxPeerKeyexprAliasesHeld) {
         self.parts().0.limit_aliases_to(quota);
@@ -3968,7 +3955,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.parts().0.set_shared_key_ids(ids)
     }
 
@@ -3986,12 +3973,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     }
 
     /// Hold the peer's alias table to admit at least `rows` ids, what the session reserved for a
-    /// group's members: its quota raised to `rows` where it admits fewer, a table whose rows are
-    /// counted when it is made counted up to them where it is counted fewer and holds no alias
-    /// ([`PeerIds::recount`]), and one whose rows lie in a pool admitting as many whatever one
-    /// peer's bound (`IdMap::bind_reserved`). A quota that admits as many is kept, and so is a
-    /// count of as many rows: a table counted when made holds no more ids than its count,
-    /// whatever its quota admits, so both are asked.
+    /// group's members: its quota raised to `rows` where it admits fewer, a table whose
+    /// rows lie in a pool admitting as many whatever one peer's bound (`IdMap::bind_reserved`). A
+    /// quota that admits as many is kept.
     #[cfg(feature = "storage-profile")]
     pub fn hold_aliases_at_least(&mut self, rows: usize) {
         self.parts().0.hold_aliases_at_least(rows)
@@ -4299,7 +4283,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.naming.shared_key_ids.set(Some(ids));
     }
 
@@ -4426,32 +4410,20 @@ impl<P: Storage> SubscriberPeer<P> {
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
     /// (`alias_refusals`), and the aliases already held are kept, as a lowered soft
-    /// limit keeps what it holds. A table that holds no alias and whose rows are counted when it is
-    /// made is counted to `quota` too ([`PeerIds::recount`]), so a quota above the build's
-    /// (a group's face, which holds every member's) has the rows to hold it, and to the rows it
-    /// was made with for a quota of no most ([`PeerIds::recount_as_made`]), so a place a group's
-    /// face held is counted as a peer's again for its next face whatever the quota bounds.
+    /// limit keeps what it holds.
     #[cfg(feature = "storage-profile")]
     pub fn limit_aliases_to(&mut self, quota: crate::limits::MaxPeerKeyexprAliasesHeld) {
         self.naming.alias_quota = quota;
-        let aliases = &mut self.naming.aliases;
         #[cfg(feature = "carries-multicast-declarations")]
         {
             self.naming.members_aliases = 0;
         }
-        match quota.get().most() {
-            Some(rows) => PeerIds::<PeerAliasRow<P>, P::Keys>::recount(aliases, rows),
-            None => PeerIds::<PeerAliasRow<P>, P::Keys>::recount_as_made(aliases),
-        };
     }
 
     /// Hold the peer's alias table to admit at least `rows` ids, what the session reserved for a
-    /// group's members: its quota raised to `rows` where it admits fewer, a table whose rows are
-    /// counted when it is made counted up to them where it is counted fewer and holds no alias
-    /// ([`PeerIds::recount`]), and one whose rows lie in a pool admitting as many whatever one
-    /// peer's bound (`IdMap::bind_reserved`). A quota that admits as many is kept, and so is a
-    /// count of as many rows: a table counted when made holds no more ids than its count,
-    /// whatever its quota admits, so both are asked.
+    /// group's members: its quota raised to `rows` where it admits fewer, a table whose
+    /// rows lie in a pool admitting as many whatever one peer's bound (`IdMap::bind_reserved`). A
+    /// quota that admits as many is kept.
     #[cfg(feature = "storage-profile")]
     pub fn hold_aliases_at_least(&mut self, rows: usize) {
         #[cfg(feature = "carries-multicast-declarations")]
@@ -4465,11 +4437,6 @@ impl<P: Storage> SubscriberPeer<P> {
         };
         if !self.naming.alias_quota.get().admits(rows) {
             self.naming.alias_quota = quota;
-        }
-        // A table whose rows lie in a pool has no count: the rows are those the session reserved.
-        let counted = PeerIds::<PeerAliasRow<P>, P::Keys>::counted_rows(&self.naming.aliases);
-        if counted.is_some_and(|held| held < rows) {
-            PeerIds::<PeerAliasRow<P>, P::Keys>::recount(&mut self.naming.aliases, rows);
         }
     }
 
@@ -4556,7 +4523,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// R231 — expose the currently-installed own zid for diagnostic
     /// and test purposes. Returns the same slice that
     /// `SubscriberTable::dispatch` compares against
-    /// `source_info.zid_prefix()`.
+    /// `source_info.zid()`.
     #[cfg(feature = "storage-profile")]
     pub fn own_zid(&self) -> Option<&[u8]> {
         self.naming.own_zid.held()
@@ -5676,6 +5643,25 @@ impl<P: Storage> SubscriberPeer<P> {
         answer.answer(interests, keys, &*subs, &LinkInterest { kept, ..asked })
     }
 
+    /// Whether a plain FUTURE Interest this side keeps asks for a subscriber on `key`, so its peer
+    /// is told the subscriber itself and its end ([`Self::ask_declared`], [`Self::ask_retracted`]).
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn tells_itself(&self, keys: &P::Keys, key: &str) -> bool {
+        let mut rows = self.interests.rows_ref(keys).into_rows();
+        rows.any(|row| !row.aggregate && row.asks_for(key))
+    }
+
+    /// Hand `each` the id and the key of every AGGREGATE declaration the peer holds: told it and
+    /// not told its end.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn each_aggregate_told(&self, keys: &P::Keys, each: &mut dyn FnMut(u32, &str)) {
+        for row in self.interests.rows_ref(keys).into_rows() {
+            if row.aggregate && row.announced {
+                each(row.aggregate_decl_id, &row.keyexpr);
+            }
+        }
+    }
+
     /// How the FUTURE Interests this side keeps ask for a subscriber on `key`, just declared:
     /// whether a plain one asks for it, so its peer is told the declaration itself; and each
     /// AGGREGATE one it meets whose declaration the peer was not told yet, handed to `aggregate`
@@ -5691,7 +5677,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = false;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.keeps_future() || !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+            if !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
@@ -5720,7 +5706,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = false;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.keeps_future() || !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+            if !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
@@ -6166,7 +6152,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_shared_key_ids`] for this registry's peer.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.peer.set_shared_key_ids(ids);
     }
 
@@ -6650,7 +6636,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
-            type Told<K> = crate::session_tables::told::Untold<K>;
+            type Told = crate::session_tables::told::Untold;
             type GetLegs = crate::get_legs::OwedLegs<1, 2>;
             type Published<Row> = crate::session_tables::Unpublished;
         }
@@ -10443,10 +10429,8 @@ mod tests {
     fn set_own_zid_rejects_invalid_lengths() {
         // 0 bytes or 17 bytes are outside the zenoh-pico _Z_ID_LENGTH
         // wire-form range. The setter must reject without mutating
-        // state — a silent accept of length 0 would store an empty
-        // own_zid that matches every empty source_info.zid_prefix()
-        // (i.e. every absent or sentinel source_info) and break the
-        // cautious-default contract.
+        // state — a silent accept of length 0 would store an own_zid
+        // that names no node.
         let mut registry = SubscriberRegistry::new();
         assert!(!registry.set_own_zid(vec![]));
         assert!(registry.own_zid().is_none());

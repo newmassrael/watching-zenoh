@@ -689,7 +689,7 @@ fn selftest_checks(tracer: &Tracer, corpus: Option<&Corpus>, root: &Path) -> Res
 /// Every shell script and every hook of the tree, each as its lines.
 fn population(corpus: &Corpus) -> BTreeMap<String, Vec<String>> {
     let mut texts = BTreeMap::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&["**/*.sh", ".githooks/**"]) {
         let path = file.path();
         if !(path.ends_with(".sh") || path.starts_with(".githooks/")) {
             continue;

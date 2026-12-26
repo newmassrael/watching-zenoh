@@ -43,6 +43,7 @@ inputs = [
     "scripts/install-mbedtls.sh",
     "scripts/lib/vendored-oracle.sh",
     "scripts/lib/artifact-root.sh",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/row_table.py",
     "scripts/lib/pico_header_arms.toml",
@@ -356,6 +357,129 @@ inputs = [
 ]
 products = ["target/fixtures/wz-conformance-ut-c"]
 
+# The conformance suite's upper testers (conformance/suite/upper-testers.toml), one program above
+# each library, the one the tests hold to the suite's answers and a test system starts. The example
+# `build_upper_testers` of wz-conformance-suite builds them all and prints where each is.
+[[fixture]]
+name = "upper-tester-zenoh"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "zenoh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "conformance/ut-zenoh/src/main.rs",
+    "conformance/ut-zenoh/Cargo.lock",
+]
+products = ["target/fixtures/upper-testers/zenoh/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-wz-zenoh"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "wz-zenoh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "conformance/ut-zenoh/src/main.rs",
+    "conformance/ut-zenoh/Cargo.lock",
+]
+products = ["target/fixtures/upper-testers/wz-zenoh/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-zenoh-pico"
+store = "cargo"
+requires = ["zenoh-pico", "wz-conformance-ut-c"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "zenoh-pico"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "crates/wz-conformance-ut-c/c/upper_tester.c",
+    "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
+]
+products = ["target/fixtures/upper-testers/zenoh-pico/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-zenoh-pico-reference"
+store = "cargo"
+requires = ["zenoh-pico", "wz-conformance-ut-c"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "zenoh-pico-reference"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "crates/wz-conformance-ut-c/c/upper_tester.c",
+    "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
+]
+products = ["target/fixtures/upper-testers/zenoh-pico-reference/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-zenoh-pico-integration"
+store = "cargo"
+requires = ["zenoh-pico", "wz-conformance-ut-c"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "zenoh-pico-integration"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "crates/wz-conformance-ut-c/c/upper_tester.c",
+    "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
+]
+products = ["target/fixtures/upper-testers/zenoh-pico-integration/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-wz-pico"
+store = "cargo"
+requires = ["wz-capi-pico-reference", "wz-conformance-ut-c"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "wz-pico"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "crates/wz-conformance-ut-c/c/upper_tester.c",
+    "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
+]
+products = ["target/fixtures/upper-testers/wz-pico/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-zenoh-c"
+store = "cargo"
+requires = ["wz-conformance-ut-c"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "zenoh-c"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "crates/wz-conformance-ut-c/c/upper_tester.c",
+    "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
+]
+products = ["target/fixtures/upper-testers/zenoh-c/upper-tester"]
+
+[[fixture]]
+name = "upper-tester-wz-zenoh-c"
+store = "cargo"
+requires = ["wz-capi-c-oracle", "wz-conformance-ut-c"]
+recipe = ["bash", "scripts/build-wz-fixture.sh", "upper-tester", "wz-zenoh-c"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/wz_config.py",
+    "crates/wz-conformance-ut-c/c/upper_tester.c",
+    "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
+]
+products = ["target/fixtures/upper-testers/wz-zenoh-c/upper-tester"]
+
 [[fixture]]
 name = "wz-volume-example"
 store = "cargo"
@@ -380,6 +504,7 @@ inputs = [
     "scripts/build-wz-fixture.sh",
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/lane-forms.sh",
 ]
@@ -475,9 +600,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -508,9 +635,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -526,9 +655,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -544,9 +675,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -562,9 +695,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -580,9 +715,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -598,9 +735,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -614,7 +753,7 @@ products = ["target/wz-capi-pico-integration-coop"]
 name = "pico-forms"
 store = "cargo"
 recipe = ["bash", "scripts/pico-additional-forms.sh"]
-inputs = ["scripts/pico-additional-forms.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_config.py"]
+inputs = ["scripts/pico-additional-forms.sh", "scripts/lib/artifact-root.sh", "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py"]
 products = [
     "target/pico-forms/single/libwz_capi_pico.so",
     "target/pico-forms/split/libwz_capi_pico.so",
@@ -630,7 +769,7 @@ products = [
 name = "sce-codegen"
 store = "oracle"
 recipe = ["bash", "scripts/build-sce.sh"]
-inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/artifact-root.sh"]
+inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/sce-codegen-store.sh", "scripts/lib/artifact-root.sh"]
 locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen_binary"]
 
 # The networks a test runs in (docs/design/test-fixtures.md, "Network fixtures"): each a fresh

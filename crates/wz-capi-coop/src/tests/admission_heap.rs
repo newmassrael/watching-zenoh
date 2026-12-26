@@ -103,9 +103,7 @@ fn listening() -> crate::tests::Stated {
 }
 
 /// A listening session's admission lies in the session's own arena. Turned red by an admission
-/// made anywhere but the place its plan laid out for it. A session whose tables take their memory
-/// on use reserves no arena, and holds the admission in an allocation of its own.
-#[cfg(not(wz_on_use))]
+/// made anywhere but the place its plan laid out for it.
 #[test]
 fn a_listening_sessions_admission_lies_in_its_own_arena() {
     let sim = Sim::new(0x5eed_ad02);

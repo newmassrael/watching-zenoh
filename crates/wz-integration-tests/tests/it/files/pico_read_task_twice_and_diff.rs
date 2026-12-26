@@ -66,7 +66,7 @@ use std::time::{Duration, Instant};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, demo_log_filter, graceful_terminate, read_captured,
-    wait_for_substring, wz_ap_demo_binary, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
+    wait_for_substring, wz_ap_demo_binary_with, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
     zenoh_pico_library_dir, ChildGuard,
 };
 
@@ -535,7 +535,7 @@ fn received_from_the_driver(demo_stderr: &mut File) -> usize {
 /// Run one arm in one mode. Returns everything the driver printed, then the one
 /// line the harness adds: what the first demo received from the driver.
 fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let port = wz_host_test_support::free_port();
     let mut capture = tempfile::tempfile().expect("the driver capture");

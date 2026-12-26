@@ -160,11 +160,18 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
 /// refused it: the declaration of the entity's own key at the key's door, as zenoh-pico's declaring
 /// call answers the declaration it makes first, and the entity at `door`. A publisher or a querier
 /// that finds no id left is refused with the generic error: zenoh-pico's `_z_get_entity_id` never
-/// runs out, so it has no code of its own for it.
-pub(crate) fn declare_refusal_code(refused: DeclareRefusal, door: Door) -> ZResult {
+/// runs out, so it has no code of its own for it. One the session's lost links cannot be told is
+/// refused with `unlinked`, the code of the send the declaration makes first
+/// ([`crate::session::Told`]).
+pub(crate) fn declare_refusal_code(
+    refused: DeclareRefusal,
+    door: Door,
+    unlinked: impl FnOnce() -> ZResult,
+) -> ZResult {
     match refused {
         DeclareRefusal::Key(refusal) => refusal_code(refusal, Door::Keyexpr),
         DeclareRefusal::Id => Z_ERR_GENERIC,
+        DeclareRefusal::Unlinked => unlinked(),
         DeclareRefusal::Entity(refusal) => refusal_code(refusal, door),
     }
 }
@@ -180,34 +187,38 @@ mod tests {
     /// closed session answered as one with no room.
     #[test]
     fn a_refused_request_answers_the_code_of_the_step_that_refused_it() {
+        const LOST: ZResult = crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        let at = |refused, door| declare_refusal_code(refused, door, || LOST);
         assert_eq!(
-            declare_refusal_code(DeclareRefusal::Key(Refusal::Closed), Door::Entity),
+            at(DeclareRefusal::Unlinked, Door::Entity),
+            LOST,
+            "a declaration no lost link can be told answers its first send's code"
+        );
+        assert_eq!(
+            at(DeclareRefusal::Key(Refusal::Closed), Door::Entity),
             Z_ERR_SESSION_CLOSED
         );
         assert_eq!(
-            declare_refusal_code(DeclareRefusal::Entity(Refusal::Closed), Door::Entity),
+            at(DeclareRefusal::Entity(Refusal::Closed), Door::Entity),
             Z_ERR_SESSION_CLOSED,
             "an entity declared once the close has begun"
         );
         assert_eq!(
-            declare_refusal_code(DeclareRefusal::Key(Refusal::KeyTooLong), Door::Entity),
+            at(DeclareRefusal::Key(Refusal::KeyTooLong), Door::Entity),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         );
         assert_eq!(
-            declare_refusal_code(DeclareRefusal::Entity(Refusal::KeyHoldsFull), Door::Entity),
+            at(DeclareRefusal::Entity(Refusal::KeyHoldsFull), Door::Entity),
             Z_ERR_OVERFLOW
         );
+        assert_eq!(at(DeclareRefusal::Id, Door::WriteFilter), Z_ERR_GENERIC);
         assert_eq!(
-            declare_refusal_code(DeclareRefusal::Id, Door::WriteFilter),
-            Z_ERR_GENERIC
-        );
-        assert_eq!(
-            declare_refusal_code(DeclareRefusal::Entity(Refusal::Closed), Door::WriteFilter),
+            at(DeclareRefusal::Entity(Refusal::Closed), Door::WriteFilter),
             Z_ERR_GENERIC,
             "a filter refused on a closed session"
         );
         assert_eq!(
-            declare_refusal_code(DeclareRefusal::Key(Refusal::Closed), Door::WriteFilter),
+            at(DeclareRefusal::Key(Refusal::Closed), Door::WriteFilter),
             Z_ERR_SESSION_CLOSED
         );
     }

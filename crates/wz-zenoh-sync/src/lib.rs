@@ -27,6 +27,10 @@
 //! [`get_mut_unchecked`] refuses a shared `Arc` where upstream's hands out an aliased `&mut`, and
 //! [`Mvar`] counts a waiting taker or putter while it waits, where upstream's subtracts one it never
 //! added when the value was there at once.
+
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::{
     future::Future,
     pin::Pin,

@@ -535,8 +535,9 @@ fn moved(bytes: &[u8]) -> z_moved_bytes_t {
 /// A publisher's put with no options is sent from the plan its publisher kept once a put of it was
 /// heard, spends its payload, and is heard as one with the default options is, which goes from the
 /// plan too. One of several pieces is sent from the plan at the door as one of one piece is. One
-/// with no payload is refused, and sends nothing. Turned red by a bare put that keeps its payload,
-/// is sent twice, or never reaches its plan, or by one of several pieces left to the family.
+/// with no payload, or with one an earlier put spent, is sent as a put of no bytes. Turned red by a bare put that keeps its payload,
+/// is sent twice, or never reaches its plan, by one of several pieces left to the family, or by one of no payload
+/// refused.
 #[test]
 fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
     use crate::pubsub::send_rows::kept;
@@ -612,16 +613,19 @@ fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
             heard.load(Ordering::SeqCst) == before + 2
         });
 
-        assert_eq!(
-            crate::pubsub::z_publisher_put(loaned, core::ptr::null_mut(), core::ptr::null()),
-            crate::result::Z_ERR_NULL,
-            "no payload"
-        );
-        assert_eq!(
-            kept(),
-            sent + 2,
-            "the put with the default options, not the one with no payload"
-        );
+        assert_eq!(kept(), sent + 2, "the put with the default options");
+
+        assert!(payload._this.handle.is_null(), "the payload is spent");
+        for none in [core::ptr::null_mut(), &raw mut payload] {
+            assert_eq!(
+                crate::pubsub::z_publisher_put(loaned, none, core::ptr::null()),
+                Z_OK
+            );
+        }
+        world.turns_until("the puts of no bytes", || {
+            heard.load(Ordering::SeqCst) == before + 4
+        });
+        let sent = kept();
 
         // The delete leaves its own row as the last the family's body was handed.
         assert_eq!(
@@ -647,13 +651,13 @@ fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
             Z_OK
         );
         assert!(pieces._this.handle.is_null(), "the payload is spent");
-        assert_eq!(kept(), sent + 4, "the delete and the pieces from the plan");
+        assert_eq!(kept(), sent + 2, "the delete and the pieces from the plan");
         assert_eq!(
             crate::pubsub::send_rows::handed(),
             handed,
             "the pieces at the door, not by the family's body"
         );
-        world.turns_until("the pieces", || heard.load(Ordering::SeqCst) == before + 4);
+        world.turns_until("the pieces", || heard.load(Ordering::SeqCst) == before + 6);
         crate::pubsub::z_publisher_drop(crate::pubsub::z_publisher_move(&mut publisher));
     }
     world.end([dialling, listening]);

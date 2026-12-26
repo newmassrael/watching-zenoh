@@ -40,17 +40,14 @@
 //   feature combination — rots the same way.
 //
 //   So the peer is now `wz-e2e-silent-peer --listen <port>`: a test double
-//   whose ONLY job is to never answer. Its silence lives in code IT owns — the
-//   harness's `run_silent_acceptor_e2e` drive loop hands inbound events to
-//   nobody — so nothing in the build graph can talk it into answering. (Its
-//   manifest also omits the whole response plane, but that is defence in depth,
-//   NOT the guarantee: cargo unifies features across packages built in one
-//   invocation, so a combined `cargo build -p wz-ap-demo -p wz-e2e-silent-peer`
-//   hands the double a response plane. Measured — it is how this re-fixture
-//   first failed, in the same 50 ms shape as the defect it replaced.) The peer
-//   stays transport-alive (the FSM is driven, so keepalive and lease behave as a
-//   live peer's), which is exactly the shape a query timeout defends against: a
-//   peer that is UP and never answers.
+//   whose ONLY job is to never answer. Its silence lives in code IT owns — a
+//   queryable on every key that keeps each query it is handed, and a query kept
+//   is one its engine ends no turn for — so nothing in the build graph can talk
+//   it into answering: a feature another package turns on in the same cargo
+//   command adds planes, not an answer. The peer stays transport-alive (its
+//   engine is driven, so keepalive and lease behave as a live peer's), which is
+//   exactly the shape a query timeout defends against: a peer that is UP and
+//   never answers.
 //
 //   (The Q_B / Q_E value-ext codec slot landed R311y248 via
 //   RequestQueryBuilder::query_value — unrelated to any of this.)
@@ -84,7 +81,8 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, emitted_query_rid, read_captured, wait_for_substring,
-    wz_e2e_silent_peer_binary, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+    wz_ap_demo_binary_with, wz_e2e_silent_peer_binary, DemoRun, PortReservation, COOP_RUN,
+    TOKIO_RUN,
 };
 
 /// The engine the initiator stands on, and how its line of a get's end names the get.
@@ -121,7 +119,7 @@ fn wz_ap_demo_query_timeout_fires_final_callback_on_the_coop_engine() {
 }
 
 fn times_out(engine: &Engine) {
-    let demo = (engine.run.demo)();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     assert_demo_binary_newer_than_sources(&demo);
     let silent_peer = wz_e2e_silent_peer_binary();
     let port_res = PortReservation::pick();
@@ -132,10 +130,8 @@ fn times_out(engine: &Engine) {
 
     // Step 1: spawn the silent peer. It accepts the initiator's TCP,
     // completes the session handshake, stays transport-alive, and never
-    // answers the inbound Query — because it has no response plane to
-    // answer WITH (see its Cargo.toml; the header explains why that
-    // distinction is load-bearing). It takes no --key: it answers nothing,
-    // so it needs to be told nothing.
+    // answers the inbound Query, which it keeps. It takes no --key: it
+    // answers nothing, so it needs to be told nothing.
     let acceptor_stderr_capture = tempfile::tempfile().expect("tempfile for acceptor stderr");
     let acceptor_stderr_writer = acceptor_stderr_capture
         .try_clone()

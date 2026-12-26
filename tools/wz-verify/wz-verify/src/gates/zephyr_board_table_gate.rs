@@ -350,8 +350,7 @@ impl<'a> Tree<'a> {
         let prefix = format!("{}/", normpath(dir));
         let mut names: Vec<String> = self
             .corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{prefix}*.conf")])
             .filter_map(|f| f.path().strip_prefix(prefix.as_str()))
             .filter(|name| !name.contains('/') && name.ends_with(".conf"))
             .map(str::to_string)

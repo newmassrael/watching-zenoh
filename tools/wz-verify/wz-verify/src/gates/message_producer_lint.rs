@@ -361,7 +361,7 @@ fn unreadable(e: &wz_corpus::Error) -> Report {
 /// The lint over a tree's corpus.
 fn lint(corpus: &Corpus, root: &Path) -> Report {
     let mut files: Vec<(&str, String)> = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&["crates/**/*.rs"]) {
         let path = file.path();
         // Vendored trees are somebody else's code and carry no planes of ours.
         if !path.starts_with("crates/") || !path.ends_with(".rs") || path.contains("/target/") {

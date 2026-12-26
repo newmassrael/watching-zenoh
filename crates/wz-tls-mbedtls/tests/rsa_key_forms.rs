@@ -9,6 +9,8 @@
 //! the host that runs the test has it, so no private key is kept in the repository.
 #![cfg(all(feature = "rsa", unix))]
 
+use wz_test_panics as _;
+
 use std::ffi::CString;
 use std::io::Write;
 use std::path::Path;

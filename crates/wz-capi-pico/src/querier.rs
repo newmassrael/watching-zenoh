@@ -217,7 +217,7 @@ impl WriteFilter {
     /// stands.
     pub(crate) fn asked_key(&self) -> &str {
         // SAFETY: the loan's first words are the key's text where the filter's row keeps it, a
-        // `str` there, lent at the declaration (`crate::keyexpr::write_row_owner`) and
+        // `str` there, lent at the declaration (`crate::keyexpr::row_owner`) and
         // standing at one address until the filter is undeclared, which is when the querier goes.
         unsafe {
             let loan = &*self.key_words().as_ptr().cast::<z_loaned_keyexpr_t>();
@@ -398,7 +398,6 @@ pub(crate) static QUERIER: crate::door::DeclareRow = crate::door::DeclareRow {
 pub(crate) const QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Querier,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: crate::refusal::Door::WriteFilter,
     encoding_at: crate::door::encoding_place(
         crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),
@@ -865,12 +864,12 @@ mod handle_tests {
 
     /// What `z_querier_keyexpr` lends is the key the querier's filter's row keeps, in the row's own
     /// words: its bytes, not the caller's, named on the wire by the declaration made for the whole
-    /// key; the block holds no count of the engine; once the session is closed the loan is null and
+    /// key; the block holds no count of the engine; once the session is closed the loan stands and
     /// a get is refused with `Z_ERR_SESSION_CLOSED`, and the undeclaration still answers `Z_OK`,
     /// takes no count and leaves the block null.
     ///
     /// Turned red by a handle not written into the block (`door::declare_entity`), a loan that lies
-    /// anywhere but the row's words or names no declaration, a lend that reads past a close
+    /// anywhere but the row's words or names no declaration, a loan that goes with the close
     /// (`FilterHandle::loaned_keyexpr`), or a block that counts the engine (`EntityHandle::of`).
     #[test]
     #[cfg_attr(
@@ -937,10 +936,14 @@ mod handle_tests {
         assert_eq!(code, Z_OK);
         // SAFETY: as above: the querier stands until its undeclaration below.
         unsafe {
-            assert!(
-                z_querier_keyexpr(loaned).is_null(),
-                "a closed session lends no key"
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(loaned)),
+                Some(key),
+                "a closed session's querier keeps its key"
             );
+            let mut status = crate::matching::z_matching_status_t { matching: true };
+            assert_eq!(z_querier_get_matching_status(loaned, &mut status), Z_OK);
+            assert!(!status.matching, "and matches nothing");
             let mut reply: crate::get::z_owned_closure_reply_t = core::mem::zeroed();
             assert_eq!(
                 crate::get::z_closure_reply(&mut reply, None, None, core::ptr::null_mut()),
@@ -1078,12 +1081,12 @@ mod handle_tests {
     }
 
     /// A querier kept past its session keeps none of its engine: the session's drop drops the
-    /// engine, and then no key is lent, a get is refused with `Z_ERR_SESSION_CLOSED` as pico's get
+    /// engine, and then its key is lent as zenoh-pico's querier lends its own, a get is refused with `Z_ERR_SESSION_CLOSED` as pico's get
     /// through a querier answers with no session, its closure let go of, a matching status is
     /// refused with `Z_ERR_SESSION_CLOSED`, and the undeclaration answers `Z_OK`, as zenoh-pico's
     /// does, and leaves the block null. Turned red by a handle that counts the engine
     /// (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past the session's
-    /// drop.
+    /// drop; and by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`).
     #[test]
     #[cfg_attr(
         miri,
@@ -1122,7 +1125,11 @@ mod handle_tests {
                 engine.hold().is_none(),
                 "the session's drop dropped its engine"
             );
-            assert!(z_querier_keyexpr(loaned).is_null(), "no key is lent");
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(loaned)),
+                Some(key),
+                "the querier's key is its own"
+            );
             let mut reply: crate::get::z_owned_closure_reply_t = core::mem::zeroed();
             assert_eq!(
                 crate::get::z_closure_reply(&mut reply, None, None, core::ptr::null_mut()),
@@ -1346,5 +1353,47 @@ mod declare_row_tests {
         assert_eq!(rc, Z_ERR_NULL, "no session");
         assert!(encoding.handle.is_null(), "the moved encoding was taken");
         assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
+    }
+
+    /// A publisher or a querier with no handle to write is refused before its kind is asked, its
+    /// options' moved encoding taken as on every other refusal. Turned red by that refusal letting
+    /// go of the closure alone.
+    #[test]
+    fn a_publisher_and_a_querier_with_no_handle_take_their_moved_encoding() {
+        let mut encoding = moved_encoding();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: crate::pubsub::z_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { crate::pubsub::z_publisher_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        // SAFETY: a null session, handle and key; live options.
+        let rc = unsafe {
+            crate::pubsub::z_declare_publisher(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                &options,
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL);
+        assert!(encoding.handle.is_null(), "the publisher's was taken");
+
+        let mut encoding = moved_encoding();
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: z_querier_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { z_querier_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        // SAFETY: as above.
+        let rc = unsafe {
+            z_declare_querier(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                &mut options,
+            )
+        };
+        assert_eq!(rc, Z_ERR_NULL);
+        assert!(encoding.handle.is_null(), "the querier's was taken");
     }
 }

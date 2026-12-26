@@ -24,7 +24,8 @@ use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 /// (`vendor/zenoh-pico/src/session/query.c` @
 /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`):
 /// a filter's id is not handed to a later filter while its gets can stand, as the address of a
-/// place given back can be.
+/// place given back can be. A querier is one of either: the place that stands for it
+/// ([`Self::of_querier`]) or its filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetsOwner(Owner);
 
@@ -32,6 +33,7 @@ pub struct GetsOwner(Owner);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     Place(usize),
+    Querier(usize),
     Filter(u32),
 }
 
@@ -40,6 +42,18 @@ impl GetsOwner {
     /// to the place, which the name never reads.
     pub fn of_place<T: ?Sized>(place: *const T) -> Self {
         Self(Owner::Place(place.cast::<u8>() as usize))
+    }
+
+    /// The owner that is the querier the place at `place` stands for, named as
+    /// [`Self::of_place`] names a place: its gets are the ones the
+    /// `QUERIER_MAX_PENDING_QUERIES` limit counts.
+    pub fn of_querier<T: ?Sized>(place: *const T) -> Self {
+        Self(Owner::Querier(place.cast::<u8>() as usize))
+    }
+
+    /// Whether the owner is a querier. A write filter gets are asked for is a querier's.
+    pub const fn is_querier(self) -> bool {
+        matches!(self.0, Owner::Querier(_) | Owner::Filter(_))
     }
 
     /// The owner that is the entity whose write filter is `filter`, named by the filter's id.
@@ -165,6 +179,10 @@ pub struct GetRow<Key, Cb, L> {
     /// The one node whose replies and Final the get takes; `None` for every face it owes a leg.
     #[cfg(feature = "addressed-gets")]
     pub(super) answerer: Option<crate::session_zid::SessionZid>,
+    /// Whether a snapshot is answered by the session's own tokens too; false for one addressed to
+    /// another node, and for a query.
+    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+    pub(super) own_tokens: bool,
     /// What completes the timestamp stack of each reply as it is admitted, ahead of the
     /// consolidation that may hold it, when the get's options state it.
     #[cfg(feature = "pubsub-ts-stack")]
@@ -219,6 +237,8 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
+            #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+            own_tokens: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
             owner: None,
@@ -322,6 +342,13 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// Whether a reply is handed with its timestamp.
     pub fn exposes(&self) -> bool {
         self.expose || !crate::timestamp_visibility::HIDES
+    }
+
+    /// Whether the session's own tokens answer the get too, a snapshot's
+    /// (`SessionTables::answer_by_own_tokens`).
+    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+    pub fn answered_by_own_tokens(&self) -> bool {
+        self.own_tokens
     }
 
     /// The Interest id a snapshot is asked under, 0 for a query.

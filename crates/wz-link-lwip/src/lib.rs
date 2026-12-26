@@ -59,6 +59,9 @@
 //! mutates it. The unsafe cast `(arg as *mut Inner) -> &mut Inner`
 //! is therefore well-formed under the NO_SYS=1 invariant.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Round 3277 -- `static-link-storage` is the MCU final binary's selector: with it
 // on, nothing this crate builds for a firmware reaches the heap, and the crate
 // does not link `alloc` at all (a use that crept back is a compile error, not a

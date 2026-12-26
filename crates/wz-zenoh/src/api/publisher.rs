@@ -54,7 +54,7 @@ use crate::api::{
     handlers::DefaultHandler,
     key_expr::KeyExpr,
     matching::{MatchingStatus, MatchingStatusType},
-    sample::{Atomic, Links, Locality, Retry, Sample, SampleFields},
+    sample::{LinkTerms, Locality, Sample, SampleFields, TimedWrites},
     session::{UndeclarableSealed, WeakSession},
     Id,
 };
@@ -106,12 +106,11 @@ pub struct Publisher<'a> {
     pub(crate) priority: Priority,
     pub(crate) is_express: bool,
     pub(crate) destination: Locality,
-    pub(crate) links: Links,
-    pub(crate) retry: Retry,
-    pub(crate) atomic: Atomic,
+    pub(crate) terms: LinkTerms,
     #[cfg(feature = "unstable")]
     pub(crate) reliability: Reliability,
     pub(crate) undeclare_on_drop: bool,
+    pub(crate) timed_writes: TimedWrites,
     pub(crate) matching_listeners: Arc<Mutex<HashSet<Id>>>,
     pub(crate) sync_group: SyncGroup,
 }
@@ -237,6 +236,11 @@ impl<'a> Publisher<'a> {
     /// attachment, etc. Some fields are pre-filled with the Publisher's configuration and can
     /// be overridden.
     ///
+    /// On a session whose `entity-timestamp-opt-in` policy is on, a put that states a timestamp is
+    /// refused and nothing is sent; one that states none, and [`Session::put`](crate::Session::put),
+    /// are as they are elsewhere. The policy is off unless the build or the configuration turns it
+    /// on.
+    ///
     /// # Examples
     /// ```
     /// # #[tokio::main]
@@ -270,7 +274,8 @@ impl<'a> Publisher<'a> {
     /// The subscribers will receive the [`Sample`] with
     /// [`kind`](crate::sample::Sample::kind) [SampleKind::Delete](crate::sample::SampleKind::Delete).
     ///
-    /// The builder allows customizing the publication: add the timestamp, attachment, etc.
+    /// The builder allows customizing the publication: add the timestamp, attachment, etc. A delete
+    /// that states a timestamp is refused where a [`put`](Publisher::put) that states one is.
     ///
     /// # Examples
     /// ```
@@ -496,9 +501,9 @@ impl Sink<Sample> for Publisher<'_> {
             self.priority,
             self.is_express,
             self.destination,
-            self.links,
-            self.retry,
-            self.atomic,
+            self.terms,
+            #[cfg(feature = "link-history-gate")]
+            Some(self.id),
             #[cfg(feature = "unstable")]
             self.reliability,
             None,

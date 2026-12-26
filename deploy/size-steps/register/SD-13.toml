@@ -1,0 +1,13 @@
+title = "the watches' hand-out ends where it finds nothing owed"
+design = "docs/size/steps/session-declares.md"
+section = "7"
+status = "branch"
+branch = "drx-watch-once-1226"
+change = "Id3084703f76ab6ded5750606cfad33171588ecc4"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SD-12"]
+# A step for instructions: a build without declaration watches holds none of it.
+estimate = [-64, 64]
+deletes = ["the round of the watches' hand-out that finds nothing owed"]

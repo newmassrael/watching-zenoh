@@ -28,7 +28,14 @@
 // batches are written to the querier in one send. Any other batch passes at once, in the order it came, with
 // what one read brought written in one send. The querier's batches pass at once.
 //
-//   get_relay -l LISTEN_PORT -c CONNECT_PORT
+// The declarations a session is told (op_probe -o declare-recv, its peer count_sub -N 0 -D) come the same way, each a
+// batch of its own, and the session read them in as many turns as the host made of them. With -u SUFFIX the relay
+// holds from the peer's first declaration of a subscriber or of one's end to the declaration of the subscriber on the
+// key that ends in SUFFIX, that one included, and the program says when it takes them: it makes a second connection
+// to the port, on which the relay writes a byte once it holds them all; the byte the program answers with releases
+// them, in one write. What the program does before that byte lies before the first of them reached it.
+//
+//   get_relay -l LISTEN_PORT -c CONNECT_PORT [-u SUFFIX]
 //
 // listens on 127.0.0.1:LISTEN_PORT, or with 0 on a port the system chooses, says "get_relay listening
 // port=<n>" with the port it holds once it listens (the one who started it reads the port there, so no
@@ -38,11 +45,12 @@
 //   get_relay requests=<n> finals=<n> releases=<n> held=<batches held> passed=<n> overflows=<n> untracked=<n>
 //             ended=<why>
 //
-// requests are the Requests seen, finals the outstanding ids answered, releases the held runs written (one per
+// With -u, requests and releases are the held declarations' own: 1 each once they all came and were written.
+// Otherwise requests are the Requests seen, finals the outstanding ids answered, releases the held runs written (one per
 // get when each get was answered before the next was asked, as op_probe's are), overflows the held runs written
 // early because they outgrew the relay's room, untracked the Requests seen while OUTSTANDING_MAX were open;
 // ended is querier-closed (the run's end), queryable-closed, stopped (SIGTERM), accept-failed, poll-failed,
-// or the side whose read or write failed (querier-read-failed, queryable-write-failed, ...).
+// or the side whose read or write failed (querier-read-failed, queryable-write-failed, program-failed, ...).
 // Exit 0 after relaying, 1 when it could not listen, accept or connect, 2 on a wrong argument.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -70,11 +78,23 @@
 #define FLAG_Z 0x80u
 #define NETWORK_REQUEST 0x1Cu
 #define NETWORK_RESPONSE_FINAL 0x1Au
+#define NETWORK_DECLARE 0x1Eu
+#define DECLARES_KEY 0x00u
+#define DECLARES_SUBSCRIBER 0x02u
+#define ENDS_SUBSCRIBER 0x03u
+// Of a Declare, an interest id follows; of a declaration, its key has a suffix.
+#define FLAG_N 0x20u
 #define ID_MASK 0x1Fu
 
 static volatile sig_atomic_t stopping;
 
 static unsigned long requests, finals, releases, held_batches, passed, overflows, untracked;
+
+// The declarations of -u: none came, some are held, all are, and all were written.
+static enum { TOLD_NONE, TOLD_SOME, TOLD_ALL, TOLD_WRITTEN } told;
+static const char *last_suffix;
+static uint64_t last_key;
+static int last_key_known;
 
 static uint64_t outstanding[OUTSTANDING_MAX];
 static size_t open_ids;
@@ -175,6 +195,45 @@ static int answers(const uint8_t *b, size_t len, uint64_t rid) {
     return len >= n && memcmp(b + len - n, tail, n) == 0;
 }
 
+// What a batch adds to the declarations of -u, read message by message for as long as they are Declares of a key or of
+// a subscriber: the last subscriber names its key whole, or by the id an earlier Declare gave the key.
+static void note_told(const uint8_t *b, size_t len) {
+    const long at = first_message(b, len);
+    size_t pos = at < 0 ? len : (size_t)at;
+    while (pos < len && (b[pos] & ID_MASK) == NETWORK_DECLARE) {
+        const uint8_t header = b[pos++];
+        uint64_t id, scope = 0, named = 0;
+        if ((header & FLAG_N) != 0 && read_zint(b, len, &pos, &id) < 0) return;
+        if ((header & FLAG_Z) != 0 && skip_extensions(b, len, &pos) < 0) return;
+        if (pos >= len) return;
+        const uint8_t declares = b[pos++];
+        const uint8_t kind = declares & ID_MASK;
+        if (kind > ENDS_SUBSCRIBER || read_zint(b, len, &pos, &id) < 0) return;
+        int last = 0;
+        if (kind == DECLARES_KEY || kind == DECLARES_SUBSCRIBER) {
+            if (read_zint(b, len, &pos, &scope) < 0) return;
+            if ((declares & FLAG_N) != 0) {
+                if (read_zint(b, len, &pos, &named) < 0 || named > len - pos) return;
+                pos += (size_t)named;
+            }
+            const size_t suffix = strlen(last_suffix);
+            last = named >= suffix ? memcmp(b + pos - suffix, last_suffix, suffix) == 0
+                                   : named == 0 && last_key_known && scope == last_key;
+        }
+        if ((declares & FLAG_Z) != 0 && skip_extensions(b, len, &pos) < 0) return;
+        if (kind == DECLARES_KEY && last) {
+            last_key = id;
+            last_key_known = 1;
+        }
+        if (kind == DECLARES_SUBSCRIBER || kind == ENDS_SUBSCRIBER) told = TOLD_SOME;
+        if (kind == DECLARES_SUBSCRIBER && last) {
+            told = TOLD_ALL;
+            requests++;
+            return;
+        }
+    }
+}
+
 static int send_all(int fd, const uint8_t *p, size_t n) {
     while (n > 0) {
         const ssize_t sent = send(fd, p, n, MSG_NOSIGNAL);
@@ -253,7 +312,8 @@ static int relay_answerer(int asker) {
         const uint8_t *batch = whole + LEN_BYTES;
         const size_t len = unit - LEN_BYTES;
         through += unit;
-        if (open_ids == 0) {
+        if (last_suffix != NULL && told < TOLD_ALL) note_told(batch, len);
+        if (last_suffix != NULL ? told == TOLD_NONE || told == TOLD_WRITTEN : open_ids == 0) {
             if (passing_len + unit > sizeof passing && flush_passing(asker) < 0) return -1;
             memcpy(passing + passing_len, whole, unit);
             passing_len += unit;
@@ -267,6 +327,7 @@ static int relay_answerer(int asker) {
         memcpy(held + held_len, whole, unit);
         held_len += unit;
         held_batches++;
+        if (last_suffix != NULL) continue;
         for (size_t i = 0; i < open_ids; i++) {
             if (answers(batch, len, outstanding[i])) {
                 outstanding[i] = outstanding[--open_ids];
@@ -322,6 +383,29 @@ static struct sockaddr_in loopback(uint16_t port) {
     return addr;
 }
 
+// The program's second connection (-u): taken when it comes, told once every declaration is held, and answered by the
+// byte that releases them.
+static int hear_program(struct pollfd *program, int *taken, int asker) {
+    if (!*taken) {
+        const int link = accept(program->fd, NULL, NULL);
+        if (link < 0) return errno == EINTR ? 0 : -1;
+        close(program->fd);
+        program->fd = link;
+        *taken = 1;
+        return 0;
+    }
+    uint8_t byte;
+    if (recv(program->fd, &byte, 1, 0) != 1) {
+        close(program->fd);
+        program->fd = -1;
+        return 0;
+    }
+    if (told != TOLD_ALL) return 0;
+    told = TOLD_WRITTEN;
+    releases++;
+    return release_held(asker);
+}
+
 // The last line, with why the relay ended.
 static void summary(const char *ended) {
     printf("get_relay requests=%lu finals=%lu releases=%lu held=%lu passed=%lu overflows=%lu untracked=%lu "
@@ -339,7 +423,7 @@ static const char *end_of(int got, const char *closed, const char *failed) {
 int main(int argc, char **argv) {
     uint16_t listen_port = 0, connect_port = 0;
     int listen_given = 0, opt;
-    while ((opt = getopt(argc, argv, "l:c:")) != -1) {
+    while ((opt = getopt(argc, argv, "l:c:u:")) != -1) {
         switch (opt) {
             case 'l':
                 if (parse_port(optarg, 1, &listen_port) < 0) return 2;
@@ -348,13 +432,16 @@ int main(int argc, char **argv) {
             case 'c':
                 if (parse_port(optarg, 0, &connect_port) < 0) return 2;
                 break;
+            case 'u':
+                last_suffix = optarg;
+                break;
             default:
-                fprintf(stderr, "usage: get_relay -l LISTEN_PORT -c CONNECT_PORT\n");
+                fprintf(stderr, "usage: get_relay -l LISTEN_PORT -c CONNECT_PORT [-u SUFFIX]\n");
                 return 2;
         }
     }
-    if (!listen_given || connect_port == 0) {
-        fprintf(stderr, "usage: get_relay -l LISTEN_PORT -c CONNECT_PORT\n");
+    if (!listen_given || connect_port == 0 || (last_suffix != NULL && *last_suffix == '\0')) {
+        fprintf(stderr, "usage: get_relay -l LISTEN_PORT -c CONNECT_PORT [-u SUFFIX]\n");
         return 2;
     }
     struct sigaction term;
@@ -380,7 +467,7 @@ int main(int argc, char **argv) {
     do {
         asker = accept(listener, NULL, NULL);
     } while (asker < 0 && errno == EINTR && !stopping);
-    close(listener);
+    if (last_suffix == NULL || asker < 0) close(listener);
     if (asker < 0) {
         printf("get_relay: no querier connected\n");
         summary(stopping ? "stopped" : "accept-failed");
@@ -396,10 +483,18 @@ int main(int argc, char **argv) {
     no_delay(asker);
     no_delay(answerer);
 
-    struct pollfd fds[2] = {{asker, POLLIN, 0}, {answerer, POLLIN, 0}};
+    struct pollfd fds[3] = {{asker, POLLIN, 0}, {answerer, POLLIN, 0}, {last_suffix != NULL ? listener : -1, POLLIN, 0}};
+    int taken = 0, said = 0;
     const char *ended = "stopped";
     while (!stopping) {
-        if (poll(fds, 2, -1) < 0) {
+        if (taken && !said && told == TOLD_ALL) {
+            said = 1;
+            if (send_all(fds[2].fd, (const uint8_t *)"h", 1) < 0) {
+                ended = "program-write-failed";
+                break;
+            }
+        }
+        if (poll(fds, 3, -1) < 0) {
             if (errno == EINTR) continue;
             ended = "poll-failed";
             break;
@@ -426,12 +521,17 @@ int main(int argc, char **argv) {
                 break;
             }
         }
+        if (fds[2].revents != 0 && hear_program(&fds[2], &taken, asker) < 0) {
+            ended = "program-failed";
+            break;
+        }
     }
     (void)release_held(asker);
     shutdown(asker, SHUT_RDWR);
     shutdown(answerer, SHUT_RDWR);
     close(asker);
     close(answerer);
+    if (fds[2].fd >= 0) close(fds[2].fd);
     summary(ended);
     return 0;
 }

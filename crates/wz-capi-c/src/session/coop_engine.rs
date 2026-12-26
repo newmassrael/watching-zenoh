@@ -163,7 +163,10 @@ mod host {
     #[cfg(feature = "transport_quic")]
     pub(super) type WithQuic<S> = wz_capi_coop::quic::QuicLinks<
         S,
-        wz_capi_coop::quic::QuicHost<wz_runtime_posix::host::UdpSocket>,
+        wz_capi_coop::quic::QuicHost<
+            wz_runtime_posix::host::UdpSocket,
+            wz_capi_coop::quic::HostQuic,
+        >,
         wz_capi_coop::LinkCount,
     >;
 
@@ -175,7 +178,7 @@ mod host {
     /// `links`, and `quic/` links over the host's UDP sockets beside them, dialled and listened
     /// on under `tls`.
     #[cfg(feature = "transport_quic")]
-    pub(super) fn with_quic<S>(links: S, tls: wz_capi_coop::quic::QuicTls) -> WithQuic<S> {
+    pub(super) fn with_quic<S>(links: S, tls: wz_capi_coop::quic::HostQuic) -> WithQuic<S> {
         wz_capi_coop::quic::QuicLinks::new((), wz_capi_coop::quic::QuicHost::new((), tls))
             .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
@@ -557,7 +560,7 @@ impl SessionHandle {
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration.
     #[cfg(any(
-        all(test, feature = "peer"),
+        all(test, feature = "peer", feature = "listen-in-background"),
         all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
@@ -744,7 +747,12 @@ where
         Ok(())
     }
 
-    fn links(survey: Self, clock: &SessionClock, _place: &mut core::mem::MaybeUninit<()>) {
+    fn links(
+        survey: wz_session_core::placed::ValueWritten<'_, Self>,
+        clock: &SessionClock,
+        _place: &mut core::mem::MaybeUninit<()>,
+    ) {
+        let survey = survey.take();
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,
@@ -823,6 +831,9 @@ enum NotOpened {
     /// scouting socket it cannot bind.
     #[cfg(feature = "peer-scouting")]
     Scouting,
+    /// The connect phase did not end in the document's `connect/timeout_ms`.
+    #[cfg(feature = "peer")]
+    ConnectTimedOut,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
     #[cfg(all(
@@ -890,6 +901,8 @@ impl NotOpened {
             Self::AdminSpace => Z_ENETWORK,
             #[cfg(feature = "peer-scouting")]
             Self::Scouting => Z_ENETWORK,
+            #[cfg(feature = "peer")]
+            Self::ConnectTimedOut => Z_ENETWORK,
             #[cfg(any(feature = "app-transport", feature = "config-drive"))]
             Self::Refused(code) => *code,
             #[cfg(all(
@@ -1130,6 +1143,7 @@ fn open_keeping(
 #[cfg(feature = "peer-scouting")]
 mod scouted {
     pub(super) use wz_capi_coop::scout::autoconnect::Connecting;
+    use wz_capi_coop::scout::scouted::NotStarted;
     pub(super) use wz_capi_coop::scout::scouted::ScoutedPlan;
     use wz_session_core::policy::SessionPolicy;
 
@@ -1146,7 +1160,10 @@ mod scouted {
         wz_capi_coop::scout::scouted::start_on_session_clock::<host::Multicast, _, _, _>(
             plan, policy, engine,
         )
-        .map_err(|_| NotOpened::Scouting)
+        .map_err(|refused| match refused {
+            NotStarted::Thread(_) => NotOpened::Scouting,
+            NotStarted::ConnectTimedOut => NotOpened::ConnectTimedOut,
+        })
     }
 }
 
@@ -1229,12 +1246,10 @@ struct HostMade<'a> {
     policy: &'a wz_session_core::policy::SessionPolicy,
     link_socket_buffers: wz_open_plan::zenoh_config::LinkSocketBuffers,
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    tls: &'a wz_platform::tls_material::CapiTlsConfig,
-    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     material: &'a Option<wz_capi_coop::secure_material::Material<'a>>,
-    /// The `tls/` links' material: the session's, read at the link where `material` is, and each
-    /// endpoint's own laid over it.
-    #[cfg(feature = "transport_tls")]
+    /// The `tls/` and the `quic/` links' material: the session's, read at the link where
+    /// `material` is, and each endpoint's own laid over it.
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     session_tls: wz_platform::tls_material::SessionTls,
     /// The time an inbound `tls/` handshake is given, an accepted link's.
     #[cfg(feature = "transport_tls")]
@@ -1260,8 +1275,13 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
     type Links = Links;
     type Refused = NotOpened;
 
-    fn links(links: Links, _clock: &SessionClock, place: &mut core::mem::MaybeUninit<Links>) {
-        place.write(links);
+    fn links(
+        links: wz_session_core::placed::ValueWritten<'_, Links>,
+        _clock: &SessionClock,
+        place: &mut core::mem::MaybeUninit<Links>,
+    ) {
+        // SAFETY: the engine's place of its links, apart from where the open kept these.
+        unsafe { links.move_to(place.as_mut_ptr()) };
     }
 
     fn parts(
@@ -1282,10 +1302,8 @@ impl HostMade<'_> {
             policy,
             link_socket_buffers,
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            tls,
-            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
             material,
-            #[cfg(feature = "transport_tls")]
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
             session_tls,
             #[cfg(feature = "transport_tls")]
             accept_ms,
@@ -1320,7 +1338,8 @@ impl HostMade<'_> {
                     accept_ms,
                     clock,
                     material.dials,
-                ),
+                )
+                .map_err(|refused| refused.refused),
                 None => wz_capi_coop::tls::HostTls::from_session(
                     host::tcp_dial(policy, link_socket_buffers.tls()),
                     &session_tls,
@@ -1364,9 +1383,10 @@ impl HostMade<'_> {
             links,
             match material {
                 Some(material) => {
-                    wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials)
+                    wz_capi_coop::quic::HostQuic::from_session_at_link(&session_tls, material.dials)
+                        .map_err(|refused| refused.refused)
                 }
-                None => wz_capi_coop::quic::quic_tls(tls),
+                None => wz_capi_coop::quic::HostQuic::from_session(&session_tls),
             }
             .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
         )
@@ -1410,7 +1430,7 @@ fn open_planned(
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
     // Under the `tls-material-at-link` policy the files the open could not read are kept unread,
     // for the link made of each to fail as zenoh-c's does where it reads the file.
-    // So is the material each `tls/` endpoint's own keys state, laid over the session's.
+    // So is the material each `tls/` or `quic/` endpoint's own keys state, laid over the session's.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let (plan, tls, unread, own_tls, at_link) = {
         let mut plan = plan;
@@ -1481,7 +1501,7 @@ fn open_planned(
         // liveliness gets with them; a build without the
         // liveliness plane has no token to tell.
         #[cfg(feature = "liveliness")]
-        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
         #[cfg(not(feature = "liveliness"))]
         liveliness_to_self: None,
         // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
@@ -1517,10 +1537,10 @@ fn open_planned(
     } else {
         None
     };
-    // Each `tls/` endpoint that stated material of its own, by the text and the row the engine is
-    // handed it with, its listener judged as the session's is: zenoh-c makes each link of its
-    // endpoint's keys laid over the session's.
-    #[cfg(feature = "transport_tls")]
+    // Each `tls/` or `quic/` endpoint that stated material of its own, by the text and the row the
+    // engine is handed it with, its listener judged as the session's is: zenoh-c makes each link of
+    // its endpoint's keys laid over the session's.
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let own_tls = wz_capi_coop::secure_material::endpoint_tls(
         &plan.connect,
         &plan.listen,
@@ -1636,10 +1656,8 @@ fn open_planned(
                 policy: &policy,
                 link_socket_buffers,
                 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-                tls: &tls,
-                #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
                 material: &material,
-                #[cfg(feature = "transport_tls")]
+                #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
                 session_tls: wz_platform::tls_material::SessionTls {
                     session: material
                         .as_ref()
@@ -1708,7 +1726,9 @@ fn open_planned(
     // A peer that looks for nobody is held for its window alone.
     #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
     if reads {
-        start_window.hold(drive.engine_hold());
+        start_window
+            .hold(drive.engine_hold())
+            .map_err(|_| NotOpened::ConnectTimedOut)?;
     }
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
@@ -2772,6 +2792,8 @@ mod tests {
 
     /// A session of the cooperative engine opened by `z_open` from a config stating `entries`,
     /// with the batch this build's links hold, and the code the open answered.
+    // Its users are the refusals of what a build leaves off, and a build may leave none of it off.
+    #[allow(dead_code)]
     unsafe fn open_stating(entries: &[(&str, String)]) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config is a local of this function's, handed on by move.
         unsafe { open_config_of(config_stating(entries)) }
@@ -2808,6 +2830,7 @@ mod tests {
     }
 
     /// The session `z_open` opens from `cfg`, and the code it answered.
+    #[allow(dead_code)] // As [`open_stating`]'s.
     unsafe fn open_config_of(cfg: z_owned_config_t) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config is handed on by move.
         unsafe {
@@ -2818,6 +2841,7 @@ mod tests {
     }
 
     /// The session `open` opens from `cfg`, and the code it answered.
+    #[allow(dead_code)] // As [`open_stating`]'s.
     unsafe fn open_config_by(
         mut cfg: z_owned_config_t,
         open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,

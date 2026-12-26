@@ -874,8 +874,8 @@ pub enum DialedLink {
     /// A connected + link-handshaked serial tty, split downstream via
     /// [`wire_serial_stream`] (R311nv). Unlike TCP/UDP, the serial link
     /// handshake (INIT/INIT|ACK) has ALREADY run by the time the stream is
-    /// wrapped here — [`dial_serial`] (Initiator) / `accept_serial`
-    /// (Responder) drive it before returning, so the steady-state split
+    /// wrapped here — [`dial_serial`] (Initiator) and
+    /// [`AcceptedLink::handshake`] (Responder) drive it before returning, so the steady-state split
     /// path is uniform with the other transports.
     ///
     /// R311y474 — carries the dialled [`SerialEndpoint`] alongside the stream. A
@@ -1445,8 +1445,8 @@ impl BoundListener {
     /// FOREIGN peer has to be able to dial, given the bound address rendered by
     /// [`Self::local_addr_display`].
     ///
-    /// Distinct from [`Self::transport_name`] on purpose. That is a LOG word and
-    /// is pinned as one (`unixsock_e2e.rs` asserts `"unixsock"`), and reusing it
+    /// Distinct from [`Self::transport_name`] on purpose. That is a LOG word
+    /// (`"unixsock"` for a Unix-domain stream), and reusing it
     /// as the locator SCHEME — which the advertise sites did — diverged on two of
     /// the nine variants:
     ///
@@ -2224,10 +2224,7 @@ impl AcceptedLink {
             // the exchange `dial_serial` drives as Initiator: await `INIT`, reply
             // `INIT|ACK`, and leave the stream positioned exactly at the first
             // post-handshake byte so the zenoh transport bytes reach the split read
-            // half intact. Composing it here with the accept's tty open reproduces
-            // `serial_pipeline::accept_serial` exactly -- that one-call form stays
-            // for callers holding their own endpoint; this seam needs the halves
-            // apart. Yields the SAME `DialedLink::Serial` the dial side produces, so
+            // half intact. Yields the SAME `DialedLink::Serial` the dial side produces, so
             // `wire_dialed_link_with_rx` is shared.
             #[cfg(feature = "transport-link-serial")]
             AcceptedLink::Serial {
@@ -2822,7 +2819,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
         // handshake (INIT -> INIT|ACK) to Connected before returning, so the
         // wrapped stream is ready for the uniform steady-state split. The
         // Initiator role is correct here: `dial_locator` is the dial (Initiator)
-        // seam; the Responder side comes up via `accept_serial`.
+        // seam; the Responder side comes up in `AcceptedLink::handshake`.
         #[cfg(feature = "transport-link-serial")]
         AnyLocator::Serial(ep) => Ok(DialedLink::Serial {
             // A dial owns its device outright: no listener handed it out, so
@@ -5235,34 +5232,6 @@ pub async fn connect_and_open_session_with_auth(
     .await
 }
 
-/// transport-lowlatency — [`connect_and_open_session`] that OFFERS the
-/// lowlatency capability: dials the locator then opens with the lean-transport
-/// offer staged on the session actions before the handshake drives. The InitSyn
-/// carries the Z_EXT_LOWLATENCY unit ext, and if the peer reflects it the
-/// established session uses the lean no-Frame data path. The additive
-/// lowlatency-on sibling of the bare connect (signature-stable: existing callers
-/// keep the bare open).
-#[cfg(feature = "transport-lowlatency")]
-pub async fn connect_and_open_session_with_lowlatency(
-    locator: AnyLocator,
-    params: SessionInitParams,
-    cfg: &DialConfig,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    connect_and_open_session_with_offer(
-        locator,
-        params,
-        SessionOffer::universal().with_mode(TransportMode::LowLatency),
-        cfg,
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
 /// R311y435 — the COMPOSING connect: dial the locator, then open with the whole
 /// negotiated capability set. The deploy-facing seam; the
 /// `connect_and_open_session_with_*` wrappers are each this call with one field
@@ -5355,10 +5324,7 @@ pub fn offer_for_connect(offer: SessionOffer, connect: &str) -> Result<SessionOf
 /// transport: dials the locator then opens with the QoS offer staged on the
 /// session actions before the handshake drives. The InitSyn carries the `ext_qos`
 /// unit ext (id 0x1); if the peer reflects it the established session negotiates
-/// `is_qos` on and prioritized traffic rides per-priority conduits. Signature-
-/// stable additive sibling of the bare connect (the
-/// [`connect_and_open_session_with_lowlatency`] twin; qos and lowlatency are
-/// runtime-exclusive, so a caller picks one).
+/// `is_qos` on and prioritized traffic rides per-priority conduits.
 #[cfg(feature = "transport-qos")]
 pub async fn connect_and_open_session_with_qos(
     locator: AnyLocator,
@@ -5372,32 +5338,6 @@ pub async fn connect_and_open_session_with_qos(
         locator,
         params,
         SessionOffer::universal().with_mode(TransportMode::Qos),
-        cfg,
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
-/// session-extcompression — [`connect_and_open_session`] that OFFERS compression:
-/// dials the locator then opens with the lz4-compression offer staged on the
-/// session actions before the handshake drives. The InitSyn carries the
-/// Z_EXT_COMPRESSION unit ext, and if the peer reflects it every post-establishment
-/// batch is lz4-wrapped. Signature-stable additive sibling of the bare connect.
-#[cfg(feature = "session-extcompression")]
-pub async fn connect_and_open_session_with_compression(
-    locator: AnyLocator,
-    params: SessionInitParams,
-    cfg: &DialConfig,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    connect_and_open_session_with_offer(
-        locator,
-        params,
-        SessionOffer::universal().with_compression(true),
         cfg,
         clock,
         max_iters,
@@ -5465,8 +5405,7 @@ pub async fn connect_and_open_session_with_shm(
 /// §5.21 routing-namespace — [`connect_and_open_session`] of a session made in
 /// `namespace`: dials the locator then opens a session that keeps it for its life. Every
 /// application keyexpr on the resulting session is relative to `namespace`
-/// (the public deploy seam for a namespaced peer, the
-/// `connect_and_open_session_with_compression` sibling).
+/// (the public deploy seam for a namespaced peer).
 #[cfg(feature = "routing-namespace")]
 pub async fn connect_and_open_session_with_namespace(
     locator: AnyLocator,
@@ -5563,36 +5502,6 @@ where
         max_iters,
         tick_interval_ms,
         timeouts,
-    )
-    .await
-}
-
-/// R3b — [`initiate_and_open_session`] with a Z_EXT_AUTH dispatch installed on
-/// the session actions before the handshake drives, so the four establishment
-/// messages carry the negotiated auth sub-exts (a usrpwd initiator's offer +
-/// HMAC). The additive auth-on sibling of the bare open: the many existing
-/// callers keep the unauthenticated signature, while an auth deploy (or the
-/// wz<->zenohd usrpwd interop e2e) calls this. Initiator side only — the
-/// responder challenge nonce arrives on the peer InitAck, so there is no nonce
-/// draw here (the responder's session draws its own at InitAck, per method).
-#[cfg(feature = "session-extauth")]
-pub async fn initiate_and_open_session_with_auth(
-    connected: DialedLink,
-    params: SessionInitParams,
-    auth: AuthDispatch,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_installing(
-        connected,
-        params,
-        MadeIn::default(),
-        move |actions| actions.install_auth_dispatch(auth),
-        clock,
-        max_iters,
-        tick_interval_ms,
-        SessionTimeouts::from_build(),
     )
     .await
 }
@@ -5761,79 +5670,15 @@ enum LinkEnd {
     Accepted,
 }
 
-/// transport-lowlatency — [`initiate_and_open_session`] with the lowlatency
-/// capability offered on the session actions before the handshake drives, so the
-/// InitSyn carries the Z_EXT_LOWLATENCY unit ext. The initiator side; the
-/// acceptor reflects via [`accept_and_open_session_with_lowlatency`]. The
-/// additive lowlatency-on sibling of the bare open.
-#[cfg(feature = "transport-lowlatency")]
-pub async fn initiate_and_open_session_with_lowlatency(
-    connected: DialedLink,
-    params: SessionInitParams,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_and_open_session_with_offer(
-        connected,
-        params,
-        SessionOffer::universal().with_mode(TransportMode::LowLatency),
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
-/// R311y435 — the COMPOSING initiator open: one entrypoint taking the whole
-/// negotiated capability set, replacing the one-wrapper-per-capability shape
-/// that made every combination unreachable.
+/// The initiator open of a [`SessionOffer`], with the staging seam
+/// `initiator_open_offering` has EXPOSED to the caller.
 ///
-/// The wrappers above are not deprecated — they stay as the named one-capability
-/// spellings, and each is now literally a `SessionOffer` with one field set, so
-/// the two surfaces cannot drift. What they could never do is compose: with one
-/// `initiate_and_open_session_with_*` per capability, offering lowlatency AND
-/// compression on one session needed a `_with_lowlatency_compression` wrapper,
-/// and four capabilities would have needed sixteen. R311y434 hit exactly that
-/// wall — it could prove the composed wire wz<->wz but could not dial a real
-/// zenohd with both offers staged, so its cross-impl claim stayed an argument
-/// rather than a measurement. This is the entrypoint that closes it.
-///
-/// The exclusive qos/lowlatency pair cannot be mis-staged here because
-/// [`SessionOffer`] carries ONE
-/// [`TransportMode`]; see that
-/// type for why wz encodes upstream's `manager.rs:264` runtime bail as a
-/// compile-time impossibility instead.
-///
-/// The link is wired with the 4-byte u32 lowlatency prefix ONLY for
-/// [`TransportMode::LowLatency`],
-/// and even then the flag flips at Established, so the handshake goes out u16 in
-/// every mode — zenoh likewise reconfigures the link only after `recv_open_ack`
+/// The offer is the whole negotiated capability set, so a session offers any
+/// combination of them. The exclusive qos/lowlatency pair cannot be mis-staged,
+/// because [`SessionOffer`] carries ONE [`TransportMode`]. The link is wired with
+/// the 4-byte u32 prefix only for [`TransportMode::LowLatency`], and even then the
+/// flag flips at Established, so the handshake goes out u16 in every mode
 /// (`io/zenoh-transport/src/unicast/establishment/open.rs:706`).
-pub async fn initiate_and_open_session_with_offer(
-    connected: DialedLink,
-    params: SessionInitParams,
-    offer: SessionOffer,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_and_open_session_with_staging(
-        connected,
-        params,
-        offer,
-        MadeIn::default(),
-        |_actions| Ok(()),
-        clock,
-        max_iters,
-        tick_interval_ms,
-        SessionTimeouts::from_build(),
-    )
-    .await
-}
-
-/// R2221 (open-debt item 568) — [`initiate_and_open_session_with_offer`] with
-/// the staging seam it already has EXPOSED to the caller.
 ///
 /// # Why this is a public entrypoint and not another `_with_x` sibling
 ///
@@ -5904,7 +5749,7 @@ where
 /// the offer.
 ///
 /// Both capability-aware initiator entrypoints run through here:
-/// [`initiate_and_open_session_with_offer`] stages nothing extra, and
+/// [`initiate_and_open_session_with_staging`] stages what its caller asks, and
 /// [`initiate_and_open_session_with_multilink`] stages the 0x4 dispatch and the
 /// link's QoS-priority band. That split is the [`SessionOffer`] doc's own line
 /// drawn in code — the offer is the SSOT for "which capability exts does the
@@ -6014,107 +5859,6 @@ where
         lowlatency_wire.store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(opened)
-}
-
-/// transport-qos (R311y216) — [`initiate_and_open_session`] with the QoS
-/// transport capability offered on the session actions before the handshake
-/// drives, so the InitSyn carries the `ext_qos` unit ext (id 0x1). The initiator
-/// side; the acceptor reflects via [`accept_and_open_session_with_qos`]. When the
-/// peer also offers, the established session negotiates `is_qos` on (the symmetric
-/// `&=` AND) and a non-DEFAULT priority rides its own per-priority SN conduit; a
-/// DEFAULT / non-negotiated session stays byte-identical to a pre-QoS session. The
-/// additive qos-on sibling of the bare open.
-#[cfg(feature = "transport-qos")]
-pub async fn initiate_and_open_session_with_qos(
-    connected: DialedLink,
-    params: SessionInitParams,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_and_open_session_with_offer(
-        connected,
-        params,
-        SessionOffer::universal().with_mode(TransportMode::Qos),
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
-/// session-extcompression — [`initiate_and_open_session`] with the compression
-/// capability offered before the handshake drives (the InitSyn carries the
-/// Z_EXT_COMPRESSION unit ext). Initiator side; the acceptor reflects via
-/// [`accept_and_open_session_with_compression`].
-#[cfg(feature = "session-extcompression")]
-pub async fn initiate_and_open_session_with_compression(
-    connected: DialedLink,
-    params: SessionInitParams,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_and_open_session_with_offer(
-        connected,
-        params,
-        SessionOffer::universal().with_compression(true),
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
-/// session-extshm — [`initiate_and_open_session`] with the SHM capability offered
-/// before the handshake drives (the InitSyn carries the 0x2 SHM establishment
-/// ext). Initiator side; the acceptor reflects via
-/// `accept_and_open_session_with_shm`.
-#[cfg(feature = "session-extshm")]
-pub async fn initiate_and_open_session_with_shm(
-    connected: DialedLink,
-    params: SessionInitParams,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_and_open_session_with_offer(
-        connected,
-        params,
-        SessionOffer::universal().with_shm(true),
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
-/// §5.21 routing-namespace — [`initiate_and_open_session`] of a session made in the
-/// per-participant namespace, which it keeps for its life. Namespace is NOT
-/// handshake-negotiated (unlike lowlatency / compression / shm); it is a unilateral
-/// LOCAL decorator that acts only on the post-Established data plane, so the session
-/// is simply made in it. Initiator side; the acceptor states its own via
-/// [`accept_and_open_session_with_namespace`].
-#[cfg(feature = "routing-namespace")]
-pub async fn initiate_and_open_session_with_namespace(
-    connected: DialedLink,
-    params: SessionInitParams,
-    namespace: Namespace,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    initiate_installing(
-        connected,
-        params,
-        MadeIn::new(Some(namespace)),
-        |_actions| {},
-        clock,
-        max_iters,
-        tick_interval_ms,
-        SessionTimeouts::from_build(),
-    )
-    .await
 }
 
 /// R311ju — the single home of the Initiator bring-up sequence: build a
@@ -6392,33 +6136,8 @@ where
     .await
 }
 
-/// transport-lowlatency — [`accept_and_open_session`] that OFFERS the lowlatency
-/// capability on the accept side: the acceptor reflects the Z_EXT_LOWLATENCY ext
-/// in its InitAck iff the peer's InitSyn offered it (the `&=` merge runs on the
-/// inbound InitSyn before the InitAck is emitted), so the established session
-/// uses the lean no-Frame data path. The accept-side counterpart of
-/// [`connect_and_open_session_with_lowlatency`].
-#[cfg(all(feature = "transport-lowlatency", feature = "session-unicast-accept"))]
-pub async fn accept_and_open_session_with_lowlatency(
-    accepted: DialedLink,
-    params: SessionInitParams,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    accept_and_open_session_with_offer(
-        accepted,
-        params,
-        SessionOffer::universal().with_mode(TransportMode::LowLatency),
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
 /// R311y435 — the COMPOSING acceptor open: the accept-side mirror of
-/// [`initiate_and_open_session_with_offer`], taking the whole negotiated
+/// [`initiate_and_open_session_with_staging`], taking the whole negotiated
 /// capability set instead of one capability per wrapper.
 ///
 /// An acceptor OFFERS in order to reflect: each ext is echoed in the InitAck
@@ -6610,30 +6329,6 @@ pub async fn accept_and_open_session_with_qos(
         accepted,
         params,
         SessionOffer::universal().with_mode(TransportMode::Qos),
-        clock,
-        max_iters,
-        tick_interval_ms,
-    )
-    .await
-}
-
-/// session-extcompression — [`accept_and_open_session`] that OFFERS compression
-/// on the accept side: the acceptor reflects the Z_EXT_COMPRESSION ext in its
-/// InitAck iff the peer's InitSyn offered it (the `&=` merge), so the established
-/// session lz4-wraps every batch. The accept-side counterpart of
-/// [`connect_and_open_session_with_compression`].
-#[cfg(all(feature = "session-extcompression", feature = "session-unicast-accept"))]
-pub async fn accept_and_open_session_with_compression(
-    accepted: DialedLink,
-    params: SessionInitParams,
-    clock: TokioTime,
-    max_iters: Option<usize>,
-    tick_interval_ms: u64,
-) -> Result<OpenedSession, OpenError> {
-    accept_and_open_session_with_offer(
-        accepted,
-        params,
-        SessionOffer::universal().with_compression(true),
         clock,
         max_iters,
         tick_interval_ms,
@@ -7820,8 +7515,7 @@ mod tests {
         // port), exactly like the `ws` acceptor below. With the backend OFF a
         // `udp/…` listen is still an unwired extension point (`bind_locator`'s
         // cfg-off arm -> `Unsupported`), so it stays in the list there. This
-        // mirrors the R311y374 ws exclusion; the udp accept path is proven e2e by
-        // `udp_seam_e2e` instead.
+        // mirrors the R311y374 ws exclusion.
         #[cfg(not(feature = "transport-link-udp"))]
         unwired.push("udp/127.0.0.1:7447");
         #[cfg(not(feature = "transport-link-ws"))]
@@ -7974,8 +7668,7 @@ mod tests {
 
     // ── R311y470 — the ADVERTISED locator must be one a FOREIGN peer can dial.
     //
-    // `transport_name()` is a LOG word and is pinned as such (`unixsock_e2e.rs`
-    // asserts `"unixsock"`). Reusing it as the locator SCHEME diverged twice:
+    // `transport_name()` is a LOG word (`"unixsock"`). Reusing it as the locator SCHEME diverged twice:
     // wz emitted `unixsock/<path>`, which is not even its OWN scheme
     // (`UNIXSOCK_SCHEME = "unixsock-stream"`, matching zenoh's
     // `UNIXSOCKSTREAM_LOCATOR_PREFIX`), and `quic-datagram/<addr>`, a spelling

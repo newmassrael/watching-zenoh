@@ -63,8 +63,9 @@ mod udp_mtu {
     pub(crate) const ZENOH_UDP_MTU: u16 = 8_192;
 }
 
-// A session's open for the doors' tests, which listens: a build's with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// A session's open for the doors' tests: a peer with nothing to open, which only a build of the
+// `listen-in-background` policy starts alone.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 pub(crate) mod quiet_peer;
 
 // The engine's half of the session (`lib.rs` refuses a build without it).
@@ -817,7 +818,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 34] = [
+        const MOVED: [(&str, &str); 30] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -834,39 +835,33 @@ mod tests {
             ("reply-err-key", "query-key"),
             ("reply-err-qos", "query"),
             ("unwritable-reply", "answer-err"),
-            ("consolidation-numbering", "auto-at-zero"),
             ("liveliness-interest-qos", "carry"),
             ("join-sn-resolution", "default"),
             ("open-initial-sn", "zid-hash"),
             ("link-lease", "peers"),
             ("droppable", "best-effort-or-drop"),
             ("initial-push-remote", "north-bound-peer"),
-            ("fragment-first-after-gap", "restart"),
             ("stale-sn-chain", "keep"),
-            ("reply-ext-chain", "read-past"),
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
-            ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
             ("endpoint-pair-rule", "zenoh"),
             ("key-declaration-demand", "south-on-interest"),
             ("closed-entity-key", "keep"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
-        const ZENOH_SESSION_RULES: [&str; 14] = [
+        const ZENOH_SESSION_RULES: [&str; 12] = [
             "join-sn-resolution",
             "open-initial-sn",
             "link-lease",
             "droppable",
             "fragment-first-after-gap",
             "stale-sn-chain",
-            "reply-ext-chain",
             "reply-err-qos",
             "unwritable-reply",
             "initial-push-remote",
             "request-target",
-            "consolidation-numbering",
             "liveliness-interest-qos",
             "closed-entity-key",
         ];

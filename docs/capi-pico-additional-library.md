@@ -205,7 +205,7 @@ directly.
 
 The one library's exports, C ABI and behaviour are those of the same code compiled from this
 crate; the records that name the code's Rust path name `wz_cdylib_runtime::...`
-(`crates/wz-capi-pico/link/run-text.ld`, `deploy/inline_copies.json`, `deploy/size_ledger.json`,
+(`deploy/inline_copies.json`, `deploy/size_ledger.json`,
 the Platform workflow's heap step, the leg of the formatted report's tests in
 `scripts/lib/nondefault_test_legs.toml`, the logic census).
 

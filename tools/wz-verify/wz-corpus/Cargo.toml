@@ -15,6 +15,7 @@ publish.workspace = true
 ra-ap-rustc_lexer = { workspace = true }
 syn = { workspace = true }
 proc-macro2 = { workspace = true }
+serde = { workspace = true }
 sha1_smol = { workspace = true }
 fancy-regex = { workspace = true }
 regex = { workspace = true }

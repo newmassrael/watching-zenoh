@@ -6,11 +6,17 @@
 //! run did rather than taken on trust.
 //!
 //! One [`Tracer`] is shared by a [`Corpus`](crate::Corpus), every file of it and whoever runs
-//! over it. Between [`Tracer::begin`] and [`Tracer::end`] each read is recorded once; at any
-//! other time a read costs one atomic load. What lies beyond the tree is read through the tracer
+//! over it. Between [`Tracer::begin`] and [`Tracer::end`] each read is recorded once.
+//!
+//! A run is the thread's that begins it, so several runs may go on side by side over one corpus, which
+//! reads and parses each file once for all of them, and each records its own reads. A thread a run
+//! starts records nothing until it is given the run ([`carried`]); the pool of [`crate::jobs`] gives it.
+//!
+//! What lies beyond the tree is read through the tracer
 //! too ([`Tracer::var`], [`Tracer::now`], [`Tracer::current_dir`], [`Tracer::outside`]), so a reader that
 //! uses nothing else leaves nothing it read out of the record.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -43,6 +49,10 @@ pub enum Read {
     Path(String),
     /// The names of every path under a directory of the tree, `""` being the whole tree.
     Listing(String),
+    /// The names of the paths of the tree a glob matches.
+    Matching(String),
+    /// Whether the tree holds a path under a directory.
+    Below(String),
     /// What cargo answers about the workspace in a directory of the tree.
     Graph(String),
     /// A variable of the process's environment.
@@ -51,12 +61,58 @@ pub enum Read {
     Outside(String),
 }
 
+impl Read {
+    /// Its kind's word and what it names, by which [`Read::of`] gives it back.
+    pub fn named(&self) -> (&'static str, &str) {
+        match self {
+            Read::Path(path) => ("path", path),
+            Read::Listing(dir) => ("listing", dir),
+            Read::Matching(glob) => ("matching", glob),
+            Read::Below(dir) => ("below", dir),
+            Read::Graph(dir) => ("graph", dir),
+            Read::Env(name) => ("env", name),
+            Read::Outside(what) => ("outside", what),
+        }
+    }
+
+    /// The file or the directory of the tree it is of, from the root; None for one that names none.
+    pub fn place(&self) -> Option<&str> {
+        match self {
+            Read::Path(place) | Read::Listing(place) | Read::Below(place) => Some(place),
+            Read::Matching(glob) => {
+                // The components before the first that holds a wildcard, all of them where none does.
+                let Some(wild) = glob.find(['*', '?']) else {
+                    return Some(glob);
+                };
+                Some(glob[..wild].rsplit_once('/').map_or("", |(dir, _)| dir))
+            }
+            Read::Graph(_) | Read::Env(_) | Read::Outside(_) => None,
+        }
+    }
+
+    /// The read of the kind `kind` of what `name` names; None where there is no such kind.
+    pub fn of(kind: &str, name: String) -> Option<Read> {
+        Some(match kind {
+            "path" => Read::Path(name),
+            "listing" => Read::Listing(name),
+            "matching" => Read::Matching(name),
+            "below" => Read::Below(name),
+            "graph" => Read::Graph(name),
+            "env" => Read::Env(name),
+            "outside" => Read::Outside(name),
+            _ => return None,
+        })
+    }
+}
+
 impl fmt::Display for Read {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Read::Path(path) => f.write_str(path),
             Read::Listing(dir) if dir.is_empty() => f.write_str("the names of the whole tree"),
             Read::Listing(dir) => write!(f, "the names under {dir}"),
+            Read::Matching(glob) => write!(f, "the names {glob} matches"),
+            Read::Below(dir) => write!(f, "whether a path is under {dir}"),
             Read::Graph(dir) if dir.is_empty() => f.write_str("the cargo graph of the root"),
             Read::Graph(dir) => write!(f, "the cargo graph of {dir}"),
             Read::Env(name) => write!(f, "${name}"),
@@ -65,16 +121,46 @@ impl fmt::Display for Read {
     }
 }
 
+/// What the clones of one tracer share.
 #[derive(Default, Debug)]
 struct State {
-    /// The run being traced, numbered from 1; 0 when none is.
-    run: AtomicU64,
     /// The runs begun so far.
     runs: AtomicU64,
+}
+
+/// One run: its number, from 1, and what it read.
+#[derive(Debug)]
+struct Run {
+    number: u64,
     reads: Mutex<BTreeSet<Read>>,
 }
 
-/// The record of what one run at a time reads; a clone shares the record.
+/// The runs a thread reads for, at most one of each tracer.
+type Runs = Vec<(Arc<State>, Arc<Run>)>;
+
+thread_local! {
+    static OPEN: RefCell<Runs> = const { RefCell::new(Vec::new()) };
+}
+
+/// The runs a thread reads for, to be given to a thread it starts ([`carried`]).
+pub struct Carried(Runs);
+
+/// The runs the calling thread reads for.
+pub fn carried() -> Carried {
+    Carried(OPEN.with(|open| open.borrow().clone()))
+}
+
+impl Carried {
+    /// `f` on this thread, its reads those of the runs carried.
+    pub fn over<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = OPEN.with(|open| open.replace(self.0.clone()));
+        let out = f();
+        OPEN.with(|open| *open.borrow_mut() = before);
+        out
+    }
+}
+
+/// The record of what a thread's run reads; a clone records in the same runs.
 #[derive(Clone, Default, Debug)]
 pub struct Tracer {
     state: Arc<State>,
@@ -84,33 +170,55 @@ pub struct Tracer {
 }
 
 impl Tracer {
-    /// Start a run: what is read from now until [`Tracer::end`] is its record.
+    /// Start a run of this thread: what it reads from now until its [`Tracer::end`] is its record.
     pub fn begin(&self) {
-        let mut reads = self.reads();
-        reads.clear();
-        let run = self.state.runs.fetch_add(1, Ordering::SeqCst) + 1;
-        self.state.run.store(run, Ordering::SeqCst);
+        let run = Arc::new(Run {
+            number: self.state.runs.fetch_add(1, Ordering::Relaxed) + 1,
+            reads: Mutex::default(),
+        });
+        self.take();
+        OPEN.with(|open| open.borrow_mut().push((Arc::clone(&self.state), run)));
     }
 
-    /// End the run: what it read.
+    /// End the thread's run: what it read.
     pub fn end(&self) -> BTreeSet<Read> {
-        self.state.run.store(0, Ordering::SeqCst);
-        std::mem::take(&mut *self.reads())
+        self.take()
+            .map(|run| std::mem::take(&mut *reads_of(&run)))
+            .unwrap_or_default()
     }
 
-    /// The run being traced, 0 when none is: a reader that holds an answer across runs asks it
-    /// again under each run, or records what the answer read.
+    /// The thread's run, taken off it.
+    fn take(&self) -> Option<Arc<Run>> {
+        OPEN.with(|open| {
+            let mut open = open.borrow_mut();
+            let at = open.iter().position(|(state, _)| self.is_of(state))?;
+            Some(open.swap_remove(at).1)
+        })
+    }
+
+    fn is_of(&self, state: &Arc<State>) -> bool {
+        Arc::ptr_eq(state, &self.state)
+    }
+
+    /// What `ask` says of the thread's run; None when it has none.
+    fn with_run<T>(&self, ask: impl FnOnce(&Run) -> T) -> Option<T> {
+        OPEN.with(|open| {
+            let open = open.borrow();
+            let (_, run) = open.iter().find(|(state, _)| self.is_of(state))?;
+            Some(ask(run))
+        })
+    }
+
+    /// The run this thread reads for, 0 when it has none: a reader that holds an answer across runs
+    /// asks it again under each run, or records what the answer read.
     pub fn run(&self) -> u64 {
-        self.state.run.load(Ordering::SeqCst)
+        self.with_run(|run| run.number).unwrap_or(0)
     }
 
-    /// Record `read` in the run being traced, if one is.
+    /// Record `read` in the run this thread reads for, if it has one.
     pub fn record(&self, read: Read) {
-        if self.run() == 0 {
-            return;
-        }
         let read = match (&self.beyond, read) {
-            (Some(what), Read::Path(_) | Read::Listing(_) | Read::Graph(_)) => {
+            (Some(what), read) if matches!(read, Read::Graph(_)) || read.place().is_some() => {
                 Read::Outside(what.to_string())
             }
             (Some(what), Read::Outside(name)) if name == LOCATION => {
@@ -118,7 +226,7 @@ impl Tracer {
             }
             (_, read) => read,
         };
-        self.reads().insert(read);
+        self.with_run(|run| reads_of(run).insert(read));
     }
 
     /// The tracer of another tree than the run's, read as `what`: its reads of that tree, and of
@@ -130,13 +238,6 @@ impl Tracer {
             state: Arc::clone(&self.state),
             beyond: Some(self.beyond.clone().unwrap_or_else(|| Arc::from(what))),
         }
-    }
-
-    fn reads(&self) -> MutexGuard<'_, BTreeSet<Read>> {
-        self.state
-            .reads
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// `std::env::var(name)`, recorded.
@@ -168,6 +269,12 @@ impl Tracer {
     pub fn outside<'a>(&'a self, what: &'a str) -> Outside<'a> {
         Outside { tracer: self, what }
     }
+}
+
+fn reads_of(run: &Run) -> MutexGuard<'_, BTreeSet<Read>> {
+    run.reads
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The reader of one thing outside the tree ([`Tracer::outside`]): the disk beyond the tree's
@@ -309,6 +416,66 @@ mod tests {
         tracer.begin();
         assert_eq!(tracer.run(), 2);
         assert!(tracer.end().is_empty());
+    }
+
+    #[test]
+    fn a_read_is_given_back_by_its_name() {
+        let of: [fn(String) -> Read; 7] = [
+            Read::Path,
+            Read::Listing,
+            Read::Matching,
+            Read::Below,
+            Read::Graph,
+            Read::Env,
+            Read::Outside,
+        ];
+        for read in of.map(|of| of("a".into())) {
+            let (kind, name) = read.named();
+            assert_eq!(Read::of(kind, name.to_string()).as_ref(), Some(&read));
+        }
+        assert_eq!(Read::of("no kind", "a".into()), None);
+    }
+
+    #[test]
+    fn a_glob_is_of_the_directory_before_its_first_wildcard() {
+        for (glob, place) in [
+            ("**/*.rs", ""),
+            ("crates/**/*.rs", "crates"),
+            ("a/b/**", "a/b"),
+            ("a/b?/c", "a"),
+            ("a/b.toml", "a/b.toml"),
+        ] {
+            assert_eq!(Read::Matching(glob.into()).place(), Some(place), "{glob}");
+        }
+        assert_eq!(Read::Graph("crates".into()).place(), None);
+    }
+
+    #[test]
+    fn runs_side_by_side_each_record_their_own_reads_and_those_of_their_pools() {
+        let tracer = Tracer::default();
+        let names: Vec<String> = (0..64).map(|n| format!("f{n}")).collect();
+        let wants: Vec<&[String]> = names.chunks(8).collect();
+        // Red when a run records another's read, or a thread of the pool under it records none.
+        let got = crate::jobs::par_map_in(8, &wants, |want| {
+            tracer.begin();
+            crate::jobs::par_map_in(4, want, |name| tracer.record(path(name)));
+            tracer.end()
+        });
+        for (want, got) in wants.iter().zip(got) {
+            assert_eq!(got, want.iter().map(|name| path(name)).collect());
+        }
+        assert_eq!(tracer.run(), 0);
+    }
+
+    #[test]
+    fn a_tracer_records_no_run_of_another() {
+        let (one, other) = (Tracer::default(), Tracer::default());
+        one.begin();
+        other.record(path("a"));
+        other.begin();
+        other.record(path("b"));
+        assert!(one.end().is_empty());
+        assert_eq!(other.end().into_iter().collect::<Vec<_>>(), [path("b")]);
     }
 
     #[test]

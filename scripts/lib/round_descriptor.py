@@ -98,7 +98,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory_edits  # noqa: E402
 from inventory_edits import LEAVES  # noqa: E402
 from toml_lines import line_of  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 #: The one door a round is appended through, and what judges its ids and prose first.
 APPEND = Path(__file__).resolve().parents[1] / "append-round.sh"
@@ -624,8 +624,9 @@ def _selftest_write(root: Path) -> tuple[int, int]:
 
 
 #: What stands for the store: two sections, and a line for each entry it takes (its id, its decision and
-#: its impact ids), but the entry the file `full` names; an entry it takes is a segment more and a store
-#: that reads otherwise. An inventory primitive writes what its flags say, and an entry the file `deaf`
+#: its impact ids), but the entry the file `full` names; an entry it takes is a segment more, which holds
+#: what every file of the store read as before it, a line at the end of the segment before it and a store that
+#: reads otherwise. It finds the store from where it is run, as the store's own program does. An inventory primitive writes what its flags say, and an entry the file `deaf`
 #: names it says it took and does not.
 _STORE = """#!/bin/bash
 if [ "$1" = query ]; then
@@ -636,7 +637,14 @@ fi
 case "$1" in *-inventory-*) echo "$*" >>"$FX/told"; exec python3 -I "$FX/inventory.py" "$FX" "$@" ;; esac
 [ "$1 $2 $4 ${12}" = "append-changelog-entry --entry-id --decision-file --impact" ] || exit 9
 echo "$3|$(cat "$5")|${13}" >>"$FX/filed"
-[ ! -e "$FX/docs/.atomic" ] || { echo >>"$FX/docs/.atomic/workspace.atomic.json"; echo x >"$FX/docs/.atomic/ledger/$3"; }
+pwd >>"$FX/from"
+[ ! -e docs/.atomic ] || {
+    was="$(cat docs/.atomic/workspace.atomic.json docs/.atomic/ledger/* | cksum)"
+    last="$(ls docs/.atomic/ledger | tail -n 1)"
+    echo >>"docs/.atomic/ledger/$last"
+    echo >>docs/.atomic/workspace.atomic.json
+    echo "$was" >"docs/.atomic/ledger/$3"
+}
 """
 _INVENTORY = """import json, pathlib, sys
 root, verb, *rest = sys.argv[1:]
@@ -662,6 +670,13 @@ grep -n "$gate" "$@" /dev/null | sed "s/^\\([^:]*:[0-9]*\\):.*/  - \\1: refused 
 """
 
 
+def _store_in(root: Path) -> None:
+    ledger = root / "docs" / ".atomic" / "ledger"
+    ledger.mkdir(parents=True)
+    (ledger.parent / "workspace.atomic.json").write_text("{}", encoding="utf-8")
+    (ledger / "segment-0001.json").write_text("{}", encoding="utf-8")
+
+
 def _selftest_filing(root: Path) -> tuple[int, int]:
     """The filing itself, `scripts/file-round.sh` over a tree of its own with the store and the gates' binary stood
     in for: (failed, total). Only a landing runs that script to its end, so what breaks it stops the queue."""
@@ -684,6 +699,7 @@ def _selftest_filing(root: Path) -> tuple[int, int]:
         (root / "scripts" / name).write_text((lib.parent / name).read_text(encoding="utf-8"), encoding="utf-8")
     (root / "scripts" / "wz-verify.sh").write_text(_GATES, encoding="utf-8")
     (root / "mnemosyne.toml").write_text("[workspace]\n", encoding="utf-8")
+    _store_in(root)
     table = root / gate_provenance_lint.LANDINGS
     table.parent.mkdir(parents=True)
     pending, store = root / inventory_edits.FOLDER, root / "bin" / "mnemosyne-cli"
@@ -725,16 +741,19 @@ def _selftest_filing(root: Path) -> tuple[int, int]:
          {"1.toml": of("Before."), "2.toml": of("Now.", "1.toml", impact="x/y")}, (1, [], ["1.toml", "2.toml"])),
     ):
         *got, said = filed(files)
+        # Red when a filing keeps what each part took to itself, or says it after a refusal, whose lines stand last.
+        took = re.search(r"^file-round: took: last round \d+ ms;rounds \d+ ms;gate landings \d+ ms;all \d+ ms\Z", said.rstrip(), re.MULTILINE)
+        ok = tuple(got) == want and (took is not None) == (want[0] == 0) and ("file-round: took:" in said) == (want[0] == 0)
         total += 1
-        failed += tuple(got) != want
-        print(f"  {'ok  ' if tuple(got) == want else 'FAIL'} filing: {name}" + ("" if tuple(got) == want else f": {got}\n{said}"))
+        failed += not ok
+        print(f"  {'ok  ' if ok else 'FAIL'} filing: {name}" + ("" if ok else f": {got}\n{said}"))
     return failed, total
 
 
 def _selftest_append(root: Path) -> tuple[int, int]:
     """`append`'s arms in `root`, through the tree's own `append-round.sh`: (failed, total)."""
     (root / "scripts" / "lib").mkdir(parents=True)
-    for source in (APPEND, APPEND.parent / "lib" / "home-path-scan.sh"):
+    for source in (APPEND, APPEND.parent / "lib" / "ledger-round.sh", APPEND.parent / "lib" / "home-path-scan.sh"):
         copy = root / "scripts" / source.relative_to(APPEND.parent)
         copy.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     (root / "scripts" / "wz-verify.sh").write_text(_GATES, encoding="utf-8")
@@ -743,8 +762,11 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     store.write_text(_STORE, encoding="utf-8")
     store.chmod(0o755)
     at = root / "docs" / ".atomic" / "workspace.atomic.json"
+    _store_in(root)
+    (root / "mnemosyne.toml").write_text("[workspace]\n", encoding="utf-8")
     home = "/fixture-home/someone"
-    env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", HOME=home, FX=str(root))
+    env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", HOME=home, FX=str(root), WZ_APPEND_MEMORY=str(root / "memory"))
+    (root / "memory").mkdir()
 
     failed = 0
     total = 0
@@ -781,7 +803,7 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     arm("each gate is asked once, of the prose of all three", asked == once, asked)
     arm("what each part took is said", any(re.fullmatch(
         r"append-round: took: sections \d+ ms;home paths \d+ ms;upstream citations \d+ ms;tree citations \d+ ms;"
-        r"bullet shape \d+ ms;3 append\(s\) \d+ ms", line) for line in said), said)
+        r"bullet shape \d+ ms;store copied \d+ ms;3 append\(s\) \d+ ms;store put back \d+ ms;all \d+ ms", line) for line in said), said)
     ok, said, filed, asked = run(three, None)
     arm("a check asks the same and files nothing", ok and not filed and asked == once, (said, filed, asked))
 
@@ -866,7 +888,6 @@ def _selftest_append(root: Path) -> tuple[int, int]:
         return f"[[inventory_add]]\nid = \"{entry}\"\nstatus = \"active\"\nreason = \"OPEN.\"\nsection = \"c/d\"\n"
 
     (root / "inventory.py").write_text(_INVENTORY, encoding="utf-8")
-    (at.parent / "ledger").mkdir(parents=True)
     held = json.dumps({"sections": {"a/b": {}, "c/d": {}}, "inventory_entries": {
         "debt-a": {"status": "active", "source": "s", "reason": "OPEN: one, two."}}})
 
@@ -889,6 +910,45 @@ def _selftest_append(root: Path) -> tuple[int, int]:
                     lambda args: ask_store(args, root, env))
         return (ok, said, json.loads(at.read_text(encoding="utf-8"))["inventory_entries"],
                 (root / "told").read_text().splitlines(), (root / "asked").read_text().splitlines())
+
+    def held_now() -> dict[str, bytes]:
+        return {str(p.relative_to(at.parent)): p.read_bytes() for p in at.parent.rglob("*") if p.is_file()}
+
+    # Red when a call leaves out a file the store's program wrote, or gives one round a store without the round before.
+    give([], None)
+    for number, path in enumerate(three, 7):
+        ids = emit(path, root / "alone")
+        prose = [word for key in PROSE_KEYS for word in (f"--{key}-file", str(root / "alone" / f"{key}.txt"))]
+        ask_store(["append-changelog-entry", "--entry-id", f"Round {number}", *prose, "--impact", ids], root, env)
+    alone = held_now()
+    memory = env["WZ_APPEND_MEMORY"]
+    for where in (memory, str(root / "none")):
+        (root / "from").write_text("", encoding="utf-8")
+        env["WZ_APPEND_MEMORY"] = where
+        ok, said, *_ = give(three, 7)
+        arm(f"rounds filed in one call leave the store byte for byte as each filed alone, {'in memory' if where == memory else 'in the tree'}",
+            ok and held_now() == alone and len(alone) == 5, (said, alone, held_now()))
+        made = (root / "from").read_text(encoding="utf-8").splitlines()
+        arm("each was appended there, and nothing of it is left", len(made) == 3 and len(set(made)) == 1
+            and made[0].startswith(memory) == (where == memory) and not list(Path(memory).iterdir()), made)
+    env["WZ_APPEND_MEMORY"] = memory
+    # Red when a path the caller gave from the tree is looked for in the copy.
+    give([], None)
+    near = [os.path.relpath(word, root) if word.startswith("/") else word for word in prose]
+    heard = []
+    status = ask_append([word for number in (7, 8) for word in ("--entry-id", f"Round {number}", *near, "--impact", "a/b")],
+                        heard.append, root / "scripts" / "append-round.sh", env)
+    arm("a prose file named from the tree is found", status == 0 and (root / "filed").read_text().splitlines()
+        == ["Round 7|Why three.|a/b", "Round 8|Why three.|a/b"], heard)
+    # Red when what was appended before a refusal reaches the tree; the script is asked alone, with none to put it back.
+    (root / "full").write_text("Round 8", encoding="utf-8")
+    give([], None)
+    heard = []
+    status = ask_append([word for number in (7, 8) for word in ("--entry-id", f"Round {number}", *prose, "--impact", "a/b")],
+                        heard.append, root / "scripts" / "append-round.sh", env)
+    arm("where the store refuses one, none reaches the tree", status == 1 and files() == ["segment-0001.json", "workspace.atomic.json"]
+        and at.read_text(encoding="utf-8") == held and not list(Path(memory).iterdir()), heard)
+    (root / "full").unlink()
 
     pays = edit("pays", change("debt-a", "two", "2") + new("debt-b"))
     also = edit("qays", change("debt-a", "one", "1"))

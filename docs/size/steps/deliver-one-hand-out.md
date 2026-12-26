@@ -112,7 +112,7 @@ The sample's path alone, against zenoh-pico's of section 1:
 - **The rows reached** are fewer bytes than zenoh-pico's because the api image reads no plan of the
   rows a key reaches (no line of `crates/wz-session-core/src/session_tables/plans.rs` is in it):
   each sample is matched against every row's pattern (`PinReach::reaches` over
-  `keyexpr_intersects_text_with`), where zenoh-pico finds the list in its cache. Without the cache
+  `keyexpr_intersects_asked`), where zenoh-pico finds the list in its cache. Without the cache
   the line reads 1,310 against 776, over by 534.
 - **The rows held** are a call latch on each row (`crates/wz-session-core/src/row_callback.rs` @
   `struct Counter`: a call begun under the tables' lock, ended with none) and the deliveries

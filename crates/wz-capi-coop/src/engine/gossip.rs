@@ -30,9 +30,10 @@ use wz_router_core::gossip::rows::{
 #[cfg(feature = "router")]
 use wz_router_core::gossip::GossipDial;
 use wz_router_core::gossip::GossipPolicy;
+use wz_router_core::handled_lists::{Asked, HANDLED_WITHIN_MS};
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
-use wz_session_core::driver_loop::InPlaceRecord;
+use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare};
 use wz_session_core::extbound::Bound;
 use wz_session_core::locator_directory::LocatorText;
 
@@ -93,10 +94,42 @@ struct Dialling {
     face: FaceId,
     /// How many of the node's locators come after the one dialled.
     left: u8,
-    /// Whether the dial ended and the node is the router's to name again at the locators left: the
-    /// router reads the lists of a session that routes, so the table holds no locator of it.
+    #[cfg(any(feature = "router", wz_face_joins))]
+    stands: DialStands,
+}
+
+/// Where a dial of the session's gossip stands ([`Dialling`]).
+#[cfg(any(feature = "router", wz_face_joins))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialStands {
+    /// Its face has not come up, nor left the session.
+    UnderWay,
+    /// It ended and the node is the router's to name again at the locators left: the router reads
+    /// the lists of a session that routes, so the table holds no locator of it.
     #[cfg(feature = "router")]
-    ended: bool,
+    ToName,
+    /// It ended, reaching the node or not, and the node is named again at the locators left: a
+    /// session that holds more than one link to a peer goes through them all, so the node is
+    /// dialled at them though a face holds it.
+    #[cfg(wz_face_joins)]
+    GoesOn,
+}
+
+impl Dialling {
+    /// Whether the dial is the one the face `face` was made for, still under way.
+    fn is_of(&self, face: FaceId) -> bool {
+        #[cfg(any(feature = "router", wz_face_joins))]
+        if self.stands != DialStands::UnderWay {
+            return false;
+        }
+        self.face == face
+    }
+
+    /// Whether the node is the router's to name again.
+    #[cfg(feature = "router")]
+    fn is_to_name(&self) -> bool {
+        self.stands == DialStands::ToName
+    }
 }
 
 impl SessionGossip {
@@ -133,12 +166,36 @@ impl SessionGossip {
         who: &GossipFace,
         locators: impl IntoIterator<Item = D>,
     ) {
-        let table = self.table.table_mut();
-        table.set_self_locators(locators);
         // The node the face reached is held now: a dial still under way to it is not waited on.
         if let Some(zid) = who.zid() {
             self.dialling.retain(|dial| dial.zid != *zid);
         }
+        self.tell_up(face, who, locators);
+    }
+
+    /// [`Self::face_up`] in a session that holds more than one link to a peer: the node is dialled
+    /// at the locators after the one the face was dialled at, and another dial under way to it
+    /// goes on, as its link joins the face.
+    #[cfg(wz_face_joins)]
+    fn face_up_walking<D: Display>(
+        &mut self,
+        face: FaceId,
+        who: &GossipFace,
+        locators: impl IntoIterator<Item = D>,
+    ) {
+        self.tell_up(face, who, locators);
+        self.dial_ended(face);
+    }
+
+    /// The table's half of a face that came up.
+    fn tell_up<D: Display>(
+        &mut self,
+        face: FaceId,
+        who: &GossipFace,
+        locators: impl IntoIterator<Item = D>,
+    ) {
+        let table = self.table.table_mut();
+        table.set_self_locators(locators);
         table.face_up(face, who.seen());
     }
 
@@ -147,10 +204,10 @@ impl SessionGossip {
         self.table.table_mut().face_down(face);
     }
 
-    /// The face `face` leaves the session. Where it was a dial that reached no node, the node is
-    /// owed a dial at its next locator.
+    /// The dial the face `face` was made for ended: the node is owed a dial at its next locator.
+    /// A face that leaves the session ends a dial that reached no node.
     fn dial_ended(&mut self, face: FaceId) {
-        let ended = |dial: &mut Dialling| dial.face == face;
+        let ended = |dial: &mut Dialling| dial.is_of(face);
         let Some(dial) = self.dialling.take_next_where(&mut 0, ended) else {
             return;
         };
@@ -160,12 +217,28 @@ impl SessionGossip {
         #[cfg(feature = "router")]
         if !told && dial.left != 0 {
             let _ = self.dialling.push(Dialling {
-                ended: true,
+                stands: DialStands::ToName,
                 ..dial
             });
         }
-        #[cfg(not(feature = "router"))]
+        #[cfg(wz_face_joins)]
+        if told && dial.left != 0 {
+            let _ = self.dialling.push(Dialling {
+                stands: DialStands::GoesOn,
+                ..dial
+            });
+        }
+        #[cfg(not(any(feature = "router", wz_face_joins)))]
         let _ = told;
+    }
+
+    /// Whether the node `zid` is named for its dial to go on, told once: a node a face holds is
+    /// dialled then alone.
+    #[cfg(wz_face_joins)]
+    fn goes_on(&mut self, zid: &[u8]) -> bool {
+        let named =
+            |dial: &mut Dialling| dial.stands == DialStands::GoesOn && dial.zid.as_slice() == zid;
+        self.dialling.take_next_where(&mut 0, named).is_some()
     }
 
     /// `record`, a record the face `face` read, walked where it lies: what it changed the table owes
@@ -180,7 +253,7 @@ impl SessionGossip {
     /// Whether any node the table named, or the session's router, is still to be dialled.
     pub(super) fn owes_dials(&self) -> bool {
         #[cfg(feature = "router")]
-        if self.dialling.iter().any(|dial| dial.ended) {
+        if self.dialling.iter().any(Dialling::is_to_name) {
             return true;
         }
         self.table.owes_dials()
@@ -196,6 +269,13 @@ impl SessionGossip {
     #[cfg(feature = "open-plan")]
     pub(super) fn told_by(&self, face: FaceId) -> bool {
         self.table.table().told_by(face)
+    }
+
+    /// The number of the session's own entry in its lists: the router made for the session numbers its
+    /// own after it (`FaceRouter::number_lists_after`).
+    #[cfg(feature = "router")]
+    pub(super) fn own_number(&self) -> u64 {
+        self.table.table().own_number()
     }
 
     /// Whether any face is still to be told a list.
@@ -220,6 +300,39 @@ impl SessionGossip {
         self.table.tell(face, send)
     }
 
+    /// Ask the face `face` whether it has handled the lists it was told
+    /// (`GossipTable::ask_handled`): `send` sends the question under the Interest id it is handed,
+    /// an entity id `number` takes, and answers whether the link took it, `None` where it had no room.
+    /// Whether the face is owed the question still.
+    pub(super) fn ask_handled(
+        &mut self,
+        face: FaceId,
+        number: impl FnOnce() -> Option<EntityId>,
+        send: impl FnOnce(u64) -> Option<bool>,
+    ) -> bool {
+        self.table.table_mut().ask_handled(face, || {
+            let Some(id) = number().map(u64::from) else {
+                return Asked::Never;
+            };
+            match send(id) {
+                Some(true) => Asked::Under(id),
+                Some(false) => Asked::Never,
+                None => Asked::NoRoom,
+            }
+        })
+    }
+
+    /// The Interest id of the question the face `face` was last asked (`GossipTable::question`).
+    #[cfg(feature = "router")]
+    pub(super) fn question(&self, face: FaceId) -> u64 {
+        self.table.table().question(face)
+    }
+
+    /// Whether what the session declares waits to be told the face `face` (`GossipTable::waits`).
+    pub(super) fn waits(&self, face: FaceId) -> bool {
+        self.table.table().waits(face)
+    }
+
     /// No face is told a list: the router speaks for the session on them.
     pub(super) fn forget_lists(&mut self) {
         self.table.table_mut().forget_lists();
@@ -235,8 +348,15 @@ impl SessionGossip {
     /// locators, the last ones.
     #[cfg(feature = "router")]
     fn take_ended(&mut self) -> Option<(SessionZid, usize)> {
-        let ended = self.dialling.take_next_where(&mut 0, |dial| dial.ended)?;
-        Some((ended.zid, usize::from(ended.left)))
+        let ended = |dial: &mut Dialling| dial.is_to_name();
+        let ended = self.dialling.take_next_where(&mut 0, ended)?;
+        let named = (ended.zid, usize::from(ended.left));
+        #[cfg(wz_face_joins)]
+        let _ = self.dialling.push(Dialling {
+            stands: DialStands::GoesOn,
+            ..ended
+        });
+        Some(named)
     }
 
     /// Each dial of `space` was begun, or needed none.
@@ -250,7 +370,7 @@ impl SessionGossip {
         // The node named anew is dialled at every locator it is named with.
         #[cfg(feature = "router")]
         self.dialling
-            .retain(|dial| !dial.ended || dial.zid.as_slice() != zid);
+            .retain(|dial| !dial.is_to_name() || dial.zid.as_slice() != zid);
         !self.dialling.iter().any(|dial| dial.zid.as_slice() == zid)
     }
 
@@ -263,8 +383,8 @@ impl SessionGossip {
                 zid,
                 face,
                 left,
-                #[cfg(feature = "router")]
-                ended: false,
+                #[cfg(any(feature = "router", wz_face_joins))]
+                stands: DialStands::UnderWay,
             });
         }
     }
@@ -299,9 +419,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     /// locators the session's ports are bound to. What it owes the faces is marked under the same
     /// hold (`owe_lists`).
     pub(super) fn gossip_face_up(&mut self, face: FaceId, who: &GossipFace) {
-        if let Some(gossip) = self.gossip.as_mut() {
-            gossip.face_up(face, who, self.transport.links.listening());
+        let Some(gossip) = self.gossip.as_mut() else {
+            return;
+        };
+        #[cfg(wz_face_joins)]
+        if self.transport.peer_links.is_some() {
+            gossip.face_up_walking(face, who, self.transport.port_locators());
+            if gossip.owes_dials() {
+                self.ledger.owe();
+            }
+            return;
         }
+        gossip.face_up(face, who, self.transport.port_locators());
     }
 
     /// The face `face` went down: the session's gossip forgets it.
@@ -311,8 +440,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         }
     }
 
-    /// The face `face` leaves the session: a dial of the session's gossip it was owes the
-    /// session's turn the node's next locator.
+    /// The face `face` leaves the session, or its link joined the face of its node: a dial of the
+    /// session's gossip it was owes the session's turn the node's next locator.
     pub(super) fn gossip_dial_ended(&mut self, face: FaceId) {
         if let Some(gossip) = self.gossip.as_mut() {
             gossip.dial_ended(face);
@@ -335,6 +464,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         }
     }
 
+    /// `declare`, a Declare the face `face` read, handed to the session's gossip: the Final of a
+    /// question the face was asked behind its list says that its far end has handled the list.
+    pub(super) fn hear_handled(&mut self, face: FaceId, declare: LentDeclare<'_, '_, '_>) {
+        if let Some(gossip) = self.gossip.as_mut() {
+            gossip.table.declared(face, declare.view());
+        }
+    }
+
     /// Whether the session's gossip has anything for the session's turn to carry out: a node to
     /// dial, and, where nothing is kept of what a face is owed, a list to send.
     pub(super) fn gossip_owes(&self) -> bool {
@@ -342,6 +479,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
             gossip.owes_dials() || (cfg!(wz_told_at_once) && gossip.owes_lists())
         })
     }
+}
+
+/// The replay of the face at place `at`, begun at `now_ms` as its link came up, waits until each
+/// older gateway has handled the list that names the link, where one has not.
+pub(super) fn wait_for_gateways<L, C, Abi>(
+    core: &mut EngineState<L, C, Abi>,
+    at: usize,
+    now_ms: u64,
+) where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    let gossip = core.engine.gossip.as_ref();
+    if let Some(place) = core.engine.transport.links.face_mut(&mut core.faces, at) {
+        if gossip.is_some_and(|gossip| gossip.waits(place.id)) {
+            place
+                .replay
+                .wait_for_gateways(now_ms.saturating_add(HANDLED_WITHIN_MS));
+        }
+    }
+}
+
+/// The replays that waited for older gateways and wait no more go on: whether any did.
+fn replays_past_gateways<L, C, Abi>(core: &mut EngineState<L, C, Abi>) -> bool
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    let mut any = false;
+    while let Some(face) = core
+        .engine
+        .gossip
+        .as_mut()
+        .and_then(|gossip| gossip.table.table_mut().take_waited())
+    {
+        let found = core.faces.placed().find(|(_, place)| place.id == face);
+        let Some(at) = found.map(|(at, _)| at) else {
+            continue;
+        };
+        if let Some(place) = core.engine.transport.links.face_mut(&mut core.faces, at) {
+            any |= place.replay.go_on_past_gateways();
+        }
+    }
+    if any {
+        core.engine.ledger.moved();
+    }
+    any
 }
 
 /// Whether the session's gossip still owes the face at place `at` a list.
@@ -363,9 +549,37 @@ where
         })
 }
 
+/// The oldest face whose list the session's gossip owes, younger than the face `after` and older
+/// than the one at place `than`, each left out where it is `None`: its number and its place.
+#[cfg(not(wz_told_at_once))]
+fn oldest_owed_list<L, C, Abi>(
+    core: &EngineState<L, C, Abi>,
+    after: Option<FaceId>,
+    than: Option<usize>,
+) -> Option<(FaceId, usize)>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    let gossip = core.engine.gossip.as_ref()?;
+    let than = than
+        .and_then(|at| core.faces.face(at))
+        .map(|place| place.id);
+    core.faces
+        .placed()
+        .map(|(at, place)| (place.id, at))
+        .filter(|&(id, _)| {
+            after.is_none_or(|after| id > after)
+                && than.is_none_or(|than| id < than)
+                && gossip.owes_list(id)
+        })
+        .min()
+}
+
 /// The lists the session's gossip owes, made debts of their faces under the hold that made them:
 /// each such face marked as owing (`SessionTables::owe_face`), so whatever is decided next is
-/// written to it after its list. None where the router speaks for the session on its faces, whose
+/// written to it after its list. None where the router tells the faces' peers for the session, whose
 /// own gossip tells them.
 fn owe_lists<L, C, Abi>(core: &mut EngineState<L, C, Abi>)
 where
@@ -374,7 +588,7 @@ where
     Abi: EngineCallbacks,
 {
     #[cfg(feature = "router")]
-    let speaks = core.engine.speaks_on_faces();
+    let speaks = core.engine.tells_faces();
     #[cfg(not(feature = "router"))]
     let speaks = true;
     let Some(gossip) = core
@@ -418,14 +632,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Write the lists owed to those of `faces`, where a send found no room, that are owed one:
-    /// whether any was. A send held behind a list alone finds its room once it is written, so it
-    /// writes it as an operation that stands behind the declarations writes those, and waits for
-    /// no turn of the reader: it may be the reader's own.
+    /// Have each face whose declarations waited for the older gateways, and wait no more, told
+    /// them: its replay's next turn is the reader's, under the hold `core` that found it so.
+    pub(super) fn go_on_past_gateways(&self, core: &mut EngineState<L, C, Abi>) {
+        if replays_past_gateways(core) {
+            #[cfg(not(wz_told_at_once))]
+            let _ = self.note_owing(core);
+            #[cfg(wz_told_at_once)]
+            core.engine.ledger.owe();
+        }
+    }
+
+    /// How many faces the session's gossip still owes a list.
+    #[cfg(all(
+        test,
+        feature = "threads",
+        feature = "model",
+        wz_plans,
+        not(wz_told_at_once)
+    ))]
+    pub(crate) fn lists_owed(&self) -> usize {
+        self.live().map_or(0, |live| {
+            let gossip = live.0.engine.gossip.as_ref();
+            gossip.map_or(0, |gossip| gossip.owing_faces().count())
+        })
+    }
+
+    /// Write every list owed where one of `faces`, where a send found no room, is owed one
+    /// (`Self::tell_older_lists`): whether any was. A send held behind a list alone finds its room
+    /// once it is written, so it writes it as an operation that stands behind the declarations
+    /// writes those, and waits for no turn of the reader: it may be the reader's own.
     #[cfg(all(wz_send_waits, not(wz_told_at_once)))]
     #[inline(never)]
     pub(super) fn tell_lists(&self, faces: &DroppedOn) -> bool {
-        let mut told = false;
         let mut from = 0;
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
@@ -435,16 +674,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_some_and(direct::DirectRow::owes_told)
                 && self.live().is_some_and(|live| owes_list_at(&live.0, at));
             if owes {
-                told = true;
-                #[cfg(wz_plans)]
-                self.write_told_of(at, false, None);
+                self.tell_older_lists(None);
+                return true;
             }
         }
-        #[cfg(not(wz_plans))]
-        if told {
-            self.write_told();
+        false
+    }
+
+    /// Write the list each face older than the one at place `than` is owed, or every face where it
+    /// is `None`, from the oldest. A new face's sends are held until its own list is written, and
+    /// what goes to its node may reach an older face's at once, which carries it on by the lists it
+    /// holds: written before the new face's, no older face's list comes after what the new one is
+    /// sent. Each link is asked for room once, so one with none holds no face back. A place another
+    /// send holds is waited for, as that send waits for no room while it holds it
+    /// (`Self::write_leg_on`); passed over, the list would come after what the same send tells the
+    /// new face next. A place the program keeps across its own calls (`transmit-hold`) is tried.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    pub(super) fn tell_older_lists(&self, than: Option<usize>) {
+        #[cfg(all(wz_plans, wz_transmit_hold))]
+        let wait = self.transmit_holder.load(Ordering::Acquire) == 0;
+        #[cfg(all(wz_plans, not(wz_transmit_hold)))]
+        let wait = true;
+        let mut after = None;
+        loop {
+            let owed = self
+                .live()
+                .and_then(|live| oldest_owed_list(&live.0, after, than));
+            let Some((id, at)) = owed else {
+                return;
+            };
+            after = Some(id);
+            #[cfg(wz_plans)]
+            let _ = self.write_told_of(at, wait, None);
+            #[cfg(not(wz_plans))]
+            self.write_told_at(at);
         }
-        told
+    }
+
+    /// Whether the session gossips, and so holds a face's sends back behind the lists it owes.
+    #[cfg(all(wz_send_waits, not(wz_one_link), not(wz_told_at_once)))]
+    pub(super) fn gossips(&self) -> bool {
+        self.live()
+            .is_some_and(|live| live.0.engine.gossip.is_some())
     }
 
     /// Carry out what the session's gossip answered, with no face's slot held
@@ -488,7 +760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's next turn; one to a face that is not up is owed no more.
     #[cfg(wz_told_at_once)]
     pub(super) fn carry_lists(&self) {
-        let _ = self.planned(|core, legs| {
+        let _ = self.planned_with(None, |core, legs| {
             let Some(gossip) = core
                 .engine
                 .gossip
@@ -518,6 +790,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wire.as_ref()
                         .is_none_or(|wire| legs.list(wire, list).is_some())
                 });
+                let _ = gossip.ask_handled(
+                    id,
+                    || tables_mut(&mut core.app).take_entity_id(),
+                    |question| match &wire {
+                        Some(wire) => legs.ask_handled(wire, question),
+                        None => Some(false),
+                    },
+                );
             }
         });
     }
@@ -561,7 +841,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it, which may not have reached the node yet, as upstream's gossip connects to none of the
     /// locators its configuration's endpoints name (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `.filter(|l| !configured_locators.contains(l))`): dialled again, the node would be held by
-    /// two faces, and every message between the two nodes carried twice.
+    /// two faces, and every message between the two nodes carried twice. A session that holds more
+    /// than one link to a peer comes back here for the locators after it once each dial ended, and
+    /// dials those that give the node's face a link it holds none of (`Self::repeats_link`).
     fn dial_gossip_node<'l>(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -573,8 +855,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .and_then(|facts| facts.peer.as_ref())
                 .is_some_and(|peer| peer.as_slice() == zid)
         });
-        let gossip = core.engine.gossip.as_mut();
-        if held || !gossip.is_some_and(|gossip| gossip.wants_dial(zid)) {
+        let Some(gossip) = core.engine.gossip.as_mut() else {
+            return;
+        };
+        #[cfg(wz_face_joins)]
+        let passed_over = !gossip.goes_on(zid) && held;
+        #[cfg(not(wz_face_joins))]
+        let passed_over = held;
+        if passed_over || !gossip.wants_dial(zid) {
             return;
         }
         // Dialled for the node, as upstream's gossip connects through `connect_peer`.
@@ -582,6 +870,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut locators = locators.into_iter();
         let begun = locators.find_map(|locator| {
             if core.engine.transport.endpoints.dials_locator(locator) {
+                return None;
+            }
+            #[cfg(wz_face_joins)]
+            if self.repeats_link(core, zid, locator) {
                 return None;
             }
             let named = LocatorText::try_from(locator).ok()?;
@@ -970,6 +1262,31 @@ mod tests {
         g.dial_ended(44);
         assert!(g.wants_dial(&zid(6)), "named anew, it is dialled");
         assert!(!g.owes_dials(), "at what it is named with");
+    }
+
+    /// Where a node takes more than one link, a dial of it that brought its face up owes the
+    /// locators after its own, as one that ended without reaching it does, and another dial under
+    /// way to the node is kept. The node is then dialled though a face holds it, once for each such
+    /// naming, and one a list names while no dial of it ended is not. Turned red by a face that
+    /// forgets the dials under way to its node, or by a naming that is told twice.
+    #[cfg(wz_face_joins)]
+    #[test]
+    fn a_node_is_named_at_its_other_locators_while_its_face_stands() {
+        let mut g = gossip(1, shipped());
+        assert!(!g.goes_on(&zid(5)), "CONTROL: no dial of it ended");
+        g.dialled(&zid(5), 40, 2);
+        assert!(!g.goes_on(&zid(5)), "it stands");
+        g.face_up_walking(41, &peer(5), locators(1));
+        assert!(!g.wants_dial(&zid(5)), "another dial goes on");
+        g.face_up_walking(40, &peer(5), locators(1));
+        #[cfg(feature = "router")]
+        {
+            let five = SessionZid::new(&zid(5)).expect("a zid");
+            assert_eq!(g.take_ended(), Some((five, 2)), "the router names it");
+            assert!(g.goes_on(&zid(5)), "it is dialled though held");
+        }
+        assert!(!g.goes_on(&zid(5)), "told once");
+        assert!(g.wants_dial(&zid(5)), "no dial of it is under way");
     }
 
     /// The face that went down is forgotten: the graph holds the session's own node alone again.

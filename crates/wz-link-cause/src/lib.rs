@@ -16,6 +16,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "std")]
 extern crate std;
 

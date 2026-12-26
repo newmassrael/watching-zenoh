@@ -7,23 +7,29 @@
 //!
 //! None of it says how a test is executed; that is the abstract test suite's, in the SCE test
 //! profile. What is held here is that each part names only what exists: a purpose names
-//! requirements, a configuration and primitives that exist; a selection names support items of
-//! the PICS; a primitive's parameters and the protocol's fields have one name each, a name the
+//! requirements, words of them, a configuration and primitives that exist; a selection names
+//! support items of the PICS; a primitive's parameters and the protocol's fields have one name each, a name the
 //! protocol's codec documents can spell; and the protocol has the messages its rules speak of.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use serde::Deserialize;
 
 use crate::names::is_feature_name;
 use crate::selection::{is_item_id, Selection};
-use crate::{AnswerKind, Suite, FORMAT_VERSION};
+use crate::words::{find, overlap, plain};
+use crate::{AnswerKind, Requirement, Suite, FORMAT_VERSION};
 
 /// The format names this module reads.
 pub const CONFIGURATIONS_FORMAT: &str = "wz-conformance-configurations";
 pub const PURPOSES_FORMAT: &str = "wz-conformance-purposes";
 pub const ASP_FORMAT: &str = "wz-conformance-asp";
 pub const TMP_FORMAT: &str = "wz-conformance-tmp";
+
+/// The version of the purposes' format this module reads. Its second version has a purpose quote
+/// what it asks of each requirement, where the first named the requirement alone.
+pub const PURPOSES_FORMAT_VERSION: u32 = 2;
 
 /// The version of the primitives' and the protocol's formats this module reads. Their second
 /// version names a parameter and a field and keys neither: the protocol's records are keyed by
@@ -120,18 +126,56 @@ pub struct ConfigurationFile {
     pub configurations: Vec<Configuration>,
 }
 
+/// What a purpose asks of one requirement.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// The requirement's id.
+    pub of: String,
+    /// The words of the requirement the verdict rests on, each quoted as the requirement has them,
+    /// with ` ... ` for what is between the first and the last of a long part.
+    pub words: Vec<String>,
+}
+
 /// One test purpose.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Purpose {
     pub id: String,
-    pub requirements: Vec<String>,
+    pub asks: Vec<Ask>,
     pub configuration: String,
     pub selection: Option<String>,
     pub primitives: Vec<String>,
     pub with: String,
     pub when: String,
     pub then: String,
+}
+
+impl Purpose {
+    /// The parts of `requirement`'s text, [`plain`], that the purpose asks, with each quote of it
+    /// that names no part of its own.
+    pub(crate) fn asked_of(&self, requirement: &Requirement) -> (Vec<Range<usize>>, Vec<String>) {
+        let text = plain(&requirement.text);
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        let mut violations = Vec::new();
+        let quotes = self.asks.iter().filter(|ask| ask.of == requirement.id);
+        for quote in quotes.flat_map(|ask| &ask.words) {
+            let found = match find(&text, quote) {
+                Ok(part) if parts.iter().any(|of| overlap(of, &part)) => {
+                    Err("the purpose quotes the words twice")
+                }
+                found => found,
+            };
+            match found {
+                Ok(part) => parts.push(part),
+                Err(why) => violations.push(format!(
+                    "{}: of {}, {why}: {quote:?}",
+                    self.id, requirement.id
+                )),
+            }
+        }
+        (parts, violations)
+    }
 }
 
 /// One file of test purposes.
@@ -493,24 +537,37 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
     }
     let primitive_ids: BTreeSet<&str> = asp.primitives.iter().map(|p| p.id.as_str()).collect();
 
-    let requirement_ids: BTreeSet<&str> = suite.all_requirements().map(|r| r.id.as_str()).collect();
+    let requirements: Vec<&Requirement> = suite.all_requirements().collect();
     let mut seen = BTreeSet::new();
     for (name, file) in &structure.purposes {
         format_check(
             &mut out,
             name,
             (&file.format, file.format_version),
-            (PURPOSES_FORMAT, FORMAT_VERSION),
+            (PURPOSES_FORMAT, PURPOSES_FORMAT_VERSION),
         );
         for tp in &file.purposes {
             let at = format!("{name}: {}", tp.id);
             id_check(&mut out, &at, &tp.id, &mut seen);
-            if tp.requirements.is_empty() {
-                out.push(format!("{at}: names no requirement"));
+            if tp.asks.is_empty() {
+                out.push(format!("{at}: asks nothing of any requirement"));
             }
-            for id in &tp.requirements {
-                if !requirement_ids.contains(id.as_str()) {
-                    out.push(format!("{at}: names {id}, which is no requirement"));
+            let mut asked = BTreeSet::new();
+            for ask in &tp.asks {
+                let id = &ask.of;
+                if !asked.insert(id.as_str()) {
+                    out.push(format!("{at}: says twice what it asks of {id}"));
+                    continue;
+                }
+                if ask.words.is_empty() {
+                    out.push(format!("{at}: quotes no words of {id}"));
+                }
+                match requirements.iter().find(|r| r.id == *id) {
+                    Some(requirement) => {
+                        let (_, violations) = tp.asked_of(requirement);
+                        out.extend(violations.iter().map(|of| format!("{name}: {of}")));
+                    }
+                    None => out.push(format!("{at}: names {id}, which is no requirement")),
                 }
             }
             if !configuration_ids.contains(tp.configuration.as_str()) {
@@ -649,11 +706,7 @@ mod tests {
 
     #[test]
     fn a_purpose_names_what_exists() {
-        let p = edit(
-            transport(),
-            "requirements = [\"B-INIT-5\"",
-            "requirements = [\"B-NONE-1\"",
-        );
+        let p = edit(transport(), "of = \"B-INIT-5\"", "of = \"B-NONE-1\"");
         refused(
             &violations(CONFIGURATIONS, &p, ASP, TMP),
             "names B-NONE-1, which is no requirement",
@@ -684,6 +737,38 @@ mod tests {
             &violations(CONFIGURATIONS, &p, ASP, TMP),
             "TP-INIT-1: the id is stated twice",
         );
+    }
+
+    #[test]
+    fn a_purpose_quotes_what_it_asks_of_each_requirement() {
+        let first = "{ of = \"B-INIT-5\", words = [\"The node ... message on it.\"] }";
+        for (instead, why) in [
+            (
+                "{ of = \"B-INIT-5\", words = [] }",
+                "TP-INIT-1: quotes no words of B-INIT-5",
+            ),
+            (
+                "{ of = \"B-INIT-3\", words = [\"The version byte\"] }",
+                "TP-INIT-1: says twice what it asks of B-INIT-3",
+            ),
+            (
+                "{ of = \"B-INIT-5\", words = [\"The node that closes a link\"] }",
+                "TP-INIT-1: of B-INIT-5, the requirement does not have the words",
+            ),
+            (
+                "{ of = \"B-INIT-5\", words = [\"The node ... a link\", \"opens a link\"] }",
+                "TP-INIT-1: of B-INIT-5, the purpose quotes the words twice",
+            ),
+        ] {
+            let p = edit(transport(), first, instead);
+            refused(&violations(CONFIGURATIONS, &p, ASP, TMP), why);
+        }
+        let mut structure = Structure::committed().unwrap();
+        structure.purposes[0].1.purposes[0].asks.clear();
+        structure.purposes[0].1.format_version = 1;
+        let found = check_structure(&Suite::committed().unwrap(), &structure);
+        refused(&found, "TP-INIT-1: asks nothing of any requirement");
+        refused(&found, "version 1, not wz-conformance-purposes version 2");
     }
 
     #[test]

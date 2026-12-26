@@ -428,21 +428,22 @@ fn model(suite: &Suite, structure: &Structure) -> Result<Model, String> {
                 record,
             });
         }
-        let message = format!("tmp_{word}_message");
+        // Not `_message`: a codec has a unit of that name generated for its record.
+        let pdu = format!("tmp_{word}_pdu");
         add_union(
             &mut model,
-            &message,
+            &pdu,
             format!(
                 "The messages the {word} tester sends (tmp.toml), one case each, numbered by their kinds."
             ),
-            format!("The cases of {message}: the messages' kinds."),
+            format!("The cases of {pdu}: the messages' kinds."),
             cases,
         )?;
-        largest = largest.max(model.codec_size(&message));
+        largest = largest.max(model.codec_size(&pdu));
         model.add(
             format!("tmp_{word}"),
             format!("What the {word} tester sends: one CBOR map whose key 0 holds the message."),
-            Def::Cbor { union: message },
+            Def::Cbor { union: pdu },
         )?;
     }
     model.add(
@@ -805,8 +806,8 @@ mod tests {
         let err = documents(&suite, &edited(&asp, TMP)).unwrap_err();
         assert_eq!(
             err,
-            "the union tmp_report, case SAMPLE: the record tmp_ind_sample declares the field \
-             kind, the key the union's tag is written under"
+            "the union tmp_request, case QUERY_REPLY: the record tmp_req_query_reply declares the \
+             field kind, the key the union's tag is written under"
         );
     }
 

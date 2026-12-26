@@ -182,6 +182,119 @@ fn a_change_is_told_in_picos_order_to_the_listeners_owed_it() {
     assert_eq!(log.taken(), [("transport", "ended"), ("link", "ended")]);
 }
 
+/// The rows of `rows` whose gate is made.
+fn made(rows: &ListenerRows<Heard>) -> Vec<usize> {
+    (0..ROWS).filter(|at| rows.made(*at).is_some()).collect()
+}
+
+/// An open makes no row's gate: the declare that first takes a row does, and the next listener of
+/// the row takes the same gate. Neither a change told nor a close reads a gate not made. Turned red
+/// by rows made with the listeners, or by a declare that makes the gate of a row again.
+#[test]
+fn a_rows_gate_is_made_by_the_declare_that_first_takes_it() {
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    assert!(made(&rows).is_empty(), "none by the open");
+    rows.tell(FaceEventKind::Up, &told(0));
+    let first = declare(&rows, ListenerPlane::Links, 0, "first", &log).expect("a row");
+    assert_eq!(made(&rows), [FIRST_LINK_ROW], "the row it took alone");
+    rows.undeclare(first);
+    assert!(!rows.listening(), "a gate made is no listener");
+    let next = declare(&rows, ListenerPlane::Links, 0, "next", &log).expect("the row it left");
+    assert_eq!(made(&rows), [FIRST_LINK_ROW], "the same row");
+    assert_eq!(
+        Some(next),
+        first.checked_add(ROWS),
+        "the row numbers on from its last, so its gate was not made again"
+    );
+    rows.tell(FaceEventKind::Up, &told(1));
+    drop(rows);
+    assert_eq!(
+        log.taken(),
+        [("first", "ended"), ("next", "heard"), ("next", "ended")],
+        "the listeners' own drop ends the one that stands"
+    );
+}
+
+/// A row whose gate another declare makes now is that declare's: one beside it takes the next row,
+/// and neither a change told nor a close waits for the gate. The CONTROL is the first row taken once
+/// its gate is no longer being made. Turned red by a declare that makes the gate of a row another
+/// has begun, or by a reader of a gate not made.
+#[test]
+fn a_row_whose_gate_another_declare_makes_is_passed_over() {
+    if MAX_LINK_EVENTS_LISTENERS < 2 {
+        return;
+    }
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    rows.ids[FIRST_LINK_ROW].store(MAKING, Ordering::Relaxed);
+    let beside = declare(&rows, ListenerPlane::Links, 0, "beside", &log).expect("the next row");
+    assert_ne!(row_of(beside), FIRST_LINK_ROW);
+    assert_eq!(
+        made(&rows),
+        [row_of(beside)],
+        "the other's is not made here"
+    );
+    rows.tell(FaceEventKind::Up, &told(0));
+    rows.close();
+    assert_eq!(log.taken(), [("beside", "heard"), ("beside", "ended")]);
+    rows.ids[FIRST_LINK_ROW].store(UNMADE, Ordering::Relaxed);
+    let first = declare(&rows, ListenerPlane::Links, 0, "first", &log).expect("a row");
+    assert_eq!(row_of(first), FIRST_LINK_ROW, "CONTROL: free to be made");
+}
+
+/// Two declares that come to one row whose gate is not made each end with a row of its own, whichever
+/// of them the row falls to, and neither waits for the other: the one that read the row as free to
+/// make finds it taken by one beside it and takes the next, and one that comes while the gate is
+/// being made passes it over. The second declare runs inside the first, between its steps, so no
+/// thread decides which comes first. Turned red by a declare that takes the row it read without asking
+/// whether another took it since: both would hold the first row, and the first's listener would be
+/// lost under the second.
+#[test]
+fn two_declares_at_one_unmade_row_each_take_a_row() {
+    if MAX_LINK_EVENTS_LISTENERS < 2 {
+        return;
+    }
+    for (step, outer, inner) in [
+        (UNMADE, FIRST_LINK_ROW + 1, FIRST_LINK_ROW),
+        (MAKING, FIRST_LINK_ROW, FIRST_LINK_ROW + 1),
+    ] {
+        let log = Arc::new(Log::default());
+        let rows = listeners(&SessionLimits::BUILD);
+        let second = core::cell::Cell::new(None);
+        let first = rows
+            .declare_beside(
+                ListenerPlane::Links,
+                heard(0, None, "first", &log),
+                |word| {
+                    if word == step && second.get().is_none() {
+                        second.set(declare(&rows, ListenerPlane::Links, 0, "second", &log));
+                    }
+                },
+            )
+            .ok()
+            .expect("a row");
+        let second = second.get().expect("the other declare's row");
+        assert_eq!(
+            (row_of(first), row_of(second)),
+            (outer, inner),
+            "the second came at the word {step}"
+        );
+        rows.tell(FaceEventKind::Up, &told(0));
+        let mut told_to = log.taken();
+        told_to.sort_unstable();
+        assert_eq!(
+            told_to,
+            [("first", "heard"), ("second", "heard")],
+            "both stand"
+        );
+        rows.undeclare(first);
+        assert_eq!(log.taken(), [("first", "ended")], "each by its own id");
+        rows.close();
+        assert_eq!(log.taken(), [("second", "ended")]);
+    }
+}
+
 /// The listeners of one plane are told a change in the order they were declared in, a departure as
 /// an arrival, while the planes are told a departure in the other order. CONTROL: the arrival, which
 /// a walk back along every row on a departure tells the same. Turned red by that walk, which tells
@@ -326,7 +439,7 @@ impl Drop for LooksAtGate {
     fn drop(&mut self) {
         let free = self
             .rows_and_id()
-            .and_then(|(rows, id)| Some(rows.row_of(id)?.1.gate.try_lock().is_some()));
+            .and_then(|(rows, id)| Some(rows.made(row_of(id))?.gate.gate.try_lock().is_some()));
         self.log.push(
             "looks",
             match free {

@@ -27,7 +27,7 @@ use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{LinkState, MadeIn, SessionCore, SessionLinkActions};
-use wz_session_core::session_init_params::SessionInitParams;
+use wz_session_core::session_init_params::LentInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "key-wire-forms")]
@@ -59,6 +59,8 @@ use crate::reassembly_rx::{
 };
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
+#[cfg(feature = "listen")]
+use crate::session_drive::PortLocator;
 use crate::session_drive::{
     DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
@@ -128,20 +130,25 @@ pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 
 /// The session of a link as its owner's row keeps it: the cell of the link's actions, and apart
 /// from it the session's kernel the actions reach by a reference that counts nothing
-/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
-/// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
-/// joins is held by both links' actions and may outlive the cell of the link the face came up on,
-/// so with `transport-multilink` the two are dropped apart as well (`RowSession::drop_cell`,
-/// `RowSession::drop_kernel`).
+/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared:
+/// the kernel holds nothing of the cell, and the actions' drop reaches no kernel. Laid out so too
+/// (`repr(C)`; `peer_row`, "Lines"): the kernel ends in what each send reads and the cell starts
+/// with it. The kernel of a face a second link joins is held by both links' actions and may
+/// outlive the cell of the link the face came up on, so with `transport-multilink` the two are
+/// dropped apart as well (`RowSession::drop_cell`, `RowSession::drop_kernel`).
+#[repr(C)]
 pub struct RowSession<R: SessionRuntime, T: TimeSource> {
-    cell: ActionsCell<R, T>,
     kernel: SessionCore<R, T>,
+    cell: ActionsCell<R, T>,
 }
 
 /// What the cell of a link's actions holds: the actions, and beside them the link's own state,
 /// which the actions reach by a reference that counts nothing, as they reach the session's kernel
 /// beside the cell ([`RowSession`]). The cell's drop drops the two in the order they are
 /// declared, the actions first, whose drop reaches no half.
+///
+/// Laid out as declared (`repr(C)`), the actions first (`peer_row`, "Lines").
+#[repr(C)]
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
@@ -508,7 +515,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 #[inline(always)]
 pub unsafe fn kernel_params<'p, T: TransportFaces>(
     session: NonNull<RowSessionOf<T>>,
-) -> ValuePlace<'p, SessionInitParams> {
+) -> ValuePlace<'p, LentInitParams> {
     // SAFETY: the caller's contract; the kernel is a field of the session's place.
     unsafe { SessionCore::params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
 }
@@ -530,7 +537,7 @@ pub unsafe fn kernel_params<'p, T: TransportFaces>(
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
+    (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -781,7 +788,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
-        (params, made_in): (ValueWritten<'_, SessionInitParams>, MadeIn),
+        (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -918,7 +925,10 @@ impl<T: TransportFaces> TransportState<T> {
     /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
     /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
     /// read inside it.
+    // Out of line: the statement is read into this frame alone, and has gone when the caller goes
+    // on to open a port, make a link or tell a face what the session holds.
     #[cfg(feature = "link-settings")]
+    #[inline(never)]
     pub fn life_times(
         &self,
         endpoint: &str,
@@ -931,7 +941,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// config's where it has none (`link-settings`).
     #[cfg(feature = "link-settings")]
     fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
-        self.link_settings.of(Some(endpoint)).carrier()
+        self.link_settings.carrier_of(endpoint)
     }
 
     /// The record of a link built in `place`, which its owner
@@ -1103,6 +1113,15 @@ impl<T: TransportFaces> TransportState<T> {
         self.links.listen(at, endpoint, row, named)
     }
 
+    /// Where each port that listens is reached, as another node is told it
+    /// (`LinkSupervisor::listening`): the end it is bound to with what its endpoint states.
+    #[cfg(feature = "listen")]
+    pub fn port_locators(&self) -> impl Iterator<Item = PortLocator<'_>> + '_ {
+        self.links
+            .listening_rows()
+            .map(|(row, at)| PortLocator::of(at, self.endpoints.listen_text(row)))
+    }
+
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
     /// for it, else `loss`, how its session's one record of the end reads
     /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
@@ -1136,7 +1155,7 @@ impl<T: TransportFaces> TransportState<T> {
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
-        params: ValueWritten<'_, SessionInitParams>,
+        params: ValueWritten<'_, LentInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         (place, records): (PumpPlace<'p, T>, ValuePlace<'r, K::Dispatch>),
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>

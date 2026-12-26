@@ -32,8 +32,13 @@ owner = "st-rx"
 # `hand_projected_push_held` does a projected key, they leave every other Push's frame: about 264 B by the sizes, not measured.
 # A stack frame by frame, with what lives past each call and whose it is: the note's section 9.5.
 # At fdb4c193ee4 against main 57d5640d7da: nostd +0, pdef +316, api +316, RAM +0, the price of the cold arms (note, section 8.1).
-# ST-RX3-7 repays 48 of it in each of the two and none of nostd's 80, which has no body named that pays it.
-# Open besides: the note's ST-RX3-11 (section 8.2). ST-RX3-10 is made by one-read-5b, and ST-RX3-4 is dropped.
+# ST-RX3-7 repays 48 of it in each of the two and none of nostd's 80, which ST-RX3-12 repays with 32 more,
+# and 128 of what each of the two then owed: 140 is left in each.
+# ST-RX3-7 on main, read by the measuring lane at d7609b62e75 against d1ca3bd473b, other commits among them: each receive 48
+# instructions less in the build of one thread and 50 to 55 less with threads, at any count of keys.
+# ST-RX3-10 is made by one-read-5b, ST-RX3-11 is on main by the declarations' own step, and ST-RX3-4 is dropped.
+# Not closed before the two that repay the RAM of ST-RX3-17b are on main (its row): +40 B a link of one thread until then.
+# Open: a message that is no repeat of the one before it, whose whole way costs more than the target's (note, section 9.6).
 estimate = [-400, 200]
 deletes = [
     "the row's gated flag and the placing left, each a word of its own",

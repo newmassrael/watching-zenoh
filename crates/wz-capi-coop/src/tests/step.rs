@@ -532,9 +532,9 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
 /// its life's due and its link's, and an instant that came, 0, while its link holds input, so the
 /// turn leaves the next step nothing to end by. The CONTROL is the rest told again once that input
 /// was read. Turned red by an answer that leaves the link's due out, or its life's, and by one that
-/// takes a row owing a step for one at rest (`Session::rests_until`). A build whose stacks keep a
-/// timer of their own has no row at rest.
-#[cfg(all(feature = "listen", not(feature = "quic")))]
+/// takes a row owing a step for one at rest (`Session::rests_until`). In a build with a link whose
+/// own layer keeps a timer (`wz_runtime_link_steps`) no row tells that it rests, and each answers 0.
+#[cfg(feature = "listen")]
 #[test]
 fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
     let sim = Sim::new(SEED);
@@ -543,6 +543,13 @@ fn a_row_answers_until_when_it_rests_and_0_while_its_link_holds_input() {
     sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
     sim.rest(&engine);
     let of_link = engine.up_row_rests_until(u64::MAX).expect("one link up");
+    if cfg!(wz_runtime_link_steps) {
+        assert_eq!(
+            of_link, 0,
+            "a link that may keep a timer is asked each step"
+        );
+        return;
+    }
     assert!(
         of_link > 1 && of_link != u64::MAX,
         "the link's own due: {of_link}"
@@ -734,6 +741,38 @@ fn a_step_is_refused_while_the_read_task_runs() {
         SessionDrive::step_once(&*engine, 0),
         Err(StepRefused::Closed)
     );
+}
+
+/// The read task runs from the first of its starts to the first of its stops, each made again
+/// changing nothing, a stop with no task left to wait for among them; a session closed as its task
+/// runs has none, whatever is started after. The CONTROL is the session opened, which runs none.
+/// Turned red by a stop that waits for a task that went, a stop that ends no run
+/// (`Session::end_run`), or a flag that does not read the close
+/// (`Session::read_task_is_running`).
+#[cfg(feature = "threads")]
+#[test]
+fn the_read_task_runs_from_its_first_start_to_its_first_stop_and_never_past_the_close() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let runs = || SessionDrive::read_task_is_running(&*engine);
+    assert!(!runs(), "CONTROL: no task was started");
+    SessionDrive::stop_read_task(&*engine).expect("a stop with no task to wait for");
+    for _ in 0..2 {
+        for _ in 0..2 {
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            assert!(runs(), "started");
+        }
+        for _ in 0..2 {
+            SessionDrive::stop_read_task(&*engine).expect("the task stops");
+            assert!(!runs(), "stopped");
+        }
+    }
+    SessionDrive::start_read_task(&*engine).expect("a read task");
+    SessionDrive::close(&*engine);
+    assert!(!runs(), "the close takes the task with it");
+    let _ = SessionDrive::start_read_task(&*engine);
+    assert!(!runs(), "a closed session runs none");
 }
 
 /// A step of a closed session is refused as closed, in a build of one thread too.

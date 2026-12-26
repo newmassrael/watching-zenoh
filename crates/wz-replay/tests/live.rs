@@ -23,6 +23,8 @@
 //! reads them once the tool's transport has closed, which the session tells
 //! after all it was sent on it: no test here waits on a clock.
 
+use wz_test_panics as _;
+
 use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::sync::{Arc, Condvar, Mutex};

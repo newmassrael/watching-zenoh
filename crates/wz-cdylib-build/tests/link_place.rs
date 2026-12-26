@@ -9,6 +9,8 @@
 
 #![cfg(unix)]
 
+use wz_test_panics as _;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

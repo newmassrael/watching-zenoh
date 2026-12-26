@@ -1,0 +1,16 @@
+title = "a put's head, hold and levels are read as they were written"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "publisher-stores-1225"
+change = "Icdcecc33e732761025e880ee36bcf228c8419e27"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+after = ["LC-K7"]
+# Images MEASURED at 376ed8699d2 over main 74feb83c2f1: nostd -200, api -644, pdef -500, RAM 0 in each.
+# ship is not measured.
+# A put in an open window MEASURED over the same main by stepping the processor, one thread: bare 951.8 to 890.8
+# instructions and 211.9 to 189.9 stores, with a priority of its own 1,755.8 to 1,556.8, stated express 2,976.2 to
+# 2,787.2. Threaded, over f356bf4dec7: bare 1,096.9 to 1,024.9 instructions and 233.8 to 211.8 stores.
+deletes = ["the enum a kept put's head was decoded into (Goes)", "the decoded copy of a write's stated quality (StatedQos)", "the second reference to a face's place in SiteSend"]

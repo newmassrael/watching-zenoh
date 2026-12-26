@@ -340,8 +340,8 @@ zenoh-pico's read is one body in both of its forms, its mutex calls compiled out
 
 | deleted, in that form | what did its work |
 |---|---|
-| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_reading`) |
-| the second body of `Session::end_pass`, a `session_turn` each pass | `Session::session_came`, one comparison with the word |
+| `walk_rows`' own hold and reading of the clock | the pass's reading (`Session::pass_at`) |
+| the second body of `Session::end_pass`, a `session_turn` each pass | `Session::session_due_us`, compared once with the pass's clock |
 | the second bodies of `Session::report_read` and `Session::due_us_unheld` | the one `report_read` of 3.7 |
 | `Timing::left_us`, and the ports' time to be listened on again in it | `Session::due_left_us`; `Timing::own_timers_us`, which the word is written from |
 | `QuietPass::lent` and `Waited::run` | the rows the wait found, lent as with threads |
@@ -508,7 +508,7 @@ No type, wrapper or place is added. The one function added answers for a method 
    each datagram where it queued it (`DatagramSocket::LENT_CAPACITY`) hands it inside a call:
    it keeps that call, at the same loop. 4a, on a branch: a take reads on from every unit its link
    holds whole, whatever the unit called, and `runs_on`, `loud` and `AfterRecord` go (section 5).
-5. **The turn in one loop.** The pieces of the turn go, and the walks beside it.
+5. **The turn in one loop.** The pieces of the turn go, and the walks beside it. In four, 6.1.
 
 Each step is landed as it is ready, its deltas written in the register row, with the tests of its
 area green and a unit test for each branch it adds. The replacement is judged at step 5: the five
@@ -523,6 +523,146 @@ pump's loop.
 
 The code starts too over OP-4 (one waker word a link), which moves `lend_wake`, `lend_heap_wake` and
 `beside_waited`.
+
+### 6.1 Step 5, by the tip that deletes each body
+
+Lines are those of main `57d5640d7da`, in `crates/wz-capi-coop/src/engine/direct.rs` where no file is
+named.
+
+| body | lines | deleted by |
+|---|---:|---|
+| `turn_rows`, `walk_rows`, `RowsWalked` | 181 | 5a: the pump's loop |
+| `FaceStep`, `RowStepped`, `Looked` | 34 | 5a: what the walk carries, `RowWalk` |
+| `wait_due` | 5 | 5a: `row_due_us` |
+| the pump, its wait and its gather for a session of one face where reads lead or a driver drives (`wz_one_face_read`) | 96 | 5a: the one-face read, whoever makes it |
+| `turn_marked`'s loop beside the pump's, `step_asks` beside `seat_wait` | 251 | 5b |
+| `rows_due_us`, the report's own walk of the dues | 23 | 5b |
+| `session_turn`, `serve_stepped`, `pass_reading`, `pass_books` | 130 | 5c |
+| `lead_read` and `step_lent` for a session of many faces and again for one | 137 | 5c |
+| `row_turn`, `step_due`, `step_owed` as calls apart | 38 | 5c |
+| `walk`, `walk_read`, `RowRx::take_held`, `RowRx::serve`, `LinkRx::stepped` | 350 | 5d |
+| `walk_beside`, `run_rx`, `ReadInput`, `ThroughInput` (`face_read/walk.rs`), `InputTurn` (`unicast_transport.rs`) | 192 | 5d |
+| `Asked` (`stream_link.rs`) and the call back out of the receive, `OnUnit` | 25 | 5d |
+
+What each body new to the receive since `4b5e47a8740` replaced, in the threads library, in bytes. A body
+split in two is read with its other half.
+
+| bodies | before | at `57d5640d7da` | what it is |
+|---|---:|---:|---|
+| `take_repeats` 4,939, `walk_behind_front` 2,555, `walk_lent` 167 | 9,162 | 7,661 | one body in three places |
+| `look` 3,606, `look_life` 3,359 | 6,376 | 6,965 | split for the stack a look's calls stand on |
+| `row_step` 4,035 | 3,226 | 4,035 | `row_turn` under another name |
+| `step_asks` 2,264, `turn_marked` 1,637 | 0 | 3,901 | a second way beside `pump` and `seat_wait`, whose old bodies stood: both gone by 5b |
+
+The step is complete when no body stands beside `pump` and `seat_wait` that does their work: one loop
+and one wait, chosen by nothing.
+
+What the step is to give back, read on the official board and not estimated here:
+
+| cell | behind by | whose |
+|---|---:|---|
+| a batch received with nothing beside the bytes, one thread (`receive-gathered`) | 6,928 against 6,645 with threads, up from 6,737 | S1 and S2 took it from 6,737 to 6,229; the rest came after `c159ebfe967` and is 5b's and 5d's |
+| a declaration of a subscriber received, with threads | about 1,000 | `lend_view` 459, `dispatch_declare_record` 404, `step_asks` 396, `step_at` 289; `step_asks` went with 5b, `lend_view` is 5d's, the other two are no body of this step |
+| four batches put with nothing beside the bytes, one thread | 45 to 285 | no body of this step: the kept put's (LC-K5, LC-K6) |
+
+**5a** has the walk say what its turns came to. `row_turn` answers whether the session stands; whether a
+row was looked at, when, and whether it was given to a thread of the read team lie in `RowWalk`, which each
+caller made four answers of. The session's timers are settled at the last look's reading of the clock,
+a group's look included. A session of one face has one read: where reads lead, the row lent to another
+read's step is left out of its wait, and a driver is handed the rows the read gathers.
+
+**5b** has one wait and one loop for every step. A step whose door found its look standing but for a
+mark (`Session::stands_quiet`) gathers nothing: the entries and the dues of that look are its own, its
+links' stack is asked which rows hold input, and the pump's loop passes the rows not told of. Any
+other step that waits for nothing gathers first and asks the stack in place of the wait
+(`Session::links_tell`). The look a turning step was made by is left to the steps after it, until the
+earliest due of what it turned, so a step after a message does not look again.
+
+| deleted by 5b | what does its work |
+|---|---|
+| `Session::step_asks`, `StepFinds`, `step_found` | `seat_wait`, which every other read waits by, then `links_tell` |
+| `Session::turn_marked`, `read_unmarked` | `Session::pump`, its loop told which rows are named |
+| `asks_after`, `look_after` | `Session::leaves_look`, which reads no row |
+| `stand_up`, `stands_up` | the end of the one read a program makes |
+| `session_came`, `ReaderOwn::others` | `session_due_us`; what `links_tell` answers of an entry that is no row's |
+| the walk of the dues in `rows_due_us` | `Session::look_rows`, the walk `seat_wait` makes |
+
+The four images hold neither body: their links are the kernel's, which never tell
+(`LinkWaits::TELLS`), and the code of a look that stands is left out of them. What moved there is the
+one body laid out anew, in bytes against main `a8f80274054`: `pump` -53 and `seat_wait` +24 in pdef
+and api, +98 and +16 in ship. 5c writes both again. 3,901 bytes of the threads library's two bodies
+above go from a build over the program's transport, and what `pump`, `seat_wait` and `links_tell` grew
+there is not measured yet.
+
+Of the bodies a message with a new key goes through (one thread, main `39031ca2ecd`, in instructions):
+5b deletes `turn_marked` 229; 5c `row_turn` 145; 5d `walk_read` 94, the call of `OnUnit` 206 and
+`take_held` 51. `lend_view`, `read_push` and `MsgPutView::read_into_with` are no body of this step.
+
+**5c** serves the session's entry from one body, whoever's turns moved it, and leads a pass from one
+body, however many faces the session takes.
+
+| deleted by 5c | what does its work |
+|---|---|
+| `Session::serve_stepped` | `Session::session_turn`, which reaches nothing of the seat's where the read stood up |
+| `Session::pass_reading`, two readings made by hand | `Session::pass_at` |
+| `Session::step_due` | `Session::step_owed`, which answers both |
+| `lead_read` and `step_lent` of a session of one face | the ones of a session of many |
+| `row_turn` as a call in one thread | lines of the pump's loop |
+
+Two bodies the table above gives to 5c stand. `Session::pass_books` is the entry of a build of one
+face, whose pump has no `end_pass`; it and `session_turn` share `serve_ledger`, and no build holds
+both. `Session::lead` keeps a form for one face: the form for many reads the tables of rows such a build
+does not carry (`ReadyRows`, `SessionDue`, the quiet look), which would cost it memory.
+
+**5d** turns the read of a link's input over: the walk asks the link for its next unit and tells it when
+the unit is done with, where the link called the session back from inside its receive. A unit lies where
+the link holds it between the two calls, so what was kept for the way out of the callback goes with it.
+
+A take ends at a record it leaves (a Query, a Reply, a run for the program). The walk hands that record
+with the take's frames gone, and the next take reads on in the unit the link still holds; a walk that
+ends first lets go of it (`FaceRx::end`). So the program's callback stands on the walk's frame and not
+on the take's.
+
+| the link's calls | what they do |
+|---|---|
+| `next_unit` | reads as far as the next whole unit, and holds it where it lies: in the buffer, in the stream's own place, or at the head of a lending socket's queue |
+| `unit_over` | passes the unit or keeps it, lets go of its place, and answers whether the link holds more |
+| `unit_after` | passes the unit for a session that reads on, and hands the next: a place that holds more stays the link's, and the front behind the unit is read once, as the next one's |
+
+| goes with 5d | why it stood |
+|---|---|
+| `OnUnit`, `SessionDatagramLink::lend` | the call back out of the receive |
+| `Asked`, `leave_lent`, `let_go_lent` | a record handed only once the receive had returned, its bytes still lying in the link |
+| `FaceRx::let_go`, `FaceRx::LEAVES_RECORDS`, `hand_left` | the walk's half of the same |
+| the second lend of a datagram a Query was left in | the walk reads on in the unit it holds |
+| `take_or_lose` beside `take_input`, `UdpPort::put_back` | a take of its own for the link's end, and a datagram put back behind its slot |
+
+As first landed it cost a gathered batch lines, where fewer had been estimated: read on
+`receive-gathered-keys-4`, one thread, the receive's bodies took 13 instructions fewer and about 5
+lines more, 4.4 of them `unit_over`, called for each batch. **5d2** adds `unit_after`, which lets go
+in line of a place its batch ends, and leaves `unit_over` to a buffer, a unit kept and a walk that
+ended; the front between two units of one place, read twice since 5d, is read once. The images grew by
+192 (nostd), 304 (pdef), 304 (api) and 288 (ship) at 5d; that is paid at the sum of the steps below.
+
+**5e** turns the rows a mark names with nothing gathered. The step's door read the look standing but
+for the marks (`Session::stands_quiet`); the pump reads the marks once more in the seat
+(`Session::rows_named`) and its loop takes the rows off the entries the seat holds, each entry's link
+named by its bit. A port's or a dial's mark is no row's: that step waits on the entries as they lie,
+as a dial answered since they were put names none of its own again.
+
+| deleted by 5e | what does its work |
+|---|---|
+| `links_tell` and the set of ready rows on a step a mark called for | the bit of each entry (`Session::next_named`) |
+| the marked arms of `pump_wait` | `rows_named`, before it |
+
+`links_tell` stays for a step that gathered its wait. What is left of the pump:
+
+| step | what goes |
+|---|---|
+| 5f | the walk of the rows on a step with nothing to do: the earliest due, the marks to look at and one word of flags lie together in one line of the session |
+
+The four images hold neither `links_tell` nor the look that stands, so 5e and 5f owe them what 5a and
+5d left from `row_step`, `walk_read` and the take alone.
 
 ## 7. Risks
 

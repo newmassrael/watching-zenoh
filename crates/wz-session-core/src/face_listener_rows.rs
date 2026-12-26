@@ -30,6 +30,8 @@
 //! [`FaceListener`]: crate::face_listener_rows::FaceListener
 //! [`FaceListeners`]: crate::face_plane::FaceListeners
 
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -98,8 +100,12 @@ fn hears(
     }
 }
 
-/// The word of a row no listener holds ([`ListenerGate::id`]).
-const FREE: usize = 0;
+/// The word of a row whose gate is not made ([`ListenerRows::ids`]).
+const UNMADE: usize = 0;
+/// The word of a row no listener holds, its gate made.
+const FREE: usize = 1;
+/// The word of a row whose gate a declare makes now, which then holds it. An id is past it.
+const MAKING: usize = 2;
 /// The word of a row whose listener was undeclared from inside its own call, which lets go of it
 /// as it returns.
 const RETIRED: usize = usize::MAX;
@@ -124,21 +130,24 @@ fn plane_of(at: usize) -> ListenerPlane {
     }
 }
 
+/// The id of the first listener of row `at`: past every word that names none.
+fn first_id(at: usize) -> usize {
+    ROWS.saturating_mul(MAKING.saturating_add(1))
+        .saturating_add(at)
+}
+
 /// What a row keeps behind its gate.
 struct Slot<P> {
-    /// The id of the last listener the row was given, and the row's own place before the first:
-    /// each is the one before it and [`ROWS`], so an id names its row and no later listener.
-    last: usize,
+    /// The id the next listener of the row is given: each is the one before it and [`ROWS`], so an
+    /// id names its row and no later listener.
+    next: usize,
     listening: Option<P>,
 }
 
-/// A row of the session's listeners. `gate` holds the listener and is held for the length of
-/// every call of it, so the thread that undeclares takes it out under it and knows nothing is
-/// running.
+/// The gate of a row of the session's listeners. `gate` holds the listener and is held for the
+/// length of every call of it, so the thread that undeclares takes it out under it and knows
+/// nothing is running.
 struct ListenerGate<P> {
-    /// The id of the listener the row holds, [`FREE`] or [`RETIRED`]: written under `gate`, but
-    /// for the mark of a listener undeclared from inside its own call, whose call holds it.
-    id: AtomicUsize,
     /// The word of the thread calling the closure now (`wz_platform::os::current_word`), `0`
     /// while none does: written by the caller under `gate`, read by an undeclare, which must not
     /// wait on `gate` when the call that holds it is its own thread's.
@@ -153,29 +162,37 @@ fn lock<T>(mutex: &Mutex<T>) -> CalledGuard<'_, T> {
     mutex.lock_called()
 }
 
-impl<P: FaceListener> ListenerGate<P> {
-    /// Row `row` of the listeners, held by none, made in `place`, where it stays: its lock is made
-    /// there ([`mutex_in`]).
+impl<P> ListenerGate<P> {
+    /// The gate of row `row` of the listeners, held by none, made in `place`, where it stays: its
+    /// lock is made there ([`mutex_in`]).
     ///
     /// # Safety
-    /// `place` is valid for writes of a `Self`, aligned for it and holds none; the row is not
+    /// `place` is valid for writes of a `Self`, aligned for it and holds none; the gate is not
     /// moved from it until it is dropped there.
     unsafe fn init_at(place: NonNull<Self>, row: usize) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // it is inside the place, and the lock is made there.
         unsafe {
-            addr_of_mut!((*at).id).write(AtomicUsize::new(FREE));
             addr_of_mut!((*at).calling).write(AtomicUsize::new(0));
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).gate)), |gate| {
                 gate.write(Slot {
-                    last: row,
+                    next: first_id(row),
                     listening: None,
                 })
             });
         }
     }
+}
 
+/// A row whose gate is made: the word of the listener it holds and the gate.
+struct Row<'a, P> {
+    /// The word of [`ListenerRows::ids`].
+    id: &'a AtomicUsize,
+    gate: &'a ListenerGate<P>,
+}
+
+impl<P: FaceListener> Row<'_, P> {
     /// Tell the row's listener, of `plane`, that the face of `told` came or went, as `kind` says,
     /// when it hears it: the listener `only` names, its history, or the one owed the change by its
     /// number. A listener undeclared from inside the call is let go of as it returns, with the gate
@@ -190,20 +207,17 @@ impl<P: FaceListener> ListenerGate<P> {
         kind: FaceEventKind,
         told: &NumberedRow,
     ) {
-        if self.id.load(Ordering::Relaxed) == FREE {
-            return;
-        }
-        let slot = lock(&self.gate);
+        let slot = lock(&self.gate.gate);
         let id = self.id.load(Ordering::Relaxed);
         let heard = slot.listening.as_ref().filter(|listener| {
             only.map_or(listener.since() <= told.at, |only| only == id)
                 && hears(*listener, plane, kind, &told.row)
         });
         if let Some(listener) = heard {
-            self.calling
-                .store(wz_platform::os::current_word(), Ordering::Relaxed);
+            let calling = &self.gate.calling;
+            calling.store(wz_platform::os::current_word(), Ordering::Relaxed);
             listener.call(plane, kind, told);
-            self.calling.store(0, Ordering::Relaxed);
+            calling.store(0, Ordering::Relaxed);
         }
         if self.id.load(Ordering::Relaxed) == RETIRED {
             self.free(slot);
@@ -225,13 +239,13 @@ impl<P: FaceListener> ListenerGate<P> {
             "a listener of the faces is let go of under a session's lock"
         );
         let names = |id: usize| only.is_none_or(|only| only == id);
-        if self.calling.load(Ordering::Relaxed) == wz_platform::os::current_word() {
+        if self.gate.calling.load(Ordering::Relaxed) == wz_platform::os::current_word() {
             if names(self.id.load(Ordering::Relaxed)) {
                 self.id.store(RETIRED, Ordering::Relaxed);
             }
             return;
         }
-        let slot = lock(&self.gate);
+        let slot = lock(&self.gate.gate);
         if names(self.id.load(Ordering::Relaxed)) {
             self.free(slot);
         }
@@ -256,7 +270,46 @@ impl<P: FaceListener> ListenerGate<P> {
 pub struct ListenerRows<P> {
     /// The most transport listeners and link listeners the session's limits admit.
     quotas: [Quota; 2],
-    rows: [ListenerGate<P>; ROWS],
+    /// The word of each row: the id of the listener it holds, else [`UNMADE`], [`FREE`],
+    /// [`MAKING`] or [`RETIRED`]. Written under the row's gate, but for a declare's [`MAKING`] and
+    /// for the mark of a listener undeclared from inside its own call, whose call holds the gate.
+    /// The words lie together, so a session no listener watches is read in them alone.
+    ids: [AtomicUsize; ROWS],
+    /// The gate of each row, made by the declare that first takes the row: an open whose program
+    /// declares no listener makes none.
+    gates: [GatePlace<P>; ROWS],
+}
+
+/// The place of a row's gate, which holds one once the row's word is past [`UNMADE`] and is not
+/// [`MAKING`].
+struct GatePlace<P>(UnsafeCell<MaybeUninit<ListenerGate<P>>>);
+
+// SAFETY: a gate is written in its place once, by the one declare that turned the row's word from
+// `UNMADE` to `MAKING`, and read only by one that then read a later word, stored after the write
+// (`Release`, read by `Acquire`); the gate itself is shared as a `ListenerGate` is.
+unsafe impl<P> Sync for GatePlace<P> where ListenerGate<P>: Sync {}
+
+impl<P> GatePlace<P> {
+    /// The gate of the place.
+    ///
+    /// # Safety
+    /// The gate was made here, as the row's word says.
+    unsafe fn gate(&self) -> &ListenerGate<P> {
+        // SAFETY: the caller's; the gate is never written whole again.
+        unsafe { (*self.0.get()).assume_init_ref() }
+    }
+}
+
+impl<P> Drop for ListenerRows<P> {
+    /// The gates made go, each with the listener it holds; a place none was made in holds nothing.
+    fn drop(&mut self) {
+        for (id, place) in self.ids.iter_mut().zip(&mut self.gates) {
+            if !matches!(*id.get_mut(), UNMADE | MAKING) {
+                // SAFETY: the word says the gate was made here, and it goes here alone.
+                unsafe { place.0.get_mut().assume_init_drop() };
+            }
+        }
+    }
 }
 
 impl<P: FaceListener> ListenerRows<P> {
@@ -265,13 +318,26 @@ impl<P: FaceListener> ListenerRows<P> {
     /// are held, for the caller to let go of past the engine's span; a listener undeclared from
     /// inside its own call holds its row until that call returns.
     pub fn declare(&self, plane: ListenerPlane, listener: P) -> Result<usize, P> {
+        self.declare_beside(plane, listener, |_| {})
+    }
+
+    /// [`Self::declare`], `beside` run where another declare may come between this one's steps on a
+    /// row whose gate is not made: once its word was read as [`UNMADE`], and once this declare turned
+    /// it to [`MAKING`], the word it is handed.
+    #[inline(always)]
+    fn declare_beside(
+        &self,
+        plane: ListenerPlane,
+        listener: P,
+        beside: impl Fn(usize),
+    ) -> Result<usize, P> {
         let [transports, links] = self.quotas;
         let quota = match plane {
             ListenerPlane::Transports => transports,
             ListenerPlane::Links => links,
         };
         let mut within = 0_usize;
-        for (at, row) in self.rows.iter().enumerate() {
+        for (at, (id, place)) in self.ids.iter().zip(&self.gates).enumerate() {
             if plane_of(at) != plane {
                 continue;
             }
@@ -281,68 +347,104 @@ impl<P: FaceListener> ListenerRows<P> {
             }
             // A row's gate is taken only while it is free, when no call holds it for longer than a
             // look: a call of this thread's own under way holds another.
-            if row.id.load(Ordering::Relaxed) != FREE {
+            match id.load(Ordering::Acquire) {
+                FREE => {}
+                // One declare makes the gate, and holds the row it made it for; another beside it
+                // finds the row held.
+                UNMADE => {
+                    beside(UNMADE);
+                    let first =
+                        id.compare_exchange(UNMADE, MAKING, Ordering::Relaxed, Ordering::Relaxed);
+                    if first.is_err() {
+                        continue;
+                    }
+                    beside(MAKING);
+                    // SAFETY: the word is this declare's, turned from unmade to making, so no gate
+                    // was made here and none reads the place until the word is stored below; the
+                    // listeners stay where they are until they drop (`FaceListeners::init_at`).
+                    unsafe {
+                        let gate = place.0.get().cast::<ListenerGate<P>>();
+                        ListenerGate::init_at(NonNull::new_unchecked(gate), at);
+                    }
+                }
+                _ => continue,
+            }
+            // SAFETY: made just above, or before the word read as free.
+            let gate = unsafe { place.gate() };
+            let mut slot = lock(&gate.gate);
+            // Taken by a declare beside this one since the word was read.
+            if slot.listening.is_some() {
                 continue;
             }
-            let mut slot = lock(&row.gate);
-            if row.id.load(Ordering::Relaxed) != FREE {
-                continue;
-            }
-            let id = match slot.last.checked_add(ROWS) {
-                Some(id) if id != RETIRED => id,
-                _ => ROWS.saturating_add(at),
+            let given = slot.next;
+            slot.next = match given.checked_add(ROWS) {
+                Some(next) if next != RETIRED => next,
+                _ => first_id(at),
             };
-            slot.last = id;
             slot.listening = Some(listener);
-            row.id.store(id, Ordering::Relaxed);
-            return Ok(id);
+            id.store(given, Ordering::Release);
+            return Ok(given);
         }
         Err(listener)
     }
 
     /// Tell listener `id` the face of `told` as its history reads it.
     pub fn tell_announced(&self, id: usize, told: &NumberedRow) {
-        if let Some((at, row)) = self.row_of(id) {
+        let at = row_of(id);
+        if let Some(row) = self.held(at) {
             row.tell(plane_of(at), Some(id), FaceEventKind::Up, told);
         }
     }
 
-    /// Undeclare listener `id`: let go of, as `ListenerGate::retire` says, when its row still
-    /// holds it.
+    /// Undeclare listener `id`: let go of, as `Row::retire` says, when its row still holds it.
     pub fn undeclare(&self, id: usize) {
-        if let Some((_, row)) = self.row_of(id) {
+        if let Some(row) = self.held(row_of(id)) {
             row.retire(Some(id));
         }
     }
 
-    /// The row listener `id` was given ([`Slot::last`]).
-    fn row_of(&self, id: usize) -> Option<(usize, &ListenerGate<P>)> {
-        let at = id.checked_rem(ROWS)?;
-        self.rows.get(at).map(|row| (at, row))
+    /// Row `at`, where a listener holds it.
+    fn held(&self, at: usize) -> Option<Row<'_, P>> {
+        self.made(at)
+            .filter(|row| row.id.load(Ordering::Relaxed) != FREE)
     }
+
+    /// Row `at`, where its gate is made.
+    fn made(&self, at: usize) -> Option<Row<'_, P>> {
+        let (id, place) = self.ids.get(at).zip(self.gates.get(at))?;
+        if matches!(id.load(Ordering::Acquire), UNMADE | MAKING) {
+            return None;
+        }
+        // SAFETY: the word read says the gate is made, and was stored after it.
+        let gate = unsafe { place.gate() };
+        Some(Row { id, gate })
+    }
+}
+
+/// The row listener `id` was given ([`Slot::next`]); past the rows in a build that holds none.
+fn row_of(id: usize) -> usize {
+    id.checked_rem(ROWS).unwrap_or(ROWS)
 }
 
 impl<P: FaceListener> FaceListeners for ListenerRows<P> {
     unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
         // SAFETY: the caller's: `at` is valid for writes of the listeners, which stay there; each
-        // field, and each row of the rows' array, is written once where it lies.
+        // field is written once where it lies, but for the gates, which hold none yet. A word of
+        // zero bytes is `UNMADE`.
         unsafe {
             addr_of_mut!((*at).quotas).write([
                 limits.max_transport_events_listeners(),
                 limits.max_link_events_listeners(),
             ]);
-            let rows = addr_of_mut!((*at).rows).cast::<ListenerGate<P>>();
-            for row in 0..ROWS {
-                ListenerGate::init_at(NonNull::new_unchecked(rows.add(row)), row);
-            }
+            addr_of_mut!((*at).ids).write_bytes(0, 1);
         }
     }
 
     fn listening(&self) -> bool {
-        self.rows
+        self.ids
             .iter()
-            .any(|row| row.id.load(Ordering::Relaxed) != FREE)
+            .any(|id| id.load(Ordering::Relaxed) > MAKING)
     }
 
     fn tell(&self, kind: FaceEventKind, told: &NumberedRow) {
@@ -351,8 +453,10 @@ impl<P: FaceListener> FaceListeners for ListenerRows<P> {
         // Ended by the row it began at, not by a count of the rows, which the compiler lays out as
         // one call for each row.
         let mut at = first;
-        while let Some(row) = self.rows.get(at) {
-            row.tell(plane_of(at), None, kind, told);
+        while at < ROWS {
+            if let Some(row) = self.held(at) {
+                row.tell(plane_of(at), None, kind, told);
+            }
             at = at.wrapping_add(1);
             if at == ROWS {
                 at = 0;
@@ -364,7 +468,8 @@ impl<P: FaceListener> FaceListeners for ListenerRows<P> {
     }
 
     fn close(&self) {
-        for row in &self.rows {
+        // A free row's gate too: a declare under way holds it until its listener is written.
+        for row in (0..ROWS).filter_map(|at| self.made(at)) {
             row.retire(None);
         }
     }

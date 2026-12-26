@@ -230,9 +230,8 @@ pub struct MulticastConfig {
     /// `codec-declare` has no member declarations to keep apart.
     pub scope_members: bool,
     /// The rules the records of the group's members are judged by: the group's link's
-    /// (`crate::session_init_params::LinkRxConf::chain_rules`), a Reply's chain read as the
-    /// group's `reply-ext-chain` policy says, where the config is a group session's
-    /// (`Self::of_group`); the build's for one built of the lease alone.
+    /// (`crate::session_init_params::LinkRxConf::chain_rules`) where the config is a group
+    /// session's (`Self::of_group`); the build's for one built of the lease alone.
     pub chain_rules: crate::ext_admit::ChainRules,
     /// What a member's JOIN of terms it can no longer be read by does (`known-peer-mismatch`,
     /// [`MulticastDispatcher::meet_join`]): the group's session's where the config is a group
@@ -362,10 +361,7 @@ impl MulticastConfig {
             lease_ms: params.lease_ms,
             max_sessions: params.max_sessions,
             scope_members,
-            chain_rules: params
-                .link_rx
-                .chain_rules
-                .reading_replies_by(params.policy.reply_ext_chain()),
+            chain_rules: params.link_rx.chain_rules,
             known_peer_mismatch: crate::policy_binding::Bound::inside(
                 params.policy.known_peer_mismatch(),
             ),
@@ -1580,6 +1576,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.sink.leaves_long_request(wire)
+    }
+
     fn end_records(&mut self) {
         self.sink.end_records()
     }
@@ -2544,7 +2544,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let Some(idx) = self.peers.iter().position(|row| row.is_free()) {
             return Some(idx);
         }
-        if Grow::GROWS && !self.peers.has_fixed_left() {
+        if Grow::GROWS {
             let grown = self.peers.len().saturating_sub(MAX_PEERS);
             if grown >= self.seated as usize {
                 if !room() {
@@ -4804,25 +4804,6 @@ mod tests {
             JoinOutcome::Refreshed
         );
         assert_eq!(d.join_refusals(), 2);
-    }
-
-    /// Where the member rows are taken on use, a JOIN whose row the allocator refuses is turned
-    /// away as one that finds the table full, and counted, and the member's next JOIN, given its
-    /// row, is admitted to it. Turned red by a member admitted with no row, or a refusal that
-    /// goes uncounted.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_join_whose_row_the_heap_refuses_is_turned_away() {
-        let mut d = running_table::<2, crate::table_growth::OnUseTable>(
-            MulticastConfig::new(5_000),
-            NoKeys,
-        );
-        let refused = crate::test_heap::refused(|| d.ingest_join(ZID_A, SRC_A, sn0(), 0));
-        assert_eq!(refused, JoinOutcome::Refused(JoinRefuse::PeerTableFull));
-        assert_eq!((d.active_peers(), d.join_refusals()), (0, 1));
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 1), JoinOutcome::Admitted);
-        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 1), JoinOutcome::Admitted);
-        assert_eq!(d.active_peers(), 2);
     }
 
     /// A source address of its own per member, for the tables that hold more than three.

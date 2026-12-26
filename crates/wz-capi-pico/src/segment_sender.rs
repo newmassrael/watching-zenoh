@@ -40,7 +40,8 @@
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
-use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard};
+use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard, ONE_THREAD};
+use wz_platform::sync::ThreadsLock;
 use wz_session_core::sentence;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
@@ -51,7 +52,7 @@ use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put, z_publisher_put_options_default,
     z_publisher_put_options_t, z_timestamp_t,
 };
-use crate::refusal_slot::{clear_refusal, write_refusal};
+use crate::refusal_slot::{clear_refusal, tell_refusal, write_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -208,6 +209,21 @@ fn locked(sender: &ThreadsMutex<SegmentSender>) -> ThreadsMutexGuard<'_, Segment
     sender.lock()
 }
 
+/// `reach` run on the process's pools, where a split joins its pieces. In a build of one thread the
+/// pools' lock is that build's own and keeps none out, and two senders' splits may stand on two
+/// threads at once, each under its own sender's lock alone: they are kept apart by this one, which
+/// no other call takes. Every other call that reaches the pools is under the arm's rule of one call
+/// at a time (`session.h`), and pays nothing for the splits. In any other build the pools' own lock
+/// does it.
+fn beside_other_splits<R>(reach: impl FnOnce() -> R) -> R {
+    static JOINS: ThreadsLock<()> = ThreadsLock::new(());
+    if ONE_THREAD {
+        JOINS.with(|()| reach())
+    } else {
+        reach()
+    }
+}
+
 /// A NUL-terminated UTF-8 argument; `None` when it is not UTF-8.
 ///
 /// # Safety
@@ -341,7 +357,7 @@ unsafe fn split_reporting(
             },
         ),
         Err(SplitError::Refused(why)) => {
-            write_refusal(refusal, &sentence![why]);
+            tell_refusal(refusal, why.sentence());
             return Z_EINVAL;
         }
         Err(SplitError::Emit {
@@ -350,19 +366,10 @@ unsafe fn split_reporting(
             sent,
             pieces,
         }) => {
-            write_refusal(
+            tell_refusal(
                 refusal,
-                &sentence![
-                    "piece ",
-                    sent.saturating_add(1),
-                    " of ",
-                    pieces,
-                    " of transfer ",
-                    transfer,
-                    " was not sent (code ",
-                    error,
-                    "); the transfer number is used"
-                ],
+                c"a piece was not sent: the code returned says why, and the result how many went \
+                  before it; the transfer number is used",
             );
             (
                 error,
@@ -516,10 +523,13 @@ pub unsafe extern "C" fn zext_segment_sender_split(
         let hand = |header: &[u8], chunk: &[u8]| -> Result<(), ZResult> {
             // The piece is joined where a payload's bytes are kept, so the door takes no area of
             // its own for the largest piece a caller's chunk could make.
-            let piece = ByteBuf::copy_of_parts(&[header, chunk])
-                .map_err(|no_room| crate::bytes::no_room_code(no_room))?;
-            let piece = piece.flat().unwrap_or_default();
-            match emit(piece.as_ptr(), piece.len(), context) {
+            let joined = beside_other_splits(|| ByteBuf::copy_of_parts(&[header, chunk]))
+                .map_err(crate::bytes::no_room_code)?;
+            let piece = joined.flat().unwrap_or_default();
+            // With no lock of the splits held, as the callback may split on another sender.
+            let answer = emit(piece.as_ptr(), piece.len(), context);
+            beside_other_splits(|| drop(joined));
+            match answer {
                 Z_OK => Ok(()),
                 code => Err(code),
             }

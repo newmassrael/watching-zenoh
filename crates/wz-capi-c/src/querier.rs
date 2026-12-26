@@ -768,7 +768,7 @@ pub unsafe extern "C" fn z_internal_querier_null(this_: *mut z_owned_querier_t) 
 /// The owner a querier's gets are asked for: its handle, which stays where it is from its
 /// declaration to its undeclaration.
 fn owner_of(held: &QuerierState) -> wz_capi_port::GetsOwner {
-    wz_capi_port::GetsOwner::of_place(held)
+    wz_capi_port::GetsOwner::of_querier(held)
 }
 
 /// End every get the querier asked that is still pending, as upstream's undeclaration removes
@@ -965,8 +965,8 @@ mod tests {
 }
 
 /// A querier of the registry asks through the session's engine.
-// The tests open a peer that listens, which a build does with `peer`.
-#[cfg(all(test, feature = "peer"))]
+// The tests open a peer with nothing to open, which only `listen-in-background` starts.
+#[cfg(all(test, feature = "peer", feature = "listen-in-background"))]
 mod engine_tests {
     use std::ffi::CString;
 

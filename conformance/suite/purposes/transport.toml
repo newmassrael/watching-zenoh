@@ -6,18 +6,28 @@
 # crates/wz-conformance-suite defines every field and holds the file to the requirements, the
 # PICS, the configurations and the primitives.
 #
+# `asks` is what of the requirements the verdict rests on, each part by the words the requirement has
+# for it: the words as they stand, or a longer part by its first and last words with ` ... ` between.
 # `with` is the initial condition, `when` the stimulus and `then` the observation that decides the
 # verdict. The lower tester ("LT") observes and stimulates the wire; the upper tester ("UT") is
 # reached only through the primitives listed in `primitives`. A purpose's selection is its
 # configuration's, and with its own `selection` when it states one.
 
 format = "wz-conformance-purposes"
-format_version = 1
+format_version = 2
 part = "transport"
 
 [[purpose]]
 id = "TP-INIT-1"
-requirements = ["B-INIT-5", "B-INIT-1", "B-INIT-3", "B-ENC-4", "B-ENC-5"]
+asks = [
+    { of = "B-INIT-5", words = ["The node ... message on it."] },
+    { of = "B-INIT-1", words = ["Init: header flags A (bit 5, set on InitAck)", "Then the version byte ... the role in bits 1 and 0", "the zenoh id."] },
+    { of = "B-INIT-3", words = ["The version byte of an Init", "is 0x09."] },
+    { of = "B-ENC-4", words = ["from one to sixteen bytes. ... minus one."] },
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits", "0b10 client."] },
+    { of = "B-ENC-6", words = ["A transport message starts ... the message's flags."] },
+    { of = "B-ENC-7", words = ["The transport message ids are", "Init 0x01"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle and the LT listens on the locator the implementation is given."
@@ -26,7 +36,10 @@ then = "The first message the LT reads on the new link is an Init with A clear, 
 
 [[purpose]]
 id = "TP-INIT-2"
-requirements = ["B-INIT-2", "B-INIT-1"]
+asks = [
+    { of = "B-INIT-2", words = ["A resolution is two bits ... a batch size of 65535 bytes."] },
+    { of = "B-INIT-1", words = ["S (bit 6, size parameters follow)", "When S is set: ... two bytes, little-endian."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle."
@@ -35,7 +48,10 @@ then = "The InitSyn either carries S with the resolutions and batch size the PIC
 
 [[purpose]]
 id = "TP-INIT-3"
-requirements = ["B-INIT-8"]
+asks = [
+    { of = "B-INIT-8", words = ["The node that opened the link ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle, and the LT is made to answer with resolutions larger than the implementation states."
@@ -43,8 +59,85 @@ when = "The UT opens a client session, and the LT answers its InitSyn with an In
 then = "The implementation sends a Close of reason invalid (0x02) and no OpenSyn, and the UT's open is confirmed with a result other than ok."
 
 [[purpose]]
+id = "TP-INIT-4"
+asks = [
+    { of = "B-INIT-7", words = ["A node ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn of the version 0x08."
+then = "The implementation answers with a Close of reason invalid (0x02), and with no InitAck."
+
+[[purpose]]
+id = "TP-INIT-5"
+asks = [
+    { of = "B-INIT-8", words = ["For each ... than the InitSyn did"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose two resolutions are 8 bits."
+then = "The InitAck states 8 bits for both."
+
+[[purpose]]
+id = "TP-INIT-6"
+asks = [
+    { of = "B-INIT-8", words = ["For each of the two resolutions", "The node that opened the link ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle, and the LT is made to answer with resolutions larger than the implementation states."
+when = "The UT opens a client session, and the LT answers its InitSyn with an InitAck whose request id resolution is one step wider than the InitSyn's."
+then = "The implementation sends a Close of reason invalid (0x02) and no OpenSyn, and the UT's open is confirmed with a result other than ok."
+
+[[purpose]]
+id = "TP-INIT-7"
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "0b11 is reserved, and a receiver refuses the message that holds it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose role field is 0b11."
+then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."
+
+[[purpose]]
+id = "TP-INIT-8"
+asks = [
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "QoS id 0x1 unit,"] },
+    { of = "B-EXT-1", words = ["0b00 unit"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle and the LT listens on the locator the implementation is given."
+when = "The UT opens a client session that dials the LT."
+then = "The InitSyn the LT reads has an extension of the id 0x1 that is a unit and whose M is clear."
+
+[[purpose]]
+id = "TP-INIT-9"
+asks = [
+    { of = "B-INIT-2", words = ["An Init without S states the defaults: 32-bit frame sequence numbers, 32-bit request ids"] },
+    { of = "B-INIT-8", words = ["For each ... than the InitSyn did"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn that leaves S clear."
+then = "The InitAck states no more than 32 bits for either resolution, or leaves S clear."
+
+[[purpose]]
 id = "TP-OPEN-1"
-requirements = ["B-OPEN-4", "B-OPEN-1"]
+asks = [
+    { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
+    { of = "B-OPEN-1", words = ["Open: header flags ... the cookie as a byte sequence;"] },
+    { of = "B-INIT-1", words = ["On InitAck only, the cookie as <u8;z16>."] },
+    { of = "B-ENC-1", words = ["A variable-length integer ... every byte but the last."] },
+    { of = "B-ENC-7", words = ["Open 0x02"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle."
@@ -53,16 +146,23 @@ then = "The implementation's next message is an OpenSyn whose cookie is the Init
 
 [[purpose]]
 id = "TP-OPEN-2"
-requirements = ["B-OPEN-5"]
+asks = [
+    { of = "B-OPEN-5", words = ["A node ... not established."] },
+]
 configuration = "CF-UC-LT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation listens on the locator the LT dials."
-when = "The LT sends an InitSyn, receives the InitAck, and sends an OpenSyn whose cookie differs from the InitAck's in one byte."
-then = "The implementation sends no OpenAck, and no Frame of a session follows on the link."
+when = "The LT sends an InitSyn, receives the InitAck, and sends an OpenSyn whose cookie is not the InitAck's."
+then = "The implementation sends no OpenAck, and no message of a session follows on the link: a Close at most."
 
 [[purpose]]
 id = "TP-EXT-1"
-requirements = ["B-EXT-3", "B-EXT-1", "B-EXT-2"]
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
+    { of = "B-EXT-1", words = ["An extension starts with one header byte", "bits 6 and 5 are the body's encoding", "0b10 byte sequence", "bit 4 is M ... the extension id."] },
+    { of = "B-EXT-2", words = ["A byte-sequence extension's body is a variable-length integer length", "followed by that many bytes."] },
+    { of = "B-INIT-1", words = ["and Z.", "Then the extensions when Z is set."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle."
@@ -71,7 +171,10 @@ then = "The implementation sends an OpenSyn: it read past the unknown extension.
 
 [[purpose]]
 id = "TP-EXT-2"
-requirements = ["B-EXT-4"]
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+    { of = "B-EXT-1", words = ["bit 4 is M (the extension is mandatory)"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle."
@@ -79,26 +182,105 @@ when = "The UT opens a client session, and the LT answers with an InitAck carryi
 then = "The implementation sends no OpenSyn for that InitAck."
 
 [[purpose]]
+id = "TP-EXT-3"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-EXT-1", words = ["bit 7 is Z (another extension follows this one)", "bits 6 and 5 ... 0b10 byte sequence"] },
+    { of = "B-EXT-2", words = ["A unit extension has no body. ... one variable-length integer."] },
+    { of = "B-OPEN-1", words = ["and Z.", "then the extensions when Z is set."] },
+    { of = "B-FRAME-1", words = ["and Z", "the extensions when Z is set"] },
+    { of = "B-PUSH-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-PUT-1", words = ["and Z.", "the extensions when Z is set;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established with an OpenAck carrying two extensions of ids the base does not define, M clear, a unit and a 64-bit integer, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Frame with a Push on a/b, in which the Frame, the Push and the Put each carry such extensions: a 64-bit integer, a byte sequence, and a unit followed by a byte sequence."
+then = "The UT indicates the sample of the Push."
+
+[[purpose]]
+id = "TP-EXT-4"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-REQ-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-QUERY-1", words = ["and Z.", "and the extensions when Z is set:"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b in which the Request and the Query each carry an extension of an id the base does not define, M clear, a byte sequence and a 64-bit integer."
+then = "The UT indicates the query."
+
+[[purpose]]
+id = "TP-EXT-5"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-RESP-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-RESP-2", words = ["header flag Z", "and the extensions when Z is set."] },
+    { of = "B-REPLY-1", words = ["and Z", "the extensions when Z is set"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/b."
+when = "The LT answers the Request it reads with a Response in which the Response, the Reply and the Put each carry an extension of an id the base does not define, M clear, a unit, a byte sequence and a 64-bit integer, and with a ResponseFinal carrying one, a 64-bit integer."
+then = "The UT indicates the reply, then the end of the get."
+
+[[purpose]]
+id = "TP-EXT-6"
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-DECL-1", words = ["and Z", "the extensions when Z is set"] },
+    { of = "B-DECL-3", words = ["and Z.", "then the extensions."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under expression id 7, with an extension of an id the base does not define, M clear, on the Declare, a byte sequence, and one on the declaration, a unit; then it sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."
+
+[[purpose]]
 id = "TP-BATCH-1"
-requirements = ["B-BATCH-1", "B-BATCH-3"]
+asks = [
+    { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
+    { of = "B-BATCH-3", words = ["A Frame's network messages ... to the end of the batch"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established between the implementation and the LT, and the UT has declared a subscriber on a/b."
 when = "The LT writes, as one batch with its two length bytes, a Frame holding two Pushes on a/b, and splits the batch's bytes over two writes at a point inside the second Push."
-then = "The UT indicates two samples, in the order the Frame holds them."
+then = "The UT indicates two samples, in the order the Frame holds them, and next that of a Push the LT sends in a batch of its own."
 
 [[purpose]]
 id = "TP-BATCH-2"
-requirements = ["B-BATCH-5"]
+asks = [
+    { of = "B-BATCH-5", words = ["A sender sends ... in the peer's Init"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SESSION-PUT"]
 with = "A session is established in which the LT stated a batch size of 512 bytes."
-when = "The UT puts a payload of 2000 bytes on a/b."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block."
 then = "No batch the implementation sends on the link is larger than 512 bytes, and the payload reaches the LT in Fragments."
 
 [[purpose]]
+id = "TP-BATCH-3"
+asks = [
+    { of = "B-BATCH-3", words = ["A batch holds ... message begins."] },
+    { of = "B-ENC-7", words = ["No network message id is one of them."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT writes one batch of a Frame, a second Frame, a KeepAlive and a third Frame, each Frame with a Push on a/b."
+then = "The UT indicates three samples, in the order of the Frames."
+
+[[purpose]]
 id = "TP-KA-1"
-requirements = ["B-KA-2", "B-KA-1"]
+asks = [
+    { of = "B-KA-2", words = ["A node sends ... its lease."] },
+    { of = "B-KA-1", words = ["KeepAlive: the header byte alone"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "A session is established, and the UT requests nothing more."
@@ -106,8 +288,108 @@ when = "The link stays idle for three of the implementation's leases."
 then = "The implementation sends KeepAlives, each no later than the lease divided by the PICS's T-KA-PER-LEASE after its last message, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
+id = "TP-KA-2"
+asks = [
+    { of = "B-KA-1", words = ["KeepAlive: ... when Z is set."] },
+    { of = "B-ENC-7", words = ["KeepAlive 0x04"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease longer than the test case, and the UT requests nothing more."
+when = "The LT sends nothing more."
+then = "The LT reads a KeepAlive: a header byte of id 0x04 whose bits 6 and 5 are clear, with extensions only when Z is set. When it comes is what TP-KA-1 judges."
+
+[[purpose]]
+id = "TP-KA-3"
+asks = [
+    { of = "B-KA-1", words = ["KeepAlive: ... when Z is set."] },
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
+    { of = "B-ENC-6", words = ["On every transport message ... fixed fields."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a KeepAlive, one with Z set and an extension of an id the base does not define, M clear, and then a Frame of the next sequence number with a Push on a/b."
+then = "The UT indicates the sample: the implementation read both KeepAlives, and neither took a sequence number."
+
+[[purpose]]
+id = "TP-KA-4"
+asks = [
+    { of = "B-KA-3", words = ["A node that has more than one link ... on another."] },
+]
+configuration = "CF-UC-FOUR-DIAL"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a peer session that listens, and lt1 has established a session with it, in which it stated a lease longer than the test case."
+when = "lt2, lt3 and lt4 each establish a session, two seconds after the one before; lt1 sends nothing more."
+then = "lt1 reads a KeepAlive, or any other message at least once in each lease the implementation states, for two leases."
+
+[[purpose]]
+id = "TP-CLOSE-1"
+asks = [
+    { of = "B-CLOSE-3", words = ["A node that closes ... reason generic", "and nothing after it."] },
+    { of = "B-CLOSE-1", words = ["Close: header flags", "and Z, bit 6 reserved. Then one reason byte"] },
+    { of = "B-CLOSE-2", words = ["The Close reasons: generic 0x00"] },
+    { of = "B-ENC-7", words = ["Close 0x03"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SESSION-CLOSE"]
+with = "A session of one link is established."
+when = "The UT closes the session."
+then = "The LT reads a Close of reason generic (0x00) whose bit 6 is clear, with S set or clear, and nothing after it on the link."
+
+[[purpose]]
+id = "TP-CLOSE-2"
+asks = [
+    { of = "B-CLOSE-4", words = ["What a node took ... ends the link."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT", "SESSION-CLOSE"]
+with = "A session is established, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts three payloads on a/b with congestion control block, and closes the session as its next request."
+then = "The LT reads the three Pushes in the order of the puts, and no Close before the last of them. That a Close comes is what TP-CLOSE-1 judges."
+
+[[purpose]]
+id = "TP-CLOSE-3"
+asks = [
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on"] },
+    { of = "B-CLOSE-1", words = ["S (bit 5, the whole session closes"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason unresponsive (0x06) with S set, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+
+[[purpose]]
+id = "TP-CLOSE-4"
+asks = [
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on", "The reason changes nothing of this."] },
+    { of = "B-CLOSE-1", words = ["S (bit 5, ... clear, only the link)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason generic (0x00) with S clear, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+
+[[purpose]]
+id = "TP-CLOSE-5"
+asks = [
+    { of = "B-CLOSE-1", words = ["then the extensions when Z is set."] },
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on"] },
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason unresponsive (0x06) with S set, and with Z set and an extension of an id the base does not define, M clear, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+
+[[purpose]]
 id = "TP-LEASE-1"
-requirements = ["B-LEASE-1"]
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "A session is established in which the LT stated a lease of 2000 milliseconds."
@@ -116,7 +398,11 @@ then = "The implementation closes the link once 2000 milliseconds have passed wi
 
 [[purpose]]
 id = "TP-SN-1"
-requirements = ["B-SN-2", "B-FRAME-1"]
+asks = [
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... is not zero"] },
+    { of = "B-FRAME-1", words = ["Frame: header flags R (bit 5, the reliable channel;", "Then the sequence number as a variable-length integer", "and the network messages (B-BATCH-3)."] },
+    { of = "B-ENC-7", words = ["Frame 0x05"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
@@ -124,8 +410,106 @@ when = "The LT sends a reliable Frame with a Push on a/b, then a Frame of the sa
 then = "The UT indicates the first sample only."
 
 [[purpose]]
+id = "TP-SN-2"
+asks = [
+    { of = "B-SN-2", words = ["where b comes after a", "modulo that many."] },
+    { of = "B-INIT-8", words = ["and the session runs at the value the InitAck states."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits and whose OpenAck states the initial sequence number 127, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the sequence number 127 with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The UT indicates both samples, the first Frame's first."
+
+[[purpose]]
+id = "TP-SN-3"
+asks = [
+    { of = "B-SN-1", words = ["On each channel the sequence number of a Frame", "is one more ... 2^7 - 1 for 8 bits,"] },
+    { of = "B-OPEN-6", words = ["The initial sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with congestion control block, again and again, each time once the LT has read the Push of the put before."
+then = "The first Frame the LT reads on a channel is of the initial sequence number the OpenSyn states, which is 127 at most, and each one after it of the next number, 0 after 127."
+
+[[purpose]]
+id = "TP-SN-4"
+asks = [
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... modulo that many."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, and the UT has declared a subscriber on a/b."
+when = "The LT sends Frames of the reliable channel, each with a Push on a/b, of a sequence number, of the one 63 after it, of the one 64 after that, of the one before the second, and of the one after the second."
+then = "The UT indicates the samples of the first, the second and the last Frame, and no other."
+
+[[purpose]]
+id = "TP-SN-5"
+asks = [
+    { of = "B-SN-2", words = ["on the same channel"] },
+    { of = "B-SN-1", words = ["A channel is one reliability"] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+    { of = "B-FRAME-1", words = ["R (bit 5, ... and Z"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Frame of the reliable channel and one of the best-effort channel, both of the initial sequence number, and one of the reliable channel of the next, each with a Push on a/b."
+then = "The UT indicates the sample of each Frame, in their order."
+
+[[purpose]]
+id = "TP-SN-6"
+asks = [
+    { of = "B-SN-2", words = ["where b comes after a", "modulo that many."] },
+    { of = "B-SN-1", words = ["and 0 after the largest. ... 2^63 - 1 for 64 bits."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states the frame sequence number resolution of the PICS (T-FSN-RES) and whose OpenAck states the largest number of it, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the largest sequence number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The UT indicates both samples, the first Frame's first."
+
+[[purpose]]
+id = "TP-SN-7"
+asks = [
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority.", "On each channel the sequence number of a Frame", "is one more ... on the same channel,"] },
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame", "is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority", "A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and whose InitAck states sequence numbers of 8 bits. The LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with congestion control block, of the priorities 2 and 5 by turns, each time once the LT has read the Push of the put before."
+then = "Of the reliable Frames whose QoS extension is of the priority 2, the first the LT reads is of the initial sequence number the OpenSyn states and each one after it of the next number, and so it is of those of the priority 5, which have that extension of 5 or none."
+
+[[purpose]]
+id = "TP-SN-8"
+asks = [
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame", "is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority", "A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... on the same channel,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends reliable Frames, each with a Push on a/b: one of the priority 2 and one with no QoS extension, both of the initial sequence number, then one of the priority 5 and that number, and one of the priority 5 and the next."
+then = "The UT indicates the samples of the first, the second and the last Frame, and not that of the third."
+
+[[purpose]]
 id = "TP-FRAG-1"
-requirements = ["B-FRAG-4", "B-FRAG-1"]
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-FRAG-1", words = ["Fragment: ... M (bit 6, more fragments follow)", "Then the sequence number as a variable-length integer", "and the fragment's bytes ... the end of the batch."] },
+    { of = "B-ENC-1", words = ["A variable-length integer ... every byte but the last."] },
+    { of = "B-ENC-3", words = ["A byte sequence ... that many bytes"] },
+    { of = "B-PUT-1", words = ["Put: header flags", "and the payload as <u8;z32>."] },
+    { of = "B-ENC-7", words = ["Fragment 0x06"] },
+]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
@@ -133,19 +517,235 @@ when = "The LT sends a Push on a/b of 3000 bytes as three Fragments of the relia
 then = "The UT indicates one sample whose payload is the 3000 bytes."
 
 [[purpose]]
+id = "TP-FRAG-2"
+asks = [
+    { of = "B-FRAG-5", words = ["A receiver ... the session goes on."] },
+    { of = "B-FRAG-4", words = ["the bytes of consecutive Fragments"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first, the third and the last of the four Fragments of a Push on a/b, each with its own sequence number, then a Frame with another Push."
+then = "The first sample the UT indicates is the Frame's."
+
+[[purpose]]
+id = "TP-FRAG-3"
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "and drops what ... the drop marker."] },
+    { of = "B-FRAG-2", words = ["The Fragment extensions", "first id 0x2 ... drop id 0x3 unit with M = 0."] },
+    { of = "B-FRAG-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "patch id 0x7 64-bit integer"] },
+    { of = "B-EXT-1", words = ["0b00 unit"] },
+    { of = "B-EXT-2", words = ["A unit extension ... variable-length integer."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, then a Fragment with the drop marker; then another Push in Fragments, the first with the first marker."
+then = "The UT indicates the sample of the second Push and none of the first."
+
+[[purpose]]
+id = "TP-FRAG-4"
+asks = [
+    { of = "B-FRAG-4", words = ["Fragments of one channel, in sequence number order"] },
+    { of = "B-SN-2", words = ["on the same channel"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends two Pushes on a/b in three Fragments each, one on the reliable channel and one on the best-effort channel, the Fragments of the one between those of the other and both numbered from the initial sequence number."
+then = "The UT indicates the sample of each Push, whole."
+
+[[purpose]]
+id = "TP-FRAG-5"
+asks = [
+    { of = "B-FRAG-5", words = ["A receiver ... drops the message", "and the session goes on."] },
+    { of = "B-FRAG-4", words = ["the bytes of consecutive Fragments"] },
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "A receiver begins a message there"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, and leaves out the last, whose sequence number it passes over; then another Push in Fragments, the first with the first marker."
+then = "The UT indicates the sample of the second Push, whole, and none of the first."
+
+[[purpose]]
+id = "TP-FRAG-6"
+asks = [
+    { of = "B-SN-1", words = ["On each channel ... on the same channel, and 0 after the largest."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, and a batch size of 512 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts 2000 bytes on a/b with congestion control block, again and again, each time once the LT has read the last Fragment of the put before."
+then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, a Fragment is of 0 after 127, and the Fragments of one put follow those of another."
+
+[[purpose]]
+id = "TP-FRAG-7"
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "the first Fragment ... has the first marker."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and whose InitAck states a batch size of 512 bytes."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block."
+then = "The first of the Fragments the LT reads has the first marker, and none after it."
+
+[[purpose]]
+id = "TP-FRAG-8"
+asks = [
+    { of = "B-FRAG-3", words = ["On any other session ... either marker."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in three Fragments, the first two with the first marker and the last with the drop marker, then a Frame with another Push."
+then = "The UT indicates the sample of each Push, the first whole."
+
+[[purpose]]
+id = "TP-FRAG-9"
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "A receiver begins a message there alone,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in three Fragments with no marker, then another Push in three Fragments, the first with the first marker, then a Frame with a third."
+then = "The UT indicates the samples of the second and the third Push, and none of the first."
+
+[[purpose]]
+id = "TP-FRAG-10"
+asks = [
+    { of = "B-FRAG-2", words = ["QoS id 0x1 64-bit integer with M = 1 (B-FRAME-2)"] },
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame or a Fragment is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority"] },
+    { of = "B-FRAG-4", words = ["A message sent in fragments ... of one channel"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and whose InitAck states a batch size of 512 bytes."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block and the priority 2."
+then = "Every Fragment the LT reads of the message has the QoS extension of the priority the first has."
+
+[[purpose]]
+id = "TP-FRAG-11"
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-FRAG-2", words = ["QoS id 0x1 64-bit integer with M = 1 (B-FRAME-2)"] },
+    { of = "B-FRAME-2", words = ["A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends two Pushes on a/b in two Fragments each, one of the priority 2 and one with no QoS extension, by turns, each numbered from the initial sequence number."
+then = "The UT indicates the sample of each Push, whole."
+
+[[purpose]]
+id = "TP-FRAG-12"
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame", "is id 0x1, a 64-bit integer, M = 1.", "A Frame or a Fragment without it is of priority 5 (data)."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first of the two Fragments of a Push on a/b, with no QoS extension, then a Frame of the priority 2 with another Push, and the last Fragment once the UT has indicated a sample."
+then = "The UT indicates the sample of the Frame's Push and then that of the other, whole."
+
+[[purpose]]
+id = "TP-FRAG-13"
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-SN-2", words = ["or a Fragment", "where b comes after a", "modulo that many."] },
+    { of = "B-SN-1", words = ["or a Fragment", "and 0 after the largest."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states the frame sequence number resolution of the PICS (T-FSN-RES) and whose OpenAck states the largest number of it, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in two Fragments of the reliable channel, of the largest sequence number and of 0, then a Frame of the sequence number 1 with another Push."
+then = "The UT indicates the sample of the first Push, whole, and then that of the Frame."
+
+[[purpose]]
+id = "TP-FRAG-14"
+asks = [
+    { of = "B-SN-2", words = ["A receiver discards", "or a Fragment whose sequence number ... is not zero"] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in two Fragments of the reliable channel, the first of them twice with one sequence number, then a Frame with another Push."
+then = "The UT indicates the sample of the first Push, whole, and then that of the Frame."
+
+[[purpose]]
+id = "TP-FRAG-15"
+asks = [
+    { of = "B-SN-3", words = ["Each session ... counts in another", "or one after the other."] },
+    { of = "B-FRAG-3", words = ["On any other session it takes no account of either marker."] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on a/b, and lt1 has established a session with it whose InitSyn states no patch."
+when = "lt1 sends the first of the two Fragments of a Push on a/b and a Close; once the implementation has ended the link, lt2 establishes a session in the same way and sends another Push on a/b in two Fragments, of the same channel and the same first sequence number."
+then = "The UT indicates the sample of the Push of lt2, whole, and none before it."
+
+[[purpose]]
+id = "TP-FRAG-16"
+asks = [
+    { of = "B-SN-3", words = ["Each session ... counts in another, whether the two stand at once"] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on a/b, and lt1 and lt2 have each established a session with it whose InitSyn states no patch."
+when = "lt1 sends the first of the two Fragments of a Push on a/b, lt2 both Fragments of another, of the same channel and the same sequence numbers, and lt1 its last once the UT has indicated a sample."
+then = "The UT indicates the sample of the Push of lt2 and then that of lt1, each whole."
+
+[[purpose]]
+id = "TP-FRAG-17"
+asks = [
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... is not zero"] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Frame with a Push on a/b, the first of the two Fragments of another, a Frame of the sequence number of the first with a third Push, and the last Fragment, all of the reliable channel."
+then = "The UT indicates the sample of the first Push and then that of the second, whole, and none of the third."
+
+[[purpose]]
 id = "TP-JOIN-1"
-requirements = ["B-JOIN-1", "B-JOIN-2", "B-JOIN-4"]
+asks = [
+    { of = "B-JOIN-1", words = ["Join: ... two variable-length integers", "then the extensions when Z is set."] },
+    { of = "B-JOIN-2", words = ["A Join without S ... 8192 bytes."] },
+    { of = "B-JOIN-4", words = ["The next sequence numbers ... it states."] },
+    { of = "B-JOIN-3", words = ["The Join extensions: ... priorities 0 to 7"] },
+    { of = "B-BATCH-2", words = ["On a link that keeps message boundaries", "a batch is ... before it."] },
+    { of = "B-ENC-7", words = ["Join 0x07"] },
+]
 configuration = "CF-MC-GROUP"
 primitives = ["SESSION-OPEN"]
 with = "The implementation is idle, and the LT is a member of the group."
 when = "The UT opens a peer session that joins the group."
-then = "The implementation sends Joins on the group whose resolutions and batch size are the PICS's (T-FSN-RES, T-RID-RES, T-BATCH-MCAST), whose lease is T-LEASE, and whose next sequence numbers fit the frame sequence number resolution."
+then = "The implementation sends a Join on the group whose resolutions and batch size are the PICS's (T-FSN-RES, T-RID-RES, T-BATCH-MCAST), whose lease is T-LEASE, and whose next sequence numbers fit the frame sequence number resolution."
 
 [[purpose]]
 id = "TP-JOIN-2"
-requirements = ["B-JOIN-5"]
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "batch size differ ... as a member."] },
+    { of = "B-BATCH-2", words = ["On a link that keeps message boundaries", "a batch is ... before it."] },
+    { of = "B-INIT-3", words = ["or a Join is 0x09."] },
+]
 configuration = "CF-MC-GROUP"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
-when = "The LT sends Joins stating a batch size other than the implementation's, then a Frame with a Push on a/b."
-then = "The UT indicates no sample."
+when = "The LT sends a Join stating a batch size other than the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."

@@ -1,11 +1,14 @@
-title = "one session config the runtime holds, each link borrowing it"
+title = "one place of a session's policies and limits, which each link reads there"
 design = "docs/size/steps/one-session-config.md"
-section = "2"
-status = "not-started"
+section = "5"
+status = "branch"
+branch = "one-config-1225"
 families = ["open-close", "peers"]
 cases = ["*"]
-# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
-owner = "one-owner-1218"
-estimate = [250, 450]
+owner = "alloc-open-1223"
+# Step 1 of 2 of section 5, a structural replacement for the memory a session writes at its open:
+# its text is not what it is judged by.
+estimate = [0, 0]
+deletes = ["SessionCore::params policy and limits by value", "EngineHalf::policy by value", "EngineHalf::limits by value"]
 after = ["rem-U1"]
+change = "If4db96612b5aaf37fa0fd00ab9377229e7bbbda3"

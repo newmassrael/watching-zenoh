@@ -8,13 +8,15 @@
 //! first frame (`Session::assemble`), so nothing is dialled.
 #![cfg(not(feature = "engine-rows"))]
 
+use wz_test_panics as _;
+
 use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage,
-    PlanFrom, PlanShape, ShapeRegion,
+    admitted_faces, admitted_handshakes, ArenaMemory, HeldPlaces, OpenRegions, OpenStorage,
+    PlanFrom, PlanShape,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
@@ -96,6 +98,7 @@ fn config() -> CoopConfig {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -108,12 +111,13 @@ fn config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     }
 }
 
-/// The engine of [`config`] made by `region`, its arena from [`Counting`], held and not dialled.
-fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
+/// The engine of [`config`] made by the one region of `regions`, its arena from [`Counting`], held and not dialled.
+fn assembled(regions: &'static OpenRegions) -> EngineHold<Engine> {
     Engine::assemble(
         host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
@@ -133,10 +137,7 @@ fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
         OpenKeyIds::none(),
         OpenStorage {
             memory: &Counting,
-            plan: PlanFrom::Regions {
-                regions: region,
-                at: 0,
-            },
+            plan: PlanFrom::Regions { regions, at: 0 },
         },
     )
     .expect("an open that claims no row is refused for none")
@@ -148,13 +149,16 @@ fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
 /// engine that keeps its arena past its drop.
 #[test]
 fn engines_past_the_builds_rows_are_held_at_once_where_no_table_keeps_them() {
-    let rows = ArenaRegion::of(PlanShape::of(&config(), &[]), SessionLimits::defaults())
-        .expect("the build lays the config out");
-    let region: &'static ShapeRegion = Box::leak(Box::new(
-        Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
-    ));
-    let held: Vec<EngineHold<Engine>> =
-        (0..=caps::ENGINE_ROWS).map(|_| assembled(region)).collect();
+    let regions = Engine::open_regions(
+        SessionLimits::defaults(),
+        [Ok(PlanShape::of(&config(), &[]))],
+        HeldPlaces::NONE,
+    );
+    assert_eq!(regions.refused(), None, "the build lays the config out");
+    let regions: &'static OpenRegions = Box::leak(Box::new(regions));
+    let held: Vec<EngineHold<Engine>> = (0..=caps::ENGINE_ROWS)
+        .map(|_| assembled(regions))
+        .collect();
     assert_eq!(
         OUT.load(Ordering::SeqCst),
         caps::ENGINE_ROWS + 1,

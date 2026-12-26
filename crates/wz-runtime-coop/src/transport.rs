@@ -190,6 +190,8 @@ mod tests {
             HandshakeLoss::LinkLost,
             HandshakeLoss::ClosedByPeer,
             HandshakeLoss::Unanswered,
+            HandshakeLoss::SizesRefused,
+            HandshakeLoss::MessageRefused,
         ] {
             assert_eq!(
                 Refusal::from(HandshakeEnd::Ended(how)),

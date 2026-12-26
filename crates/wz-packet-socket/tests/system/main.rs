@@ -4,4 +4,6 @@
 //! The tests of this crate whose subject is the host itself, as one executable: whether the kernel
 //! grants a packet socket, and what it hands one. A test of a file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;

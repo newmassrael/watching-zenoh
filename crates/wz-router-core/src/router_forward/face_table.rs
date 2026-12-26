@@ -19,7 +19,7 @@
 //! row names its seat ([`FaceSeats`]), which every version shares.
 
 use super::face_runtime::FaceRuntime;
-use super::face_seats::{FaceSeat, FaceSeats, LeftSeat};
+use super::face_seats::{FaceSeat, FaceSeats, LeftSeat, FIRST_RUN};
 use super::*;
 use crate::face_marks::FaceMark;
 use crate::rows::{Chained, Chains, Place, Rows};
@@ -28,7 +28,7 @@ use crate::rows::{Chained, Chains, Place, Rows};
 /// shares, and the facts that are the version's own.
 pub(super) struct Face<'a, F: FaceIo, L: RouterEngine> {
     pub(super) runtime: &'a FaceRuntime<F, L>,
-    pub(super) facts: &'a RouterFaceState<L>,
+    pub(super) facts: &'a RouterFaceState,
 }
 
 // Written out: a derive would ask `F: Copy`, and the face is only borrowed.
@@ -70,14 +70,14 @@ impl std::borrow::Borrow<FaceId> for FaceRowRef {
 }
 
 #[derive(Clone)]
-struct RouterFaceRow<L: RouterEngine> {
+struct RouterFaceRow {
     id: FaceId,
     seat: FaceSeat,
     next_in_chain: Option<Place>,
     /// The rows of the tier's faces that came up before and after this one.
     before: Option<Place>,
     after: Option<Place>,
-    facts: RouterFaceState<L>,
+    facts: RouterFaceState,
 }
 
 /// A face's number is this node's own to give, so it is its own hash.
@@ -85,7 +85,7 @@ fn hash_of(id: FaceId) -> u32 {
     (id.0 ^ (id.0 >> u32::BITS)) as u32
 }
 
-impl<L: RouterEngine> Chained for RouterFaceRow<L> {
+impl Chained for RouterFaceRow {
     fn hash(&self) -> u32 {
         hash_of(self.id)
     }
@@ -114,7 +114,7 @@ struct TierEnds {
 
 /// The router's faces by id and by tier. See the module documentation.
 pub(super) struct FaceTable<F: FaceIo, L: RouterEngine> {
-    rows: Rows<RouterFaceRow<L>>,
+    rows: Rows<RouterFaceRow>,
     by_id: Chains,
     by_tier: RegionMap<TierEnds>,
     seats: Arc<FaceSeats<F, L>>,
@@ -133,22 +133,34 @@ impl<F: FaceIo, L: RouterEngine> Clone for FaceTable<F, L> {
 }
 
 impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
-    pub(super) fn new() -> Self {
-        Self {
-            rows: Rows::new(),
-            by_id: Chains::new(),
+    /// The table of a router that serves `regions`, with room for its first faces: a face that
+    /// comes up among them, in any of the regions, takes nothing of the heap for its place here.
+    pub(super) fn new(regions: &[Region]) -> Self {
+        let mut table = Self {
+            rows: Rows::with_room(FIRST_RUN),
+            by_id: Chains::with_room(FIRST_RUN),
             by_tier: RegionMap::default(),
             seats: Arc::new(FaceSeats::new()),
-        }
+        };
+        table.serve(regions);
+        table
     }
 
-    fn row(&self, id: FaceId) -> Option<(Place, &RouterFaceRow<L>)> {
+    /// Have room for the faces of each of `regions`, of which the table holds none.
+    pub(super) fn serve(&mut self, regions: &[Region]) {
+        self.by_tier = regions
+            .iter()
+            .map(|&region| (region, TierEnds::default()))
+            .collect();
+    }
+
+    fn row(&self, id: FaceId) -> Option<(Place, &RouterFaceRow)> {
         #[cfg(test)]
         FACES_FOUND.set(FACES_FOUND.get() + 1);
         self.by_id.find(&self.rows, hash_of(id), |row| row.id == id)
     }
 
-    fn face<'a>(&'a self, row: &'a RouterFaceRow<L>) -> Face<'a, F, L> {
+    fn face<'a>(&'a self, row: &'a RouterFaceRow) -> Face<'a, F, L> {
         Face {
             // SAFETY: this table is a version's, or a writer's draft of one, borrowed for as long
             // as the face is, and the seat is read off a row of it.
@@ -197,7 +209,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
 
     /// What this version says of face `id`, for writing: copied first if another version of the
     /// tables shares it.
-    pub(super) fn get_mut(&mut self, id: &FaceId) -> Option<&mut RouterFaceState<L>> {
+    pub(super) fn get_mut(&mut self, id: &FaceId) -> Option<&mut RouterFaceState> {
         let (place, _) = self.row(*id)?;
         Some(&mut self.rows.at_mut(place).facts)
     }
@@ -239,7 +251,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     pub(super) fn insert(
         &mut self,
         id: FaceId,
-        facts: RouterFaceState<L>,
+        facts: RouterFaceState,
         make: impl FnOnce(FaceRowRef, FaceMark<L::Wake>) -> FaceRuntime<F, L>,
     ) {
         assert!(!self.contains_key(&id), "the id of a face that is held");
@@ -275,11 +287,12 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
 
     /// Let face `id` go, from the table and from its tier, and answer what these tables said of
     /// it and its seat, which the caller gives back once no reader is left at it.
-    pub(super) fn remove(&mut self, id: &FaceId) -> Option<(LeftSeat<F, L>, RouterFaceState<L>)> {
+    pub(super) fn remove(&mut self, id: &FaceId) -> Option<(LeftSeat<F, L>, RouterFaceState)> {
         let (place, row) = self.row(*id)?;
         let tier = self.face(row).runtime.tier;
-        self.by_id.leave(&mut self.rows, place);
-        let row = self.rows.remove(place);
+        // The room of a face that leaves is kept, after the last too, for the next that comes up.
+        self.by_id.unlink(&mut self.rows, place);
+        let row = self.rows.take(place);
         match row.before {
             Some(before) => self.rows.at_mut(before).after = row.after,
             None => self.ends_of(tier).first = row.after,

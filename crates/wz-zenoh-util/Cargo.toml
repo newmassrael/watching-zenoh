@@ -65,6 +65,7 @@ zenoh-result = { path = "../wz-zenoh-result", features = ["default"] }
 # The log setup is tested against the `log` crate, which the engine records through.
 [dev-dependencies]
 log = "0.4"
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The interface list of a Unix system is read through `pnet_datalink`.
 [target.'cfg(unix)'.dependencies]

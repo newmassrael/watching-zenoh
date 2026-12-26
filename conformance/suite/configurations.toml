@@ -9,9 +9,10 @@
 #
 # `lower` lists the lower tester's components: `role` is the zenoh role it takes (client, peer,
 # router), `link` stream, datagram or multicast, and `end` whether it dials the implementation
-# (`dials`), is dialled by it (`accepts`), or shares a group with it (`group`). `iut` is the mode
-# the implementation opens its session in. `selection` is what the PICS must answer for the
-# configuration to be realisable at all.
+# (`dials`), is dialled by it (`accepts`), or shares a group with it (`group`). A test case whose
+# steps over several of them follow each other holds their links in one test component. `iut` is
+# the mode the implementation opens its session in. `selection` is what the PICS must answer for
+# the configuration to be realisable at all.
 
 format = "wz-conformance-configurations"
 format_version = 1
@@ -25,10 +26,32 @@ lower = [{ name = "lt", role = "router", link = "stream", end = "accepts" }]
 
 [[configuration]]
 id = "CF-UC-LT-DIALS"
-summary = "One lower tester component dials the implementation, which listens, on a stream link."
+summary = "One lower tester component dials the implementation, which listens, on a stream link, as a client."
 iut = "peer"
 selection = "T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
-lower = [{ name = "lt", role = "peer", link = "stream", end = "dials" }]
+lower = [{ name = "lt", role = "client", link = "stream", end = "dials" }]
+
+[[configuration]]
+id = "CF-UC-TWO-DIAL"
+summary = "Two lower tester components dial the implementation, which listens, on stream links, as two clients."
+iut = "peer"
+selection = "T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
+lower = [
+    { name = "lt1", role = "client", link = "stream", end = "dials" },
+    { name = "lt2", role = "client", link = "stream", end = "dials" },
+]
+
+[[configuration]]
+id = "CF-UC-FOUR-DIAL"
+summary = "Four lower tester components dial the implementation, which listens, on stream links, as four clients."
+iut = "peer"
+selection = "T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
+lower = [
+    { name = "lt1", role = "client", link = "stream", end = "dials" },
+    { name = "lt2", role = "client", link = "stream", end = "dials" },
+    { name = "lt3", role = "client", link = "stream", end = "dials" },
+    { name = "lt4", role = "client", link = "stream", end = "dials" },
+]
 
 [[configuration]]
 id = "CF-UC-DGRAM"
@@ -52,4 +75,15 @@ selection = "T-ROLE-ROUTER and T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
 lower = [
     { name = "lt1", role = "client", link = "stream", end = "dials" },
     { name = "lt2", role = "client", link = "stream", end = "dials" },
+]
+
+[[configuration]]
+id = "CF-ROUTER-THREE"
+summary = "Three lower tester components dial the implementation, which routes, as three clients."
+iut = "router"
+selection = "T-ROLE-ROUTER and T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
+lower = [
+    { name = "lt1", role = "client", link = "stream", end = "dials" },
+    { name = "lt2", role = "client", link = "stream", end = "dials" },
+    { name = "lt3", role = "client", link = "stream", end = "dials" },
 ]

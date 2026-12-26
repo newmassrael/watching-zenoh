@@ -57,6 +57,9 @@
 //! - `scouting-static` and `switchboard`: the session core's static scouting and switchboard
 //!   ingress, re-exported so an image reaches them through its runtime crate.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Fixed-memory step S9c -- under `session-slot` the crate does not link `alloc` at
 // all, so a use that creeps back into the slot profile is a compile error and not a
 // silent allocation (the rule `wz-link-lwip` keeps under `static-link-storage`). The
@@ -110,6 +113,13 @@ pub mod join_handle;
 mod const_layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub mod kept;
+// The closed sessions of a program of one thread, read out by its other sessions.
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    not(feature = "session-slot")
+))]
+pub mod reading_out;
 // The `!Send` view of the task pool: the same table, through a set that is itself `!Send` —
 // see the module doc.
 #[cfg(feature = "runtime")]
@@ -288,6 +298,11 @@ macro_rules! without_heap_link_seams {
     ($($tokens:tt)*) => { $($tokens)* };
 }
 
+// Where an endpoint places the socket of its link and how it marks the link's packets, for every
+// dial and listener over a platform's sockets. Documented in its own `//!`.
+#[cfg(feature = "session-unicast")]
+pub mod socket_place;
+
 // The session's link over UDP datagrams, written once for every stack that has BSD-style sockets
 // under a cooperative loop: a platform crate supplies the socket (`udp_link::DatagramSocket`),
 // the driver and the slot profile's stack over it are here.
@@ -365,8 +380,8 @@ pub mod ip_link;
     target_has_atomic = "ptr"
 ))]
 pub mod faces;
-// A counted table of rows, each made at its first use and kept where it lies. Documented in its
-// own `//!`.
+// The rows of a session's faces in the blocks of its face table's span, each made at its first use
+// and kept where it lies. Documented in its own `//!`.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",

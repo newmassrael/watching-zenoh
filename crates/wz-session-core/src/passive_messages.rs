@@ -201,6 +201,9 @@ pub struct MessageList {
     whole_bodies: SortedChunks<u64, WholeBody>,
     /// What [`Self::whole_units`] and [`Self::whole_bodies`] hold of bodies.
     whole_body_bytes: usize,
+    /// What the declarations of the frames of a list with no index hold
+    /// ([`PassiveFrame::declared_heap`]); an index counts its own.
+    declared_in_log: usize,
     /// The earliest instant among the rows held, kept as rows are appended and
     /// discarded, so [`Self::oldest_observed_ns`] reads no row but the one that
     /// carries it.
@@ -1217,6 +1220,7 @@ impl MessageList {
             whole_units: alloc::collections::BTreeMap::new(),
             whole_bodies: SortedChunks::new(),
             whole_body_bytes: 0,
+            declared_in_log: 0,
             oldest: crate::oldest_instant::OldestInstant::new(),
         }
     }
@@ -1371,7 +1375,10 @@ impl MessageList {
             self.whole_body_bytes = self.whole_body_bytes.saturating_add(bytes);
         }
         match &mut self.rows {
-            Store::Held(log) => log.push_back(frame),
+            Store::Held(log) => {
+                self.declared_in_log = self.declared_in_log.saturating_add(frame.declared_heap());
+                log.push_back(frame);
+            }
             Store::Indexed(index) => index.push_held(self.produced, frame),
         }
         let produced = self.produced;
@@ -1626,6 +1633,7 @@ impl MessageList {
             Store::Indexed(index) => index,
             Store::Held(log) => {
                 let mut index = Box::<Index>::default();
+                self.declared_in_log = 0;
                 let first_produced = self.produced.saturating_sub(held);
                 for (k, frame) in log.into_iter().enumerate() {
                     index.push_held(first_produced.saturating_add(k as u64), frame);
@@ -1670,7 +1678,11 @@ impl MessageList {
             source,
         );
         let frame = match &mut self.rows {
-            Store::Held(log) => Ok(log.pop_front()?),
+            Store::Held(log) => {
+                let frame = log.pop_front()?;
+                self.declared_in_log = self.declared_in_log.saturating_sub(frame.declared_heap());
+                Ok(frame)
+            }
             Store::Indexed(index) => index.pop_front(first_produced, source)?,
         };
         self.oldest.release_through(first_produced);
@@ -1914,6 +1926,16 @@ impl MessageList {
             Store::Indexed(index) => index.bodies,
         };
         indexed.saturating_add(self.whole_body_bytes)
+    }
+
+    /// Bytes the list itself holds of its messages beside their bodies, which only
+    /// the rows' own discard gives back: what is left of a unit cut of its bodies,
+    /// and the declarations of the rows it keeps as decoded frames.
+    pub fn rest_bytes(&self) -> usize {
+        match &self.rows {
+            Store::Held(_) => self.declared_in_log,
+            Store::Indexed(index) => index.rest_bytes(),
+        }
     }
 
     /// The packet the oldest body the list holds came in, `None` when it holds
@@ -2359,6 +2381,11 @@ struct Index {
     /// Bytes of the bodies the index holds and has not let go of: the units
     /// logged by copy, [`Self::kept`] and [`Joins::own`].
     bodies: usize,
+    /// Bytes [`Self::skeletons`] hold.
+    skeleton_bytes: usize,
+    /// Bytes the declarations of [`Self::held`] hold
+    /// ([`PassiveFrame::declared_heap`]).
+    declared_bytes: usize,
     /// How each joined message is read.
     #[cfg(feature = "reassembly")]
     joins: Joins,
@@ -2500,7 +2527,10 @@ impl Index {
                 self.skeletons.allocated_bytes(),
                 bytes_of(self.skeletons.values().map(Skeleton::allocated_bytes)),
             ]),
-            whole_rows: self.held.allocated_bytes(),
+            whole_rows: self
+                .held
+                .allocated_bytes()
+                .saturating_add(self.declared_bytes),
             sparse: bytes_of([
                 self.sparse.allocated_bytes(),
                 fates,
@@ -2563,6 +2593,7 @@ impl MessageList {
         let held = match &self.rows {
             Store::Held(frames) => ListMemory {
                 rows: frames.allocated_bytes(),
+                whole_rows: self.declared_in_log,
                 ..ListMemory::default()
             },
             Store::Indexed(index) => index.memory(),
@@ -2809,6 +2840,8 @@ struct Joins {
     own: SortedChunks<u64, Kept>,
     /// The messages whose bodies were let go.
     skeletons: SortedChunks<u64, Skeleton>,
+    /// Bytes [`Self::skeletons`] hold.
+    skeleton_bytes: usize,
 }
 
 #[cfg(feature = "reassembly")]
@@ -2832,11 +2865,11 @@ impl Joins {
             let completing = self.completes.remove(&completed.chain_id);
             debug_assert_eq!(completing, Some(row), "a chain completes in one row");
         }
-        match (self.own.remove(&row), self.skeletons.remove(&row)) {
-            (Some(own), _) => own.bytes.len(),
-            // A message cut of its bodies has none: they were counted as they went.
-            (None, _) => 0,
+        // A message cut of its bodies has none: they were counted as they went.
+        if let Some(cut) = self.skeletons.remove(&row) {
+            self.skeleton_bytes = self.skeleton_bytes.saturating_sub(cut.allocated_bytes());
         }
+        self.own.remove(&row).map_or(0, |own| own.bytes.len())
     }
 
     fn allocated_bytes(&self) -> usize {
@@ -3334,7 +3367,21 @@ impl Index {
     /// Append a row kept whole; `produced` is its produced-index.
     fn push_held(&mut self, produced: u64, frame: PassiveFrame) {
         self.entries.push_held();
+        self.hold(produced, frame);
+    }
+
+    /// Keep the frame of the row at `produced`.
+    fn hold(&mut self, produced: u64, frame: PassiveFrame) {
+        self.declared_bytes = self.declared_bytes.saturating_add(frame.declared_heap());
         self.held.insert(produced, frame);
+    }
+
+    /// See [`MessageList::rest_bytes`].
+    fn rest_bytes(&self) -> usize {
+        let units = self.skeleton_bytes.saturating_add(self.declared_bytes);
+        #[cfg(feature = "reassembly")]
+        let units = units.saturating_add(self.joins.skeleton_bytes);
+        units
     }
 
     /// Append the rows of one unit, lying where `locus` says, as entries;
@@ -3637,9 +3684,10 @@ impl Index {
         if let_go {
             let mut bodies = Vec::new();
             bodies_of_batch(&joined, 0, &mut bodies);
-            self.joins
-                .skeletons
-                .insert(row, Skeleton::cut(&joined, bodies, None));
+            let cut = Skeleton::cut(&joined, bodies, None);
+            let joins = &mut self.joins;
+            joins.skeleton_bytes = joins.skeleton_bytes.saturating_add(cut.allocated_bytes());
+            joins.skeletons.insert(row, cut);
         } else {
             let packet = match self.entry_at(row, first_produced) {
                 Some(Entry::Unit(at)) => at.packet(),
@@ -3748,6 +3796,9 @@ impl Index {
             return LetGoBodies::one(u64::from(row.wire_len));
         };
         if let Some(skeleton) = skeleton {
+            self.skeleton_bytes = self
+                .skeleton_bytes
+                .saturating_add(skeleton.allocated_bytes());
             self.skeletons.insert(unit, skeleton);
             let again = self
                 .entry(position)
@@ -3804,7 +3855,7 @@ impl Index {
                 self.fates.remove(&key);
                 self.bodies = self.bodies.saturating_sub(self.joins.forget(key));
             }
-            self.held.insert(key, frame);
+            self.hold(key, frame);
         }
         if row.flags & WIRE_END != 0 {
             self.wire_ends.remove(&row.end_key());
@@ -3852,7 +3903,11 @@ impl Index {
     /// Stop holding the bytes of the unit at `unit`, `row` one of its rows, whatever holds
     /// them: a copy, what stays of the unit without its bodies, or the unit log.
     fn release_unit_bytes(&mut self, row: Option<&UnitRow>, unit: u64) {
-        let went = match (self.kept.remove(&unit), self.skeletons.remove(&unit)) {
+        let cut = self.skeletons.remove(&unit);
+        if let Some(cut) = &cut {
+            self.skeleton_bytes = self.skeleton_bytes.saturating_sub(cut.allocated_bytes());
+        }
+        let went = match (self.kept.remove(&unit), cut) {
             (Some(kept), _) => kept.bytes.len(),
             // A unit cut of its bodies has none: they were counted as they went.
             (None, Some(_)) => 0,
@@ -4394,7 +4449,9 @@ impl Index {
                 // A cut unit whose rows were kept whole since needs no facts.
                 self.cut.clear();
                 self.cut_resync = None;
-                self.held.remove(&first_produced).map(Ok)
+                let frame = self.held.remove(&first_produced)?;
+                self.declared_bytes = self.declared_bytes.saturating_sub(frame.declared_heap());
+                Some(Ok(frame))
             }
             Entry::Unit(row) => {
                 let frame = self
@@ -5136,6 +5193,13 @@ pub struct Discarded {
 }
 
 impl Discarded {
+    /// The discarded message, or the refusal of a row that could not be read
+    /// again, for a holder that keeps something of what the message said; `None`
+    /// for a receipt already spent. Reading it discharges nothing.
+    pub fn message(&self) -> Option<&Result<PassiveFrame, ReadAgainRefused>> {
+        self.frame.as_ref()
+    }
+
     /// Take the discarded message, discharging the obligation to account for
     /// it: `None` for a receipt already spent, which counts nothing again.
     ///
@@ -6928,6 +6992,77 @@ mod tests {
                 let carried_nothing = matches!(read.frame, Ok(InboundFrame::KeepAlive { .. }));
                 assert_eq!(row.body.is_let_go(), !carried_nothing, "row {k}");
                 assert_eq!(row.body_heap(), 0, "row {k}");
+            }
+        }
+
+        /// What the list says it holds beside bodies is what its structures hold,
+        /// at every step of the bodies going and then of the rows, and it is none
+        /// once they are gone.
+        #[test]
+        fn what_stays_of_a_row_is_counted_until_the_row_goes() {
+            let declare = |id: u64| {
+                crate::lent_control::LentDeclaration::Subscriber {
+                    id,
+                    mapping_id: 0,
+                    suffix: Some("demo/declared"),
+                }
+                .written_as(crate::policy::DeclareQosExt::Stamped)
+                .to_vec()
+                .expect("a declaration")
+            };
+            let recount = |list: &MessageList| match &list.rows {
+                Store::Held(log) => {
+                    let held = log.iter_from(0).map(PassiveFrame::declared_heap);
+                    held.sum::<usize>()
+                }
+                Store::Indexed(index) => {
+                    let cut = |cut: &SortedChunks<u64, Skeleton>| {
+                        cut.values().map(Skeleton::allocated_bytes).sum::<usize>()
+                    };
+                    let held = index.held.values().map(PassiveFrame::declared_heap);
+                    cut(&index.skeletons) + cut(&index.joins.skeletons) + held.sum::<usize>()
+                }
+            };
+            for refused in [false, true] {
+                let mut session = crate::passive::PassiveSession::new();
+                let mut list = MessageList::new();
+                let mut sent = units(2, Door::Logged);
+                sent.insert(0, frame_of(90, &[declare(1), put(400, 7), declare(2)]));
+                sent.push(frame_of(91, &[declare(3)]));
+                for (packet, unit) in sent.iter().enumerate() {
+                    let present = LinkHandshake::Present;
+                    let mut read = session
+                        .next_datagram_unit_on(Direction::A, unit, packet, present)
+                        .expect("a unit");
+                    if refused {
+                        refuse(&mut read.frames);
+                    }
+                    list.push_datagram(read, unit, None, present);
+                    assert_eq!(list.rest_bytes(), recount(&list), "refused {refused}");
+                }
+                while list.oldest_body().is_some() {
+                    let _ = list.let_go_oldest_body(&NoBytes);
+                    assert_eq!(list.rest_bytes(), recount(&list), "refused {refused}");
+                }
+                assert_eq!(list.body_bytes(), 0);
+                let declared = |k: usize| {
+                    let row = list.read(&NoBytes).get(k).expect("a row");
+                    match &row.carried {
+                        Carried::Batch(batch) => {
+                            let names = batch.messages.iter().map(|message| message.name());
+                            names.filter(|name| *name == "Declare").count()
+                        }
+                        _ => 0,
+                    }
+                };
+                assert_eq!(declared(0), 2, "refused {refused}");
+                assert_eq!(declared(list.len() - 1), 1, "refused {refused}");
+                assert!(list.rest_bytes() > 0, "refused {refused}");
+                while let Some(gone) = list.discard_oldest(&NoBytes) {
+                    DroppedFrameCensus::default().absorb(gone);
+                    assert_eq!(list.rest_bytes(), recount(&list), "refused {refused}");
+                }
+                assert_eq!(list.rest_bytes(), 0, "refused {refused}");
             }
         }
 

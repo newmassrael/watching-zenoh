@@ -10,9 +10,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use wz_capi_c::publisher::Z_CONGESTION_CONTROL_BLOCK;
 use wz_capi_c::result::Z_OK;
+use wz_host_test_support::stall::until;
 
-use crate::session::{a_put_crosses, dialled, listening, open};
+use crate::session::{dialled, listening, open, put, put_under, subscriber};
 
 /// The path of the slave end of the pseudo-terminal whose master is `master`.
 ///
@@ -119,15 +121,31 @@ impl Drop for Line {
 }
 
 /// A client dials the terminal at its end of a line and reaches the peer that listens at the
-/// other, and a put of several of the link's frames crosses at its whole length. Turned red by
-/// links built without the host's serial lines, or by a link that states no bound of its frame,
-/// whose put is cut into no parts and is dropped.
+/// other, and a put of several of the link's frames crosses at its whole length. A line keeps the
+/// order of what it carries, so a short put made behind the long one says, as it comes, that the
+/// long one came or never will. It is made until it comes, for a link the long one ended is dialled
+/// again and takes nothing of what was under way. Turned red by links built without the host's serial lines, or by a link that states
+/// no bound of its frame, whose put is cut into no parts and is dropped.
 #[test]
 fn a_client_reaches_a_peer_over_a_serial_line() {
     let (_line, [listened, dialled_at]) = line();
     let peer = listening(&format!("serial/{listened}#baudrate=115200"), &[]);
     let client = dialled(&format!("serial/{dialled_at}#baudrate=115200"), &[]);
-    a_put_crosses(&client, &peer, "demo/serial", 5_000);
+
+    const KEY: &str = "demo/serial";
+    const LONG: usize = 5_000;
+    let heard = subscriber(&peer, KEY);
+    until("the client to know of the subscriber", || {
+        put(&client, KEY, 1);
+        !heard.lens().is_empty()
+    });
+    put_under(&client, KEY, LONG, Z_CONGESTION_CONTROL_BLOCK);
+    let came = until("a put behind the long one", || {
+        put(&client, KEY, 2);
+        let lens = heard.lens();
+        lens.contains(&2).then_some(lens)
+    });
+    assert!(came.contains(&LONG), "the long put is lost: {came:?}");
 }
 
 /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the

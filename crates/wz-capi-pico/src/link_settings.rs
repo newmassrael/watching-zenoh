@@ -418,7 +418,7 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
             Err(code) => return code,
         };
         let state = &mut *((*config).handle as *mut ConfigState);
-        match state.link_settings.state(locator, settings) {
+        match state.beside_mut().link_settings.state(locator, settings) {
             Ok(()) => Z_OK,
             Err(refused) => refusal_code(refused),
         }
@@ -456,7 +456,11 @@ pub unsafe extern "C" fn zext_config_set_node_settings(
             Err(code) => return code,
         };
         let state = &mut *((*config).handle as *mut ConfigState);
-        match state.link_settings.state_node(&(*zid).id, settings) {
+        match state
+            .beside_mut()
+            .link_settings
+            .state_node(&(*zid).id, settings)
+        {
             Ok(()) => Z_OK,
             Err(refused) => refusal_code(refused),
         }
@@ -663,6 +667,7 @@ pub unsafe extern "C" fn zext_config_set_path(
         }
         let state = &mut *((*config).handle as *mut ConfigState);
         match state
+            .beside_mut()
             .link_settings
             .state_path(name, &members, settings, tasks)
         {
@@ -676,9 +681,10 @@ pub unsafe extern "C" fn zext_config_set_path(
 /// its statement's carrier, or the config's when it states none.
 #[cfg(feature = "app-transport")]
 pub(crate) fn rides_program(cfg: &ConfigState, locator: &str) -> bool {
-    cfg.link_settings
-        .of(Some(locator))
-        .carrier()
+    cfg.beside()
+        .map_or(LinkCarrier::Config, |beside| {
+            beside.link_settings.carrier_of(locator)
+        })
         .rides_program(cfg.transport.is_some())
 }
 
@@ -750,10 +756,10 @@ pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     open: &OpenConfig<'_>,
 ) -> Result<LinkStatements, ZResult> {
-    let statements = &cfg.link_settings;
-    if statements.is_empty() {
-        return Ok(LinkStatements::new());
-    }
+    let statements = match cfg.beside() {
+        Some(beside) if !beside.link_settings.is_empty() => &beside.link_settings,
+        _ => return Ok(LinkStatements::new()),
+    };
     // A group a row of the config joins is a link of the session as the keys' are.
     #[cfg(feature = "session-groups")]
     let joined = |locator: &str| {
@@ -833,8 +839,15 @@ mod tests {
         unsafe { zext_config_set_link_settings(&mut config, locator.as_ptr(), raw) }
     }
 
+    /// What `cfg` states of its links.
+    fn stated_by(cfg: &ConfigState) -> &LinkStatements {
+        static NOTHING: LinkStatements = LinkStatements::new();
+        cfg.beside()
+            .map_or(&NOTHING, |beside| &beside.link_settings)
+    }
+
     fn held(cfg: &ConfigState, locator: &CStr) -> LinkSettings {
-        cfg.link_settings.of(locator.to_str().ok())
+        stated_by(cfg).of(locator.to_str().ok())
     }
 
     /// A config that dials `DIAL`, and listens on `LISTEN` when `listens`.
@@ -890,7 +903,7 @@ mod tests {
             let mut config = loaned(&mut cfg);
             // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
             let code = unsafe { zext_config_set_link_settings(&mut config, DIAL.as_ptr(), at) };
-            assert_eq!(cfg.link_settings.is_empty(), code != Z_OK);
+            assert_eq!(stated_by(&cfg).is_empty(), code != Z_OK);
             code
         });
         let mut cfg = config(false);
@@ -1301,11 +1314,7 @@ mod tests {
             .with_batch_size(Some(1024));
         assert_eq!(held(&cfg, DIAL), read, "the path's layer");
         assert_eq!(held(&cfg, LISTEN), read);
-        assert_eq!(
-            cfg.link_settings.iter().count(),
-            0,
-            "no endpoint's statement"
-        );
+        assert_eq!(stated_by(&cfg).iter().count(), 0, "no endpoint's statement");
         let own = zext_link_settings_t {
             batch_size: 512,
             ..zext_link_settings_t::DEFAULT
@@ -1329,14 +1338,14 @@ mod tests {
             Z_OK
         );
         assert_eq!(held(&cfg, LISTEN), LinkSettings::default());
-        let path = cfg.link_settings.path("pair").expect("the path");
+        let path = stated_by(&cfg).path("pair").expect("the path");
         assert_eq!(
             path.members().collect::<Vec<_>>(),
             [LISTEN.to_str().unwrap()]
         );
         assert_eq!(path.tasks(), PathTasks::default());
 
-        let before = cfg.link_settings.clone();
+        let before = stated_by(&cfg).clone();
         // A dispatch task holds back its path's own read: alone it asks a read the path does not.
         #[cfg(feature = "link-dispatch")]
         const DISPATCH_ALONE: ZResult = Z_EINVAL;
@@ -1399,7 +1408,7 @@ mod tests {
                 refused,
                 "{name:?} {endpoints:?}"
             );
-            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+            assert_eq!(*stated_by(&cfg), before, "a refusal leaves the config");
         }
         {
             let mut config = loaned(&mut cfg);
@@ -1440,7 +1449,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(cfg.link_settings, before);
+        assert_eq!(*stated_by(&cfg), before);
 
         // A receive or a lease task is a task the build runs or one it refuses whole.
         for (receive, lease_apart) in [(1, 0), (0, 1), (1, 1)] {
@@ -1454,12 +1463,12 @@ mod tests {
             #[cfg(not(feature = "link-tasks"))]
             {
                 assert_eq!(asked, ZEXT_ERR_UNSUPPORTED, "{receive} {lease_apart}");
-                assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+                assert_eq!(*stated_by(&cfg), before, "a refusal leaves the config");
             }
             #[cfg(feature = "link-tasks")]
             {
                 assert_eq!(asked, Z_OK, "{receive} {lease_apart}");
-                let path = cfg.link_settings.path("other").expect("the path");
+                let path = stated_by(&cfg).path("other").expect("the path");
                 assert_eq!(
                     path.tasks(),
                     PathTasks {
@@ -1478,7 +1487,7 @@ mod tests {
         #[cfg(feature = "link-dispatch")]
         {
             assert_eq!(asked, Z_OK);
-            let path = cfg.link_settings.path("other").expect("the path");
+            let path = stated_by(&cfg).path("other").expect("the path");
             assert_eq!(
                 path.tasks(),
                 PathTasks {
@@ -1540,13 +1549,13 @@ mod tests {
                 asked, ZEXT_ERR_UNSUPPORTED,
                 "a dispatch task the build lacks"
             );
-            assert!(cfg.link_settings.path("slow").is_none());
+            assert!(stated_by(&cfg).path("slow").is_none());
         }
         #[cfg(feature = "link-dispatch")]
         {
             assert_eq!(asked, Z_OK);
             use wz_session_core::link_settings::LinkPath;
-            let held = |cfg: &ConfigState| cfg.link_settings.path("slow").map(LinkPath::tasks);
+            let held = |cfg: &ConfigState| stated_by(cfg).path("slow").map(LinkPath::tasks);
             assert_eq!(
                 held(&cfg),
                 Some(PathTasks {
@@ -1583,7 +1592,7 @@ mod tests {
                 })
             );
         }
-        let before = cfg.link_settings.clone();
+        let before = stated_by(&cfg).clone();
         let mut reserved = lane;
         reserved.reserved_dispatch[6] = 1;
         // More events than the slots is judged where the build runs the task, and the task
@@ -1628,7 +1637,7 @@ mod tests {
         ];
         for (at, (tasks, code)) in refused.iter().enumerate() {
             assert_eq!(stated(&mut cfg, tasks), *code, "refusal {at}");
-            assert_eq!(cfg.link_settings, before, "refusal {at} left the config");
+            assert_eq!(*stated_by(&cfg), before, "refusal {at} left the config");
         }
         assert_eq!(
             [
@@ -1669,8 +1678,8 @@ mod tests {
             .with_lease_ms(Some(1_500))
             .with_keep_alive(Some(3))
             .with_batch_size(Some(512));
-        assert_eq!(cfg.link_settings.node(&[0xa1, 0xa2]), Some(read));
-        assert_eq!(cfg.link_settings.node(&[0xa1]), None, "another node");
+        assert_eq!(stated_by(&cfg).node(&[0xa1, 0xa2]), Some(read));
+        assert_eq!(stated_by(&cfg).node(&[0xa1]), None, "another node");
         assert_eq!(
             held(&cfg, DIAL),
             LinkSettings::default(),
@@ -1683,10 +1692,10 @@ mod tests {
         };
         assert_eq!(stated(&mut cfg, &node, &lease), Z_OK);
         assert_eq!(
-            cfg.link_settings.node(&node.id),
+            stated_by(&cfg).node(&node.id),
             Some(LinkSettings::default().with_lease_ms(Some(900)))
         );
-        let before = cfg.link_settings.clone();
+        let before = stated_by(&cfg).clone();
         let zero = crate::zid::z_id_t { id: [0; 16] };
         for (zid, raw, refused) in [
             (&zero as *const _, &paced, Z_EINVAL),
@@ -1717,7 +1726,7 @@ mod tests {
             ),
         ] {
             assert_eq!(stated(&mut cfg, zid, raw), refused);
-            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+            assert_eq!(*stated_by(&cfg), before, "a refusal leaves the config");
         }
         assert_eq!(stated(&mut cfg, &node, core::ptr::null()), Z_ERR_NULL);
     }
@@ -2106,6 +2115,42 @@ mod tests {
         assert_eq!(
             read(&cfg),
             Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+        );
+        // A `tcp/` one that names no address is no link of the transport's either, though its scheme
+        // is one it carries, and is refused as such before it is refused as an endpoint unread.
+        let mut unread = ConfigState::default();
+        assert_eq!(unread.insert(Z_CONFIG_CONNECT_KEY, "tcp/"), Z_OK);
+        handed(&mut unread);
+        assert_eq!(
+            read(&unread),
+            Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+        );
+        // One of several is refused whichever list names it and wherever it is read, and a config that
+        // names none is refused as one that would scout on the sockets.
+        for (listens, dials) in [
+            (None, &[DIAL.to_str().unwrap(), unknown][..]),
+            (None, &[unknown, DIAL.to_str().unwrap()]),
+            (Some(unknown), &[DIAL.to_str().unwrap()]),
+        ] {
+            let mut several = ConfigState::default();
+            for dial in dials {
+                assert_eq!(several.insert(Z_CONFIG_CONNECT_KEY, dial), Z_OK);
+            }
+            if let Some(listen) = listens {
+                assert_eq!(several.insert(Z_CONFIG_LISTEN_KEY, listen), Z_OK);
+            }
+            handed(&mut several);
+            assert_eq!(
+                read(&several),
+                Err(OpenRefused::NotCarried(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)),
+                "{listens:?} {dials:?}"
+            );
+        }
+        let mut none = ConfigState::default();
+        handed(&mut none);
+        assert_eq!(
+            read(&none),
+            Err(OpenRefused::NotCarried(crate::result::ZEXT_ERR_UNSUPPORTED))
         );
         let named = alloc::ffi::CString::new(unknown).unwrap();
         assert_eq!(state(&mut cfg, &named, &system), Z_OK);

@@ -21,6 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::linkstate_list::LinkstateListView;
 use wz_router_core::gossip::rows::{GossipTable, GrowingGossipStore, Owed, OwedDials};
+use wz_router_core::handled_lists::Asked;
 use wz_routing_graph::WhatAmI;
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -180,6 +181,8 @@ fn take_lists(table: &mut GossipTable<GrowingGossipStore>) -> Vec<Outbound> {
             }
             true
         });
+        // This engine asks no gateway whether it has handled a list.
+        table.ask_handled(face, || Asked::Never);
     }
     sends
 }

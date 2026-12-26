@@ -311,9 +311,9 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
-      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","differential-coop","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","feature-gates-peel-4","footprint","fuzz-regress","gate-provenance","image","interop","isolated-crates","landing-size","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
+      # Where the plan step wrote no outputs (a planner that did not plan) or the plan job did not
+      # pass, each job's guard runs it: no list of the jobs is kept here. A matrix has every row.
+      jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -344,8 +344,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
         # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
-        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
-        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # syntax) has the outputs it may have written emptied, so every job runs by its guard
+        # and each matrix has every row, and keeps a plan saying so for the record of the run's unjudged
         # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
         # parser and this fallback.
         run: |
@@ -384,7 +384,7 @@ jobs:
   ci:
     name: validate + verify + test
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'ci')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'ci')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     # Ubuntu 22.04 ships gcc 11 + libclang-14 + cmake 3.22 (sufficient
     # for zenoh-pico CMakeLists.txt) + bash 5. Pinning the runner OS
     # version keeps Layer 2 byte-golden output deterministic across
@@ -548,9 +548,9 @@ jobs:
         # R3009 — the reason moved, the tool stayed. The SCE pin of that round
         # took the XML codegen toolchain out of the forge runtime's build
         # script, so `libxml` is no longer in the `crates` workspace and only
-        # `xtask` (a workspace of its own) reaches it. `libxml2-dev` is
-        # therefore on the jobs that run `xtask` and on no other; the census's
-        # excess arm enforces that direction. `pkg-config` stays here for the
+        # SCE's generator (built by `scripts/build-sce.sh`) reaches it.
+        # `libxml2-dev` is therefore on the jobs that build it and on no other;
+        # the census's excess arm enforces that direction. `pkg-config` stays here for the
         # reason R311y865 gave: a second of apt against not knowing which lane
         # reads a `.pc`.
         run: |
@@ -918,7 +918,7 @@ jobs:
   capture-shard:
     name: workspace tests, the wz-capture and zenoh shards (Layers C1cap, C1zen)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -980,7 +980,7 @@ jobs:
   differential-coop:
     name: zenoh on the cooperative engine against upstream's (Layer E19)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'differential-coop')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'differential-coop')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1052,7 +1052,7 @@ jobs:
   validate-codegen:
     name: validate (Layers A + C0)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'validate-codegen')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'validate-codegen')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1411,7 +1411,7 @@ jobs:
   codegen-verify:
     name: codegen verify (Layers B + B2 + Bc)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'codegen-verify')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'codegen-verify')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1443,7 +1443,7 @@ jobs:
         # What `sce-codegen` and `xtask` need, as `validate-codegen` recorded it
         # before the peel: cmake + libclang-dev for the toolchain, perl for
         # verify-codegen.sh's include sort, libxml2-dev + pkg-config because
-        # `xtask` links SCE's XML toolchain.
+        # `sce-codegen` links SCE's XML toolchain.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -1605,7 +1605,7 @@ jobs:
   session-planes:
     name: session-core feature planes (Layers C1c, C1d, C1e, C1f, C1own, C1h)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'session-planes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'session-planes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -1790,7 +1790,7 @@ jobs:
   session-observer:
     name: session-core observer plane (Layer C1g)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'session-observer')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'session-observer')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -1969,7 +1969,7 @@ jobs:
   defaults-off:
     name: default-off builds (Layer C1cf, shard ${{ matrix.shard }}/3)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'defaults-off')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'defaults-off')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -2087,7 +2087,7 @@ jobs:
   gate-provenance:
     name: gate provenance (Layer C0)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-provenance')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-provenance')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2279,7 +2279,7 @@ jobs:
   image:
     name: the build image the lock names
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'image')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'image')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -2338,7 +2338,7 @@ jobs:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
     needs: [plan, image]
     # Nightly since 2026-12-07: the push's runner went to the all-doors DLL (PUSH TIER).
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capability-cost')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capability-cost')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     container: ${{ needs.image.outputs.container }}
     timeout-minutes: 20
@@ -2467,7 +2467,7 @@ jobs:
   landing-size:
     name: the four images a landing is judged by (Layer C1ls)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'landing-size')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'landing-size')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2552,7 +2552,7 @@ jobs:
   pico-dll-windows:
     name: pico DLL packages x64 of host-peer-all, both arms, zenoh-pico's programs on them (windows)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-dll-windows')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-dll-windows')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: windows-latest
     # 52 = the plan's 8 short of the push's 60 (soft_job_gate.py, PUSH_TIME). Of the 393 push runs
     # read on 2026-12-09, 47 ran this job; the ones that ran it whole took 34.9 to 48.7 minutes
@@ -2666,7 +2666,7 @@ jobs:
   pico-client-only:
     name: pico client-only build against a listener (Layer C1co)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-client-only')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-client-only')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2753,7 +2753,7 @@ jobs:
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -2853,7 +2853,7 @@ jobs:
   fuzz-regress:
     name: fuzz seeds and reproducers (Layers Fzl, Fz)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'fuzz-regress')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'fuzz-regress')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2955,7 +2955,7 @@ jobs:
   footprint:
     name: codec-footprint Layer F (shard ${{ matrix.shard }}/4)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'footprint')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'footprint')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # R311y388 — SHARDED. F was ~13min as ONE job (13 codec lanes + baseline +
     # minus-all-codecs + handshake-only, each a release+LTO build in its own
@@ -3143,7 +3143,7 @@ jobs:
   interop:
     name: cross-impl proof lanes (E2, E5z, E6 + E6b..E6j, E7..E15 + E8t + E13c, C1bp, Z)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     # A cold cache must build: the zenoh-pico CMake tree, the whole zenoh workspace in
     # release (zenohd AND the storage-manager plugin), four differently-featured
@@ -4291,7 +4291,7 @@ jobs:
     # a run artifact interop publishes mid-job, since the cache entry it used to
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [plan, interop]
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4485,20 +4485,15 @@ jobs:
   # R311y25 "a new artifact must get a CI lane in the same round — local-only is
   # the burn" rule applied to the Zephyr deploy). Lane logic stays in
   # scripts/run-ci.sh (R65b SSOT); this job only provisions + invokes --layer Qz.
-  # The Zephyr ref + SDK version are pinned to the dev host's verified pair
-  # (4.4.0-6201-gdaad7c59 / SDK 1.0.1) and the workspace + SDK are cached so the
-  # ~GB west-update + SDK download is a one-time cost.
+  # The Zephyr ref + SDK version are the pair of `deploy/zephyr.pin`, read into the
+  # job's environment by its first step after the checkout, and the workspace + SDK are
+  # cached so the ~GB west-update + SDK download is a one-time cost.
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
-    env:
-      # Pinned to the exact pair the dev host booted (boot banner
-      # v4.4.0-6201-gdaad7c59b8e); the zephyr tree's SDK_VERSION = 1.0.1.
-      ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
-      ZEPHYR_SDK_VERSION: "1.0.1"
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4508,6 +4503,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Read the Zephyr pins (deploy/zephyr.pin)
+        run: grep '^ZEPHYR_' deploy/zephyr.pin >> "$GITHUB_ENV"
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # R311y881 MEASURED azure.archive.ubuntu.com at ~27 kB/s sustained on
@@ -4813,9 +4811,9 @@ jobs:
   #
   # The provisioning steps are a COPY of `zephyr-mcu`'s, not a shared composite
   # action: Layer U (`upstream_release_distance.py`) derives the Zephyr pin from
-  # the `ZEPHYR_REF` env literal and the `git clone` + `checkout "$ZEPHYR_REF"`
-  # beside it in THIS file, and a composite action would move both out of its
-  # sight. The two env literals are required to agree by that same reading.
+  # the pin file a step hands to `$GITHUB_ENV` and the `git clone` +
+  # `checkout "$ZEPHYR_REF"` beside it in THIS file, and a composite action would
+  # move both out of its sight.
   zephyr-admin:
     name: Zephyr admin node vs a stock zenohd (Layer Qza)
     runs-on: ubuntu-22.04
@@ -4825,12 +4823,7 @@ jobs:
     # not take down the Zephyr build with it; the download step then fails, which
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [plan, interop]
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
-    env:
-      # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
-      # two literals to agree.
-      ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
-      ZEPHYR_SDK_VERSION: "1.0.1"
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4840,6 +4833,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Read the Zephyr pins (deploy/zephyr.pin)
+        run: grep '^ZEPHYR_' deploy/zephyr.pin >> "$GITHUB_ENV"
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # See `zephyr-mcu`: the apt archive cache is keyed per JOB, restored and
@@ -5036,7 +5032,7 @@ jobs:
   feature-gates:
     name: feature-gate NEG lanes (subsets no other job composes)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, deliberately NOT the `ci` job. R311y415 — the COST half
     # of this rationale had gone stale and is corrected here. It used to read
@@ -5636,7 +5632,7 @@ jobs:
   feature-gates-peel:
     name: feature-gate NEG lanes, the four heaviest (peeled for budget)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -5764,7 +5760,7 @@ jobs:
   feature-gates-peel-3:
     name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, iface, serial (peeled)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -5921,7 +5917,7 @@ jobs:
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-2')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-2')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -6085,7 +6081,7 @@ jobs:
   feature-gates-peel-4:
     name: feature-gate NEG lanes, facade presets and subsets, scouting glue (peeled for budget)
     needs: [plan, nightly-verdict]
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-4')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-4')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -6272,7 +6268,7 @@ jobs:
   routing-adminspace:
     name: routing + adminspace lanes (the subsystem feature-gates could not hold)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'routing-adminspace')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'routing-adminspace')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -6446,7 +6442,7 @@ jobs:
   adminspace-lanes:
     name: adminspace lanes (handlers, no-default-features, config mutate)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'adminspace-lanes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'adminspace-lanes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -6533,7 +6529,7 @@ jobs:
   transport-modes:
     name: transport-MODE lanes (the §5.1 mode axis)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'transport-modes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'transport-modes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, for the reason the feature-gates job states above: every
     # lane below is a DISTINCT off-default feature set, hence a distinct set of
@@ -6571,7 +6567,7 @@ jobs:
     #    coverage silently, because no gate declares it.
     # So the honest claim is per-SUBJECT: before this job, no hosted lane's
     # SUBJECT was a transport mode. Measured: the last fully-green hosted run
-    # (30206063204, R311y413) has ZERO log lines for any of the 16 lanes below,
+    # (30206063204, R311y413) has ZERO log lines for any of the lanes below,
     # while the identical grep finds the hosted C1al / C1w / C1t lanes.
     #
     # LANE-SELECTION RULE, stated because the boundary is not self-evident: a
@@ -6588,14 +6584,14 @@ jobs:
     # the old sentence is now false and is retracted here.
     #
     # Hosting a lane only helps if the lane can go red: every filtered run in
-    # these 16 lanes goes through the `_runci_guarded_test` helper in run-ci.sh,
+    # these lanes goes through the `_runci_guarded_test` helper in run-ci.sh,
     # because `cargo test <filter>` exits 0 when the filter matches nothing, and
     # an `--ignored` run selects nothing the moment its `#[ignore]` is dropped.
-    # The unfiltered whole-crate runs of C1l, C1p, C1r and C1s pass on hundreds
+    # The unfiltered whole-crate runs of C1l, C1p and C1r pass on hundreds
     # of unrelated cases, so each of those lanes also runs its own subject
     # target-scoped, which a whole-crate exit code cannot show.
     #
-    # All 16 are pure cargo on ubuntu-22.04 with NO foreign-binary prerequisite
+    # All are pure cargo on ubuntu-22.04 with NO foreign-binary prerequisite
     # — no zenohd, no zenoh-pico CLI, no vsock module — which is what matters
     # here, because a lane with such a prerequisite could SKIP green. Three of
     # them do drive a C toolchain through cargo (C1r cc-builds lwIP from
@@ -6783,18 +6779,13 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ag') }}
         run: bash scripts/run-ci.sh --layer C1ag
 
-      # ─── multicast: session FSM, runtime glue, and the multicast-ONLY
-      # Session surface (a crate that exists because `transport-unicast` must
-      # stay out of the feature unification) ───────────────────────────────
+      # ─── multicast: session FSM and runtime glue ─────────────────────────
       - name: Layer C1p — multicast session FSM + dispatcher (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1p') }}
         run: bash scripts/run-ci.sh --layer C1p
       - name: Layer C1q — multicast transport drive loop (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1q') }}
         run: bash scripts/run-ci.sh --layer C1q
-      - name: Layer C1s — multicast-only Session surface, isolated crate (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1s') }}
-        run: bash scripts/run-ci.sh --layer C1s
       - name: Layer C1r — MCU multicast e2e, isolated crate (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1r') }}
         run: bash scripts/run-ci.sh --layer C1r
@@ -6832,7 +6823,7 @@ jobs:
   isolated-crates:
     name: isolated-crate lanes (what --workspace unification cannot express)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'isolated-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'isolated-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     # Its OWN runner, for the reason the two sibling genre jobs state: every
     # lane here is a DISTINCT feature set and so a distinct set of
@@ -6969,8 +6960,8 @@ jobs:
         # few seconds of apt for a first-run red on a dependency this job has
         # never been observed to need or not need. The one exception is
         # `libxml2-dev` (R3009), which `apt_package_census.py` derives: the
-        # only crate that probes for it is in the `xtask` workspace, and this
-        # job does not run `xtask`.
+        # only crate that probes for it is in SCE's generator, and this job
+        # does not build it.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -7071,7 +7062,7 @@ jobs:
   tokio-matrices:
     name: wz-runtime-tokio feature matrices (Layers C4c, C4d)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'tokio-matrices')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'tokio-matrices')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -7200,7 +7191,7 @@ jobs:
   allfeat-clippy:
     name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'allfeat-clippy')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'allfeat-clippy')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 16
     strategy:
@@ -7329,7 +7320,7 @@ jobs:
   analyzer-crates:
     name: analyzer-crate lanes (capture, command line, decryptor, replay)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -7481,7 +7472,7 @@ jobs:
   analyzer-docs:
     name: analyzer-crate docs (Layer C1bz, shard ${{ matrix.shard }}/3)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-docs')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-docs')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:

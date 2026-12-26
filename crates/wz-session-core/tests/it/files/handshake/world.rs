@@ -138,6 +138,7 @@ impl SessionRuntime for TestRuntime {
     type LinkSink = TestSink;
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
+    type Settings = wz_session_core::session_settings::OwnSettings;
     type IterationWork = ();
     type KernelPeer = wz_session_core::peer_row::PeerCommon<AtomicU64>;
     type EntropyDraw = Counting;
@@ -413,6 +414,14 @@ pub(super) struct EstablishedPair {
 pub(super) fn establish_capability_pair(
     apply_offer: impl Fn(&Arc<SessionLinkActions>),
 ) -> EstablishedPair {
+    establish_capability_pair_with_responder_engine(apply_offer).0
+}
+
+/// [`establish_capability_pair`] with the machine of the session that accepted, for a test that
+/// reads what that session receives through the machine that took its handshake.
+pub(super) fn establish_capability_pair_with_responder_engine(
+    apply_offer: impl Fn(&Arc<SessionLinkActions>),
+) -> (EstablishedPair, TestEngine) {
     let session = |zid: u8, driver: &Arc<LifecycleRecordingDriver>| {
         let mut params = fixture_session_init_params();
         params.zid = [zid; 4].into();
@@ -450,11 +459,12 @@ pub(super) fn establish_capability_pair(
         );
     }
 
-    EstablishedPair {
+    let pair = EstablishedPair {
         init_actions,
         resp_actions,
         init_driver,
-    }
+    };
+    (pair, resp_engine)
 }
 
 /// Whether the build's domain holds `value` of `handshake-stray-message`, for a test that runs

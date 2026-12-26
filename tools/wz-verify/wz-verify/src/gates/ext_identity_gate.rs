@@ -494,7 +494,7 @@ fn judge(rust: &Files, scxml: &Files, found: Option<&Sites>) -> Vec<String> {
 fn tracked(corpus: &Corpus) -> (Files, Files) {
     let mut rust = Files::new();
     let mut scxml = Files::new();
-    for (rel, entry) in corpus.entries() {
+    for (rel, entry) in corpus.entries_in(&["crates/*/src/**/*.rs", "sources/**/*.scxml"]) {
         if !entry.is_blob() {
             continue;
         }

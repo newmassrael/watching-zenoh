@@ -1788,7 +1788,7 @@ session-extauth = ["wz-session-core/session-extauth", "wz-router-core/session-ex
 # R3 usrpwd — forward the §5.16 usrpwd auth method (UsrPwdMethod + HMAC-SHA3-256)
 # into the AP runtime; implies session-extauth (the dispatch kernel). R3b — the
 # LOCAL session-extauth must be on too, so the AP-layer wiring gated on it
-# (nonce_from_os_entropy, OpenError::AuthRejected, the drive-loop reject arm)
+# (OpenError::AuthRejected, the drive-loop reject arm)
 # compiles; forwarding only to wz-session-core left those configured out.
 # The method itself is the `wz-auth` crate's, above the core.
 access-extauth-usrpwd = ["session-extauth", "dep:wz-auth", "wz-open-plan/access-extauth-usrpwd"]
@@ -2477,8 +2477,8 @@ wz-session-core = { path = "../wz-session-core", features = [
     "carries-interest-answer",
     "carries-zenoh-session-rules",
 ] }
-# R311oa — generate a self-signed cert + key pair for the TLS loopback e2e
-# (tests/tls_e2e.rs): the acceptor's rustls ServerConfig needs a cert chain +
+# R311oa — generate a self-signed cert + key pair for the secure links' loopback
+# tests: the acceptor's rustls ServerConfig needs a cert chain +
 # private key, and the dialer's ClientConfig must trust that cert (added to a
 # fresh root store, server name "localhost"). Production cert material for the
 # encrypted links comes from the app. R2798 — the ONE exception is the reliable
@@ -2533,6 +2533,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # the three session_fsm_* test files (and re-rolled in wz-mcu-session-
 # acceptor); they now live once in this shared fixture crate.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

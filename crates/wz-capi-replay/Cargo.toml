@@ -74,3 +74,4 @@ wz-replay = { path = "../wz-replay", default-features = false }
 # dissector, which is the separation this crate's own header argues for.
 [dev-dependencies]
 wz-capi-dissect = { path = "../wz-capi-dissect" }
+wz-test-panics = { path = "../wz-test-panics" }

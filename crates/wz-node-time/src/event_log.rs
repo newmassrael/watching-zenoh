@@ -84,7 +84,7 @@ pub struct EventLog<'s> {
 impl<'s> EventLog<'s> {
     /// An empty log over `slots`, every one of which is empty, whose ring gives up what `policy`
     /// says when it is full. Refused as the ring refuses slots ([`EventRing::new`]).
-    pub const fn new(slots: &'s [Slot], policy: FullPolicy) -> Result<Self, RingRefused> {
+    pub fn new(slots: &'s [Slot], policy: FullPolicy) -> Result<Self, RingRefused> {
         match EventRing::new(slots, policy) {
             Ok(ring) => Ok(Self {
                 ring,
@@ -97,7 +97,7 @@ impl<'s> EventLog<'s> {
 
     /// An empty log over `slots` whose ring gives up, when it is full, what the `event-ring-full`
     /// policy of `policy` says, `policy` being the snapshot of the scope the log belongs to.
-    pub const fn of_policy(slots: &'s [Slot], policy: &SessionPolicy) -> Result<Self, RingRefused> {
+    pub fn of_policy(slots: &'s [Slot], policy: &SessionPolicy) -> Result<Self, RingRefused> {
         Self::new(slots, full_policy(policy.event_ring_full()))
     }
 

@@ -183,6 +183,10 @@ pub(super) fn publish_options<'a>(
     if publication.atomic {
         options = options.with_atomic_tx();
     }
+    #[cfg(feature = "link-history-gate")]
+    if let Some(publisher) = publication.publisher {
+        options = options.with_publisher(publisher);
+    }
     #[cfg(feature = "unstable")]
     {
         options = options.with_reliability(match publication.reliability {
@@ -349,9 +353,12 @@ pub(super) fn source_info_hint_of(info: &SourceInfo) -> EngineSourceInfo {
 /// The source information the engine's says.
 #[cfg(feature = "unstable")]
 pub(super) fn source_info_from(info: EngineSourceRef<'_>) -> Option<SourceInfo> {
-    let zid = zenoh_protocol::core::ZenohIdProto::try_from(info.zid).ok()?;
-    let id = zenoh_protocol::core::EntityGlobalIdProto { zid, eid: info.eid };
-    Some(SourceInfo::new(id.into(), info.sn))
+    let zid = zenoh_protocol::core::ZenohIdProto::try_from(info.zid()).ok()?;
+    let id = zenoh_protocol::core::EntityGlobalIdProto {
+        zid,
+        eid: info.eid(),
+    };
+    Some(SourceInfo::new(id.into(), info.sn()))
 }
 
 /// The name the wire gives the key of `publication`: the literal, or a declaration and what

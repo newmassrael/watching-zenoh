@@ -232,17 +232,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
         table.iter_declared(keys)
     }
 
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]): what a holder that
-    /// reads the key past the call holds a count of rather than copy it.
-    #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        self,
-    ) -> impl Iterator<Item = (u64, &'v str, Option<&'v crate::key_arena::KeyRef>)> + 'v {
-        let (table, keys) = self.parts();
-        table.iter_declared_held(keys)
-    }
-
     /// How many `DeclSubscriber` this peer's table refused: for a NEW id because it was full
     /// ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator stated
     /// (`limit_to`), or for a keyexpr longer than a row's text. Zero on the growable
@@ -369,17 +358,6 @@ impl<P: Storage> RemoteSubscribers<P> {
         keys: &'a P::Keys,
     ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
         self.0.iter_declared(keys, KIND)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]): what a holder that
-    /// reads the key past the call holds a count of rather than copy it.
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        self.0.iter_declared_held(keys, KIND)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
@@ -845,17 +823,6 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described, M: MatchingReport
     }
 }
 
-#[cfg(feature = "alloc")]
-impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
-    RemoteSubscriberTable<D, U, crate::bounded::OnUse, M>
-{
-    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
-    /// list's first observer ([`crate::decl_sink::DeclObserverPair::count_to`]).
-    pub fn count_to(&mut self, rows: usize) {
-        self.0.count_to(rows);
-    }
-}
-
 impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriberTable<D, U, P, M> {
     /// Hold each observer list to the `MAX_DECL_OBSERVERS` its creator resolved
     /// ([`crate::decl_sink::DeclObserverPair::limit_to`]).
@@ -1135,7 +1102,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
-    /// `watches`.
+    /// `watches`, and whether they refused it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1144,7 +1111,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
-    ) -> bool {
+    ) -> super::remote::DeclareCame {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         self.0.dispatch_record_of_kind(

@@ -66,6 +66,7 @@ zenoh-result = { path = "../wz-zenoh-result", features = ["std"] }
 # smallest one.
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

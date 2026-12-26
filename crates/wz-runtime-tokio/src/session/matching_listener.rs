@@ -186,9 +186,6 @@ impl<R: SessionRuntime, T: TimeSource> MatchingListener<R, T> {
 pub(super) struct LetGo {
     done: std::sync::Mutex<bool>,
     told: std::sync::Condvar,
-    /// Whether a wait has begun, read by a test that must hold a call until the wait for it runs.
-    #[cfg(test)]
-    waited: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(all(
@@ -209,20 +206,12 @@ impl LetGo {
             .done
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        #[cfg(test)]
-        self.waited.store(true, std::sync::atomic::Ordering::SeqCst);
         while !*done {
             done = self
                 .told
                 .wait(done)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-    }
-
-    /// Whether a wait for the callback has begun.
-    #[cfg(test)]
-    pub(super) fn waited_on(&self) -> bool {
-        self.waited.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -357,16 +346,6 @@ impl<R: SessionRuntime> MatchingListenerRow<R> {
         let release = MatchingRowRelease {};
         drop(self);
         release
-    }
-
-    /// What the row's wait reads, for a test that holds a call until the wait runs.
-    #[cfg(all(
-        test,
-        feature = "session-matching",
-        any(feature = "declare-subscriber", feature = "declare-queryable")
-    ))]
-    pub(super) fn let_go(&self) -> Arc<LetGo> {
-        Arc::clone(&self.let_go)
     }
 }
 

@@ -42,12 +42,20 @@ const SCHEMES: &[(&str, &str, &str)] = &[
     ("quic", "QUIC", ": "),
 ];
 
-/// The PEM files of a root and of the chain and key of a server it issued for 127.0.0.1, in a
-/// directory of their own that goes with the value.
+/// The PEM files of a root and of the chain and key of a node it issued for 127.0.0.1, which proves
+/// itself as a server and as a client, in a directory of their own that goes with the value.
 struct Material(PathBuf);
 
 impl Material {
     fn issued(name: &str) -> Self {
+        Self::issued_for(
+            name,
+            SanType::IpAddress(std::net::Ipv4Addr::LOCALHOST.into()),
+        )
+    }
+
+    /// [`Self::issued`] for a node of the name `whose`.
+    fn issued_for(name: &str, whose: SanType) -> Self {
         let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -55,10 +63,11 @@ impl Material {
         let ca = params.self_signed(&ca_key).expect("a root");
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
-        params
-            .subject_alt_names
-            .push(SanType::IpAddress(std::net::Ipv4Addr::LOCALHOST.into()));
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.subject_alt_names.push(whose);
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
         let chain = params.signed_by(&key, &ca, &ca_key).expect("a server");
         let dir =
             std::env::temp_dir().join(format!("wz-zenoh-secure-{name}-{}", std::process::id()));
@@ -75,6 +84,20 @@ impl Material {
 
     fn path(&self, file: &str) -> String {
         self.0.join(file).display().to_string()
+    }
+
+    /// An endpoint's own keys of the pair its link presents as `role`, `listen` or `connect`.
+    fn presented(&self, role: &str) -> String {
+        format!(
+            "{role}_certificate_file={};{role}_private_key_file={}",
+            self.path("chain.pem"),
+            self.path("key.pem"),
+        )
+    }
+
+    /// An endpoint's own key of the root its link verifies by.
+    fn trusted(&self) -> String {
+        format!("root_ca_certificate_file={}", self.path("root.pem"))
     }
 
     /// The document's keys of the chain and the key a listener presents, from these two files.
@@ -128,6 +151,34 @@ fn listening(scheme: &str, tls: &str) -> (Session, String) {
     let session = opened(node("peer", &[&format!("{scheme}/127.0.0.1:0")], &[], tls));
     let at = reached_at(&session);
     (session, at)
+}
+
+/// [`listening`] whose endpoint states `own`, and the locator a dial adds its own keys to.
+fn listening_by(scheme: &str, own: &str, tls: &str) -> (Session, String) {
+    let endpoint = format!("{scheme}/127.0.0.1:0#{own}");
+    let session = opened(node("peer", &[&endpoint], &[], tls));
+    let at = reached_at(&session);
+    let at = at.split('#').next().expect("a locator").to_owned();
+    (session, at)
+}
+
+/// `bytes` in base64, as an endpoint's `_base64` key takes a PEM.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let bits = (0..3).fold(0, |bits, at| {
+            bits << 8 | u32::from(three.get(at).copied().unwrap_or(0))
+        });
+        for digit in 0..4 {
+            text.push(if digit <= three.len() {
+                char::from(DIGITS[(bits >> (18 - 6 * digit) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    text
 }
 
 /// Why an open of `config` is refused, failing the test when it opens.
@@ -195,31 +246,237 @@ fn a_put_and_a_get_pass_over_a_link_of_the_documents_material() {
     }
 }
 
-/// A `tls/` endpoint whose `#` config states material of its own is made of it, laid over the
+/// A put and a get pass over a `quic/` link that asks for no reliability (`?rel=0`), whose batches
+/// cross on the connection's datagrams alone, as upstream's link of QUIC datagrams carries them, its
+/// chain verified as the streamed link's is. Turned red by a build whose `transport_quic_datagram` does
+/// not reach the engine, which refuses the listener.
+#[cfg(feature = "transport_quic_datagram")]
+#[test]
+fn a_put_and_a_get_pass_over_a_quic_link_on_datagrams() {
+    let material = Material::issued("datagrams");
+    let listener = opened(node(
+        "peer",
+        &["quic/127.0.0.1:0?rel=0"],
+        &[],
+        &material.whole(),
+    ));
+    let at = reached_at(&listener);
+    assert!(at.ends_with("?rel=0"), "{at}");
+    let dialler = opened(node("peer", &[], &[&at], &material.whole()));
+    assert_eq!(put_reaches(&dialler, &listener, "datagram"), "datagram");
+    assert_eq!(peers_of(&dialler), [listener.zid().to_string()]);
+    assert_eq!(get_answers(&dialler, &listener, 1), [["answered"]]);
+}
+
+/// A secure endpoint whose `#` config states material of its own is made of it, laid over the
 /// document's as zenoh lays an endpoint's keys over its link's
 /// (`io/zenoh-transport/src/unicast/manager.rs` @
 /// `config.extend_from_iter(endpoint.config().iter());`): the listener presents the chain its
-/// endpoint names and the dial verifies it by the root its endpoint names, each over a
+/// endpoint states and the dial verifies it by the root its endpoint states, each over a
 /// document that names another issuer's, so the two meet only where each endpoint's own
-/// material wins. Turned red by an open that refuses the keys (`crate::endpoint_tails`), or
-/// links made of the document's material alone.
-#[cfg(feature = "transport_tls")]
+/// material wins, stated by file, by the PEM itself and by its base64, and beside a key of the
+/// link's socket, which the engine is handed in the endpoint's text. Turned red by an open that
+/// refuses the keys (`wz_capi_coop::endpoint_tails`), links made of the document's material
+/// alone, or an endpoint whose material is lost by the text it is handed as.
 #[test]
-fn a_tls_link_is_made_of_the_material_its_endpoint_states() {
+fn a_secure_link_is_made_of_the_material_its_endpoint_states() {
     let own = Material::issued("endpoint-own");
     let other = Material::issued("endpoint-other");
-    let listen = format!(
-        "tls/127.0.0.1:0#listen_certificate_file={};listen_private_key_file={}",
-        own.path("chain.pem"),
-        own.path("key.pem"),
+    let pem = |file: &str| std::fs::read_to_string(own.path(file)).expect("the PEM");
+    let coded = |file: &str| base64(pem(file).as_bytes());
+    let stated = [
+        (
+            format!("dscp=8;{}", own.presented("listen")),
+            format!("dscp=8;{}", own.trusted()),
+        ),
+        (
+            format!(
+                "listen_certificate_raw={};listen_private_key_raw={}",
+                pem("chain.pem"),
+                pem("key.pem")
+            ),
+            format!("root_ca_certificate_raw={}", pem("root.pem")),
+        ),
+        (
+            format!(
+                "listen_certificate_base64={};listen_private_key_base64={}",
+                coded("chain.pem"),
+                coded("key.pem")
+            ),
+            format!("root_ca_certificate_base64={}", coded("root.pem")),
+        ),
+    ];
+    for (scheme, _, _) in SCHEMES {
+        for (listens, dials) in &stated {
+            let (listener, at) = listening_by(scheme, listens, &other.whole());
+            let connect = format!("{at}#{dials}");
+            let dialler = opened(node("client", &[], &[&connect], &other.whole()));
+            assert_eq!(put_reaches(&dialler, &listener, scheme), *scheme);
+            // CONTROL: the document's root does not vouch for what the endpoint presents.
+            let refused = refusal(node("client", &[], &[&at], &other.whole()));
+            assert!(
+                refused.starts_with("Unable to connect to any of"),
+                "{refused}"
+            );
+        }
+    }
+}
+
+/// The switches an endpoint states are its own link's: a listener whose endpoint asks for mutual TLS
+/// takes the client whose endpoint presents the pair its root vouches for, and refuses the one that
+/// presents none; a dial whose endpoint leaves its server's name unchecked reaches a listener of
+/// another name, which one that checks it does not; and links told to close at their peer's expiry
+/// carry a put while its chain is valid. No document states any of the three. Turned red by a
+/// switch of an endpoint not laid over the session's material (`endpoint_material_of`), or a link
+/// made of the session's (`QuicMaterial for HostQuic`).
+#[test]
+fn an_endpoints_own_switches_are_its_links() {
+    let ours = Material::issued("switches");
+    let named = Material::issued_for(
+        "switches-named",
+        SanType::DnsName("elsewhere.example".try_into().expect("a name")),
     );
-    let listener = opened(node("peer", &[&listen], &[], &other.whole()));
-    let at = reached_at(&listener);
-    let at = at.split('#').next().expect("a locator");
-    let connect = format!("{at}#root_ca_certificate_file={}", own.path("root.pem"));
-    let dialler = opened(node("peer", &[], &[&connect], &other.whole()));
-    assert_eq!(put_reaches(&dialler, &listener, "own"), "own");
-    assert_eq!(peers_of(&dialler), [listener.zid().to_string()]);
+    let (presents, trusts) = (ours.presented("listen"), ours.trusted());
+    let refused = |connect: String| {
+        let refused = refusal(node("client", &[], &[&connect], ""));
+        assert!(
+            refused.starts_with("Unable to connect to any of"),
+            "{refused}"
+        );
+    };
+    for (scheme, _, _) in SCHEMES {
+        let mutual = format!("{presents};{trusts};enable_mtls=true;close_link_on_expiration=true");
+        let (listener, at) = listening_by(scheme, &mutual, "");
+        let vouched = format!(
+            "{at}#{};{trusts};enable_mtls=true;close_link_on_expiration=true",
+            ours.presented("connect")
+        );
+        let dialler = opened(node("client", &[], &[&vouched], ""));
+        assert_eq!(put_reaches(&dialler, &listener, scheme), *scheme);
+        refused(format!("{at}#{trusts}"));
+
+        let (listener, at) = listening_by(scheme, &named.presented("listen"), "");
+        let unchecked = format!("{at}#{};verify_name_on_connect=false", named.trusted());
+        let dialler = opened(node("client", &[], &[&unchecked], ""));
+        assert_eq!(put_reaches(&dialler, &listener, scheme), *scheme);
+        refused(format!("{at}#{}", named.trusted()));
+    }
+}
+
+/// A listener whose own endpoint states what does not make it is refused at its open with upstream's
+/// sentence, at its own address and not at that of the listener before it, which the document's
+/// material makes: each switch that is neither `true` nor `false`, a text that is not base64, a key
+/// file that is not there and a chain cut short. A key its link does not read refuses nothing (the
+/// CONTROL), and a dial whose endpoint states one of them is refused as any that reaches nobody.
+/// Turned red by a value refused at the open in wz's words (`endpoint_material_of`), or a chain's
+/// error said at the first secure listener's address (`in_upstreams_words`).
+#[test]
+fn an_endpoints_own_material_that_does_not_make_it_refuses_in_upstreams_words() {
+    const BEFORE: &str = "127.0.0.1:0";
+    const OWN: &str = "127.0.0.2:0";
+    let material = Material::issued("endpoint-half");
+    let chain = std::fs::read_to_string(material.path("chain.pem")).expect("the chain");
+    let cut = &chain[..chain.rfind("-----END").expect("an end marker")];
+    let not_there = std::fs::read(material.path("no-such-key.pem"));
+    let not_there = not_there.expect_err("the file is not there");
+    for (scheme, upstream, joiner) in SCHEMES {
+        let beside = |own: &str| {
+            let listen = [
+                format!("{scheme}/{BEFORE}"),
+                format!("{scheme}/{OWN}#{own}"),
+            ];
+            node("peer", &[&listen[0], &listen[1]], &[], &material.whole())
+        };
+        drop(opened(beside("verify_name_on_connect=maybe")));
+        for (own, why) in [
+            (
+                "close_link_on_expiration=maybe".to_owned(),
+                "Unknown close on expiration argument: maybe".to_owned(),
+            ),
+            (
+                "enable_mtls=maybe".to_owned(),
+                "Unknown enable mTLS argument: maybe".to_owned(),
+            ),
+            (
+                "listen_private_key_base64=!!!!".to_owned(),
+                "Unable to perform base64 decoding: InvalidByte(0, 33)".to_owned(),
+            ),
+            (
+                format!(
+                    "listen_private_key_file={}",
+                    material.path("no-such-key.pem")
+                ),
+                format!("Invalid TLS private key file: {not_there}"),
+            ),
+            (
+                format!("listen_certificate_raw={cut}"),
+                r#"Error processing server certificate: section end "CERTIFICATE" missing."#
+                    .to_owned(),
+            ),
+        ] {
+            let refused = refusal(beside(&own));
+            let said = format!("Cannot create a new {upstream} listener on {OWN}{joiner}{why}");
+            assert!(refused.contains(&said), "{said}\nis not in\n{refused}");
+        }
+        let (_listener, at) = listening(scheme, &material.whole());
+        for own in ["enable_mtls=maybe", "root_ca_certificate_base64=!!!!"] {
+            let connect = format!("{at}#{own}");
+            let refused = refusal(node("client", &[], &[&connect], &material.whole()));
+            assert!(
+                refused.starts_with("Unable to connect to any of"),
+                "{refused}"
+            );
+        }
+    }
+}
+
+/// A `quic/` endpoint that states how its connections size and send their datagrams, or the waits
+/// between its dials, opens and carries a put, each key stated on the listener and on the dial. A
+/// value of the first three no link reads refuses the listener's open in upstream's words, which
+/// name no listener, and a client's as one that reaches nobody. Turned red by a key the open refuses
+/// (`wz_capi_coop::endpoint_tails`, `quic_keys`), or a value refused in other words
+/// (`listeners_tuned`).
+#[cfg(feature = "transport_quic")]
+#[test]
+fn a_quic_endpoint_says_how_its_connections_are_tuned() {
+    let material = Material::issued("tuned");
+    let whole = material.whole();
+    for own in [
+        "initial_mtu=1400",
+        "mtu_discovery_interval_secs=5",
+        "segmentation_offload=false",
+        "retry_period_init_ms=10",
+    ] {
+        let (listener, at) = listening_by("quic", own, &whole);
+        let dialler = opened(node("client", &[], &[&format!("{at}#{own}")], &whole));
+        assert_eq!(put_reaches(&dialler, &listener, own), own);
+    }
+    let (_listener, at) = listening("quic", &whole);
+    for (key, value, why) in [
+        ("initial_mtu", "wide", "invalid digit found in string"),
+        (
+            "mtu_discovery_interval_secs",
+            "",
+            "cannot parse integer from empty string",
+        ),
+        (
+            "segmentation_offload",
+            "1",
+            "provided string was not `true` or `false`",
+        ),
+    ] {
+        let own = format!("{key}={value}");
+        let listen = format!("quic/127.0.0.1:0#{own}");
+        let refused = refusal(node("peer", &[&listen], &[], &whole));
+        let said = format!("could not parse QUIC endpoint's {key} value `{value}`: {why}");
+        assert!(refused.contains(&said), "{said}\nis not in\n{refused}");
+        assert!(!refused.contains("Cannot create a new"), "{refused}");
+        let refused = refusal(node("client", &[], &[&format!("{at}#{own}")], &whole));
+        assert!(
+            refused.starts_with("Unable to connect to any of"),
+            "{refused}"
+        );
+    }
 }
 
 /// A put and every get pass a router between two clients whose links share its port's one

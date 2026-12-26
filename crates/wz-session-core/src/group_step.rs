@@ -845,6 +845,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         };
     }
 
+    /// Have the step [`Self::reading`] began read none of the socket's datagrams, its reads ended on
+    /// their bound ([`Self::read_to_bound`]): the socket may hold more for the next step.
+    pub fn leaves_input(&mut self) {
+        self.walk.read = self.walk.most.get();
+    }
+
     /// Begin the step [`Self::reading`] began, its time come, against `params`, over `parts`'
     /// table and link, with its holder's parts: the carrier, the holder's budget, what the socket
     /// refused, the beacon and what the holder sends of its own, each made before anything the step
@@ -1322,8 +1328,6 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    // A member's Query is handed by the walk of its datagram (`AskPlace::under_walk`).
-    const LEAVES_QUERIES: bool = false;
     // Bounded by the step's own reads (`input.most`), not by the walk's run.
     const RUN: usize = usize::MAX;
 
@@ -1933,6 +1937,44 @@ mod tests {
             "the step begins"
         );
         read.taken()
+    }
+
+    /// A step told to leave its input ([`GroupStep::leaves_input`]) makes its own sends and reads
+    /// nothing, and says the socket may hold more, which the next step reads. Turned red by a step
+    /// that reads all the same, or that answers as one that found the socket empty.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_step_that_leaves_its_input_sends_what_it_owes_and_reads_nothing() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let join = join_of([0x11, 0x22, 0x33, 0x44]);
+        wire.inbound = [(join, at(7447))].into_iter().collect();
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        for leaves in [true, false] {
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            };
+            step.reading(0, NonZeroUsize::MIN, &*parts.link, false);
+            if leaves {
+                step.leaves_input();
+            }
+            let taken = {
+                let mut reads = step.reads(&mine, &mut parts, &(), None);
+                let mut read = FaceRead::over(&mut reads);
+                read.walk(ReadInput::Due, 0, &mut |_: IterationEvent<'_, '_>| {});
+                read.taken()
+            };
+            assert_eq!(taken, usize::from(!leaves), "leaves its input: {leaves}");
+            assert!(step.read_to_bound(), "the socket may hold more");
+            assert_eq!(wire.inbound.len(), usize::from(leaves));
+            assert_eq!(wire.sent.len(), 1, "one beacon, sent at the first step");
+        }
     }
 
     /// A step's reads go on past each wait in the socket's receive that kept a datagram, a bound of

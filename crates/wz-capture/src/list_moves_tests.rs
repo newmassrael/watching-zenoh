@@ -48,7 +48,7 @@ const LOW: [u8; 4] = [10, 0, 0, 1];
 const HIGH: [u8; 4] = [10, 0, 0, 2];
 
 /// The port of the datagram flow whose ends named themselves.
-const SESSION: u16 = 43210;
+pub(crate) const SESSION: u16 = 43210;
 /// The port of the one whose ends never did.
 const UNNAMED: u16 = 44000;
 
@@ -56,18 +56,18 @@ const UNNAMED: u16 = 44000;
 const CONNECTIONS: u8 = 40;
 
 /// A capture grown one packet at a time, a packet a millisecond.
-struct Capture {
-    d: Dissection,
+pub(crate) struct Capture {
+    pub(crate) d: Dissection,
     packets: Vec<Vec<u8>>,
-    numbering: Numbering,
-    wire: Reconnecting,
+    pub(crate) numbering: Numbering,
+    pub(crate) wire: Reconnecting,
 }
 
 impl Capture {
     /// The datagram flows before any connection: one that scouts, and the two
     /// that carry records, each with an alias declared, a query open, a
     /// question about subscribers unanswered and the first piece of a message.
-    fn opening() -> Self {
+    pub(crate) fn opening() -> Self {
         let mut c = Self {
             d: Dissection::new(),
             packets: Vec::new(),
@@ -127,7 +127,7 @@ impl Capture {
         }
     }
 
-    fn raw(&mut self, packet: Vec<u8>) {
+    pub(crate) fn raw(&mut self, packet: Vec<u8>) {
         let at = self.packets.len();
         let ns = at as u64 * 1_000_000;
         self.d
@@ -143,11 +143,11 @@ impl Capture {
         });
     }
 
-    fn record(&mut self, port: u16, from_low: bool, record: &[u8]) {
+    pub(crate) fn record(&mut self, port: u16, from_low: bool, record: &[u8]) {
         self.udp(port, from_low, &frame_carrying(record));
     }
 
-    fn put(&mut self, port: u16, key: &str, payload: &[u8]) {
+    pub(crate) fn put(&mut self, port: u16, key: &str, payload: &[u8]) {
         self.record(port, true, &push(sender_space(0, Some(key)), payload));
     }
 
@@ -174,22 +174,20 @@ impl Capture {
 const SELECTORS: [&str; 3] = ["closed == no", "key == demo/temp", "e2e == error"];
 
 /// Every reading of a capture that is kept between calls.
-struct Readings {
+pub(crate) struct Readings {
     selections: [SelectionMemory; 3],
     census: CensusMemory,
-    history: CensusMemory,
     nodes: NodeMemory,
     judge: E2eMemory,
-    fields: FieldsMemory,
+    pub(crate) fields: FieldsMemory,
     values: ValuesMemory,
 }
 
 impl Readings {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             selections: Default::default(),
             census: CensusMemory::new(),
-            history: CensusMemory::over_history(),
             nodes: NodeMemory::new(),
             judge: E2eMemory::new(),
             fields: FieldsMemory::new(),
@@ -199,7 +197,7 @@ impl Readings {
 
     /// Forget every message folded, and nothing a document has told its reader:
     /// what a selection said is what its `revised` is told against.
-    fn begin_again(&mut self) {
+    pub(crate) fn begin_again(&mut self) {
         let mut selections = core::mem::take(&mut self.selections);
         for selection in &mut selections {
             selection.begin_again();
@@ -211,7 +209,7 @@ impl Readings {
     }
 
     /// Every document of `c` for the rows after `after`.
-    fn documents(
+    pub(crate) fn documents(
         &mut self,
         c: &Capture,
         (map, text): (&FormatMap<'_>, &str),
@@ -242,9 +240,8 @@ impl Readings {
             out.push((selector, document));
         }
         let any = Filter::any();
-        for (name, memory) in [("census", &mut self.census), ("history", &mut self.history)] {
-            out.push((name, census_json_where_resumable(&c.d, &any, memory)));
-        }
+        let census = census_json_where_resumable(&c.d, &any, &mut self.census);
+        out.push(("census", census));
         out.push(("nodes", alloc::format!("{:?}", self.nodes.nodes(&c.d))));
         let fields = fields_json_since_judged(
             &c.d,
@@ -277,7 +274,8 @@ impl Readings {
             &mut self.judge,
             None,
         );
-        out.push(("values", values.expect("a document")));
+        let values = values.expect("a document");
+        out.push(("values", crate::field_values_tests::as_begun(&values)));
         let table =
             transfers_since_json(&c.d, ids, &self.judge, text, 0, &mut TransfersMemory::new());
         out.push(("transfers", table));
@@ -285,7 +283,7 @@ impl Readings {
     }
 
     /// `(times it began, messages it folded)` of each reading, for one plane.
-    fn work(&self) -> Vec<(&'static str, u64, u64)> {
+    pub(crate) fn work(&self) -> Vec<(&'static str, u64, u64)> {
         let folded = |name, stats: crate::FoldStats, planes: u64| {
             assert_eq!(stats.messages_folded % planes, 0, "{name}: {stats:?}");
             (
@@ -299,9 +297,7 @@ impl Readings {
             .zip(&self.selections)
             .map(|(selector, memory)| folded(selector, memory.work().fold, 1))
             .collect();
-        for (name, memory) in [("census", &self.census), ("history", &self.history)] {
-            out.push(folded(name, memory.stats(), 4));
-        }
+        out.push(folded("census", self.census.stats(), 4));
         let nodes = self.nodes.stats();
         out.push(("nodes", nodes.restarts, nodes.messages_folded));
         out.push(folded("judge", self.judge.stats(), 1));
@@ -342,7 +338,7 @@ fn every_kept_reading_goes_on_behind_forty_reconnections() {
         );
         assert_eq!(
             alloc::format!("{:?}", nodes(&c.d)),
-            ours[SELECTORS.len() + 2].1,
+            ours[SELECTORS.len() + 1].1,
             "after {step} connections: the nodes of the capture"
         );
         cursor = c.numbering.issued;

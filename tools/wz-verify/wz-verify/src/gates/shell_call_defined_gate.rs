@@ -295,10 +295,14 @@ fn some<T: ToString>(items: &[T]) -> String {
 }
 
 fn judge(corpus: &Corpus, programs: &[(&str, &str)]) -> Result<Judged, String> {
-    let entries = corpus.entries();
-    let holds = |path: &str| entries.contains_key(path) && corpus.file(path).is_some();
+    let holds = |path: &str| corpus.file(path).is_some();
     let mut scripts: BTreeMap<String, Script> = BTreeMap::new();
-    let mut ahead: Vec<String> = entries.keys().filter(|p| is_script(p)).cloned().collect();
+    let mut ahead: Vec<String> = corpus
+        .entries_in(&["**/*.sh", &format!("{HOOKS}**")])
+        .map(|(path, _)| path)
+        .filter(|path| is_script(path))
+        .cloned()
+        .collect();
     while let Some(path) = ahead.pop() {
         if scripts.contains_key(&path) {
             continue;
@@ -701,6 +705,7 @@ impl Gate for ShellCallDefinedGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change;
 
     #[test]
     fn shell_call_defined_gate_is_wired_under_its_own_name() {
@@ -839,5 +844,51 @@ mod tests {
                 "{name}: {found:?}"
             );
         }
+    }
+
+    #[test]
+    fn change_refuses_a_function_deleted_with_its_calls_left() {
+        let (fx, _) = change::repository();
+        let library = "lib_open() { :; }\nlib_holds() { lib_open; }\n";
+        let before = fx.commit(
+            &[
+                ("scripts/lib/library.sh", Some(library)),
+                (
+                    "scripts/lane.sh",
+                    Some("source scripts/lib/library.sh\nlib_holds\n"),
+                ),
+            ],
+            &[],
+        );
+        let after = fx.commit(
+            &[("scripts/lib/library.sh", Some("lib_open() { :; }\n"))],
+            &[],
+        );
+        // Red when only the moved file's calls are held: the call is in the one that did not move.
+        let report = change::judged(GATE, &fx, &after, &[&before]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let said = change::untimed(&report.stderr);
+        assert_eq!(
+            said[0],
+            "change: shell_call_defined_gate: FAIL -- 1 finding(s) no parent of this change has"
+        );
+        assert!(
+            said[1].starts_with("  - `scripts/lane.sh`:2: calls the function `lib_holds`, "),
+            "{said:?}"
+        );
+        // Red when the call a parent holds is laid on an edit that only moves its line.
+        let lane = "source scripts/lib/library.sh\ntrue\nlib_holds\n";
+        let next = fx.commit(&[("scripts/lane.sh", Some(lane))], &[]);
+        assert_eq!(change::judged(GATE, &fx, &next, &[&after]).code, 0);
+        // Red when a script taken away with the definitions in it is no subject.
+        let gone = fx.commit(&[("scripts/lib/library.sh", None)], &[]);
+        let report = change::judged(GATE, &fx, &gone, &[&before]);
+        assert!(
+            report
+                .stderr
+                .contains("sources `scripts/lib/library.sh`, which the tree does not hold"),
+            "{}",
+            report.stderr
+        );
     }
 }

@@ -1,0 +1,10 @@
+title = "the text of an encoding's id answered alone, as a C string of the table"
+design = "docs/size/steps/encoding-in-place.md"
+section = "5"
+status = "branch"
+branch = "encoding-doors-1226"
+change = "Ief3fba6921d655490fa4654313768ae199613357"
+families = ["payload"]
+cases = ["*"]
+owner = "get-1222"
+# A door the owner asked for (2026-12-26), in builds with encoding-parts alone.

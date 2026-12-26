@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a client's `z_open` answers, and what the peer it dialled hears, when that peer answers its
+//! handshake with what it refuses, and when the first of the peers it names answers nothing, on
+//! wz's pico ABI and on the real `libzenohpico.so`.
+
+use std::io::Read;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use wz_host_test_support::stall::until;
+use wz_integration_tests::common::{
+    wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
+};
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
+use wz_session_wire_fixtures::{craft_initack_wire_with_caps, T_MID_KEEP_ALIVE};
+
+use super::one_dialled_peer::{answer, dial_of, printed, session_of};
+use super::pico_node_lists_twice_and_diff::compiled;
+
+/// Opens a client on the connect locators the command line gives behind its connect timeout, in
+/// milliseconds, or `none`, says the code and lets go of the session.
+const PROGRAM: &str = r#"#include <stdio.h>
+#include <string.h>
+#include "zenoh-pico.h"
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: program <timeout|none> <endpoint>...\n"); return 2; }
+    z_owned_config_t config;
+    z_config_default(&config);
+    if (zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, "client") < 0) return 1;
+    if (strcmp(argv[1], "none") != 0 &&
+        zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_TIMEOUT_KEY, argv[1]) < 0) return 1;
+    for (int i = 2; i < argc; i++) {
+        if (zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_KEY, argv[i]) < 0) return 1;
+    }
+    z_owned_session_t session;
+    z_result_t rc = z_open(&session, z_move(config), NULL);
+    printf("open=%d\n", (int)rc);
+    if (rc == Z_OK) z_drop(z_move(session));
+    return 0;
+}
+"#;
+
+/// The program on the real library and on wz, in `dir`.
+fn programs(dir: &Path) -> (PathBuf, PathBuf) {
+    // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class off
+    // the resolver functions its call graph names.
+    let reference = zenoh_pico_shared_library();
+    assert!(
+        reference.is_file(),
+        "the reference libzenohpico.so vanished between resolution and use"
+    );
+    let cdylib = wz_capi_pico_cdylib();
+    let wz_libdir = cdylib.parent().expect("cdylib has a parent");
+    (
+        compiled(dir, &zenoh_pico_library_dir(), "zenohpico", PROGRAM),
+        compiled(dir, wz_libdir, "wz_capi_pico", PROGRAM),
+    )
+}
+
+/// A listener of a port the kernel chose, and the locator that dials it.
+fn listener() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
+    let address = listener.local_addr().expect("the port the kernel chose");
+    (listener, format!("tcp/{address}"))
+}
+
+/// `program` run with `args`.
+fn run(program: &Path, args: &[&str]) -> Child {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|why| panic!("{} did not run: {why}", program.display()))
+}
+
+/// What `program` said by its end.
+fn said(mut program: Child) -> String {
+    let status = until("the program's end", || {
+        program
+            .try_wait()
+            .expect("the program is this test's child")
+    });
+    let said = printed(&mut program);
+    assert!(status.success(), "the program failed ({status}): {said}");
+    said
+}
+
+/// What `program` says when the peer it dials answers its InitSyn with `reply`, and what it then
+/// writes to that peer, up to the link's end.
+fn answered(program: &Path, reply: &[u8]) -> (String, Vec<u8>) {
+    let (listener, locator) = listener();
+    let mut program = run(program, &["none", &locator]);
+    let mut link = dial_of(&mut program, &listener).expect("the program dials its one locator");
+    answer(&mut link, reply);
+    let mut after = Vec::new();
+    link.read_to_end(&mut after).expect("the link's end");
+    (said(program), after)
+}
+
+/// A client whose InitSyn is answered with an InitAck of a wider resolution than it offered, or
+/// with a message that is no InitAck, answers the same code on both libraries, whose open tells the
+/// two apart (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). What the peer then reads is each library's own:
+/// nothing from zenoh-pico, a Close that says INVALID from wz: cell `z_open 0 scene-refused-answer`.
+/// Turned red by a refused answer read as any failed open, or a session that ends its handshake
+/// with nothing told.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_refused_answer_names_its_cause_and_tells_the_peer() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
+    let (on_pico, on_wz) = programs(dir.path());
+    // Both libraries offer 2 for the sequence numbers (the low two bits) and for the request ids
+    // (the two above).
+    let init_ack = |resolution| craft_initack_wire_with_caps(&[0xC0, 0x01], resolution, 1024);
+    for (case, reply, code) in [
+        ("sequence numbers", init_ack(0x0b), "open=-101\n"),
+        ("request ids", init_ack(0x0e), "open=-101\n"),
+        ("a KeepAlive", vec![T_MID_KEEP_ALIVE], "open=-117\n"),
+    ] {
+        let said = |program| (case, answered(program, &reply));
+        let own = |after: &[u8]| (case, (code.to_owned(), after.to_vec()));
+        each_its_own(
+            &[JudgedCell::named("z_open 0 scene-refused-answer")],
+            Answer {
+                said: said(&on_pico),
+                own: own(&[]),
+            },
+            Answer {
+                said: said(&on_wz),
+                own: own(&[2, 0, 0x03, 0x02]),
+            },
+        );
+    }
+}
+
+/// What `program` says when the first locator it dials is silent and the second answers as a peer
+/// does, and whether it opened its session over the second.
+fn behind_a_silent_peer(program: &Path, timeout: &str) -> (String, bool) {
+    let (silent, first) = listener();
+    let (answers, second) = listener();
+    // Both libraries walk the connect locators last inserted first.
+    let mut program = run(program, &[timeout, &second, &first]);
+    let link = session_of(&mut program, &answers);
+    let opened = link.is_ok();
+    if let Ok(mut link) = link {
+        link.read_to_end(&mut Vec::new())
+            .expect("the session's end, of a program that lets go of it");
+    }
+    let said = said(program);
+    drop(silent);
+    (said, opened)
+}
+
+/// A client whose first connect locator is silent and whose second answers, its connect timeout
+/// shorter than a handshake's own time, waits the silent one's handshake out on zenoh-pico, past the
+/// timeout, and opens over the second; wz answers at the timeout, as zenoh does, the second never
+/// dialled: cell `z_open 0 scene-silent-endpoint-first`. The CONTROL is wz with no timeout stated,
+/// which tries each locator once and opens over the second. Turned red by an open that goes on past
+/// its timeout, or one that never leaves a silent peer.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_silent_endpoint_holds_an_open_to_its_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
+    let (on_pico, on_wz) = programs(dir.path());
+    let opened = || ("open=0\n".to_owned(), true);
+    assert_eq!(behind_a_silent_peer(&on_wz, "none"), opened(), "CONTROL");
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-silent-endpoint-first")],
+        Answer {
+            said: behind_a_silent_peer(&on_pico, "1000"),
+            own: opened(),
+        },
+        Answer {
+            said: behind_a_silent_peer(&on_wz, "1000"),
+            own: ("open=-120\n".to_owned(), false),
+        },
+    );
+}

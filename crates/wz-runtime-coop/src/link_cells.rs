@@ -12,8 +12,7 @@
 //! handles and knows where the cell's memory goes back. A program whose links were lent no table
 //! (a host's links outside a session's arena) holds the same handle over a cell of its own on the
 //! heap, so a link is one type whichever memory it lives in. Where a cell is made is the handle's
-//! kind's to say ([`CountKind::Cells`], a [`CellSource`]): a kind whose sessions lend their links
-//! no table makes each cell on the heap and names no table at all ([`OnHeap`]).
+//! kind's to say ([`CountKind::Cells`], a [`CellSource`]).
 //!
 //! Making a cell, letting go of a handle and giving the cell back are one body each for each form
 //! of a table's flag a build uses ([`CountKind::Flag`]), and generic over nothing else: what is
@@ -47,7 +46,7 @@ use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::link_storage::{BufferSource, HeapBuffers, LentBuffers, LinkTables};
+use crate::link_storage::{BufferSource, LentBuffers, LinkTables};
 use crate::session_drive::SessionDatagramLink;
 
 /// What a cell keeps before its value: how many handles name it and where the value lies, where its
@@ -84,34 +83,20 @@ pub trait CountKind: Sized + 'static {
     type Shared: CountKind<Flag = Self::Flag>;
 
     /// Where a cell for a handle of this kind is made, which what makes a link's parts holds (a
-    /// stack, a session's transport): a table the session lent, or the heap while it lent none,
-    /// for a kind whose sessions may lend their links tables; the heap alone for [`OnHeap`]'s.
+    /// stack, a session's transport): a table the session lent, or the heap while it lent none; the
+    /// table alone for [`OnLent`]'s.
     type Cells: CellSource<Self::Flag>;
 
     /// Where a link's buffers are taken from, which what opens a link holds as it holds
-    /// [`Self::Cells`]: the tables a session lent, or the heap while it lent none, for a kind
-    /// whose sessions may lend their links tables; the heap alone for [`OnHeap`]'s, whose links
-    /// then hold buffers of their own and name no store of a table.
+    /// [`Self::Cells`]: the tables a session lent, or the heap while it lent none; the tables alone
+    /// for [`OnLent`]'s.
     type Buffers: BufferSource<Self::Flag>;
-
-    /// Where the udp ports of a stack of this kind keep their peers and the datagrams sorted for
-    /// them, which a session hands the stack once
-    /// ([`SessionLinks::lend_ports`](crate::session_drive::SessionLinks::lend_ports)): the rows
-    /// and the slots a session lent, for a kind whose sessions lend their links tables; rows and
-    /// buffers of the heap, counted to what the session stated, for [`OnHeap`]'s. A port no
-    /// session gave its memory is refused either way. Read off the links' kind and not off
-    /// [`Self::Shared`], which counts a port's handles: [`OnHeap`] counts what its links share as
-    /// the kind it wraps does, and keeps its ports' memory on the heap all the same.
-    #[cfg(feature = "udp-listen")]
-    type Ports: crate::udp_link::PortSource<Self::Flag>;
 
     /// Where the buffers of the groups a stack of this kind joins come from, each group's receive
     /// buffer and its link's ring, which a session hands the stack once
-    /// ([`SessionLinks::lend_groups`](crate::session_drive::SessionLinks::lend_groups)): tables
-    /// a session lent, for a kind whose sessions lend their links tables; the lengths of buffers
-    /// of each group's own on the heap, by the session's group batch, for [`OnHeap`]'s. A lent
-    /// table is flagged as the kind's cells are ([`Self::Flag`]), so a build claims every table
-    /// it lends by one form.
+    /// ([`SessionLinks::lend_groups`](crate::session_drive::SessionLinks::lend_groups)): tables a
+    /// session lent. A lent table is flagged as the kind's cells are ([`Self::Flag`]), so a build
+    /// claims every table it lends by one form.
     type Groups: crate::group_transport::GroupSource<Self::Flag>;
 
     /// Whether a link of this kind may be refused for want of memory
@@ -156,8 +141,6 @@ impl CountKind for OneTask {
     type Shared = OneTask;
     type Cells = Option<LentByteCells<Cell<bool>>>;
     type Buffers = Option<LinkTables<Cell<bool>>>;
-    #[cfg(feature = "udp-listen")]
-    type Ports = Option<crate::udp_link::LentPorts<Cell<bool>>>;
     type Groups = Option<(LentByteCells<Cell<bool>>, LentByteCells<Cell<bool>>)>;
 
     #[inline]
@@ -206,8 +189,6 @@ impl CountKind for Atomic {
     type Shared = Atomic;
     type Cells = Option<LentByteCells<AtomicBool>>;
     type Buffers = Option<LinkTables<AtomicBool>>;
-    #[cfg(feature = "udp-listen")]
-    type Ports = Option<crate::udp_link::LentPorts<AtomicBool>>;
     type Groups = Option<(LentByteCells<AtomicBool>, LentByteCells<AtomicBool>)>;
 
     #[inline]
@@ -288,8 +269,6 @@ impl CountKind for OneFace {
     type Shared = Atomic;
     type Cells = Option<LentByteCells<AtomicBool>>;
     type Buffers = Option<LinkTables<AtomicBool>>;
-    #[cfg(feature = "udp-listen")]
-    type Ports = Option<crate::udp_link::LentPorts<AtomicBool>>;
     type Groups = Option<(LentByteCells<AtomicBool>, LentByteCells<AtomicBool>)>;
 
     #[inline]
@@ -326,6 +305,11 @@ impl CountKind for OneFace {
 pub trait HalvesForm: 'static {
     /// A handle on a half, as the actions hold it.
     type Held<U>: Clone + Deref<Target = U>;
+
+    /// How the kernel holds the settings of its session (`SessionRuntime::Settings`): its own where
+    /// the halves are counted, as they may outlive the rest of the session; the session's one place
+    /// where they lie in the session's memory.
+    type Settings: wz_session_core::session_settings::SettingsHold;
 }
 
 /// Each half in a cell of its own counted by `N`: what a session whose halves are shared through
@@ -334,6 +318,7 @@ pub struct CountedHalves<N: CountKind>(PhantomData<fn() -> N>);
 
 impl<N: CountKind> HalvesForm for CountedHalves<N> {
     type Held<U> = CellRc<U, N>;
+    type Settings = wz_session_core::session_settings::OwnSettings;
 }
 
 /// The halves in the actions' own cell, beside them, reached by references that count nothing
@@ -342,10 +327,13 @@ pub enum PlacedHalves {}
 
 impl HalvesForm for PlacedHalves {
     type Held<U> = PlacedRef<U>;
+    type Settings = wz_session_core::session_settings::LentSettings;
 }
 
 /// A form whose handle on a half can be made of the half as a value, in a cell of the heap.
-pub trait HeapHalves: HalvesForm {
+pub trait HeapHalves:
+    HalvesForm<Settings: wz_session_core::session_settings::SettingsOwned>
+{
     /// `value` in a cell of its own on the heap; `None`, with `value` let go of, when the heap
     /// refuses the cell.
     fn on_heap<U>(value: U) -> Option<Self::Held<U>>;
@@ -390,56 +378,11 @@ impl<N: CountKind> HeapHalves for CountedHalves<N> {
     }
 }
 
-/// Counted as `N` counts, every cell made on the heap ([`HeapCells`]), every link's buffers its
-/// own ([`HeapBuffers`]), its udp ports' rows and buffers the heap's (`udp_link::HeapPorts`) and
-/// each group's receive buffer its own (`group_transport::HeapGroups`): the kind of a session that
-/// takes its links' memory as each link opens and lends its links no table of cells, of buffers,
-/// of a port's rows or of a group's buffers, so no maker of a link's part names a table or a claim
-/// of one. What its links share is counted as `N`'s is.
-pub struct OnHeap<N: CountKind>(PhantomData<fn() -> N>);
-
-impl<N: CountKind> CountKind for OnHeap<N> {
-    type Flag = N::Flag;
-    type Shared = N::Shared;
-    type Cells = HeapCells;
-    type Buffers = HeapBuffers<N::Flag>;
-    #[cfg(feature = "udp-listen")]
-    type Ports = crate::udp_link::HeapPorts;
-    type Groups = crate::group_transport::HeapGroups;
-
-    #[inline]
-    fn read(word: &CountWord) -> usize {
-        N::read(word)
-    }
-
-    #[inline]
-    fn update(word: &CountWord, f: impl FnMut(usize) -> Option<usize>) -> usize {
-        N::update(word, f)
-    }
-
-    type Local<T> = N::Local<T>;
-
-    #[inline]
-    fn new_local<T>(value: T) -> Self::Local<T> {
-        N::new_local(value)
-    }
-
-    #[inline]
-    fn with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        N::with_local(local, f)
-    }
-
-    #[inline]
-    fn try_with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> Option<U> {
-        N::try_with_local(local, f)
-    }
-}
-
 /// Counted as `N` counts, every cell claimed of the table its session lent ([`LentCells`]) and
 /// every link's buffers of the tables it lent ([`LentBuffers`]), with no maker of the heap for
 /// either: the kind of a session that lends its links every table at its open, before any link
 /// opens, so a part made before a lend or past a table is refused and none is made on the heap. Its
-/// udp ports and its groups take what `N`'s take, and what its links share is counted as `N`'s is.
+/// groups take what `N`'s take, and what its links share is counted as `N`'s is.
 pub struct OnLent<N: CountKind>(PhantomData<fn() -> N>);
 
 impl<N: CountKind> CountKind for OnLent<N> {
@@ -447,8 +390,6 @@ impl<N: CountKind> CountKind for OnLent<N> {
     type Shared = N::Shared;
     type Cells = LentCells<N::Flag>;
     type Buffers = LentBuffers<N::Flag>;
-    #[cfg(feature = "udp-listen")]
-    type Ports = N::Ports;
     type Groups = N::Groups;
 
     #[inline]
@@ -479,7 +420,7 @@ impl<N: CountKind> CountKind for OnLent<N> {
     }
 }
 
-/// Counted, celled and given its ports and its groups' receive buffers as `M` is, every link's
+/// Counted, celled and given its groups' receive buffers as `M` is, every link's
 /// buffers its pipeline's, a group's among them
 /// ([`PipelineBuffers`](crate::link_storage::PipelineBuffers)): the kind of a session whose links'
 /// batches are blocks of the heap in the shape of upstream's transmission pipeline and its receive
@@ -494,8 +435,6 @@ impl<M: CountKind> CountKind for Piped<M> {
     type Shared = M::Shared;
     type Cells = M::Cells;
     type Buffers = crate::link_storage::PipelineBuffers<M::Flag>;
-    #[cfg(feature = "udp-listen")]
-    type Ports = M::Ports;
     type Groups = <M::Groups as crate::group_transport::GroupSource<M::Flag>>::Piped;
 
     #[inline]
@@ -540,8 +479,8 @@ pub enum CellOrigin {
 
 /// Where the cells of a kind of handle are made ([`CountKind::Cells`]), as what makes a link's
 /// parts holds it: a table a session lent, claimed a cell at a time, or the heap. A type, not only
-/// a value, so a kind whose sessions never lend a table makes its cells through a source that
-/// names none ([`HeapCells`]), and its makers hold no claim of a table.
+/// a value, so a part made on the heap whatever the session lent ([`HeapCells`]) holds no claim of
+/// a table.
 pub trait CellSource<F: CellFlag>: Copy + Default {
     /// Where a cell comes from, which picks the maker a cell is made by when the build is
     /// compiled: the heap's alone, a table's alone, or a table's and the heap's while none is lent.
@@ -564,8 +503,8 @@ impl<F: CellFlag> CellSource<F> for Option<LentByteCells<F>> {
     }
 }
 
-/// Every cell a block of the heap of its own, given back to the heap: the source of a kind whose
-/// sessions take their links' memory as each link opens ([`OnHeap`]).
+/// Every cell a block of the heap of its own, given back to the heap: the source of what a stack
+/// makes once and not for each link, such as the book its udp ports share.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapCells;
 
@@ -1950,37 +1889,6 @@ mod tests {
         assert_eq!((drops.get(), cells.in_use()), (5, 0));
     }
 
-    /// A handle of a kind whose cells are the heap's is counted as the kind it wraps counts: a
-    /// clone names the same value, the last handle drops it once, and a claim through the kind's
-    /// source is a cell of the heap its value is made in. Turned red by `OnHeap` counting apart
-    /// from the kind it wraps, or by its source making no cell.
-    #[test]
-    fn a_handle_whose_cells_are_the_heaps_counts_as_its_kind_does() {
-        let drops = Rc::new(Cell::new(0));
-        let source: <OnHeap<OneTask> as CountKind>::Cells = Default::default();
-        let handle =
-            CellRc::<Counted, OnHeap<OneTask>>::in_cells_of(&source, Counted(drops.clone()))
-                .ok()
-                .expect("the heap has room");
-        let again = handle.clone();
-        assert_eq!(
-            CellRc::handles(&handle),
-            2,
-            "a clone counted as one task's is"
-        );
-        drop(handle);
-        assert_eq!(drops.get(), 0, "a clone keeps the value");
-        drop(again);
-        assert_eq!(drops.get(), 1, "the last handle drops it once");
-        let made = CellRc::<Counted, OnHeap<OneTask>>::claim_of(&source)
-            .expect("a cell of the heap")
-            .made(|place| place.write(Counted(drops.clone())))
-            .expect("made in its cell");
-        assert_eq!(made.name(), 7);
-        drop(made);
-        assert_eq!(drops.get(), 2);
-    }
-
     /// A value made in a cell is made only once a cell is had for it: past the table's cells it is
     /// not made and what its maker holds is let go of, and with no table it is made on the heap.
     /// Turned red by a claim that calls a maker before its cell is had, or one kept past a refusal.
@@ -2573,16 +2481,15 @@ mod tests {
     }
 
     /// Only a kind whose links stand in the tables a session lent alone, cells and buffers, meets
-    /// no want of memory; a kind that takes either of the heap, always or while no table is lent,
-    /// may. Turned red by `CountKind::MEMORY_REFUSES` reading a table's cells as the heap's, or
-    /// by `LentBuffers` or a heap's source answering the other's `FROM_HEAP`.
+    /// no want of memory; a kind that takes either of the heap while no table is lent may. Turned
+    /// red by `CountKind::MEMORY_REFUSES` reading a table's cells as the heap's, or by
+    /// `LentBuffers` answering the default's `FROM_HEAP`.
     #[test]
     fn only_a_kind_of_lent_tables_alone_meets_no_want_of_memory() {
         fn refuses<N: CountKind>() -> bool {
             N::MEMORY_REFUSES
         }
         assert!(!refuses::<OnLent<OneTask>>());
-        assert!(refuses::<OnHeap<OneTask>>());
         assert!(
             refuses::<OneTask>(),
             "cells of the heap while no table is lent"

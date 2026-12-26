@@ -11,12 +11,12 @@
 use std::process::{Command, Stdio};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
-use wz_integration_tests::common::wz_ap_demo_binary;
+use wz_integration_tests::common::wz_ap_demo_binary_with;
 
 /// Run wz-ap-demo with `flags` and a `--connect` target nothing can listen at, which a
 /// demo that judges its keys first never dials.
 fn run_demo(flags: &[&str]) -> (Option<i32>, String) {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(&["engine-coop"]);
     let output = Command::new(&demo)
         .args(["--connect", "127.0.0.1:0"])
         .args(flags)

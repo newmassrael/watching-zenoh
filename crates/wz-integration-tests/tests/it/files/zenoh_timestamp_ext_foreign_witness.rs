@@ -88,18 +88,19 @@
 //! change in that rule fails here instead of being absorbed.
 
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use wz_capture::Dissection;
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
-    wait_for_substring, wait_for_tcp_accept_alive, zenoh_pico_cli_binary, zenohd_binary,
-    ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
+    wait_for_tcp_accept_alive, zenoh_pico_cli_binary, zenohd_binary, ChildGuard, PortReservation,
+    ZENOHD_TCP_ACCEPT_BUDGET,
 };
 use wz_integration_tests::ext_bodies::{assert_witnessed_set, bodies_of, dump, Depth};
-use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Recording, Side};
+use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 use wz_session_core::dissect::{Field, FieldValue};
 use wz_session_core::passive::Direction;
+
+use super::router_events::{until_said, until_subscribed};
 
 /// The synthesised endpoint ports. NOT the real ones, and named because they
 /// DECIDE which half `Direction::A` is — `FlowKey` orders endpoints by
@@ -119,15 +120,6 @@ const ZENOHD_ZID: &str = "a1b2c3d4";
 const PUT_KEY: &str = "demo/timestamp/witness";
 const SUB_KEY: &str = "demo/**";
 const PAYLOAD: &str = "ts-witness-r2051";
-
-/// Budgets. The subscriber must be DECLARED before the put or zenohd has no
-/// route and drops the sample, so its banner is waited for rather than slept on.
-const SUB_READY_BUDGET: Duration = Duration::from_secs(10);
-/// How many times the put is retried, and how long each attempt waits for the
-/// subscriber to report it. See the retry's own comment for why this is a
-/// condition rather than a sleep.
-const PUT_ATTEMPTS: usize = 6;
-const PUT_ATTEMPT_BUDGET: Duration = Duration::from_secs(3);
 
 /// The EXTENSION bodies this capture carries, by `ext_name` — and the fact
 /// worth noticing is what is NOT in it.
@@ -212,26 +204,6 @@ fn spawn_stamping_zenohd(port: u16) -> ChildGuard {
     guard
 }
 
-/// Wait until BOTH directions have carried bytes. Polls the RECORDING rather
-/// than a log line, so the marker is the same artefact the assertions read.
-fn wait_for_both_directions(recording: &Recording, budget: Duration) -> bool {
-    let deadline = Instant::now() + budget;
-    loop {
-        {
-            let segments = recording.lock().expect("recording lock");
-            let dialer = segments.iter().any(|(s, _)| *s == Side::FromDialer);
-            let listener = segments.iter().any(|(s, _)| *s == Side::FromListener);
-            if dialer && listener {
-                return true;
-            }
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// THE WITNESS: the timestamp walker, fed the stamp a stock zenohd added while
 /// routing a stock pico Put.
 ///
@@ -252,7 +224,8 @@ fn the_timestamp_walker_reads_what_a_stock_zenohd_stamped() {
     let zenohd_port = reservation.port();
     let mut zenohd = spawn_stamping_zenohd(zenohd_port);
 
-    let (proxy_port, recording) = tap_proxy(zenohd_port);
+    let relay = tap_relay(zenohd_port);
+    let proxy_port = relay.port;
 
     // The SUBSCRIBER dials the tap, so the tap records zenohd's forwarded copy
     // -- the one carrying the stamp.
@@ -285,70 +258,51 @@ fn the_timestamp_walker_reads_what_a_stock_zenohd_stamped() {
             .expect("spawn z_sub via stdbuf"),
     );
 
-    // The banner upstream prints after `z_declare_subscriber` returns. Waiting
-    // for it rather than sleeping is what makes the put below routable: a
-    // sample with no matching subscriber is dropped by the router, and
-    // `treat_timestamp!` runs only when the route is non-empty -- so an
-    // unrouted sample would leave this witness with nothing AND no stamp.
-    let declared = wait_for_substring(&mut sub_reader, "Press CTRL-C to quit", SUB_READY_BUDGET);
-    assert!(
-        declared.is_ok(),
-        "z_sub never declared its subscriber, so nothing would have been routed"
-    );
-
     // The PUBLISHER dials zenohd directly, NOT the tap: its Put has no stamp
     // yet and capturing it would witness the wrong half.
     //
-    // ⚠ PUT UNTIL DELIVERED, because the banner above is a LOCAL event. It
+    // ⚠ THE ROUTER IS ASKED FIRST, because the subscriber's own banner is a LOCAL event. It
     // fires when `z_declare_subscriber` returns in the subscriber's own
     // process; the DECLARE still has to reach zenohd and enter its routing
     // table, and until it does `get_data_route` is empty -- so the router drops
-    // the sample AND never runs `treat_timestamp!`. A put that lands in that
-    // window produces exactly this test's "never received" failure, which is
-    // what the first run after the stderr fix hit. Retried rather than slept
-    // on: a put is idempotent here, and a bounded retry is a CONDITION where a
-    // sleep would only be a guess that got lucky once.
-    let mut delivered = Err(String::new());
-    for _ in 0..PUT_ATTEMPTS {
-        let put = Command::new(&z_put)
-            .args([
-                "-k",
-                PUT_KEY,
-                "-v",
-                PAYLOAD,
-                "-e",
-                &format!("tcp/127.0.0.1:{zenohd_port}"),
-                "-m",
-                "client",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status_bounded()
-            .expect("run z_put");
-        assert!(put.success(), "z_put exited {put:?}");
-        delivered = wait_for_substring(&mut sub_reader, PAYLOAD, PUT_ATTEMPT_BUDGET);
-        if delivered.is_ok() {
-            break;
-        }
-    }
-    let both = wait_for_both_directions(&recording, Duration::from_secs(5));
-    std::thread::sleep(Duration::from_millis(300));
+    // the sample AND never runs `treat_timestamp!`.
+    until_subscribed(
+        &format!("tcp/127.0.0.1:{zenohd_port}"),
+        PUT_KEY,
+        &mut [&mut zenohd, &mut subscriber],
+    );
+    let put = Command::new(&z_put)
+        .args([
+            "-k",
+            PUT_KEY,
+            "-v",
+            PAYLOAD,
+            "-e",
+            &format!("tcp/127.0.0.1:{zenohd_port}"),
+            "-m",
+            "client",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status_bounded()
+        .expect("run z_put");
+    assert!(put.success(), "z_put exited {put:?}");
+    // A sample that never comes is the router not forwarding what this witness is about.
+    until_said(&subscriber, &mut sub_reader, PAYLOAD);
     let _ = subscriber.child_mut().kill();
     let _ = subscriber.child_mut().wait();
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
-    std::thread::sleep(Duration::from_millis(200));
 
-    // ── ANTI-VACUITY FIRST ────────────────────────────────────────────────
-    assert!(
-        delivered.is_ok(),
-        "the subscriber never received {PAYLOAD}, so the router never forwarded \
-         the sample this witness is about -- and `treat_timestamp!` never ran"
-    );
-    assert!(both, "the tap never saw both directions");
-
-    let segments = recording.lock().expect("recording lock").clone();
-    assert!(!segments.is_empty(), "the tap recorded NOTHING");
+    // Both ends of the relayed connection are gone, so the tap has seen both streams end and no
+    // segment is still on its way into the recording.
+    let segments = relay.ended();
+    for side in [Side::FromDialer, Side::FromListener] {
+        assert!(
+            segments.iter().any(|(s, _)| *s == side),
+            "the tap recorded nothing {side:?}"
+        );
+    }
 
     let pcap = synthesise_pcap(&segments, DIALER_PORT, LISTENER_PORT);
     let dissection = Dissection::from_pcap(&pcap).expect("the synthesised pcap parses");

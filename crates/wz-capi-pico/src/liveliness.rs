@@ -106,7 +106,6 @@ pub(crate) unsafe fn token_order(
 pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Token,
     retraction: crate::door::Retraction::NamingKey,
-    lends_key: false,
     door: Door::Token,
     encoding_at: None,
 };
@@ -116,8 +115,7 @@ pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
-/// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
-/// caller's own key when it is already a declaration, which is shared rather than declared again.
+/// none). Answers the row, which its owner retracts on the session's engine.
 #[cfg(any(
     feature = "advanced",
     all(test, feature = "peer", feature = "link-tcp")
@@ -125,17 +123,13 @@ pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
-    existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
-    crate::door::declare_by(
+    crate::door::declare_part(
         &TOKEN_FACTS,
-        session.engine(),
-        session.handle.ext.entity_keys(),
-        Some(session.mode()),
+        session.parts(),
         keyexpr,
-        existing,
-        false,
+        None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
         links,
     )
@@ -387,7 +381,6 @@ pub(crate) unsafe fn liveliness_subscriber_order(
 pub(crate) const LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::LivelinessSubscriber,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: Door::Entity,
     encoding_at: None,
 };
@@ -405,14 +398,12 @@ pub(crate) const LIVELINESS_SUBSCRIBER_MOVES: crate::door::Moves =
 /// callback, which drops the closure.
 ///
 /// # Safety
-/// `existing` is the caller's own key when it is already a declaration; `closure` is counted in
-/// no owner (`CClosure::uncounted`).
+/// `closure` is counted in no owner (`CClosure::uncounted`).
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn declare_liveliness_subscriber_in(
     engine: &EngineHold,
     keys: crate::session_ext::EntityKeys,
     keyexpr: &str,
-    existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     closure: crate::pubsub::CClosure,
     history: bool,
     session: Option<wz_capi_port::LetGo>,
@@ -420,14 +411,15 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = liveliness_sink(closure, session);
-    crate::door::declare_by(
+    crate::door::declare_part(
         &LIVELINESS_SUBSCRIBER_FACTS,
-        engine,
-        keys,
-        None,
+        crate::door::PartsOf {
+            engine,
+            keys,
+            role: None,
+        },
         keyexpr,
-        existing,
-        false,
+        None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::liveliness_subscriber(
             history, sink,
         ))),
@@ -553,6 +545,10 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// already reply-shaped — which is why this maps onto the same
 /// `z_owned_closure_reply_t` and the same `crate::get::reply_callback` marshal that
 /// `z_get` uses, rather than a parallel one.
+///
+/// A node that is no router tells its tokens only where its own session's `interest-answer`
+/// policy is on; off, as by default and as zenoh-pico's, it answers nothing and the get ends at its
+/// timeout with no reply of it.
 ///
 /// Consumes the moved closure on EVERY path (pico's contract), and because the
 /// C `drop(context)` IS the completion signal, an early error correctly reports
@@ -768,7 +764,6 @@ mod tests {
         let token = declare_token(
             crate::write_filter::PicoSession::of(handle),
             "demo/tok/*",
-            None,
             wz_session_core::link_restriction::EntityLinks::ANY,
         )
         .expect("declared");

@@ -1,5 +1,5 @@
 # The feature lists of the builds a lane makes in turn, one form a row: what the lane builds
-# (`_runci_forms_into` in scripts/run-ci.sh, through `row_table.py --forms`) and what reads
+# (`_runci_forms_into` in scripts/run-ci.sh, through `lane_forms.py --forms`) and what reads
 # its builds' forms (`lane_digest.py`, `form_coverage_gate.py`) read this one table, so a
 # lane's forms are read without running it and cannot drift from what it builds.
 #
@@ -22,9 +22,8 @@
 # and the facade's forwarding markers `keyexpr-literal` and `transport-keepalive`.
 "base facade-unicast" = "runtime-tokio,transport-unicast,transport-link-tcp,transport-keepalive,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-literal,keyexpr-canon"
 
-# A session that hands its own puts to its own subscribers (`pubsub-allow-loop` is what compiles
-# the loopback sample), with every metadata feature off.
-"base loopback" = "transport-unicast,codec-push,pubsub-put,pubsub-allow-loop"
+# The session core with what a publish asks for (`publish_options`), every metadata feature off.
+"base loopback" = "alloc,pubsub-put"
 
 # The pico ABI as a client that dials a listener, with no policy doors: its own put and get reach
 # its own subscribers and queryables by its `local-subscriber` and `local-queryable` policies.
@@ -116,8 +115,8 @@
 "forms kit-image-session-core" = "the session core of each kit client image with no allocator"
 "forms kit-image-session-core zephyr-client-fixed" = "bounded-heapless,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,connect-endpoints,declare-queryable,initial-sn-compact,link-dial-walk,no_std,pubsub-delete,pubsub-encoding,pubsub-put,query-queryable,query-reply-err,rx-in-place,rx-request,session-fixed-storage,session-slot,session-unicast,session-unicast-open,storage-profile,transport-keepalive,transport-tx-lend,tx-lend-only"
 
-# The loopback drops each metadata feature off in turn, then all of them off (`none`): the drops
-# compile only in a build that omits their feature (C1bj).
+# The publish with each metadata feature off in turn, then all of them off (`none`): what a build
+# without one drops is judged only there (C1bj).
 "forms loopback-metadata" = "each metadata feature off in turn, then all of them"
 "forms loopback-metadata none" = ""
 "forms loopback-metadata pubsub-encoding.pubsub-source-info.pubsub-attachment.pubsub-qos" = "pubsub-encoding,pubsub-source-info,pubsub-attachment,pubsub-qos"

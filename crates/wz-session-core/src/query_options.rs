@@ -1467,19 +1467,23 @@ mod tests {
         }
     }
 
-    /// The loopback body answers a part the codec refuses as a value: a source info that names no
-    /// zid is refused with the codec's length error, one that names a zid is carried in the body's
-    /// extension chain, and options that set nothing make the bare header. Turned red by a body
-    /// that panics on the refused part or carries it.
+    /// The loopback body answers a part the codec refuses as a value: an encoding whose schema is
+    /// past the codec's 255 bytes is refused with the codec's length error, a source info is
+    /// carried in the body's extension chain, and options that set nothing make the bare header.
+    /// Turned red by a body that panics on the refused part or carries it.
     #[cfg(all(
         feature = "query-queryable",
         feature = "codec-request",
-        feature = "query-source-info"
+        feature = "query-source-info",
+        feature = "query-value"
     ))]
     #[test]
     fn a_loopback_body_the_codec_refuses_is_answered_as_a_value() {
         let refused = QueryOptions::get()
-            .with_source_info(SourceInfo::default())
+            .with_encoding(EncodingHint {
+                packed_id: 1,
+                schema: Some(alloc::vec![b's'; 256]),
+            })
             .loopback_query();
         assert!(matches!(
             refused,
@@ -1488,7 +1492,7 @@ mod tests {
         let carried = QueryOptions::get()
             .with_source_info(SourceInfo::new(&[0x5a], 1, 2))
             .loopback_query()
-            .expect("a source info that names a zid is carried");
+            .expect("a source info is carried");
         assert_ne!(carried.header & 0x80, 0, "the body has its extension chain");
         let plain = QueryOptions::get()
             .loopback_query()

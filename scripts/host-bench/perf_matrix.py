@@ -5568,10 +5568,9 @@ def cmd_selftest() -> int:
            and all(f"-D{WZ_PROBE_SWITCH}" in builds[arm] and '-I"$include"' in builds[arm]
                    for arm in ('"$as"', '"${as}app"', '"${as}udp"'))
            and f"-D{WZ_PROBE_SWITCH}" not in builds["P"]
-           and wz_probes == {"W": '"$root/crates/wz-capi-core/include"',
-                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'}
+           and wz_probes == {"W": '"$zext_include"', '"$as"': '"$tree_include"'}
            and probe_builds(compare_script, "perf_wz_probes", '"$stage"')
-           == {"W": '"$tree/crates/wz-capi-core/include"'},
+           == {"W": '"$tree_include"'},
            (builds, wz_probes))
     windows = (HERE / "windows" / "perf_matrix.ps1").read_text(encoding="utf-8").splitlines()
     windows_arms = {arm: [line for line in windows if f"@{{ Arm = '{arm}';" in line] for arm in ("P", "W", "Wudp")}

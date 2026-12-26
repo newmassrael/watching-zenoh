@@ -73,7 +73,6 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
 /// place's bytes, and a session that looks nothing up is admitted with no room. Turned red by a
 /// judgment other than the one a lookup's holder is made by (`PlaceHolder::over`), whose make
 /// after the take would then find no room the open did not refuse.
-#[cfg(not(wz_on_use))]
 #[test]
 fn the_looks_room_is_judged_before_the_open_takes_anything() {
     use crate::arena::ArenaRefused;
@@ -166,7 +165,7 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
     };
     let reserved =
         |region: &crate::arena::ShapeRegion| region.reserved_bytes().expect("the region's bytes");
-    if cfg!(any(wz_links_lent, wz_on_use)) {
+    if cfg!(wz_links_lent) {
         assert_eq!(reserved(second), reserved(first), "a slot holds a look");
     } else {
         assert!(
@@ -175,14 +174,10 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
         );
     }
     assert_eq!(reserved(first_apart), reserved(first), "no look, no place");
-    // Where the tables take their memory on use the arena holds neither.
-    #[cfg(not(wz_on_use))]
     assert!(
         reserved(second_apart) > reserved(first) + slot,
         "a look past a slot takes a place of its own"
     );
-    #[cfg(wz_on_use)]
-    assert_eq!(reserved(second_apart), reserved(first));
 }
 
 /// The open of `config` on the world's links, its waits spending the world's clock.
@@ -268,6 +263,35 @@ fn a_walk_opens_to_no_node_that_is_not_where_it_answers() {
     assert!(
         matches!(refused, Some(OpenError::Unreachable(ref why)) if why.why != Refusal::NoNodeFound),
         "the node found is dialled and does not answer: {refused:?}"
+    );
+}
+
+/// A node that names a locator the client cannot dial before one it can is opened to by the second:
+/// each locator of its Hello is an endpoint of the walk, in the Hello's order. With none it can dial
+/// the open ends refused, at an endpoint of the node found (the CONTROL). Turned red by a lookup
+/// that writes the first locator alone, or a walk that ends at the endpoint that was refused.
+#[test]
+fn a_walk_opens_to_a_node_by_the_first_of_its_locators_it_can_dial() {
+    const UNDIALLED: [&str; 2] = ["serial//dev/ttyUSB0", "no locator at all"];
+    let reached = format!("udp/{STAND_IN_AT}");
+    let open = |locators: &[&str]| {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let locators = locators.iter().map(|text| String::from(*text)).collect();
+        let _node = sim.hello_responder_naming(GROUP, Some((ROUTER_ZID, locators)));
+        opened(&sim, looking(&sim, false)).map(|engine| engine.read_dialled(str::to_owned))
+    };
+    for undialled in UNDIALLED {
+        assert_eq!(
+            open(&[undialled, &reached]),
+            Ok(Some(reached.clone())),
+            "past {undialled}"
+        );
+    }
+    let refused = open(&UNDIALLED).err();
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(ref why)) if why.why != Refusal::NoNodeFound),
+        "CONTROL: {refused:?}"
     );
 }
 
@@ -462,4 +486,44 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
         "CONTROL: a required group that names no group fails the open"
     );
     assert_eq!(open(false), Ok(1), "the look opens past the group");
+}
+
+/// A region names the place of a lookup's sockets only for a session that looks its node up: of a set
+/// laid out with one, a session that dials its listed endpoints takes its region with no place asked,
+/// and one that looks up takes its own where it asks the place of the set, not another. Turned red by a
+/// comparison that holds every session of a set to its lookup's place, or none to it.
+#[test]
+fn a_sets_lookup_place_is_asked_of_the_sessions_that_look_up_alone() {
+    use crate::arena::{HeldPlaces, LaidFrom, LaidOver, RegionSet};
+
+    let place = |bytes| core::alloc::Layout::from_size_align(bytes, 8).expect("a layout");
+    let own = super::arena::dialer_client(1);
+    let looks = own.shape().looking_up();
+    let set = SimEngine::open_regions(
+        own.limits,
+        [Ok(own.shape()), Ok(looks)],
+        HeldPlaces::NONE.with_lookup(place(40)),
+    );
+    let taken = |at, shape, lookup| {
+        LaidFrom {
+            shape,
+            over: LaidOver::of(
+                wz_runtime_coop::session_drive::LinksShape::of_type::<
+                    super::sim::SimLinks,
+                    crate::LinkCount,
+                >(),
+                lookup,
+                &own.limits,
+            ),
+        }
+        .takes(
+            set.region_at(at).expect("the shape lays out"),
+            set.laid_over(),
+        )
+    };
+    assert!(taken(0, own.shape(), None));
+    assert!(taken(1, looks, Some(place(40))));
+    assert!(!taken(1, looks, Some(place(48))), "another place");
+    assert!(!taken(1, looks, None), "no place");
+    assert!(!taken(0, looks, Some(place(40))), "another shape");
 }

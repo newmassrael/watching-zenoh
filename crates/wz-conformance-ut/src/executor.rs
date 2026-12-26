@@ -32,7 +32,7 @@ use crate::tmp::tmp_ind_reply::TmpIndReplyPayload;
 use crate::tmp::tmp_ind_reply_end::TmpIndReplyEndPayload;
 use crate::tmp::tmp_ind_sample::TmpIndSamplePayload;
 use crate::tmp::tmp_lower::TmpLower;
-use crate::tmp::tmp_lower_message::TmpLowerMessage;
+use crate::tmp::tmp_lower_pdu::TmpLowerPdu;
 use crate::tmp::tmp_msg_confirm::TmpMsgConfirmPayload;
 use crate::tmp::tmp_msg_hello::TmpMsgHelloPayload;
 use crate::tmp::tmp_msg_hello_reply::TmpMsgHelloReplyPayload;
@@ -47,6 +47,7 @@ use crate::tmp::tmp_req_publisher_declare::TmpReqPublisherDeclarePayload;
 use crate::tmp::tmp_req_publisher_delete::TmpReqPublisherDeletePayload;
 use crate::tmp::tmp_req_publisher_put::TmpReqPublisherPutPayload;
 use crate::tmp::tmp_req_query_reply::TmpReqQueryReplyPayload;
+use crate::tmp::tmp_req_query_reply_sample_kind::TmpReqQueryReplySampleKind;
 use crate::tmp::tmp_req_queryable_declare::TmpReqQueryableDeclarePayload;
 use crate::tmp::tmp_req_session_delete::TmpReqSessionDeletePayload;
 use crate::tmp::tmp_req_session_open::TmpReqSessionOpenPayload;
@@ -56,15 +57,15 @@ use crate::tmp::tmp_req_token_declare::TmpReqTokenDeclarePayload;
 use crate::tmp::tmp_request::TmpRequest;
 use crate::tmp::tmp_result::TmpResult;
 use crate::tmp::tmp_upper::TmpUpper;
-use crate::tmp::tmp_upper_message::TmpUpperMessage;
+use crate::tmp::tmp_upper_pdu::TmpUpperPdu;
 
 /// The version of the protocol this upper tester speaks (`tmp.toml`, `version`).
-pub const TMP_VERSION: u64 = 3;
+pub const TMP_VERSION: u64 = 5;
 
 /// A message of the lower tester.
-pub type Lower = TmpLowerMessage<Heap>;
+pub type Lower = TmpLowerPdu<Heap>;
 /// A message of the upper tester.
-pub type Upper = TmpUpperMessage<Heap>;
+pub type Upper = TmpUpperPdu<Heap>;
 /// The confirm of a numbered message.
 pub type Confirm = TmpMsgConfirmPayload<Heap>;
 /// A text of the protocol, at its bound.
@@ -181,6 +182,24 @@ fn timestamp_holds(time: Option<u64>, id: Option<&Bytes>) -> Result<(), Failure>
     Err(Failure::with_detail(TmpResult::InvalidArgument, why))
 }
 
+/// Holds a reply to its form (`asp.toml`): an error is no sample, so it has neither a kind nor an
+/// attachment, and a delete has no value.
+fn reply_holds(reply: &TmpReqQueryReplyPayload<Heap>) -> Result<(), Failure> {
+    let is_error = reply.is_error == Some(true);
+    let why = if is_error && reply.sample_kind.is_some() {
+        "sample-kind: an error reply is no sample"
+    } else if is_error && reply.attachment.is_some() {
+        "attachment: an error reply has none"
+    } else if reply.sample_kind == Some(TmpReqQueryReplySampleKind::Delete)
+        && !reply.payload.as_slice().is_empty()
+    {
+        "payload: a delete has no value"
+    } else {
+        return Ok(());
+    };
+    Err(Failure::with_detail(TmpResult::InvalidArgument, why))
+}
+
 /// Whether `locator` (`<protocol>/<address>[?<metadata>][#<configuration>]`) is of a protocol whose
 /// address ends with a port, and that port is 0.
 fn names_port_0(locator: &str) -> bool {
@@ -232,7 +251,8 @@ pub trait Adapter {
     fn identity(&self) -> Identity;
 
     /// Returns an entity a `reset` or a new `hello` takes back, as its close or its
-    /// undeclaration would; the implementation keeps nothing of it.
+    /// undeclaration would; the implementation keeps nothing of it. A session is returned before
+    /// what was made on it.
     fn release(&mut self, entity: Self::Entity);
 
     /// The upper tester's monotonic clock, in nanoseconds.
@@ -255,6 +275,12 @@ pub trait Adapter {
 
     /// The session's zenoh id, which the confirm carries as its answer.
     fn session_zid(&mut self, _session: &mut Self::Entity) -> Result<Bytes, Failure> {
+        Err(Failure::unsupported())
+    }
+
+    /// A timestamp of the session's clock, which the confirm carries: its time, and the id of its
+    /// node as the implementation gives it, which the executor reads by [`timestamp_id`].
+    fn timestamp_new(&mut self, _session: &mut Self::Entity) -> Result<(u64, Bytes), Failure> {
         Err(Failure::unsupported())
     }
 
@@ -427,6 +453,7 @@ const PERIODIC_PUT_NUMBER: usize = 8;
 struct Done {
     handle: Option<u64>,
     answer: Option<Bytes>,
+    timestamp: Option<(u64, Bytes)>,
 }
 
 /// The upper tester's state between messages: whether a hello was accepted, the sequence
@@ -458,22 +485,22 @@ impl<A: Adapter> Executor<A> {
     /// `confirm` to every other.
     pub fn receive(&mut self, message: &Lower) -> Upper {
         match message {
-            TmpLowerMessage::Hello(hello) => TmpUpperMessage::HelloReply(self.hello(hello)),
-            TmpLowerMessage::Command(command) => {
+            TmpLowerPdu::Hello(hello) => TmpUpperPdu::HelloReply(self.hello(hello)),
+            TmpLowerPdu::Command(command) => {
                 let request = &command.request;
-                TmpUpperMessage::Confirm(self.numbered(command.sequence_number, |executor| {
+                TmpUpperPdu::Confirm(self.numbered(command.sequence_number, |executor| {
                     executor.carry_out(request)
                 }))
             }
-            TmpLowerMessage::Reset(reset) => {
-                TmpUpperMessage::Confirm(self.numbered(reset.sequence_number, |executor| {
+            TmpLowerPdu::Reset(reset) => {
+                TmpUpperPdu::Confirm(self.numbered(reset.sequence_number, |executor| {
                     executor.release_all();
                     Ok(Done::default())
                 }))
             }
-            TmpLowerMessage::RunProcedure(run) => {
+            TmpLowerPdu::RunProcedure(run) => {
                 let compound = &run.compound;
-                TmpUpperMessage::Confirm(self.numbered(run.sequence_number, |executor| {
+                TmpUpperPdu::Confirm(self.numbered(run.sequence_number, |executor| {
                     executor.run_procedure(compound)
                 }))
             }
@@ -527,7 +554,7 @@ impl<A: Adapter> Executor<A> {
                 TmpReport::REPLYEND(TmpIndReplyEndPayload { get })
             }
         };
-        Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+        Some(TmpUpperPdu::Indication(TmpMsgIndicationPayload {
             at_ns,
             report,
         }))
@@ -548,7 +575,7 @@ impl<A: Adapter> Executor<A> {
             Unreadable::Codec(error) => write!(detail, "{error:?}"),
             Unreadable::Trailing { bytes } => write!(detail, "{bytes} bytes past the message"),
         };
-        Some(TmpUpperMessage::Confirm(refusal(
+        Some(TmpUpperPdu::Confirm(refusal(
             number,
             Failure {
                 result: TmpResult::Malformed,
@@ -560,7 +587,7 @@ impl<A: Adapter> Executor<A> {
     /// The `observations-lost` of `count` observations the queue could not hold, sent `at_ns`;
     /// none of none, and none before a hello was accepted.
     pub fn lost(&self, at_ns: u64, count: u64) -> Option<Upper> {
-        (self.open && count > 0).then_some(TmpUpperMessage::ObservationsLost(
+        (self.open && count > 0).then_some(TmpUpperPdu::ObservationsLost(
             TmpMsgObservationsLostPayload { at_ns, count },
         ))
     }
@@ -631,13 +658,18 @@ impl<A: Adapter> Executor<A> {
             Admission::Run => {}
         }
         let confirm = match run(self) {
-            Ok(done) => Confirm {
-                sequence_number: number,
-                result: TmpResult::Ok,
-                handle: done.handle,
-                detail: None,
-                answer: done.answer,
-            },
+            Ok(done) => {
+                let (timestamp_time, timestamp_id) = done.timestamp.unzip();
+                Confirm {
+                    sequence_number: number,
+                    result: TmpResult::Ok,
+                    handle: done.handle,
+                    detail: None,
+                    answer: done.answer,
+                    timestamp_time,
+                    timestamp_id,
+                }
+            }
             Err(failure) => refusal(number, failure),
         };
         // `admit` let the number run, so it is the next and the record holds.
@@ -670,8 +702,18 @@ impl<A: Adapter> Executor<A> {
             TmpRequest::SESSIONZID(r) => {
                 let answer = adapter.session_zid(entity(entities, r.session, K::Session)?)?;
                 Ok(Done {
-                    handle: None,
                     answer: Some(answer),
+                    ..Done::default()
+                })
+            }
+            TmpRequest::TIMESTAMPNEW(r) => {
+                let (time, id) = adapter.timestamp_new(entity(entities, r.session, K::Session)?)?;
+                let id = timestamp_id(id.as_slice()).ok_or_else(|| {
+                    Failure::with_detail(TmpResult::Failed, "the timestamp made names no node")
+                })?;
+                Ok(Done {
+                    timestamp: Some((time, id)),
+                    ..Done::default()
                 })
             }
             TmpRequest::KEYEXPRDECLARE(r) => {
@@ -701,6 +743,7 @@ impl<A: Adapter> Executor<A> {
                 Ok(Done::default())
             }
             TmpRequest::PUBLISHERDELETE(r) => {
+                timestamp_holds(r.timestamp_time, r.timestamp_id.as_ref())?;
                 adapter.publisher_delete(entity(entities, r.publisher, K::Publisher)?, r)?;
                 Ok(Done::default())
             }
@@ -739,6 +782,7 @@ impl<A: Adapter> Executor<A> {
                 adapter.queryable_undeclare(made)
             }),
             TmpRequest::QUERYREPLY(r) => {
+                reply_holds(r)?;
                 adapter.query_reply(entity(entities, r.query, K::Query)?, r)?;
                 Ok(Done::default())
             }
@@ -819,7 +863,7 @@ impl<A: Adapter> Executor<A> {
         let handle = self.give(kind, made).ok_or_else(exhausted)?;
         Ok(Done {
             handle: Some(handle),
-            answer: None,
+            ..Done::default()
         })
     }
 
@@ -833,9 +877,19 @@ impl<A: Adapter> Executor<A> {
         }
     }
 
-    /// Takes every entity back, the newest first.
+    /// Takes every entity back: the sessions, then what was declared on them, the newest first
+    /// of each. The close of a session waits for the implementation's own threads to be done with
+    /// it, so nothing is asked of a session one of them is still taking apart, as zenoh-pico's is
+    /// when its peer's Close and the reset meet: its undeclarations send on the transport that
+    /// thread frees (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);`).
     fn release_all(&mut self) {
-        for (_, (_, made)) in self.entities.take_all() {
+        let (sessions, declared): (Vec<_>, Vec<_>) = self
+            .entities
+            .take_all()
+            .into_iter()
+            .partition(|(_, (kind, _))| *kind == EntityKind::Session);
+        for (_, (_, made)) in sessions.into_iter().chain(declared) {
             self.adapter.release(made);
         }
     }
@@ -880,6 +934,8 @@ fn refusal(number: u64, failure: Failure) -> Confirm {
         handle: None,
         detail: failure.detail,
         answer: None,
+        timestamp_time: None,
+        timestamp_id: None,
     }
 }
 
@@ -953,6 +1009,7 @@ mod tests {
     use crate::tmp::tmp_req_publisher_undeclare::TmpReqPublisherUndeclarePayload;
     use crate::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
     use crate::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
+    use crate::tmp::tmp_req_timestamp_new::TmpReqTimestampNewPayload;
 
     #[derive(Debug, Clone, PartialEq)]
     enum Made {
@@ -971,6 +1028,9 @@ mod tests {
         statement_breaks: bool,
         now: u64,
         put_fails_at: Option<usize>,
+        deletes: usize,
+        /// The id of the timestamps made; none, and the adapter makes no timestamp.
+        stamps: Option<&'static [u8]>,
         close_fails: bool,
         puts: Vec<(Vec<u8>, u64)>,
     }
@@ -1043,6 +1103,22 @@ mod tests {
             Ok(())
         }
 
+        fn publisher_delete(
+            &mut self,
+            publisher: &mut Made,
+            _request: &TmpReqPublisherDeletePayload<Heap>,
+        ) -> Result<(), Failure> {
+            assert!(matches!(publisher, Made::Publisher(_)));
+            self.deletes += 1;
+            Ok(())
+        }
+
+        fn timestamp_new(&mut self, session: &mut Made) -> Result<(u64, Bytes), Failure> {
+            assert!(matches!(session, Made::Session(_)));
+            let id = self.stamps.ok_or_else(Failure::unsupported)?;
+            Ok((9, Bytes::from_slice(id).unwrap()))
+        }
+
         fn subscriber_declare(
             &mut self,
             session: &mut Made,
@@ -1087,14 +1163,14 @@ mod tests {
     }
 
     fn hello(version: u64) -> Lower {
-        TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: version,
             suite: text("zenoh"),
         })
     }
 
     fn command(number: u64, request: TmpRequest<Heap>) -> Lower {
-        TmpLowerMessage::Command(TmpMsgCommandPayload {
+        TmpLowerPdu::Command(TmpMsgCommandPayload {
             sequence_number: number,
             request,
         })
@@ -1105,6 +1181,7 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: None,
             listen_on: None,
+            max_message_size: None,
         })
     }
 
@@ -1116,6 +1193,7 @@ mod tests {
             congestion: None,
             express: None,
             reliability: None,
+            advanced: None,
         })
     }
 
@@ -1161,7 +1239,7 @@ mod tests {
     }
 
     fn periodic(number: u64, publisher: u64, count: u64, size: u64) -> Lower {
-        TmpLowerMessage::RunProcedure(TmpMsgRunProcedurePayload {
+        TmpLowerPdu::RunProcedure(TmpMsgRunProcedurePayload {
             sequence_number: number,
             compound: TmpCompound::PeriodicPut(TmpProcPeriodicPutPayload {
                 publisher,
@@ -1174,14 +1252,14 @@ mod tests {
 
     fn confirm(upper: Upper) -> Confirm {
         match upper {
-            TmpUpperMessage::Confirm(confirm) => confirm,
+            TmpUpperPdu::Confirm(confirm) => confirm,
             other => panic!("not a confirm: {other:?}"),
         }
     }
 
     fn reply(upper: Upper) -> TmpMsgHelloReplyPayload<Heap> {
         match upper {
-            TmpUpperMessage::HelloReply(reply) => reply,
+            TmpUpperPdu::HelloReply(reply) => reply,
             other => panic!("not a hello-reply: {other:?}"),
         }
     }
@@ -1428,6 +1506,80 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_whose_timestamp_is_not_of_the_form_never_reaches_the_adapter() {
+        let mut executor = with_publisher();
+        let stamped = |time: Option<u64>, id: Option<&[u8]>| {
+            TmpRequest::PUBLISHERDELETE(TmpReqPublisherDeletePayload {
+                publisher: 2,
+                attachment: None,
+                timestamp_time: time,
+                timestamp_id: id.map(|id| Bytes::from_slice(id).unwrap()),
+            })
+        };
+        let refused = confirm(executor.receive(&command(3, stamped(Some(1), None))));
+        assert_eq!(refused.result, TmpResult::InvalidArgument);
+        assert_eq!(executor.adapter().deletes, 0);
+        let done = confirm(executor.receive(&command(4, stamped(Some(1), Some(&[1])))));
+        assert_eq!(done.result, TmpResult::Ok);
+        assert_eq!(executor.adapter().deletes, 1);
+    }
+
+    #[test]
+    fn a_timestamp_made_is_the_confirms_in_the_form_of_the_wire() {
+        let mut executor = with_publisher();
+        let made = |session| TmpRequest::TIMESTAMPNEW(TmpReqTimestampNewPayload { session });
+        let unsupported = confirm(executor.receive(&command(3, made(1))));
+        assert_eq!(unsupported.result, TmpResult::Unsupported);
+        executor.adapter().stamps = Some(&[7, 0, 5, 0, 0]);
+        let answer = confirm(executor.receive(&command(4, made(1))));
+        assert_eq!((answer.result, answer.handle), (TmpResult::Ok, None));
+        let id = answer.timestamp_id.as_ref().map(|id| id.as_slice());
+        assert_eq!((answer.timestamp_time, id), (Some(9), Some(&[7, 0, 5][..])));
+        executor.adapter().stamps = Some(&[0; 16]);
+        let of_no_node = confirm(executor.receive(&command(5, made(1))));
+        assert_eq!(of_no_node.result, TmpResult::Failed);
+        assert!(of_no_node.timestamp_time.is_none() && of_no_node.timestamp_id.is_none());
+        let of_no_session = confirm(executor.receive(&command(6, made(2))));
+        assert_eq!(of_no_session.result, TmpResult::UnknownHandle);
+    }
+
+    #[test]
+    fn a_reply_that_is_not_of_the_form_is_refused_by_what_breaks_it() {
+        use TmpReqQueryReplySampleKind::{Delete, Put};
+        let holds = |is_error, sample_kind, attachment: Option<&[u8]>, payload: &[u8]| {
+            let asked = TmpReqQueryReplyPayload {
+                query: 1,
+                keyexpr: None,
+                payload: Bytes::from_slice(payload).unwrap(),
+                is_error,
+                sample_kind,
+                attachment: attachment.map(|bytes| Bytes::from_slice(bytes).unwrap()),
+            };
+            reply_holds(&asked).map_err(|failure| {
+                assert_eq!(failure.result, TmpResult::InvalidArgument);
+                String::from(failure.detail.expect("why").as_str())
+            })
+        };
+        let refused = |why: &str| Err(String::from(why));
+        assert_eq!(holds(None, None, Some(b"a"), b"x"), Ok(()));
+        assert_eq!(holds(Some(false), Some(Put), Some(b"a"), b"x"), Ok(()));
+        assert_eq!(holds(None, Some(Delete), Some(b"a"), b""), Ok(()));
+        assert_eq!(holds(Some(true), None, None, b"x"), Ok(()));
+        assert_eq!(
+            holds(None, Some(Delete), None, b"x"),
+            refused("payload: a delete has no value")
+        );
+        assert_eq!(
+            holds(Some(true), Some(Put), None, b"x"),
+            refused("sample-kind: an error reply is no sample")
+        );
+        assert_eq!(
+            holds(Some(true), None, Some(b"a"), b"x"),
+            refused("attachment: an error reply has none")
+        );
+    }
+
+    #[test]
     fn an_id_at_its_full_width_loses_the_zeros_at_its_end_alone() {
         let id = |bytes: &[u8]| timestamp_id(bytes).map(|id| id.as_slice().to_vec());
         assert_eq!(id(&[0, 1, 0, 2, 0, 0]), Some(vec![0, 1, 0, 2]));
@@ -1450,13 +1602,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_takes_every_entity_back_and_the_handles_go_on() {
+    fn a_reset_closes_the_session_before_it_takes_what_was_declared_on_it() {
         let mut executor = with_publisher();
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 3 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 3 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         assert_eq!(
             executor.adapter().released,
-            [Made::Publisher(2), Made::Session(1)]
+            [Made::Session(1), Made::Publisher(2)]
         );
         assert_eq!(
             confirm(executor.receive(&command(4, put(2)))).result,
@@ -1534,7 +1686,7 @@ mod tests {
             payload: None,
         };
         let indicated = executor.observed(42, query).expect("an indication");
-        let TmpUpperMessage::Indication(indication) = indicated else {
+        let TmpUpperPdu::Indication(indication) = indicated else {
             panic!("not an indication");
         };
         assert_eq!(indication.at_ns, 42);
@@ -1547,6 +1699,8 @@ mod tests {
             keyexpr: None,
             payload: Bytes::new(),
             is_error: None,
+            sample_kind: None,
+            attachment: None,
         });
         assert_eq!(
             confirm(executor.receive(&command(4, answer))).result,
@@ -1568,12 +1722,12 @@ mod tests {
         let indicated = executor.observed(7, Observation::Sample(sample(3)));
         assert!(matches!(
             indicated,
-            Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+            Some(TmpUpperPdu::Indication(TmpMsgIndicationPayload {
                 at_ns: 7,
                 report: TmpReport::SAMPLE(TmpIndSamplePayload { subscriber: 3, .. }),
             }))
         ));
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 4 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 4 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         assert!(executor
             .observed(8, Observation::Sample(sample(3)))
@@ -1638,7 +1792,7 @@ mod tests {
         let end = executor.observed(5, Observation::ReplyEnd { get: 3 });
         assert!(matches!(
             end,
-            Some(TmpUpperMessage::Indication(TmpMsgIndicationPayload {
+            Some(TmpUpperPdu::Indication(TmpMsgIndicationPayload {
                 report: TmpReport::REPLYEND(TmpIndReplyEndPayload { get: 3 }),
                 ..
             }))
@@ -1746,7 +1900,7 @@ mod tests {
         assert!(executor.lost(1, 0).is_none());
         assert!(matches!(
             executor.lost(9, 3),
-            Some(TmpUpperMessage::ObservationsLost(
+            Some(TmpUpperPdu::ObservationsLost(
                 TmpMsgObservationsLostPayload { at_ns: 9, count: 3 }
             ))
         ));
@@ -1758,7 +1912,7 @@ mod tests {
         executor.close();
         assert_eq!(
             executor.adapter().released,
-            [Made::Publisher(2), Made::Session(1)]
+            [Made::Session(1), Made::Publisher(2)]
         );
         assert_eq!(
             confirm(executor.receive(&command(3, put(2)))).result,

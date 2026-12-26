@@ -67,3 +67,14 @@ export ZIG_GLOBAL_CACHE_DIR="$scratch/zig-cache"
 export ZIG_LOCAL_CACHE_DIR="$scratch/zig-cache"
 export WZ_C0_REQUIRE=1
 "$kconfig_python" -I -B scripts/lib/abi_register.py file
+
+# Each generated file is an output of the action, and one that is absent here is one bx takes away from the
+# candidate with a filing that passed.
+generated="$(python3 -I -B scripts/lib/abi_register.py --generated)"
+[[ -n "$generated" ]] || { echo "abi-file: no family names a generated file" >&2; exit 1; }
+while IFS= read -r path; do
+    if [[ ! -f "$path" ]]; then
+        echo "abi-file: $path is an output of the filing and is not in its result" >&2
+        exit 1
+    fi
+done <<<"$generated"

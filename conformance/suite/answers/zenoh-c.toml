@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# How upstream zenoh-c, at the release scripts/zenoh-c-oracle.pin states, answers the PICS proforma
+# (conformance/suite/pics.toml), read from its sources. The file's form is that of
+# answers/zenoh.toml. The library is a C door to the zenoh crate: it takes the crate's
+# configuration and opens the crate's session, and its own features choose what the crate is built
+# with. So a row cites the source of zenoh-c that takes the crate in, and the crate's that gives
+# the answer. Every row is the answer of a build with the default features; what the library
+# upstream publishes adds to them, the unstable API and shared memory, is in no answer here.
+
+format = "wz-conformance-pics-cited-answers"
+format_version = 1
+implementation = "zenoh-c"
+version = "1.10.2"
+
+[[answer]]
+item = "T-UNICAST"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`io/zenoh-transport/src/unicast/establishment/open.rs` @ `pub(crate) async fn open_link(`',
+    '`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `pub(crate) async fn accept_link(link: LinkUnicast, manager: &TransportManager)`',
+]
+why = "z_open opens the zenoh crate's session, which opens a unicast session with an Init and an Open exchange on every link it dials or accepts."
+
+[[answer]]
+item = "T-MCAST"
+answer = "yes"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `"transport_udp",`',
+    '`io/zenoh-transport/src/multicast/establishment.rs` @ `pub(crate) async fn open_link(`',
+]
+why = "The udp link, which carries the groups, is among the library's default features, and a session joins a multicast group with it."
+
+[[answer]]
+item = "T-INITIATOR"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`io/zenoh-transport/src/unicast/establishment/open.rs` @ `pub(crate) async fn open_link(`',
+]
+why = "The session z_open opens dials the locators its configuration connects to."
+
+[[answer]]
+item = "T-ACCEPTOR"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `pub(crate) async fn accept_link(link: LinkUnicast, manager: &TransportManager)`',
+]
+why = "The session z_open opens listens on the locators of its configuration and accepts a session on each link."
+
+[[answer]]
+item = "T-ROLE-CLIENT"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/config.rs` @ `pub static Z_CLIENT: c_uint = WhatAmI::Client as c_uint;`',
+    '`commons/zenoh-protocol/src/core/whatami.rs` @ `Client = 0b100,`',
+]
+why = "A session takes the client role when its configured mode is client."
+
+[[answer]]
+item = "T-ROLE-PEER"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/config.rs` @ `pub static Z_PEER: c_uint = WhatAmI::Peer as c_uint;`',
+    '`commons/zenoh-protocol/src/core/whatami.rs` @ `Peer = 0b010,`',
+]
+why = "A session takes the peer role when its configured mode is peer, the mode it takes by default."
+
+[[answer]]
+item = "T-ROLE-ROUTER"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/config.rs` @ `pub static Z_ROUTER: c_uint = WhatAmI::Router as c_uint;`',
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`commons/zenoh-protocol/src/core/whatami.rs` @ `Router = 0b001,`',
+]
+why = "z_open takes every mode of the zenoh crate's configuration, and a session whose mode is router takes the router role."
+
+[[answer]]
+item = "T-STREAM-LINK"
+answer = "yes"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `"transport_tcp",`',
+    '`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `pub const TCP_LOCATOR_PREFIX: &str = "tcp";`',
+]
+why = "The tcp link is among the library's default features, so a default build runs sessions over tcp."
+
+[[answer]]
+item = "T-DGRAM-LINK"
+answer = "yes"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `"transport_udp",`',
+    '`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `pub const UDP_LOCATOR_PREFIX: &str = "udp";`',
+]
+why = "The udp link is among the library's default features, so a default build runs sessions over udp."
+
+[[answer]]
+item = "T-COMPRESSION"
+answer = "yes"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `"transport_compression",`',
+    '`io/zenoh-transport/src/unicast/establishment/ext/compression.rs` @ `state.is_compression &= other_ext.is_some();`',
+]
+why = "Batch compression is among the library's default features; a session offers it when its configuration enables it, and uses it when the other end offers it too."
+
+[[answer]]
+item = "T-PATCH"
+answer = "yes"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `zenoh = { version = "1.10.2", git = "https://github.com/eclipse-zenoh/zenoh.git"`',
+    '`commons/zenoh-protocol/src/transport/mod.rs` @ `pub const CURRENT: Self = Self(1);`',
+]
+why = "A session of the zenoh crate the library links states patch 1, the patch that marks the first and the dropped fragments."
+
+[[answer]]
+item = "T-QOS"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`commons/zenoh-config/src/defaults.rs` @ `qos: QoSUnicastConf::default(),`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `self = self.qos(*config.transport().unicast().qos().enabled());`',
+]
+why = "The session z_open opens offers the QoS of a unicast session unless its configuration turns it off, which the default one does not."
+
+[[answer]]
+item = "N-QUERY"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/get.rs` @ `let mut get = session.get(Selector::from((key_expr, p)));`',
+    "`zenoh/src/api/session.rs` @ `pub fn get<'a, 'b: 'a, TryIntoSelector>(`",
+]
+why = "z_get is a get of the session, which sends a Request."
+
+[[answer]]
+item = "N-QUERYABLE"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/queryable.rs` @ `let mut builder = session.declare_queryable(keyexpr);`',
+    "`zenoh/src/api/session.rs` @ `pub fn declare_queryable<'b, TryIntoKeyExpr>(`",
+]
+why = "z_declare_queryable declares a queryable of the session, which answers the Requests it matches."
+
+[[answer]]
+item = "N-TOKEN"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/liveliness.rs` @ `match session.liveliness().declare_token(key_expr).wait() {`',
+    "`zenoh/src/api/liveliness.rs` @ `pub fn declare_token<'b, TryIntoKeyExpr>(`",
+]
+why = "z_liveliness_declare_token declares a liveliness token of the session."
+
+[[answer]]
+item = "N-INTEREST"
+answer = "yes"
+cites = [
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_subscribers(`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].register_interest(ctx.reborrow(), msg, res);`',
+]
+why = "z_open opens the zenoh crate's session, whose gateway answers an Interest in what is declared and keeps one in what follows."
+
+[[answer]]
+item = "T-VERSION"
+answer = "9"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `zenoh = { version = "1.10.2", git = "https://github.com/eclipse-zenoh/zenoh.git"`',
+    '`commons/zenoh-protocol/src/lib.rs` @ `pub const VERSION: u8 = 0x09;`',
+]
+why = "The protocol version is a constant of the protocol crate the library links."
+
+[[answer]]
+item = "T-FSN-RES"
+answer = "32"
+cites = [
+    '`zenoh-c/src/config.rs` @ `.write(Some(Config::default()));`',
+    '`commons/zenoh-protocol/src/transport/mod.rs` @ `pub type TransportSn = u32;`',
+    '`commons/zenoh-config/src/defaults.rs` @ `sequence_number_resolution: Bits::from(TransportSn::MAX),`',
+]
+why = "z_config_default is the zenoh crate's default configuration, which states the resolution of the frame sequence number type, 32 bits; the configuration can state a smaller one, and the proforma has no PIXIT item for it."
+
+[[answer]]
+item = "T-RID-RES"
+answer = "32"
+cites = [
+    '`zenoh-c/Cargo.toml` @ `zenoh = { version = "1.10.2", git = "https://github.com/eclipse-zenoh/zenoh.git"`',
+    '`commons/zenoh-protocol/src/network/request.rs` @ `pub type RequestId = u32;`',
+    '`commons/zenoh-protocol/src/core/resolution.rs` @ `let request_id = (Bits::from(RequestId::MAX) as u8) << 2;`',
+]
+why = "The request id resolution is that of the request id type of the protocol crate the library links, 32 bits, and no configuration moves it."
+
+[[answer]]
+item = "T-BATCH-UNICAST"
+pixit = "X-IUT-BATCH-UNICAST"
+default = "65535"
+cites = [
+    '`zenoh-c/src/config.rs` @ `.write(Some(Config::default()));`',
+    '`zenoh-c/src/config.rs` @ `match config.insert_json5(key, value) {`',
+    '`commons/zenoh-config/src/defaults.rs` @ `batch_size: BatchSize::MAX,`',
+    '`commons/zenoh-protocol/src/transport/mod.rs` @ `pub type BatchSize = u16;`',
+    '`io/zenoh-transport/src/unicast/establishment/open.rs` @ `.min(link_unicast.config.batch.mtu)`',
+    '`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `mtu = (mtu as u32).min(tgt) as BatchSize;`',
+]
+why = "The configuration states the batch size, and the default configuration the largest a 16-bit batch size holds. That is the most an Init states: a link states no more than it carries at once, and a tcp link lowers that to whole halves of its segments, so the test environment answers for its own test link."
+
+[[answer]]
+item = "T-BATCH-MCAST"
+pixit = "X-IUT-BATCH-MCAST"
+default = "8192"
+cites = [
+    '`zenoh-c/src/config.rs` @ `.write(Some(Config::default()));`',
+    '`zenoh-c/src/config.rs` @ `match config.insert_json5(key, value) {`',
+    '`io/zenoh-transport/src/multicast/transport.rs` @ `.min(batch_size::MULTICAST);`',
+    '`commons/zenoh-protocol/src/transport/mod.rs` @ `pub const MULTICAST: BatchSize = 8_192;`',
+]
+why = "A multicast link states the smallest of the configured batch size, the link MTU and 8192, which is 8192 in the default configuration over a udp link."
+
+[[answer]]
+item = "T-LEASE"
+pixit = "X-IUT-LEASE"
+default = "10000"
+cites = [
+    '`zenoh-c/src/config.rs` @ `.write(Some(Config::default()));`',
+    '`zenoh-c/src/config.rs` @ `match config.insert_json5(key, value) {`',
+    '`commons/zenoh-config/src/defaults.rs` @ `lease: 10_000,`',
+]
+why = "The configuration states the lease, in milliseconds."
+
+[[answer]]
+item = "T-KA-PER-LEASE"
+pixit = "X-IUT-KA-PER-LEASE"
+default = "4"
+cites = [
+    '`zenoh-c/src/config.rs` @ `.write(Some(Config::default()));`',
+    '`zenoh-c/src/config.rs` @ `match config.insert_json5(key, value) {`',
+    '`commons/zenoh-config/src/defaults.rs` @ `keep_alive: 4,`',
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `/ self.manager.config.unicast.keep_alive as u32;`',
+]
+why = "A link sends a keepalive every lease divided by the configured count, so the count is the keepalives in one lease of an idle link."
+
+[[answer]]
+item = "T-FRAG-MAX"
+pixit = "X-IUT-FRAG-MAX"
+default = "1073741824"
+cites = [
+    '`zenoh-c/src/config.rs` @ `.write(Some(Config::default()));`',
+    '`zenoh-c/src/config.rs` @ `match config.insert_json5(key, value) {`',
+    '`commons/zenoh-config/src/defaults.rs` @ `max_message_size: 2_usize.pow(30),`',
+]
+why = "The configuration states the largest message a link rejoins from fragments, 2 to the 30th bytes by default."

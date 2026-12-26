@@ -697,10 +697,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "link-facts")]
     fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts) {
-        counts.links_lost = Some(self.engine.links_lost);
+        counts.links_lost = self.engine.links_lost;
         #[cfg(feature = "link-loss-detail")]
         {
-            counts.declared_links_lost = Some(self.engine.declared_links_lost);
+            counts.declared_links_lost = self.engine.declared_links_lost;
         }
         #[cfg(feature = "group")]
         for (_, group) in groups_of(&self.faces).placed() {

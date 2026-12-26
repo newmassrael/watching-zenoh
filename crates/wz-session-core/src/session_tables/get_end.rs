@@ -12,14 +12,15 @@
 
 use super::GetsOwner;
 use super::{
-    request_of, EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback,
-    RowCallbacks, SessionTables,
+    EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
+    SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::HeldRepliesAtDeadline;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::RowCall;
 use crate::slot_map::Removal;
+use crate::wire_id::RequestId;
 
 /// Who ends gets: what it marks each it takes with. One value for every take of one end, so each
 /// reads its ender as data and calls nothing through a pointer.
@@ -93,11 +94,12 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// What the get is handed for the deadline that ended it, after what it held and before its
     /// end: zenoh's timeout reply for a get told by reply, none for one told silently
     /// ([`DeadlineTold`]), nor for a get its deadline did not end, a get a pick stopped among them.
-    pub fn timeout_reply(&self) -> Option<ReplyRef<'static>> {
+    /// `rid` is the get's id ([`super::request_of`]), which its caller made for what the get held.
+    pub fn timeout_reply(&self, rid: RequestId) -> Option<ReplyRef<'static>> {
         if self.end != GetFate::TimedOut {
             return None;
         }
-        self.told.reply(request_of(self.handle))
+        self.told.reply(rid)
     }
 
     /// Whether a reply is handed with its timestamp, as its row answered it.
@@ -203,19 +205,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
             let ends = match picked {
                 GetsPicked::Claim(EndedGets(word)) => {
-                    let claimed = row.fate() != GetFate::Standing
-                        && row.until == EndedGets::number(word.get());
-                    if claimed && word.get() & EndedGets::COUNT == 1 {
-                        *cursor = usize::MAX;
-                    }
-                    claimed
+                    row.fate() != GetFate::Standing && row.until == EndedGets::number(word.get())
                 }
                 GetsPicked::Owner(owner) => row.owner == Some(owner),
                 GetsPicked::One(_) | GetsPicked::Each => true,
             };
             if ends {
+                // Asked of the get found and not in the walk, which would be laid out once for a
+                // claim of one get and once for the rest.
+                if matches!(picked, GetsPicked::Claim(EndedGets(word))
+                    if word.get() & EndedGets::COUNT == 1)
+                {
+                    *cursor = usize::MAX;
+                }
                 return Some((handle, row.fate()));
             }
         }
+    }
+
+    /// How many gets asked for `owner` still stand: what a bound of one owner's gets
+    /// (`QUERIER_MAX_PENDING_QUERIES`) is held against. A get that ended is none of them, though
+    /// its row stays until its callback was told.
+    pub fn standing_gets_of(&self, owner: GetsOwner) -> usize {
+        let mut cursor = 0;
+        core::iter::from_fn(|| self.next_to_end(GetsPicked::Owner(owner), &mut cursor))
+            .filter(|(_, fate)| *fate == GetFate::Standing)
+            .count()
     }
 }

@@ -191,8 +191,7 @@ mod tests {
     // publish must reach the capture subscriber and land in the store,
     // observed through `with_state`. Exercises StorageService::declare, the
     // shared state, the capture closure, and with_state — the
-    // session-wiring the free-function tests above cannot cover. Mirrors
-    // `session::tests::declared_subscriber_fires_on_loopback_publish`.
+    // session-wiring the free-function tests above cannot cover.
     #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
     #[test]
     fn declared_storage_captures_a_loopback_publish_observed_via_with_state() {

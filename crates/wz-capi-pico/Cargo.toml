@@ -427,8 +427,13 @@ query = ["wz-capi-coop?/query"]
 # the engine and in the port's order of an entity (`wz-capi-port`'s `queryable`).
 queryable = ["wz-capi-port/queryable", "wz-capi-coop?/queryable"]
 # `liveliness`: the token and the subscriber, both kinds turned on in the port's order
-# (`wz-capi-port`'s `liveliness`).
-liveliness = ["wz-capi-port/liveliness", "wz-capi-coop?/liveliness"]
+# (`wz-capi-port`'s `liveliness`), and the session's own tokens told to its own subscribers and
+# gets beside its peers' (the engine's `liveliness-to-self`), each token told.
+liveliness = [
+    "wz-capi-port/liveliness",
+    "wz-capi-coop?/liveliness",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # `liveliness-get`: the snapshot get of the liveliness plane. It is a query, so it needs the
 # requesting end of one, whose deadline the engine's every step sweeps. It holds the
 # get's cancellation token, which needs no `std`, as `query`'s does not.
@@ -724,10 +729,11 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `entity-link-table`: `zext_config_set_link_sets` and a config document's `zext/link-sets`
 # (with `config-document`), a config's numbered sets of links, which an entity of its closed key
 # set (`key-set-closed`) names in its own row; an entity declared with no set takes the one its row
-# names. wz's own and part of the unstable surface; a set is `switch-doors`', which it implies.
+# names. wz's own and part of the unstable surface; a set is `switch-doors`' and the rows that name
+# one are `key-set-closed`'s, which it implies: with no key set the open would refuse every table.
 # The set is read by this ABI when the entity is declared, before the declaration reaches the
 # engine, which carries nothing of its own for it.
-entity-link-table = ["switch-doors"]
+entity-link-table = ["switch-doors", "key-set-closed"]
 # `named-link-sets`: a set of a config document's `zext/link-sets` that names group rows by their
 # ids (`groups`) beside its slots, and bears a name of its own (`name`) that only the document and
 # the program composing it read. The open reads each id as the slot of its row's group, so a session
@@ -1049,13 +1055,6 @@ unstable-api = ["wz-session-core/pubsub-source-info"]
 config-policy = [
     "wz-session-core/policy-selection",
 ]
-# `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
-# first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
-# `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. On only where a build names it or the configuration's axis
-# of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`; no default, preset or
-# profile does (docs/size/steps/tables-at-open.md).
-tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
 # package that has a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
@@ -1159,15 +1158,11 @@ lease-expiry-close = [
     "wz-capi-coop?/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
-# `close-tells-peers`: the code of a close that tells the peer of each of its links with a Close
-# before it lets the link go, as zenoh's close tells every link
-# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`),
-# which a session runs where its policy of the same name is on (`carries-close-tells-peers`). Off,
-# as in the zenoh-pico preset, the policy is off alone: the close writes nothing on its links and
-# the peer reads their end alone, as zenoh-pico's `_z_session_close` does. The rest of the
-# session's wire stays zenoh-pico's (`src/session.rs`, `pico_link_policy`). The Close's writer is
-# the one a lease's expiry uses, and the engine's feature of the same name has a link of one record
-# write it behind a frame the stream took part of.
+# `close-tells-peers`: the Close a session's close tells the peer of a link with, kept where the
+# link's stream took part of a frame and written behind it (the engine's feature of the same name).
+# Off, a link in that state ends with no Close. Every other link is told the close whatever the
+# build, unless the session's policy of the same name is off (`src/session.rs`,
+# `pico_link_policy`).
 close-tells-peers = [
     "wz-capi-coop?/close-tells-peers",
     "wz-session-core/carries-close-tells-peers",
@@ -1490,9 +1485,9 @@ link-admission = [
 # negotiated, sealed under a key drawn for each attempt (HMAC-SHA256), the acceptor holds nothing
 # of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted
 # (`wz-capi-coop`'s `accept-cookie`). Off, each accept is held by its link's session until the
-# OpenSyn, as zenoh-pico's acceptor keeps it in its handshake, and the InitAck carries the
-# session's configured cookie, empty, as zenoh-pico's does; nothing is drawn for a cookie or its
-# key, and the library links no cookie codec and no MAC.
+# OpenSyn, as zenoh-pico's acceptor keeps it in its handshake, the InitAck carries eight bytes
+# drawn for the link, which its OpenSyn echoes (`handshake-cookie = drawn`), and the library
+# links no cookie codec and no MAC.
 accept-cookie = ["peer", "wz-capi-coop?/accept-cookie"]
 # `handshake-sieve`: a handshake message longer than a stream link's buffer read through, the
 # extensions the session does not run passed over as their bytes arrive (`wz-capi-coop`'s feature
@@ -1699,7 +1694,7 @@ link-loss-detail = ["link-facts", "wz-capi-port/link-loss-detail", "wz-capi-coop
 # said: `z_link_interfaces` the NICs the link's stack named as it came up, `z_link_auth_identifier`
 # the common name of the certificate a `tls/` or `quic/` peer presented and `z_link_priorities` the
 # band the link's handshake settled, each asked back of the session by where the link's row names
-# them while that link stands; `z_link_group` a member's group;
+# them while that link stands;
 # `z_link_reliability` whether a unicast link delivers reliably. Off by default, where each answers
 # as zenoh-pico's stub does, and the link value keeps nothing beyond zenoh-pico's.
 link-accessors = ["connectivity", "wz-capi-coop?/link-accessors"]
@@ -1817,8 +1812,9 @@ config-plan = []
 # engine.
 locality-check = ["unstable-api"]
 # `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
-# where they lie, with no heap. It reads no session, so it selects no engine.
-encoding-parts = ["unstable-api"]
+# where they lie, with no heap, and `zext_encoding_name`, the text alone, which the table keeps as a C
+# string. They read no session, so they select no engine.
+encoding-parts = ["unstable-api", "wz-codecs/encoding-names-ended"]
 # `publication-options`: the `qos`, `destination`, `attachment` and `report` members of the
 # options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, a write
 # with a QoS of its own, an attachment on a delete, one node it goes to and a report of what became
@@ -1924,10 +1920,11 @@ multi-thread = ["wz-capi-coop?/threads", "wz-node-time?/threads"]
 # written apart (`wz-own`'s). Two calls are any thread's there too, and wait on locks of threads: the
 # program's own into the transport it supplies (`app-transport`), and those of a handle whose
 # contract lets several threads call it (an end-to-end sender, a payload, a catalog and their like),
-# with the pools a refusal's text lies in, in a library with such a handle. A configuration that
-# leaves `multi-thread` out turns this on (`deploy/wz-config.toml`, `off_features`); a build that
-# names neither is the single-threaded arm over the host's locks as they are. It is refused beside
-# `multi-thread` (`src/lib.rs`). In a Zephyr image the locks are the kernel's either way.
+# with the one two segment senders' splits join their pieces under. A
+# configuration that leaves `multi-thread` out turns this on (`deploy/wz-config.toml`,
+# `off_features`); a build that names neither is the single-threaded arm over the host's locks as
+# they are. It is refused beside `multi-thread` (`src/lib.rs`). In a Zephyr image the locks are the
+# kernel's either way.
 single-thread = ["wz-own/one-thread", "wz-platform/one-thread"]
 # `model`: the model checker of the host's threads (`wz-host-sync`'s `model`). A test's sessions,
 # their read tasks and every lock, wait and clock of theirs run under it one schedule after another,
@@ -2126,7 +2123,6 @@ pinning-lock = [
     "locality-options-query",
     "unstable-api",
     "config-policy",
-    "tables-on-use",
     "conformance-digest",
     "capability-query",
     "device-requires",
@@ -2438,13 +2434,25 @@ name = "client_put_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
 # The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
-# their own: the links a session opens on the host's sockets, in a build with the doors that state
-# them, which states its share of the pools as `wz_capi_pico_it` does, and the pages a session's open
-# and its faces write. Its modules carry the build each is of (`tests/system/main.rs`).
+# their own: the links a session opens on the host's sockets, in a build with the doors they are
+# opened through, which states its share of the pools as `wz_capi_pico_it` does, and the pages a
+# session's open and its faces write. Its modules carry the build each is of
+# (`tests/system/main.rs`).
 [[test]]
 name = "wz_capi_pico_system"
 path = "tests/system/main.rs"
 required-features = ["os-host", "peer", "multi-thread"]
+
+# Two more of them, each an executable of its own: one reads the process's event log, where another
+# test's session would write, and one states the runtime's limits, which is before the process's
+# first object.
+[[test]]
+name = "wz_capi_pico_tls_handshake_drop_event"
+path = "tests/system/tls_handshake_drop_event.rs"
+
+[[test]]
+name = "wz_capi_pico_open_takes_no_clock_bound_from_the_environment"
+path = "tests/system/open_takes_no_clock_bound_from_the_environment.rs"
 
 # A session that states no limit holds its build's bound of subscribers, and the one past it is
 # refused: a process of its own, as it fills the table the object pools would share with a
@@ -2618,13 +2626,15 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false, features = 
 # Each release of a hold of the host's lock told to the test (`wz-host-sync`'s `count-takes`): the
 # holds one put or one get costs the sessions, which `tests/it/files/lock_holds.rs` counts.
 wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }
-# The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate
+# The `tls/` link on the cooperative engine (`tests/system/files/tls_coop_roundtrip.rs`) states its certificate
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"
-# The port pickers (`free_port`) and the self-signed `localhost` certificate of the TLS and QUIC
+# The ports a test keeps or picks and the self-signed `localhost` certificate of the TLS and QUIC
 # tests, from the crate that names no engine: a test build of this crate must not link the tokio
 # runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The datagram socket the engine's scout asks by (`udp_link::DatagramSocket`), which the scouting
 # group the tests stand up answers (`src/scout_world.rs`).
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false }
@@ -2636,6 +2646,7 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # against (`tests/system/files/pico_abi_option_layout.rs`), through their one resolver, which grades
 # each root's provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The stacks of the other threads a load test reports when its sessions stop moving on a Windows
 # host with no debugger (`src/link_stability_tests/thread_stacks.rs`): the thread list, each

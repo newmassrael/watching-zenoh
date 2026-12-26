@@ -15,8 +15,9 @@
 //! gate, and a test that witnesses it. The population is `LinkDropCause`'s variants, parsed out of
 //! its `enum` in `crates/wz-session-core/src/link.rs`; the disposition is read from the body of
 //! `told` in `transport_tx.rs`, where the transmit state reads what a link made of each frame,
-//! anchored to its signature; and the witnesses are
-//! the `#[test]` bodies of `crates/wz-runtime-tokio/src/session/tests.rs` that name a variant.
+//! anchored to its signature; and the witnesses are the `#[test]` bodies of
+//! `crates/wz-session-core/src/session_actions/bundle_tests.rs`, tests of the transmit state's own
+//! crate, that name a variant.
 //! Exhaustiveness decides each variant at compile time, and this holds that each is also reached by
 //! a test. Every anchor that cannot be found, and an empty population, is a failure.
 //!
@@ -42,8 +43,8 @@ use crate::text::{py_str, py_str_list};
 pub const READS: Reads = Reads {
     graph: false,
     paths: &[
-        "crates/wz-runtime-tokio/src/session/tests.rs",
         "crates/wz-session-core/src/link.rs",
+        "crates/wz-session-core/src/session_actions/bundle_tests.rs",
         "crates/wz-session-core/src/transport_tx.rs",
     ],
     env: &[],
@@ -52,7 +53,7 @@ pub const READS: Reads = Reads {
 
 pub const LINK_RS: &str = "crates/wz-session-core/src/link.rs";
 pub const DISPOSE_RS: &str = "crates/wz-session-core/src/transport_tx.rs";
-pub const TESTS_RS: &str = "crates/wz-runtime-tokio/src/session/tests.rs";
+pub const TESTS_RS: &str = "crates/wz-session-core/src/session_actions/bundle_tests.rs";
 pub const ENUM_NAME: &str = "LinkDropCause";
 /// The function the disposition lives in.
 pub const DISPOSE_ANCHOR: &str = "fn told(";
@@ -463,8 +464,8 @@ mod tests {
             "link-drop-disposition FAIL:\n  - `LinkDropCause::WriterGone` has no arm in the \
              disposition \u{2014} decide it (close the F2 gate, or say in a comment why \
              the link survives this cause).\n  - `LinkDropCause::WriterGone` is named by no \
-             `#[test]` body in crates/wz-runtime-tokio/src/session/tests.rs \u{2014} an \
-             exhaustive match is a decision, not a proof that the arm fires.\n"
+             `#[test]` body in crates/wz-session-core/src/session_actions/bundle_tests.rs \
+             \u{2014} an exhaustive match is a decision, not a proof that the arm fires.\n"
         );
     }
 

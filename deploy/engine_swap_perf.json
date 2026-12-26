@@ -114,13 +114,16 @@
       "router": true,
       "builds": [
         {
-          "case": "capic-router-node"
+          "case": "capic-router-node",
+          "moved": "decision 5 of docs/design/tokio-engine-exit.md, as the owner amended it on 2026-12-25"
         },
         {
-          "case": "capic-default"
+          "case": "capic-default",
+          "moved": "decision 5 of docs/design/tokio-engine-exit.md, as the owner amended it on 2026-12-25"
         },
         {
-          "case": "capic-default-ext"
+          "case": "capic-default-ext",
+          "moved": "decision 5 of docs/design/tokio-engine-exit.md, as the owner amended it on 2026-12-25"
         },
         {
           "package": "zenoh"
@@ -139,7 +142,10 @@
           "boots": null,
           "run": null,
           "unmeasured": {
-            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
+            "why": "the reading waits for a quiet host (`quiet-measurement`, `only_on = [\"measure\"]`) with the physical cores it needs",
+            "debt": "debt-ap-presets-behind-upstream",
+            "against": "router/fanout/r1/16/msgs_per_s",
+            "physical_cores": 5
           }
         },
         "fan-out-16-subscribers-cpu-per-message": {
@@ -154,7 +160,10 @@
           "boots": null,
           "run": null,
           "unmeasured": {
-            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
+            "why": "the reading waits for a quiet host (`quiet-measurement`, `only_on = [\"measure\"]`) with the physical cores it needs",
+            "debt": "debt-ap-presets-behind-upstream",
+            "against": "router/fanout/r1/16/cpu_ns_per_msg",
+            "physical_cores": 5
           }
         },
         "fan-out-1-subscriber-throughput": {
@@ -241,7 +250,10 @@
           "boots": null,
           "run": null,
           "unmeasured": {
-            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
+            "why": "the reading waits for a quiet host (`quiet-measurement`, `only_on = [\"measure\"]`) with the physical cores it needs",
+            "debt": "debt-ap-presets-behind-upstream",
+            "against": "router/scaling/r1/2/msgs_per_s",
+            "physical_cores": 5
           }
         },
         "core-scaling-4-cores": {
@@ -256,7 +268,10 @@
           "boots": null,
           "run": null,
           "unmeasured": {
-            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
+            "why": "the reading waits for a quiet host (`quiet-measurement`, `only_on = [\"measure\"]`) with the physical cores it needs",
+            "debt": "debt-ap-presets-behind-upstream",
+            "against": "router/scaling/r1/4/msgs_per_s",
+            "physical_cores": 9
           }
         },
         "core-scaling-8-cores": {
@@ -271,7 +286,10 @@
           "boots": null,
           "run": null,
           "unmeasured": {
-            "why": "a machine with the cores the cell asks stands in the fleet (physical cores past the routed plan's 13), and none of them is held for a quiet measurement (`quiet-measurement`, `only_on = [\"measure\"]`), which waits for the owner's decision; until it is read the router's swap does not move"
+            "why": "the reading waits for a quiet host (`quiet-measurement`, `only_on = [\"measure\"]`) with the physical cores it needs",
+            "debt": "debt-ap-presets-behind-upstream",
+            "against": "router/scaling/r1/8/msgs_per_s",
+            "physical_cores": 13
           }
         },
         "heap-peak": {
@@ -311,14 +329,21 @@
             "family": "fanin-engines",
             "metric": "fanin_delivered"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+          "tokio": 1.0,
+          "coop": 1.0,
+          "ratio": 1.0,
+          "interval": [
+            1.0,
+            1.0
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)",
+          "loses": {
+            "why": "every sample arrived in the median round of both engines, so the cell ties; seven of 14400 did not over five of the tokio engine's 24 rounds, and none was missing in the cooperative one's",
+            "paid_by": "debt-engine-swap-cells-not-won"
           }
         },
         "fan-in-one-way-latency": {
@@ -329,15 +354,18 @@
             "family": "fanin-engines",
             "metric": "fanin_lat_us_p50"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
-          }
+          "tokio": 22695.5,
+          "coop": 2784.5,
+          "ratio": 0.1227,
+          "interval": [
+            0.1146,
+            0.1494
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)"
         },
         "fan-in-put-time": {
           "unit": "us",
@@ -347,15 +375,18 @@
             "family": "fanin-engines",
             "metric": "fanin_put_us_p99"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
-          }
+          "tokio": 13452.0,
+          "coop": 3712.5,
+          "ratio": 0.276,
+          "interval": [
+            0.2609,
+            0.2921
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)"
         },
         "fan-in-subscriber-peak-rss": {
           "unit": "KiB",
@@ -365,15 +396,18 @@
             "family": "fanin-engines",
             "metric": "fanin_rss_kib_sub"
           },
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null,
-          "unmeasured": {
-            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
-          }
+          "tokio": 66982.0,
+          "coop": 35336.0,
+          "ratio": 0.5275,
+          "interval": [
+            0.4958,
+            0.5748
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-20261225T173658-27 (pc5, tree 567794be61, alternating boots)"
         }
       }
     }

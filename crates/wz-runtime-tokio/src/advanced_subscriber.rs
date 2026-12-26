@@ -1484,27 +1484,6 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         )
     }
 
-    /// R2816 — [`Self::detect_publishers`] with the samples on a channel,
-    /// upstream's default-handler form; the counterpart of
-    /// `Session::declare_liveliness_subscriber_with_channel`, which it
-    /// delegates to.
-    #[allow(clippy::type_complexity)]
-    pub fn detect_publishers_with_channel(
-        &self,
-        options: crate::session::LivelinessSubscriberOptions,
-    ) -> Result<
-        (
-            crate::session::LivelinessSubscriber<R, T>,
-            tokio::sync::mpsc::UnboundedReceiver<crate::session::OwnedLivelinessSample>,
-        ),
-        crate::session::LivelinessSubscriberAliasError,
-    > {
-        self.session.declare_liveliness_subscriber_with_channel(
-            crate::advanced_ke::publisher_detection_ke(self.keyexpr()),
-            options,
-        )
-    }
-
     /// Declare a sample-miss listener: `callback` receives a [`Miss`] for every
     /// forward gap this subscriber detects on a sequenced source from now on.
     /// Upstream's `zenoh-ext/src/advanced_subscriber.rs` @ `pub fn sample_miss_listener(&self) -> SampleMissListenerBuilder<'_, DefaultHandler> {`
@@ -1565,8 +1544,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     /// as for the plain form.
     ///
     /// The receiver and drain handle are returned beside the subscriber, as
-    /// [`Self::detect_publishers_with_channel`] and the plain form return
-    /// theirs; upstream reaches its handler through the subscriber instead.
+    /// the plain form returns theirs; upstream reaches its handler through the subscriber instead.
     ///
     /// # Panics
     ///
@@ -2725,7 +2703,7 @@ mod tests {
         let delivered = Arc::new(Mutex::new(Vec::<(u32, u8)>::new()));
         let d = Arc::clone(&delivered);
         let _sub = AdvancedSubscriber::declare(&session, "demo/data", move |sample: Sample| {
-            let eid = sample.source_info.as_ref().map(|s| s.eid).unwrap_or(0);
+            let eid = sample.source_info.as_ref().map(|s| s.eid()).unwrap_or(0);
             d.lock().unwrap().push((eid, sample.payload[0]));
         })
         .expect("advanced subscriber declares");

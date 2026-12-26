@@ -203,7 +203,8 @@ The read of a link stops before its next record (`Session::reads_stop_for_room`,
 and either:
 
 - the Requests kept take more than one batch of the build (`caps::PICO_UNICAST_BATCH_BYTES`); or
-- the Final of a Request refused for want of a row waits in its face's send place.
+- the Final of a Request refused for want of a row waits in its face's send place; or
+- the Request it came to is longer than the store below keeps, its last fragment left unread.
 
 The record it would read next stays where the link holds it, in its stream or in the datagram its
 receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
@@ -219,7 +220,14 @@ the batch always fits: no Request is refused for want of room among those kept. 
 hands as a run (`docs/design/one-message-paths.md`, R2) count as one such record: a Push takes
 none of that room and leaves no Final, so the read is asked before the first of them and before the
 record after the last, and a run is never longer than the frame it lies in. The store is
-shared by every face; each kept Request is tagged with its face's link (`FaceGate::link`), and one
+shared by every face; a Request longer than that, which a build whose chains grow to the session's
+`transport/link/rx/max_message_size` may rejoin (`growing-chains`), is kept nowhere: while its link
+owes answers, or Requests read before it are kept, its last fragment stays in the stream
+(`EventSink::leaves_long_request`) and the fragments before it in their chain, and it is handed whole
+in its turn. Only a Request is left so, known by the first byte of its chain, so the read of the
+peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
+the send of the answer before the Request (section 2), and its requester is answered late and not
+with nothing. The store holds each kept Request with its face's link (`FaceGate::link`), and one
 of a link that went is let go of undispatched and counted stale.
 
 A link's Request is refused only for want of a row, as it is dispatched, and only a Request its

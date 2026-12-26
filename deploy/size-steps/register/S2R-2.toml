@@ -1,0 +1,22 @@
+title = "a declared entity's row lies in one place"
+design = "docs/size/steps/session2-stack.md"
+section = "9.13"
+status = "branch"
+branch = "s2-declrow-main"
+change = "Id3738e62d314bfc3146e8f839bc581e6e0cf91cd"
+families = ["open-close", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# For the declarations of session 1 with one thread, 3,544 B at 30eff23f9d0 where the scene is to stay
+# under 2,840. In the api image declare_row is 584 B to 328 and undeclare_row_as 536 to 264. The
+# frames of the one-thread library are the measuring lane's to read, tell_made's among them.
+# The images are read over 6f0bd337c4b, static RAM 0 in each.
+# Lines of product code: 102 added, 75 deleted.
+measured = ["nostd=-496", "pdef=-412", "api=-928"]
+estimate = [-930, 0]
+deletes = [
+    "the taken row as the answer of undo, and its copies on the way to the place it is let go from",
+    "the second copies of the step's answer and of the entity's ask in declare_row",
+    "the key's whole Change beside its entity's in tell_made",
+]
+after = ["S2R-1"]

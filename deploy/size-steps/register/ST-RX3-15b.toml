@@ -1,0 +1,18 @@
+title = "the keys a peer's ids name are kept as they are told, in a read of threads side by side"
+design = "docs/size/steps/turn-work.md"
+section = "9.8"
+status = "branch"
+branch = "st-rx3-15b-1225"
+change = "Ib7f9a703cecaf001dcb1ed931c09a908507879e4"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# A repair of ST-RX3-15 at c573ed5353a, which lost three cells of two keys in turn with threads. No image named here holds a line of it:
+# each is of one thread or names no push-runs. RAM of a link with threads: 504 B before ST-RX3-15, 144 after it, 504 here.
+estimate = [0, 0]
+deletes = [
+    "the hold of the session, the naming, the plan and the pin made for each message on another id than the last, with threads: 811 instructions a message",
+    "the walk of a planned key's one row with its room for calls, the second copy of the key and the hold let go of as a change, in one thread: 847 instructions a message to about 350",
+    "the condition that kept a build counting its records or sharing its frames from handing repeats (wz_walk_repeats, the core's statement of it and the engine's row that read it)",
+]
+after = ["ST-RX3-15"]

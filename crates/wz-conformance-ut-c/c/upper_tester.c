@@ -66,6 +66,11 @@ static int refuse(wzut_detail *detail, int result, const char *why) {
 #define UT_LIVELINESS 1
 #define UT_LOCALITY 1
 #define UT_ENCODING_VALUES 1
+#ifdef Z_FEATURE_UNSTABLE_API
+#define UT_ADVANCED_PUBLISHER 1
+#else
+#define UT_ADVANCED_PUBLISHER 0
+#endif
 #else
 #define UT_ABI "zenoh-pico"
 #define UT_BACKGROUND_TASKS Z_FEATURE_MULTI_THREAD
@@ -76,6 +81,11 @@ static int refuse(wzut_detail *detail, int result, const char *why) {
 #define UT_LIVELINESS Z_FEATURE_LIVELINESS
 #define UT_LOCALITY Z_FEATURE_LOCAL_SUBSCRIBER
 #define UT_ENCODING_VALUES Z_FEATURE_ENCODING_VALUES
+#if defined(Z_FEATURE_UNSTABLE_API) && Z_FEATURE_ADVANCED_PUBLICATION == 1
+#define UT_ADVANCED_PUBLISHER 1
+#else
+#define UT_ADVANCED_PUBLISHER 0
+#endif
 #endif
 
 #if UT_BACKGROUND_TASKS == 1
@@ -123,6 +133,11 @@ static int configure(z_owned_config_t *config, const wzut_session_open *request,
             code = zc_config_insert_json5(into, Z_CONFIG_MULTICAST_SCOUTING_KEY, "false");
         }
     }
+    if (code >= 0 && request->max_message_size >= 0) {
+        char most[24];
+        snprintf(most, sizeof most, "%lld", (long long)request->max_message_size);
+        code = zc_config_insert_json5(into, "transport/link/rx/max_message_size", most);
+    }
     return code < 0 ? say(detail, UT_INVALID_ARGUMENT, "zc_config_insert_json5", code) : UT_OK;
 }
 #else
@@ -133,6 +148,9 @@ static int configure(z_owned_config_t *config, const wzut_session_open *request,
         case 0: mode = Z_CONFIG_MODE_CLIENT; break;
         case 1: mode = Z_CONFIG_MODE_PEER; break;
         default: return refuse(detail, UT_UNSUPPORTED, "the pico API opens no router");
+    }
+    if (request->max_message_size >= 0) {
+        return refuse(detail, UT_UNSUPPORTED, "max-message-size: the library is built with it");
     }
     z_result_t code = zp_config_insert(z_loan_mut(*config), Z_CONFIG_MODE_KEY, mode);
     if (code >= 0 && request->connect_to != NULL) {
@@ -184,6 +202,13 @@ typedef struct {
     z_owned_keyexpr_t keyexpr;
     ut_session *session;
 } ut_keyexpr;
+
+/* The last timestamp a session made here, the adapter's context: the API gives a program no way to
+ * make one of a time and an id. */
+typedef struct {
+    z_timestamp_t stamp;
+    bool made;
+} ut_clock;
 
 /* What a callback of a subscriber, a queryable or a get reports under: owned by its closure. */
 typedef struct {
@@ -293,6 +318,21 @@ static int session_zid(void *context, void *entity, uint8_t zid[16], size_t *zid
     return UT_OK;
 }
 
+static int timestamp_new(void *context, void *entity, uint64_t *time, uint8_t id[16],
+                         size_t *id_len, wzut_detail *detail) {
+    ut_clock *clock = context;
+    ut_session *session = entity;
+    clock->made = false;
+    z_result_t code = z_timestamp_new(&clock->stamp, z_loan(session->session));
+    if (code < 0) return say(detail, UT_FAILED, "z_timestamp_new", code);
+    clock->made = true;
+    *time = z_timestamp_ntp64_time(&clock->stamp);
+    z_id_t node = z_timestamp_id(&clock->stamp);
+    memcpy(id, node.id, sizeof node.id);
+    *id_len = sizeof node.id;
+    return UT_OK;
+}
+
 static int view(z_view_keyexpr_t *out, const char *keyexpr, wzut_detail *detail) {
     z_result_t code = z_view_keyexpr_from_str(out, keyexpr);
     return code < 0 ? say(detail, UT_INVALID_ARGUMENT, "z_view_keyexpr_from_str", code) : UT_OK;
@@ -347,6 +387,38 @@ static int priority_check(int32_t priority, wzut_detail *detail) {
     return refuse(detail, UT_INVALID_ARGUMENT, "priority: the API has 1 to 7");
 }
 
+/* A publisher, and which of the API's two it is. */
+typedef struct {
+    bool advanced;
+    union {
+        z_owned_publisher_t plain;
+#if UT_ADVANCED_PUBLISHER == 1
+        ze_owned_advanced_publisher_t advanced;
+#endif
+    } as;
+} ut_publisher;
+
+/* Writes into `out` the timestamp a request states by `time` and `id`, NULL where it states none. */
+static int stated_timestamp(ut_clock *clock, uint64_t time, wzut_bytes id, z_timestamp_t **out,
+                            wzut_detail *detail) {
+    *out = NULL;
+    if (id.data == NULL) return UT_OK;
+    if (clock->made && z_timestamp_ntp64_time(&clock->stamp) == time) {
+        z_id_t node = z_timestamp_id(&clock->stamp);
+        z_id_t stated;
+        memset(&stated, 0, sizeof stated);
+        if (id.len <= sizeof stated.id) {
+            memcpy(stated.id, id.data, id.len);
+            if (memcmp(stated.id, node.id, sizeof node.id) == 0) {
+                *out = &clock->stamp;
+                return UT_OK;
+            }
+        }
+    }
+    return refuse(detail, UT_UNSUPPORTED,
+                  "timestamp-time: the C API makes a timestamp of its session alone");
+}
+
 static int publisher_declare(void *context, void *entity, const wzut_publisher_declare *request,
                              void **out, wzut_detail *detail) {
     (void)context;
@@ -371,9 +443,31 @@ static int publisher_declare(void *context, void *entity, const wzut_publisher_d
         return refuse(detail, UT_UNSUPPORTED, "reliability: this build has no unstable API");
 #endif
     }
-    z_owned_publisher_t *made = malloc(sizeof *made);
+#if UT_ADVANCED_PUBLISHER != 1
+    if (request->advanced == 1) {
+        return refuse(detail, UT_UNSUPPORTED, "advanced: this build has no advanced publisher");
+    }
+#endif
+    ut_publisher *made = malloc(sizeof *made);
     if (made == NULL) return refuse(detail, UT_RESOURCES_EXHAUSTED, "malloc");
-    z_result_t code = z_declare_publisher(z_loan(session->session), made, z_loan(key), &options);
+    made->advanced = request->advanced == 1;
+#if UT_ADVANCED_PUBLISHER == 1
+    if (made->advanced) {
+        ze_advanced_publisher_options_t advanced;
+        ze_advanced_publisher_options_default(&advanced);
+        advanced.publisher_options = options;
+        z_result_t declared = ze_declare_advanced_publisher(
+            z_loan(session->session), &made->as.advanced, z_loan(key), &advanced);
+        if (declared < 0) {
+            free(made);
+            return say(detail, UT_FAILED, "ze_declare_advanced_publisher", declared);
+        }
+        *out = made;
+        return UT_OK;
+    }
+#endif
+    z_result_t code =
+        z_declare_publisher(z_loan(session->session), &made->as.plain, z_loan(key), &options);
     if (code < 0) {
         free(made);
         return say(detail, UT_FAILED, "z_declare_publisher", code);
@@ -384,11 +478,21 @@ static int publisher_declare(void *context, void *entity, const wzut_publisher_d
 
 static int publisher_undeclare(void *context, void **entity, wzut_detail *detail) {
     (void)context;
-    z_owned_publisher_t *publisher = *entity;
-    z_result_t code = z_undeclare_publisher(z_move(*publisher));
+    ut_publisher *publisher = *entity;
+    const char *what = "z_undeclare_publisher";
+    z_result_t code;
+#if UT_ADVANCED_PUBLISHER == 1
+    if (publisher->advanced) {
+        what = "ze_undeclare_advanced_publisher";
+        code = ze_undeclare_advanced_publisher(z_move(publisher->as.advanced));
+    } else
+#endif
+    {
+        code = z_undeclare_publisher(z_move(publisher->as.plain));
+    }
     free(publisher);
     *entity = NULL;
-    return code < 0 ? say(detail, UT_FAILED, "z_undeclare_publisher", code) : UT_OK;
+    return code < 0 ? say(detail, UT_FAILED, what, code) : UT_OK;
 }
 
 /* The encoding and the attachment of a put, owned until the put moves them. */
@@ -421,14 +525,13 @@ static int extras_make(ut_extras *extras, const char *encoding, wzut_bytes attac
 
 static int publisher_put(void *context, void *entity, const wzut_publisher_put *request,
                          wzut_detail *detail) {
-    (void)context;
-    z_owned_publisher_t *publisher = entity;
-    if (request->timestamp_id.data != NULL) {
-        return refuse(detail, UT_UNSUPPORTED,
-                      "timestamp-time: the C API makes a timestamp of its session alone");
-    }
+    ut_publisher *publisher = entity;
+    z_timestamp_t *timestamp;
+    int result = stated_timestamp(context, request->timestamp_time, request->timestamp_id,
+                                  &timestamp, detail);
+    if (result != UT_OK) return result;
     ut_extras extras;
-    int result = extras_make(&extras, request->encoding, request->attachment, detail);
+    result = extras_make(&extras, request->encoding, request->attachment, detail);
     if (result != UT_OK) return result;
     z_owned_bytes_t payload;
     z_result_t code = copy_payload(&payload, request->payload);
@@ -441,20 +544,44 @@ static int publisher_put(void *context, void *entity, const wzut_publisher_put *
     z_publisher_put_options_default(&options);
     if (extras.has_encoding) options.encoding = z_move(extras.encoding);
     if (extras.has_attachment) options.attachment = z_move(extras.attachment);
-    code = z_publisher_put(z_loan(*publisher), z_move(payload), &options);
+    options.timestamp = timestamp;
+#if UT_ADVANCED_PUBLISHER == 1
+    if (publisher->advanced) {
+        ze_advanced_publisher_put_options_t advanced;
+        ze_advanced_publisher_put_options_default(&advanced);
+        advanced.put_options = options;
+        code = ze_advanced_publisher_put(z_loan(publisher->as.advanced), z_move(payload), &advanced);
+        return code < 0 ? say(detail, UT_FAILED, "ze_advanced_publisher_put", code) : UT_OK;
+    }
+#endif
+    code = z_publisher_put(z_loan(publisher->as.plain), z_move(payload), &options);
     return code < 0 ? say(detail, UT_FAILED, "z_publisher_put", code) : UT_OK;
 }
 
-static int publisher_delete(void *context, void *entity, wzut_bytes attachment,
+static int publisher_delete(void *context, void *entity, const wzut_publisher_delete *request,
                             wzut_detail *detail) {
-    (void)context;
-    z_owned_publisher_t *publisher = entity;
-    if (attachment.data != NULL) {
+    ut_publisher *publisher = entity;
+    if (request->attachment.data != NULL) {
         return refuse(detail, UT_UNSUPPORTED, "attachment: the C API deletes with none");
     }
+    z_timestamp_t *timestamp;
+    int result = stated_timestamp(context, request->timestamp_time, request->timestamp_id,
+                                  &timestamp, detail);
+    if (result != UT_OK) return result;
     z_publisher_delete_options_t options;
     z_publisher_delete_options_default(&options);
-    z_result_t code = z_publisher_delete(z_loan(*publisher), &options);
+    options.timestamp = timestamp;
+#if UT_ADVANCED_PUBLISHER == 1
+    if (publisher->advanced) {
+        ze_advanced_publisher_delete_options_t advanced;
+        ze_advanced_publisher_delete_options_default(&advanced);
+        advanced.delete_options = options;
+        z_result_t deleted =
+            ze_advanced_publisher_delete(z_loan(publisher->as.advanced), &advanced);
+        return deleted < 0 ? say(detail, UT_FAILED, "ze_advanced_publisher_delete", deleted) : UT_OK;
+    }
+#endif
+    z_result_t code = z_publisher_delete(z_loan(publisher->as.plain), &options);
     return code < 0 ? say(detail, UT_FAILED, "z_publisher_delete", code) : UT_OK;
 }
 
@@ -692,27 +819,44 @@ static int query_reply(void *context, void *entity, const wzut_query_reply *requ
     (void)context;
     z_owned_query_t *query = entity;
     z_owned_bytes_t payload;
-    z_result_t code = copy_payload(&payload, request->payload);
-    if (code < 0) return say(detail, UT_RESOURCES_EXHAUSTED, "z_bytes_copy_from_buf", code);
     if (request->is_error == 1) {
         if (request->keyexpr != NULL) {
-            z_drop(z_move(payload));
             return refuse(detail, UT_UNSUPPORTED, "keyexpr: an error reply names none");
         }
-        code = z_query_reply_err(z_loan(*query), z_move(payload), NULL);
+        z_result_t copied = copy_payload(&payload, request->payload);
+        if (copied < 0) return say(detail, UT_RESOURCES_EXHAUSTED, "z_bytes_copy_from_buf", copied);
+        z_result_t code = z_query_reply_err(z_loan(*query), z_move(payload), NULL);
         return code < 0 ? say(detail, UT_FAILED, "z_query_reply_err", code) : UT_OK;
     }
     z_view_keyexpr_t key;
     const z_loaned_keyexpr_t *reply_key = z_query_keyexpr(z_loan(*query));
     if (request->keyexpr != NULL) {
         int result = view(&key, request->keyexpr, detail);
-        if (result != UT_OK) {
-            z_drop(z_move(payload));
-            return result;
-        }
+        if (result != UT_OK) return result;
         reply_key = z_loan(key);
     }
-    code = z_query_reply(z_loan(*query), reply_key, z_move(payload), NULL);
+    z_owned_bytes_t attachment;
+    bool has_attachment = request->attachment.data != NULL;
+    if (has_attachment) {
+        z_result_t copied = copy_payload(&attachment, request->attachment);
+        if (copied < 0) return say(detail, UT_RESOURCES_EXHAUSTED, "z_bytes_copy_from_buf", copied);
+    }
+    if (request->sample_kind == 1) {
+        z_query_reply_del_options_t options;
+        z_query_reply_del_options_default(&options);
+        if (has_attachment) options.attachment = z_move(attachment);
+        z_result_t code = z_query_reply_del(z_loan(*query), reply_key, &options);
+        return code < 0 ? say(detail, UT_FAILED, "z_query_reply_del", code) : UT_OK;
+    }
+    z_result_t code = copy_payload(&payload, request->payload);
+    if (code < 0) {
+        if (has_attachment) z_drop(z_move(attachment));
+        return say(detail, UT_RESOURCES_EXHAUSTED, "z_bytes_copy_from_buf", code);
+    }
+    z_query_reply_options_t options;
+    z_query_reply_options_default(&options);
+    if (has_attachment) options.attachment = z_move(attachment);
+    code = z_query_reply(z_loan(*query), reply_key, z_move(payload), &options);
     return code < 0 ? say(detail, UT_FAILED, "z_query_reply", code) : UT_OK;
 }
 
@@ -902,11 +1046,14 @@ int main(int argc, char **argv) {
                 argv[0]);
         return 2;
     }
+    ut_clock clock = {.made = false};
     wzut_adapter adapter;
     memset(&adapter, 0, sizeof adapter);
+    adapter.context = &clock;
     adapter.session_open = session_open;
     adapter.session_close = session_close;
     adapter.session_zid = session_zid;
+    adapter.timestamp_new = timestamp_new;
     adapter.keyexpr_declare = keyexpr_declare;
     adapter.keyexpr_undeclare = keyexpr_undeclare;
 #if UT_PUBLICATION == 1

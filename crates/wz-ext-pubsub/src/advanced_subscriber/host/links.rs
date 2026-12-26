@@ -48,8 +48,7 @@ use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_zid::SessionZid;
 
-use super::super::plans::GetParameters;
-use super::{ask, in_turn, Finish, GetOn, Shared, SubscriberHost};
+use super::{ask_history, in_turn, Finish, GetOn, Shared, SubscriberHost};
 
 /// The gates of one subscriber: a row for each node a link of its session reaches.
 pub(super) type Gates = LinkGates<{ wz_session_core::caps::MAX_FACES }>;
@@ -165,8 +164,8 @@ unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
     let Some(Some(peer)) = (unsafe { with_gates(shared, |gates| gates.key_of(ticket)) }) else {
         return;
     };
-    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
-    ask(shared, GetOn::Peer(peer), &parameters, Finish::Link(ticket));
+    // SAFETY: the caller's.
+    unsafe { ask_history(shared, GetOn::Peer(peer), Finish::Link(ticket), false) };
 }
 
 /// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is

@@ -23,6 +23,9 @@ publish = false
 name = "wz-footprint-probe"
 path = "src/main.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true
 

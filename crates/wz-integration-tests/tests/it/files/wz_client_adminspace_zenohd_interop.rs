@@ -40,6 +40,8 @@ use wz_integration_tests::common::{
     ChildGuard,
 };
 
+use super::router_events::{until_queryable, until_said};
+
 /// Client A's id in the control. No leading zero nibble, so upstream's
 /// rendering of the id is the text given here.
 const ZENOHD_CLIENT_ID: &str = "a1b2c3d4e5f60718";
@@ -58,8 +60,6 @@ const ROOT_FIELDS: [&str; 6] = [
 const HOSTED_MARKER: &str = "adminspace hosted at ";
 
 const HOST_BUDGET: Duration = Duration::from_secs(10);
-const ASK_BUDGET: Duration = Duration::from_secs(10);
-const ASK_ATTEMPTS: usize = 10;
 
 fn probe_stderr() -> File {
     tempfile::tempfile().expect("tempfile for the zenohd readiness probe")
@@ -171,42 +171,44 @@ fn zid_of(root: &str) -> String {
         .unwrap_or_else(|| panic!("not a client admin root: {root}"))
 }
 
-/// Ask `key` through the router at `port` from a fresh wz client B until a
-/// reply arrives: `Ok` with the log of the attempt that got one, `Err` with the
-/// log of the last attempt.
-fn ask(port: u16, key: &str) -> Result<String, String> {
-    let mut last = String::new();
-    for _ in 0..ASK_ATTEMPTS {
-        let stderr = tempfile::tempfile().expect("tempfile for client B's stderr");
-        let writer = stderr.try_clone().expect("dup client B's stderr handle");
-        let mut log = stderr;
-        let mut asker = ChildGuard::wrap(
-            "wz-ap-demo (client B, the asker)",
-            Command::new(wz_ap_demo_binary())
-                .arg("--connect")
-                .arg(format!("127.0.0.1:{port}"))
-                .arg("--query")
-                .arg(key)
-                .arg("--on-query-reply-log")
-                .arg("--on-query-final-log")
-                .env("RUST_LOG", demo_log_filter())
-                .stdout(Stdio::null())
-                .stderr(Stdio::from(writer))
-                .spawn()
-                .expect("spawn wz-ap-demo client B"),
-        );
-        let captured = match wait_for_substring(&mut log, "FINAL RECEIVED", ASK_BUDGET) {
-            Ok(c) | Err(c) => c,
-        };
-        let _ = asker.child_mut().kill();
-        let _ = asker.child_mut().wait();
-        if captured.contains("REPLY RECEIVED") {
-            return Ok(captured);
-        }
-        last = captured;
-        std::thread::sleep(Duration::from_millis(300));
+/// Ask `key` once through the router at `port` from a wz client B, after the router knows the
+/// queryable of client A that answers it: `Ok` with B's log if it got a reply, `Err` with the log if
+/// its query ended without one.
+fn ask(
+    port: u16,
+    key: &str,
+    router: &mut ChildGuard,
+    client_a: &mut ChildGuard,
+) -> Result<String, String> {
+    until_queryable(
+        &format!("tcp/127.0.0.1:{port}"),
+        key,
+        &mut [router, client_a],
+    );
+    let mut log = tempfile::tempfile().expect("tempfile for client B's stderr");
+    let asker = ChildGuard::wrap(
+        "wz-ap-demo (client B, the asker)",
+        Command::new(wz_ap_demo_binary())
+            .arg("--connect")
+            .arg(format!("127.0.0.1:{port}"))
+            .arg("--query")
+            .arg(key)
+            .arg("--on-query-reply-log")
+            .arg("--on-query-final-log")
+            .env("RUST_LOG", demo_log_filter())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                log.try_clone().expect("dup client B's stderr handle"),
+            ))
+            .spawn()
+            .expect("spawn wz-ap-demo client B"),
+    );
+    let captured = until_said(&asker, &mut log, "FINAL RECEIVED");
+    if captured.contains("REPLY RECEIVED") {
+        Ok(captured)
+    } else {
+        Err(captured)
     }
-    Err(last)
 }
 
 /// The reply B received for `@/<zid>/client`, judged by what upstream's client
@@ -246,7 +248,12 @@ fn a_zenohd_client_answers_its_client_key_through_a_zenohd_router() {
     assert_demo_binary_newer_than_sources(&wz_ap_demo_binary());
     let (mut router, port) = spawn_zenohd_on_ephemeral_tcp(probe_stderr);
     let mut client_a = spawn_zenohd_client(port);
-    let asked = ask(port, &format!("@/{ZENOHD_CLIENT_ID}/client"));
+    let asked = ask(
+        port,
+        &format!("@/{ZENOHD_CLIENT_ID}/client"),
+        &mut router,
+        &mut client_a,
+    );
     let _ = client_a.child_mut().kill();
     let _ = client_a.child_mut().wait();
     let _ = router.child_mut().kill();
@@ -264,7 +271,7 @@ fn a_wz_client_answers_its_client_key_through_a_zenohd_router() {
     assert_demo_binary_newer_than_sources(&wz_ap_demo_binary());
     let (mut router, port) = spawn_zenohd_on_ephemeral_tcp(probe_stderr);
     let (mut client_a, mut a_log, root) = spawn_wz_client(port);
-    let asked = ask(port, &root);
+    let asked = ask(port, &root, &mut router, &mut client_a);
     let a_captured = read_captured(&mut a_log);
     let _ = client_a.child_mut().kill();
     let _ = client_a.child_mut().wait();
@@ -296,7 +303,7 @@ fn a_wz_client_started_from_a_config_file_answers_its_client_key_through_a_wz_ro
         "wz-ap-demo (client A, --config alone)",
         &["--config", config_path],
     );
-    let asked = ask(port, &root);
+    let asked = ask(port, &root, &mut router, &mut client_a);
     let a_captured = read_captured(&mut a_log);
     let _ = client_a.child_mut().kill();
     let _ = client_a.child_mut().wait();
@@ -323,7 +330,7 @@ fn a_wz_client_answers_its_client_key_through_a_wz_router() {
         tempfile::tempfile().expect("tempfile for the router's stderr"),
     );
     let (mut client_a, mut a_log, root) = spawn_wz_client(port);
-    let asked = ask(port, &root);
+    let asked = ask(port, &root, &mut router, &mut client_a);
     let a_captured = read_captured(&mut a_log);
     let _ = client_a.child_mut().kill();
     let _ = client_a.child_mut().wait();

@@ -1,0 +1,23 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "pass"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[faults]
+NamesWhole = "pass"
+GivesErrorAsSample = "fail"
+DropsErrors = "fail"
+GivesNothing = "fail"
+GivesTwice = "fail"
+NeverEnds = "fail"
+SendsNothing = "inconc"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

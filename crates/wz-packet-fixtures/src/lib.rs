@@ -41,6 +41,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// The one's complement sum RFC 1071 defines, over `parts` end to end.
 ///
 /// `parts` are summed as if concatenated: a part of odd length carries its last

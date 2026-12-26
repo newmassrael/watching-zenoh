@@ -11,7 +11,11 @@
 //! counts on its key, and to a group the filters ask (`GroupDeclarations::Mapped`) only where a
 //! member of that group declared it, read off the group's own face, whose peers are its members;
 //! a group the filters do not ask, whose members declare nothing to the session, is sent every
-//! write, as under `session`, without its sending the write to the faces as well.
+//! write, as under `session`, without its sending the write to the faces as well. Under
+//! `peer-told` it goes where `session` sends it but to a face whose peer, met as the peer hat's
+//! other north-bound end, ended its initial declarations and holds no subscriber its key meets, and
+//! so does a put no filter names: a peer hat's face tells all its peer holds, so what is not told
+//! is not there, and before the end it may be on its way.
 
 #[cfg(feature = "group")]
 use wz_capi_port::group::GroupDeclarations;
@@ -20,7 +24,6 @@ use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_restriction::RowLinks;
 #[cfg(feature = "publish-targets")]
 use wz_session_core::peer_target::{Target, TargetNodes};
-#[cfg(wz_filter_matches)]
 use wz_session_core::policy::WriteFilterScope;
 #[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
@@ -50,25 +53,58 @@ pub(super) type GroupPlaces = wz_session_core::handed::FaceSlots<{ crate::arena:
 /// Whether the build's domain of `write-filter-scope` holds `link`: where it does not, no get is
 /// asked by what its querier's filter counts, and none of it is in the image.
 #[cfg(feature = "query")]
-pub(super) const LINK_SCOPE_ALLOWED: bool =
-    <wz_session_core::policy::WriteFilterScope as wz_session_core::policy_binding::PolicyValue>::DOMAIN
-        .contains_index(wz_session_core::policy::WriteFilterScope::Link as usize);
+pub(super) const LINK_SCOPE_ALLOWED: bool = allows(WriteFilterScope::Link);
 
-/// What a write filter counts on its key, which a write of its entity, or a get of the querier
-/// holding it, is sent by under `write-filter-scope = link`.
+/// Whether the build's domain of `write-filter-scope` holds a value under which a write asks what
+/// a face's peer declared. Where it holds none, a reach reads no matching ([`Reach::asked`]), and
+/// none of what it would ask is in the image.
+const ASKS_FACES: bool = allows(WriteFilterScope::Link) || allows(WriteFilterScope::PeerTold);
+
+/// Whether the build's domain of `write-filter-scope` holds `scope`.
+const fn allows(scope: WriteFilterScope) -> bool {
+    <WriteFilterScope as wz_session_core::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(scope as usize)
+}
+
+/// What the faces' peers are asked on a write's or a get's key (`Self::under`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FilterMatch<'k> {
     plane: Plane,
     keyexpr: &'k str,
+    /// Asked only of a peer that told all it holds.
+    unless_told: bool,
 }
 
 impl<'k> FilterMatch<'k> {
-    /// What a filter on `plane` counts on `keyexpr`, when the session's scope is `link`; `None`
-    /// under `session` and `off`, which send to every face and group.
+    /// What a write on `keyexpr` that `plane` receives asks the faces' peers under `scope`:
+    /// under `link` what its filter counts, where it has one that `holds` its writes back; under
+    /// `peer-told` whether a peer said it wants no put; `None` where the write goes to every face
+    /// and group.
     #[cfg(wz_filter_matches)]
-    pub(super) fn under(scope: WriteFilterScope, plane: Plane, keyexpr: &'k str) -> Option<Self> {
-        (wz_session_core::policy_binding::in_build(scope) == WriteFilterScope::Link)
-            .then_some(Self { plane, keyexpr })
+    #[inline(always)]
+    pub(super) fn under(
+        scope: WriteFilterScope,
+        plane: Plane,
+        keyexpr: &'k str,
+        holds: bool,
+    ) -> Option<Self> {
+        let unless_told = match wz_session_core::policy_binding::in_build(scope) {
+            WriteFilterScope::Link if holds => false,
+            WriteFilterScope::PeerTold if plane == Plane::Subscribers => true,
+            _ => return None,
+        };
+        Some(Self {
+            plane,
+            keyexpr,
+            unless_told,
+        })
+    }
+
+    /// Whether this asks a peer only where it is met as the peer hat's other end (`peer-told`).
+    #[cfg(wz_filter_matches)]
+    #[inline(always)]
+    pub(super) fn asks_peer_hat(self) -> bool {
+        self.unless_told
     }
 
     /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's
@@ -76,7 +112,21 @@ impl<'k> FilterMatch<'k> {
     /// a filter link by link (`wz_capi_port::SessionApi::write_filter_links`).
     #[cfg(any(feature = "query", feature = "filter-links"))]
     pub(super) fn counting(plane: Plane, keyexpr: &'k str) -> Self {
-        Self { plane, keyexpr }
+        Self {
+            plane,
+            keyexpr,
+            unless_told: false,
+        }
+    }
+
+    /// Whether a write goes to the face whose row is `row`: where its peer declared what the
+    /// write is received by, or, under `peer-told`, where that peer did not say it holds none.
+    /// `peer_hat` reads whether this node and that peer meet as the peer hat's two north-bound
+    /// ends, which tell each other all they hold.
+    #[inline(always)]
+    fn takes(self, row: &FaceRow, peer_hat: impl FnOnce() -> bool) -> bool {
+        let told_all = || peer_hat() && row.peer.remote_subscribers().initial_declarations_final();
+        (self.unless_told && !told_all()) || self.declared_on(row)
     }
 
     /// Whether the peers of the face whose row is `row` declared what the filter counts on its key:
@@ -97,17 +147,20 @@ impl<'k> FilterMatch<'k> {
     }
 
     /// Whether a write goes to a group told as `declarations` says, whose face's row is `row`:
-    /// always to one the filters do not ask, to one they ask when a member declared a match.
+    /// always to one the filters do not ask, to one they ask when a member declared a match, and
+    /// under `peer-told` to every one, which no one member speaks for.
     #[cfg(feature = "group")]
     fn group(self, declarations: GroupDeclarations, row: Option<&FaceRow>) -> bool {
-        !declarations.asks_for_filters() || row.is_some_and(|row| self.declared_on(row))
+        self.unless_told
+            || !declarations.asks_for_filters()
+            || row.is_some_and(|row| self.declared_on(row))
     }
 }
 
 /// The faces and groups one write or one get goes to: those its entity's set of links reaches,
-/// and of them, under `write-filter-scope = link`, those its write filter sends it to; of a write
-/// addressed to one node, that node's face alone, and of one addressed to a set of nodes, the face
-/// of each of them.
+/// and of them those its `write-filter-scope` sends it to ([`FilterMatch`]); of a write addressed
+/// to one node, that node's face alone, and of one addressed to a set of nodes, the face of each
+/// of them.
 #[derive(Clone, Copy)]
 pub(super) struct Reach<'k> {
     links: RowLinks,
@@ -441,6 +494,17 @@ impl<'k> Reach<'k> {
         }
     }
 
+    /// What the faces' peers are asked of the write's key: nothing in a build none of whose
+    /// `write-filter-scope` values asks it, whose reach the optimizer cannot tell is given none.
+    #[inline(always)]
+    const fn asked(&self) -> Option<FilterMatch<'k>> {
+        if ASKS_FACES {
+            self.matching
+        } else {
+            None
+        }
+    }
+
     /// Whether the reach takes every face whose link is up: no set leaves a link out, no filter
     /// asks what a peer declared, and no node or gate reads a face's peer, so the faces up are the
     /// faces it reaches and none of them is read (`Session::faces_reached`). A set that admits a
@@ -451,18 +515,20 @@ impl<'k> Reach<'k> {
         if self.asks_peer() {
             return false;
         }
-        self.matching.is_none()
+        self.asked().is_none()
             && self
                 .links
                 .admits(wz_session_core::link_restriction::FaceLink::UNNAMED)
     }
 
-    /// Whether the write goes to the face whose row is `row`.
-    pub(super) fn face(self, row: &FaceRow) -> bool {
+    /// Whether the write goes to the face whose row is `row`, `peer_hat` read as
+    /// [`FilterMatch::takes`] reads it.
+    #[inline(always)]
+    pub(super) fn face(self, row: &FaceRow, peer_hat: impl FnOnce() -> bool) -> bool {
         self.links.admits(link_sets::face_link(row))
             && self
-                .matching
-                .is_none_or(|matching| matching.declared_on(row))
+                .asked()
+                .is_none_or(|matching| matching.takes(row, peer_hat))
     }
 
     /// Whether the write may use the link of the face whose row is `row`, whatever its peer
@@ -481,7 +547,7 @@ impl<'k> Reach<'k> {
         self.links
             .admits(row.map_or(FaceLink::UNNAMED, link_sets::face_link))
             && self
-                .matching
+                .asked()
                 .is_none_or(|matching| matching.group(declarations, row))
     }
 
@@ -503,7 +569,8 @@ impl<'k> Reach<'k> {
         if self.addresses_a_node() && !names_each && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
-        if !names_each && self.matching.is_none() && link_sets::states_no_set(self.links) {
+        let every = self.asked().is_none_or(|matching| matching.unless_told);
+        if !names_each && every && link_sets::states_no_set(self.links) {
             return None;
         }
         let mut reached = GroupPlaces::none(0);

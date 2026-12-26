@@ -33,9 +33,8 @@ sizes from the config (links, buffers, pools, read slots). A place's set is writ
 first takes the place, as the lent spans are today, so the head's pages of the places no face took
 stay unwritten on a zeroed memory. `runtime-plan` stays lent until the open's plan is one
 `const fn` (`RegionPlan::of`, design 3.6); deleting the lent form is R1b, after part 6. (No
-`RegionPlan::of` came to be. On main `RegionPlan` is the type of the plan a region keeps, `arena.rs`
-@ `pub(crate) type RegionPlan`, and the `const fn` is `ArenaRegion`'s, `arena.rs` @
-`pub const fn of(shape: PlanShape, limits: SessionLimits)`. `runtime-plan` took the region without
+`RegionPlan::of` came to be. A region keeps the rows its walk laid out, `arena.rs`
+@ `pub(crate) type OpenRows`, and the `const fn` that lays them out is `ShapeRegion::laid`. `runtime-plan` took the region without
 it: 3.1, part 6.)
 
 ## 3. The six parts

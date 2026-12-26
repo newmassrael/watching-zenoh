@@ -2721,7 +2721,7 @@ async fn race_against_shutdown<O>(
 /// replaced. R311y434 had already established the pair is legal upstream — on a
 /// lean link the negotiated wrap is inert, in wz as in zenoh — and left the
 /// rejection standing only because `session_open` had one entrypoint per MODE
-/// and none staged both offers. `initiate_and_open_session_with_offer` takes the
+/// and none staged both offers. `initiate_and_open_session_with_staging` takes the
 /// SET, so that reason is gone and the guard went with it.
 ///
 /// R2087 (open-debt item 506) — `qos` joins the argument list, and it is the
@@ -6653,8 +6653,9 @@ pub(crate) struct RouterHatOpts {
     pub multicast_max_sessions: Option<usize>,
     /// R311y454 — `--multicast-locator udp/<group>:<port>[#iface=<name>]`: the
     /// router's data-plane group spelled as a LOCATOR, so its `#iface=` tail is
-    /// honoured by the same parser every unicast locator uses. `None` keeps the
-    /// demo's historical hardcoded group with no interface narrowing.
+    /// honoured by the same parser every unicast locator uses. `None` joins no
+    /// group: two routers of one network that both joined one unasked would route
+    /// each other's data.
     pub multicast_locator: Option<String>,
     /// `--govern-multicast`: hold this router's multicast GROUP to the node's
     /// access-control, rate and size policy, in both directions. Off by default,
@@ -6804,6 +6805,38 @@ pub(crate) async fn run_router_hat(
 struct PendingConfigWrite {
     key: String,
     value: Option<String>,
+}
+
+/// The group `--multicast-locator` asks the router's data plane to join, and nothing where it was
+/// not given. A value that names no udp group is an error and never a group of the demo's choosing:
+/// a deploy that meant to pin its group to one interface would egress somewhere it did not ask for.
+#[cfg(all(feature = "router-hat-router", feature = "router-multicast-faces"))]
+fn asked_mcast_group(
+    locator: Option<&str>,
+    policy: &wz::runtime_tokio::policy::SessionPolicy,
+) -> io::Result<Option<(std::net::IpAddr, u16, wz::runtime_tokio::McastGroupOptions)>> {
+    use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator, PairRule};
+    let Some(locator) = locator else {
+        return Ok(None);
+    };
+    let refused = |why: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("--multicast-locator {locator} names no {why}"),
+        )
+    };
+    match parse_group_locator(locator, PairRule::OF_THE_BUILD) {
+        Ok(GroupLocator::Udp(group)) => Ok(Some((
+            group.group().ip(),
+            group.group().port(),
+            wz::runtime_tokio::McastGroupOptions {
+                keys: Some(group),
+                ..wz::runtime_tokio::McastGroupOptions::of_policy(policy)
+            },
+        ))),
+        Ok(_) => Err(refused("udp group".to_string())),
+        Err(e) => Err(refused(format!("group a router joins: {e}"))),
+    }
 }
 
 /// The testable inner of [`run_router_hat`] (R311y406) — takes the shutdown as a
@@ -7162,78 +7195,14 @@ async fn run_router_hat_until(
         }
     }
 
-    // R311y188 — router-multicast-faces slice 3: the EGRESS run-mode host. A
-    // router built with `router-multicast-faces` attaches a data-plane multicast
-    // group as a TX egress face (zenoh `new_transport_multicast` -> McastMux into
-    // `mcast_groups`, router.rs:181): `spawn_router_mcast_egress` binds the group
-    // socket + drives the loop on a SEPARATE task and returns its `Send` sender,
-    // which the forwarder holds via `attach_mcast_group`. A routed Push then
-    // egresses to the group at the `route_push` tail. The group address is the
-    // demo default (a configurable group is a later concern — the demo hardcodes
-    // its zid prefix + tick cadence the same way). The `mcast_faces` INGRESS plane
-    // is the deferred milestone.
-    // R311y454 — the data-plane group is now CONFIGURABLE, and configurable as a
-    // LOCATOR rather than as a bespoke flag triple. That shape is the point: the
-    // `locator-iface` atom is about honouring a locator's `#iface=<name>` tail, so
-    // a multicast honour reachable only through a Rust parameter would leave the
-    // atom's actual semantic unclosed. `--multicast-locator
-    // udp/224.0.0.225:7452#iface=eth0` runs through the SAME group endpoint
-    // reader every engine opens a group from (`group_locator`, re-exported by
-    // `wz-runtime-tokio`), so the tail is parsed in exactly one place. This also
-    // retires the "a configurable group is a later concern" note above. The SCOUTING group (`ScoutSocketArgs::socket`) stays unnarrowed on purpose —
-    // scouting is a discovery beacon that should reach every interface a peer might
-    // answer on, and zenoh likewise scopes `UDP_MULTICAST_IFACE` to a group
-    // locator, not to the scout default.
+    // The router's data-plane group, a TX and RX face on it (zenoh `new_transport_multicast` ->
+    // McastMux into `mcast_groups`, router.rs:181). It is asked for as a LOCATOR, so the
+    // `#iface=`, `#ttl=` and `#join=` of a group go through the one group endpoint reader every
+    // engine opens a group from. The SCOUTING group (`ScoutSocketArgs::socket`) is not narrowed by
+    // it: scouting is a beacon that should reach every interface a peer might answer on, and zenoh
+    // likewise scopes `UDP_MULTICAST_IFACE` to a group locator, not to the scout default.
     #[cfg(feature = "router-multicast-faces")]
-    // R311y832 — the tuple's third slot became the WHOLE group config, not just
-    // `iface`: `#ttl=` and `#join=` ride the same locator and the same
-    // reading of it, so honouring them here is what makes them reachable
-    // from an operator's `--multicast-locator` rather than only from a struct
-    // literal in a test.
-    let (mcast_group, mcast_port, mcast_opts) = {
-        use std::net::{IpAddr, Ipv4Addr};
-        use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator, PairRule};
-        use wz::runtime_tokio::McastGroupOptions;
-        // The demo's default data-plane router multicast group. Distinct port from
-        // scouting (7446/7447) + the loopback e2e tests (7449/7450/7451).
-        const MCAST_GROUP: IpAddr = IpAddr::V4(Ipv4Addr::new(224, 0, 0, 225));
-        const MCAST_PORT: u16 = 7452;
-        match multicast_locator {
-            None => (
-                MCAST_GROUP,
-                MCAST_PORT,
-                McastGroupOptions::of_policy(&params.policy),
-            ),
-            // A malformed value is a HARD ERROR, never a warn-and-default: a deploy
-            // that meant to pin its group to one interface and silently got the
-            // default multicast route would egress somewhere it did not ask for.
-            // Same posture as R311y452's `--downsample-link-protocol`.
-            // R2584 — either family. The group carries every socket key the
-            // endpoint named, `bind` and `dscp` among them.
-            Some(l) => match parse_group_locator(l, PairRule::OF_THE_BUILD) {
-                Ok(GroupLocator::Udp(group)) => (
-                    group.group().ip(),
-                    group.group().port(),
-                    McastGroupOptions {
-                        keys: Some(group),
-                        ..McastGroupOptions::of_policy(&params.policy)
-                    },
-                ),
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("--multicast-locator {l} names no udp group"),
-                    ));
-                }
-                Err(e) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("--multicast-locator {l} names no group a router joins: {e}"),
-                    ));
-                }
-            },
-        }
-    };
+    let asked_group = asked_mcast_group(multicast_locator, &params.policy)?;
     // R2844 — the node's stats registry, as on the peer host: the face loop
     // records every face into it and the metrics leg serves a snapshot of it.
     // R2852 — made here, before the group face, because the group face is one
@@ -7283,72 +7252,83 @@ async fn run_router_hat_until(
         >,
     > = Vec::new();
     #[cfg(feature = "router-multicast-faces")]
-    let (mcast_ingress, mcast_members, mcast_group_subs, mcast_membership) = {
-        let face = wz::runtime_tokio::multicast_glue::spawn_router_mcast_group(
-            mcast_group,
-            mcast_port,
-            // R2938 — the group's pipeline takes the node's own
-            // `transport/link/tx/queue`, as the unicast sessions do, and its
-            // `transport/link/rx/max_message_size`.
-            wz::runtime_tokio::multicast_glue::RouterGroupProfile {
-                zid: params.zid,
-                qos: multicast_qos,
-                compression: false,
-                tx_queue: params.tx_queue,
-                link_rx: params.link_rx,
-                // The demo's group is zenoh-pico's: its batch is pico's multicast batch
-                // (`Z_BATCH_MULTICAST_SIZE`), which every member of the group states alike.
-                // Its sequence numbers are the width the node's unicast sessions offer
-                // (`transport/link/tx/sequence_number_resolution`).
-                beacon: wz::runtime_tokio::multicast_glue::GroupBeacon {
-                    lease_ms: 5_000,
-                    join_interval_ms: 100,
-                    seq_num_res: params.seq_num_res.wire_code(),
-                    req_id_res: 0x02,
-                    batch_size: 2_048,
+    let (mcast_ingress, mcast_members, mcast_group_subs, mcast_membership) =
+        if let Some((mcast_group, mcast_port, mcast_opts)) = asked_group {
+            let face = wz::runtime_tokio::multicast_glue::spawn_router_mcast_group(
+                mcast_group,
+                mcast_port,
+                // R2938 — the group's pipeline takes the node's own
+                // `transport/link/tx/queue`, as the unicast sessions do, and its
+                // `transport/link/rx/max_message_size`.
+                wz::runtime_tokio::multicast_glue::RouterGroupProfile {
+                    zid: params.zid,
+                    qos: multicast_qos,
+                    compression: false,
+                    tx_queue: params.tx_queue,
+                    link_rx: params.link_rx,
+                    // The demo's group is zenoh-pico's: its batch is pico's multicast batch
+                    // (`Z_BATCH_MULTICAST_SIZE`), which every member of the group states alike.
+                    // Its sequence numbers are the width the node's unicast sessions offer
+                    // (`transport/link/tx/sequence_number_resolution`).
+                    beacon: wz::runtime_tokio::multicast_glue::GroupBeacon {
+                        lease_ms: 5_000,
+                        join_interval_ms: 100,
+                        seq_num_res: params.seq_num_res.wire_code(),
+                        req_id_res: 0x02,
+                        batch_size: 2_048,
+                    },
+                    // `--multicast-max-sessions`, which a document's `transport/multicast/max_sessions`
+                    // expands to.
+                    max_sessions: multicast_max_sessions,
+                    policy: params.policy,
+                    limits: params.limits,
                 },
-                // `--multicast-max-sessions`, which a document's `transport/multicast/max_sessions`
-                // expands to.
-                max_sessions: multicast_max_sessions,
-                policy: params.policy,
-                limits: params.limits,
-            },
-            mcast_opts.clone(),
-            node_stats.clone(),
-        );
-        // The group's link, for the policy's `link_protocols` and `interfaces` axes: the NIC
-        // the group was joined on, from the same `#iface=` the socket was bound with.
-        #[cfg(feature = "access-acl-multicast")]
-        forwarder.set_mcast_group_link(wz::runtime_tokio::link_interfaces::multicast_link_subject(
-            mcast_opts.as_socket_config().iface,
-        ));
-        // The demo's router holds no shared memory of its own session, so its group is a plain
-        // one: a chunk goes to it as its bytes.
-        forwarder.attach_mcast_group(face.outbound, false);
-        #[cfg(feature = "resource-snapshot")]
-        {
-            let meter = std::sync::Arc::clone(&face.messages);
-            group_readers.push(Box::new(move || meter.reading()));
-        }
-        mcast_stops.push(("group", face.stop));
-        // R2584 made the group either family; `SocketAddr` is what brackets a v6
-        // address before its port, where `{group}:{port}` would print
-        // `ff02::7a7a:4e20:7490`, which is ambiguous. A v4 group reads exactly as before.
-        log::info!(
-            "wz-ap-demo router-hat: multicast group {} joined \
+                mcast_opts.clone(),
+                node_stats.clone(),
+            );
+            // The group's link, for the policy's `link_protocols` and `interfaces` axes: the NIC
+            // the group was joined on, from the same `#iface=` the socket was bound with.
+            #[cfg(feature = "access-acl-multicast")]
+            forwarder.set_mcast_group_link(
+                wz::runtime_tokio::link_interfaces::multicast_link_subject(
+                    mcast_opts.as_socket_config().iface,
+                ),
+            );
+            // The demo's router holds no shared memory of its own session, so its group is a plain
+            // one: a chunk goes to it as its bytes.
+            forwarder.attach_mcast_group(face.outbound, false);
+            #[cfg(feature = "resource-snapshot")]
+            {
+                let meter = std::sync::Arc::clone(&face.messages);
+                group_readers.push(Box::new(move || meter.reading()));
+            }
+            mcast_stops.push(("group", face.stop));
+            // R2584 made the group either family; `SocketAddr` is what brackets a v6
+            // address before its port, where `{group}:{port}` would print
+            // `ff02::7a7a:4e20:7490`, which is ambiguous. A v4 group reads exactly as before.
+            log::info!(
+                "wz-ap-demo router-hat: multicast group {} joined \
              (router-multicast-faces, {mcast_opts:?}); routed Push forwards to the \
              group and received Push routes to unicast subscribers",
-            std::net::SocketAddr::new(mcast_group, mcast_port)
-        );
-        (
-            Some(face.ingress),
-            Some(face.members),
-            Some(face.group_subs),
-            // R2859 — every member on the group, for the adminspace
-            // `sessions[]` rows upstream lists after the unicast ones.
-            face.membership,
-        )
-    };
+                std::net::SocketAddr::new(mcast_group, mcast_port)
+            );
+            (
+                Some(face.ingress),
+                Some(face.members),
+                Some(face.group_subs),
+                // R2859 — every member on the group, for the adminspace
+                // `sessions[]` rows upstream lists after the unicast ones.
+                Some(face.membership),
+            )
+        } else {
+            if multicast_qos || multicast_max_sessions.is_some() {
+                log::warn!(
+                    "wz-ap-demo router-hat: what is stated of a multicast group reaches nothing, \
+                 as --multicast-locator names no group to join"
+                );
+            }
+            (None, None, None, None)
+        };
     #[cfg(not(feature = "router-multicast-faces"))]
     let (mcast_ingress, mcast_members, mcast_group_subs) = (None, None, None);
     // A router built without its adminspace has no reader for the member view.
@@ -7596,7 +7576,10 @@ async fn run_router_hat_until(
             // own peer table: the rows upstream lists after the unicast ones. A
             // router built without a group face is on no group and lists none.
             #[cfg(feature = "router-multicast-faces")]
-            let multicast_peers = membership_h.admin_peers();
+            let multicast_peers = membership_h
+                .as_ref()
+                .map(|members| members.admin_peers())
+                .unwrap_or_default();
             #[cfg(not(feature = "router-multicast-faces"))]
             let multicast_peers: Vec<
                 wz::runtime_tokio::adminspace::AdminMulticastPeer,
@@ -9437,7 +9420,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         // its own `declare_queryable` handler that assembled the ctx and called
         // `answer_admin_query` itself, duplicating what the library declare does —
         // and a re-implementation is exactly what the library's per-GET witness
-        // (`declare_adminspace_live_permit_source_flips_the_gate_at_runtime`)
+        // (`a_node_reads_its_read_permission_at_each_get_of_one_session`)
         // cannot cover, which is why `adminspace-read` carried a residual saying
         // the per-GET resolve had no witness HERE.
         //
@@ -10592,9 +10575,9 @@ mod router_hat_quic_cert_tests {
             None,
             &cert_paths,
             // R311y456 — the DEFAULT knobs: no `--multicast-locator` (this test
-            // asserts the quic listen ADMIT, and the historical hardcoded group is
-            // the right default for it) and a permissive admin read (the zenoh
-            // PermissionsConf default) — the gate is not what is under test here.
+            // asserts the quic listen ADMIT, and needs no group) and a permissive
+            // admin read (the zenoh PermissionsConf default) — the gate is not what
+            // is under test here.
             &RouterHatOpts::default(),
             std::future::ready(()),
         )
@@ -10967,5 +10950,48 @@ mod stream_keepalive_tests {
             );
         }
         assert!(selected >= 1, "the build's domain holds its own default");
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "router-hat-router",
+    feature = "router-multicast-faces"
+))]
+mod asked_mcast_group_tests {
+    use super::asked_mcast_group;
+    use wz::runtime_tokio::policy::SessionPolicy;
+
+    /// A router told no group joins none, and one told a group joins that one. Turned red by a
+    /// group the demo falls back on.
+    #[test]
+    fn a_router_joins_the_group_it_is_told_and_no_other() {
+        let policy = SessionPolicy::default();
+        assert!(asked_mcast_group(None, &policy)
+            .expect("no flag is no error")
+            .is_none());
+        let (group, port, options) =
+            asked_mcast_group(Some("udp/224.0.0.231:7461#iface=lo"), &policy)
+                .expect("a udp group")
+                .expect("a group was asked for");
+        assert_eq!(
+            (group.to_string().as_str(), port),
+            ("224.0.0.231", 7461),
+            "the group the locator names"
+        );
+        assert!(options.keys.is_some(), "the locator's keys go with it");
+    }
+
+    /// A locator that names no group fails the run by the flag's name.
+    #[test]
+    fn a_locator_that_names_no_group_is_refused() {
+        for bad in ["udp/127.0.0.1:7461", "tcp/224.0.0.231:7461", "224.0.0.231"] {
+            let refused = asked_mcast_group(Some(bad), &SessionPolicy::default())
+                .expect_err("no group a router joins");
+            assert!(
+                refused.to_string().contains("--multicast-locator"),
+                "{bad}: {refused}"
+            );
+        }
     }
 }

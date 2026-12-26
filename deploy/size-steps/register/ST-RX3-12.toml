@@ -1,0 +1,18 @@
+title = "a tick that ended silent owes its KeepAlive, and one send a turn pays it"
+design = "docs/size/steps/turn-work.md"
+section = "8.1"
+status = "branch"
+branch = "st-rx3-12-1225"
+change = "Ic13cbaff7e2b7607fbf40ffae00a5278554aca05"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Read at 39031ca2ecd over main 24aba89a32a, RAM 0 in each, with ST-RX3-13 as it stood there, which moved none of the
+# three. The ship image is not measured. It repays nostd's 80 of ST-RX3 and 128 of the 268 that pdef and api each owed.
+measured = ["nostd=-112", "pdef=-128", "api=-128"]
+estimate = [-200, 100]
+deletes = [
+    "the second send of a KeepAlive in `read_due`",
+    "the second ask of a held link in the turn that was refused",
+]
+after = ["ST-RX3-7"]

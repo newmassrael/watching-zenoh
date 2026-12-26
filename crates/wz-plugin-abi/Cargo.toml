@@ -36,5 +36,8 @@ description = "Host<->plugin C ABI contract for watching-zenoh dynamic plugins: 
 [lib]
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

@@ -92,6 +92,13 @@ engine-coop = [
     # faces run at once, as upstream runs each link's receive task on the workers of its receive
     # runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
     "wz-capi-coop/read-team",
+    # A receive that blocks inside a callback waits as upstream's does: its owner is marked, so the
+    # other faces are read while it waits, and its worker's place in the receive runtime is given to
+    # another thread (`tokio::task::block_in_place`, a call of the runtime of several workers).
+    "wz-capi-coop/callback-waits",
+    # A get is asked of the peers that may answer it alone, as upstream's route asks them.
+    "wz-capi-coop/get-asks-answerers",
+    "tokio/rt-multi-thread",
     # On Windows each thread of that team waits on a completion port of its own, its faces' sockets
     # moved there (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
     "wz-runtime-posix/owner-ports",
@@ -163,10 +170,12 @@ engine-coop = [
     "wz-capi-coop/queryable",
     "wz-capi-coop/local-queryable",
     # A liveliness token, a liveliness subscriber with its history and a liveliness get, the
-    # session's own tokens told and answered to itself, as upstream's session does.
+    # session's own tokens told and answered to itself and a key told once however many hold it, as
+    # upstream's session does.
     "wz-capi-coop/liveliness",
     "wz-capi-coop/liveliness-get",
     "wz-capi-coop/liveliness-to-self",
+    "wz-capi-coop/liveliness-by-key",
     # Where the session's listeners are reached once bound, a port named 0 by the one the stack
     # chose, as upstream's runtime lists them after binding.
     "wz-capi-coop/host-locators",
@@ -208,6 +217,12 @@ engine-coop = [
     # each link at its making (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`).
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # Where the socket of a `tcp/`, `tls/`, `udp/` or `quic/` link is bound and how its packets are
+    # marked, from the `iface`, `bind` and `dscp` of the endpoint's `#config`, as upstream places
+    # the socket of each (`io/zenoh-link-commons/src/quic/socket.rs` @
+    # `pub async fn new(epconf: &Config<'a>) -> ZResult<Self> {`).
+    "wz-capi-coop/link-socket-place",
+    "wz-runtime-posix/link-socket-place",
     # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
     # its routing; a node's router and a session that is no node open the same ones.
     "wz-capi-coop/tracing-spans",
@@ -325,28 +340,31 @@ shared-key-ids = [
 # `transport_tcp` is what gives the configuration its default listening endpoints (`tcp/[::]:7447`
 # for a router, `tcp/[::]:0` for a peer), as it does upstream; the engine carries the link always.
 transport_tcp = ["zenoh-config/transport_tcp"]
-# `transport_udp` asks the engine for its udp link, which its own default features also carry: this
-# build cannot yet take the link away. With it come the UDP multicast groups a session listens on,
-# as upstream's multicast transport comes with its UDP link: the cooperative engine joins each on
+# `transport_udp` is the cooperative engine's `udp/` link; the tokio engine carries its own in every
+# build. With it come the UDP multicast groups a session listens on, as upstream's multicast
+# transport comes with its UDP link: the cooperative engine joins each on
 # the host's sockets (`group-host`), beside the session's unicast links and as many groups as the
 # document lists (`multicast-beside-unicast`), each member's declared keys kept apart, as zenoh
 # keeps them on the face it opens for each member (`multicast-declarations`;
 # `zenoh/src/net/runtime/mod.rs` @ `main_handler: self.runtime.state.router.new_peer_multicast(`).
 transport_udp = [
-    "wz-capi-core?/link-udp",
     "wz-capi-coop?/udp-listen",
     "wz-capi-coop?/group-host",
     "wz-capi-coop?/multicast-beside-unicast",
     "wz-capi-coop?/multicast-declarations",
 ]
-# The tls and quic links, which the engine carries when it is asked for them: `listen` and
-# `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
-# The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
+# The tls and quic links: `listen` and `connect` endpoints of those protocols, and the certificates
+# of `transport/link/tls` they take. The tokio engine carries both in every build. The cooperative
+# engine's are the host's secure channel by rustls and its QUIC connections, both
 # made of that one block, as zenoh feeds it to both links. Either closes a link when its peer's
 # certificate chain expires where that block says so (`close_link_on_expiration`,
 # `wz-capi-coop`'s `link-expiry`).
-transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-capi-coop?/link-expiry", "wz-open-plan?/transport-link-tls"]
-transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-capi-coop?/link-expiry", "wz-open-plan?/transport-link-quic"]
+transport_tls = ["wz-capi-coop?/tls-rustls", "wz-capi-coop?/link-expiry", "wz-open-plan?/transport-link-tls"]
+transport_quic = ["wz-capi-coop?/quic", "wz-capi-coop?/link-expiry", "wz-open-plan?/transport-link-quic"]
+# A `quic/` link on datagrams (`quic/...?rel=0`), over the `quic/` link's connections and material;
+# without it such an endpoint is refused, as upstream refuses it. The tokio engine carries it in
+# every build.
+transport_quic_datagram = ["transport_quic", "wz-capi-coop?/quic-datagram"]
 # The links upstream's features of the same names give, each off by default as upstream's
 # `transport_serial` and `transport_unixpipe` are: the `ws/` link over the host's TCP, the
 # `serial/` link over its lines, and the `unixpipe/` link over its named FIFOs (on Linux, Android
@@ -354,7 +372,7 @@ transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-capi
 # (`api::session::coop_engine::links`) and refuses an endpoint of a scheme its build lacks.
 # `transport_unixpipe` also turns on the plan's reader of `transport/link/unixpipe`, whose
 # `file_access_mask` a build without the link refuses.
-transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
+transport_ws = ["wz-runtime-posix?/ws"]
 transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
 transport_unixpipe = [
     "wz-capi-core?/transport-link-unixpipe",
@@ -391,18 +409,22 @@ advanced-host = [
     "unstable",
     "dep:wz-node-time",
     "wz-capi-core?/advanced",
-    "wz-capi-core?/query",
     "wz-capi-coop?/advanced",
     "wz-capi-coop?/query",
     "wz-capi-coop?/ticker",
 ]
 # The gate of each link an advanced publisher hosted through `advanced-host` puts on, stated on the
 # session's engine (`SessionApi::gate_write_filter_links`): the cooperative engine keeps it, and the
-# tokio engine's port refuses one by name. The ecosystem crate's `link-history-gate` turns it on,
-# with `advanced-host` through its `unstable`.
+# tokio engine's port refuses one by name. The ecosystem crate's `link-history-gate` turns it on.
+# The gate is of the engine's `advanced` plane, and the rules the ecosystem crate brings with it
+# (`wz-ext-pubsub/link-history-gate`) keep the node of each message's link, which the engine then
+# names (`link-peer`).
 link-history-gate = [
+    "wz-session-core?/link-history-gate",
     "wz-capi-port?/link-history-gate",
+    "wz-capi-coop?/advanced",
     "wz-capi-coop?/link-history-gate",
+    "wz-capi-coop?/link-peer",
 ]
 # Upstream's marker for the plugin interface, which upstream refuses without `unstable` and
 # `internal`: with it the configuration's notifier can be subscribed to (`Notifier::subscribe`),
@@ -596,10 +618,12 @@ wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 wz-admin = { path = "../wz-admin", default-features = false, features = ["metrics-gzip"] }
 # The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
 rcgen = "0.13"
-tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.47.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # The seeds the simulated worlds run under, and, for the tests whose subject is the host, the one wait
 # for what the code tells and a multicast group of a test's own on the loopback.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# What the conformance suite's PICS answers this library with, which a test holds a session to.
+wz-conformance-suite = { path = "../wz-conformance-suite" }
 # The watchdog of the segments, which counts on the host's clock, watches no buffer of a world.
 zenoh-shm = { path = "../wz-zenoh-shm", features = ["test-support"] }
 # The simulated world of this crate's own tests, whose generator it is.
@@ -610,6 +634,7 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # The witness of `tracing-instrument` over an open: a subscriber that knows the parents of the
 # spans the engine opens. The registry is the smallest; the family's other crates take the same.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The serial wire of the cooperative engine's `serial/` tests: two pty pairs whose masters the
 # test pumps.
@@ -627,6 +652,7 @@ workspace = true
 
 # Why wz has a feature upstream does not, one line a feature.
 [package.metadata.wz.basis]
+transport_quic_datagram = "upstream: zenoh's feature of the name turns on its link of QUIC datagrams, refused without it (`io/zenoh-link/src/lib.rs` @ `Cannot use unreliable QUIC without enabling the transport_quic_datagram feature`)"
 test-support = "use: The tests of a crate that stands on this API open its sessions in a simulated network and time, so that no test waits on a socket or a clock of the host."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its

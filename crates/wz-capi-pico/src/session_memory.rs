@@ -8,11 +8,8 @@
 //!
 //! The session's rows are the engine's (`wz_capi_coop::Session::memory_rows`): the parts of the one
 //! block its open took, which add up to the bytes it asked for, and, where the block's memory gives
-//! each link over a program's transport its queues as the link takes its row, those. A session
-//! whose tables take their memory on use states its block as one row, and for each table, each
-//! link's buffers and each place of this ABI's the most it takes under the counts its open resolved.
-//! This module prices nothing of a session's: a row of its own reckoning would state a layout no
-//! open reserved.
+//! each link over a program's transport its queues as the link takes its row, those. This module
+//! prices nothing of a session's: a row of its own reckoning would state a layout no open reserved.
 //!
 //! Then the machines the process holds apart from any session, each counted once, from the rows
 //! the process's runtime limits lend them (`wz_session_core::process_limits`), in a build with each:
@@ -35,8 +32,7 @@
 //! # What lies outside the rows
 //!
 //! What a program's closure captures, the threads, the pools of the objects behind the handles a
-//! program holds (`zext_object_pool_get_kind`), and, where the tables take their memory on use,
-//! what a peer's declarations take. Whether the build refuses past every row is
+//! program holds (`zext_object_pool_get_kind`). Whether the build refuses past every row is
 //! `zext_session_memory_t::enforced`.
 
 use core::ffi::c_char;

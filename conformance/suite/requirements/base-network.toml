@@ -241,6 +241,27 @@ The definition gives the two messages and the id they share but not the order of
 the rule here is the pinned implementation's.
 '''
 
+[[requirement]]
+id = "B-RESP-4"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "both"
+applies = "N-QUERY"
+text = '''
+A Response or a ResponseFinal is of the query whose Request had its id, in whatever order the
+queries were made, so two Requests one side has made and not seen ended have different ids. One of
+an id that names no such Request is ignored, and the session goes on.
+'''
+sources = [
+    '`zenoh/src/api/session.rs` @ `warn!("Received ResponseFinal for unknown Request: {}", msg.rid);`',
+    '`zenoh/src/net/routing/dispatcher/queries.rs` @ `None => tracing::warn!("{}:{} Route reply: Query not found!", face, msg.rid),`',
+]
+issue = '''
+The definition gives the id and not what is done with one that names no Request; the rule is the
+pinned implementation's.
+'''
+
 # ---------------------------------------------------------------------------------------------
 # Declare
 
@@ -285,13 +306,20 @@ binds = "both"
 text = '''
 A key expression declaration: flag N (bit 5) and Z. Then the expression id as a variable-length
 integer that fits 16 bits, a key scope and, when N is set, a key suffix (B-NET-2, without the
-flag M: the scope is always the sender's own), then the extensions. Its undeclaration carries
-the expression id alone.
+flag M), then the extensions. Its undeclaration carries the expression id alone.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/declare.rs` @ `/// |Z|X|N| D_KEXPR |`',
     '`commons/zenoh-protocol/src/network/declare.rs` @ `/// |Z|X|X| U_KEXPR |`',
 ]
+issue = '''
+The definition does not say whose declarations a scope other than 0 is read in here. The pinned
+implementation reads it as one without M, in the receiver's
+(`commons/zenoh-codec/src/core/wire_expr.rs` @ `mapping: Mapping::DEFAULT,`), and zenoh-pico in the
+sender's
+(`vendor/zenoh-pico/src/protocol/codec/declarations.c` @ `_z_wireexpr_decode(&decl->_keyexpr, zbf, _Z_HAS_FLAG(header, _Z_DECL_KEXPR_FLAG_N), true, mapping));`).
+Both send the scope 0 and the key whole, so no case declares one after another.
+'''
 
 [[requirement]]
 id = "B-DECL-4"
@@ -320,12 +348,64 @@ binds = "both"
 text = '''
 A subscriber, queryable or token undeclaration carries the entity id it undeclares, and may carry
 the wire expression extension, id 0x0f, a byte sequence with M = 1, whose bytes are one byte of
-flags (bit 0 N, bit 1 M), a key scope and, when N is set, a key suffix.
+flags (bit 0 N, bit 1 M), a key scope and, when N is set, a key suffix. An extension of the scope 0
+with no suffix names no key: it says no more than the entity id does.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/declare.rs` @ `/// |Z|X|X|  U_SUB  |`',
     '`commons/zenoh-protocol/src/network/declare.rs` @ `pub type WireExprExt = zextzbuf!(0x0f, true);`',
+    '`zenoh/src/api/session.rs` @ `} else if m.ext_wire_expr.wire_expr != WireExpr::empty() {`',
 ]
+
+[[requirement]]
+id = "B-DECL-7"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "both"
+text = '''
+An undeclaration ends the declaration of its id, whether or not it carries the wire expression.
+The node that undeclared a subscriber gives it no sample of a Push it reads afterwards, and a
+router that has read the undeclaration sends that face no Push that only this subscriber matched.
+'''
+sources = [
+    '`zenoh/src/api/session.rs` @ `.retain(|sub| sub.id != sub_state.id);`',
+    '`zenoh/src/net/routing/dispatcher/face.rs` @ `zenoh_protocol::network::DeclareBody::UndeclareSubscriber(m) => {`',
+]
+issue = '''
+The definition gives the message and not its effect; the rule is the pinned implementation's. The
+extension is optional in it, and is what differs between the senders: the pinned implementation
+sends a router none, and zenoh-pico sends it in every mode but client
+(`vendor/zenoh-pico/src/net/primitives.c` @ `declaration = _z_make_undecl_subscriber(sub->_entity_id, &expr);`).
+The id names the entity on its link, so the extension is needed only where no id was declared there:
+between routers that name declarations by their key, and for a token the face was never told of
+(`zenoh/src/net/routing/hat/broker/token.rs` @ `// Send an Undeclare with a one shot generated id and a WireExpr ext.`).
+The pinned implementation's codec writes it empty for a queryable and a token that name no key.
+'''
+
+[[requirement]]
+id = "B-DECL-8"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A node undeclares an entity on a link only under an id it declared an entity of that kind under
+there and has not undeclared since.
+'''
+sources = [
+    '`zenoh/src/net/routing/hat/client/pubsub.rs` @ `if let Some(id) = self.face_hat_mut(&mut dst_face).local_subs.remove(&res) {`',
+    '`zenoh/src/api/session.rs` @ `tracing::error!("Received Undeclare Subscriber for unknown id: {}", m.id);`',
+]
+issue = '''
+The definition gives no rule for an id nothing was declared under. zenoh-pico holds it an error of
+the message (`vendor/zenoh-pico/src/session/interest.c` @ `_z_declare_data_t *prev_decl = _unsafe_z_get_declare(zn, msg.id, decl_type);`)
+and ends the session, so a node that sends one loses such a peer; the pinned implementation logs it
+and goes on. Two undeclarations rest on no id, and no client reads them:
+between routers a declaration has none
+(`zenoh/src/net/routing/hat/router/pubsub.rs` @ `id: SubscriberId::default(), // Sourced subscribers do not use ids`),
+and a token a peer was never told of goes under its key (B-DECL-7).
+'''
 
 [[requirement]]
 id = "B-DECL-6"
@@ -369,7 +449,7 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "sender"
-applies = "T-ROLE-ROUTER or T-ROLE-PEER"
+applies = "N-INTEREST"
 text = '''
 A node that receives an Interest of mode current, or current and future, answers with a
 Declare for each declaration of the kinds the Interest asks for that matches it, each carrying
@@ -378,7 +458,13 @@ the Interest's id, then with a Declare of the final declaration carrying the sam
 sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |<------------------| -- With interest_id field set`',
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |     DECL FINAL    |`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `Current interests may only refer to tokens (illegal)`',
 ]
+issue = '''
+The definition gives mode current for every kind of declaration; the pinned implementation takes
+an Interest of that mode for tokens only, and answers one in the other kinds of mode current and
+future, from a client.
+'''
 
 [[requirement]]
 id = "B-INT-3"
@@ -386,16 +472,26 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "sender"
-applies = "T-ROLE-ROUTER or T-ROLE-PEER"
+applies = "N-INTEREST"
 text = '''
 After an Interest of mode future, or current and future, a node sends the matching declarations
-and undeclarations that follow without an interest id, until it receives an Interest of mode
-final with the same id.
+and undeclarations that follow without an interest id. After an Interest of mode final with the
+same id it sends no declaration for that Interest. It still sends a client the undeclaration of
+what it declared to it before, and sends a peer none.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `///     |<------------------| -- With interest_id field not set`',
     '`commons/zenoh-protocol/src/network/interest.rs` @ `This stops the transmission of subscriber declarations/undeclarations.`',
 ]
+issue = '''
+The definition has the Interest of mode final stop the undeclarations too, whoever sent it. Between
+peers the pinned implementation does so
+(`zenoh/src/net/routing/hat/peer/interests.rs` @ `.remove_simple_resource_interest(msg.id);`).
+To a client it holds what it declared and sends the undeclaration
+(`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.remove_simple_resource(res)`),
+and that is the rule here: a client that read none would go on holding the id of an entity that has
+ended, which the answer to a later Interest names again.
+'''
 
 [[requirement]]
 id = "B-INT-4"
@@ -403,7 +499,7 @@ strength = "SHOULD"
 kind = "dynamic"
 aspect = "procedure"
 binds = "sender"
-applies = "T-ROLE-ROUTER or T-ROLE-PEER"
+applies = "N-INTEREST"
 text = '''
 A node aggregates its replies to an Interest whose option A is set.
 '''

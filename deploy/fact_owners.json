@@ -107,10 +107,6 @@
       "why": "the AP engine's runtime, which no C library links; docs/c-abi-architecture.md section 3 makes it another driver of the same L2/L3"
     },
     {
-      "crate": "wz-runtime-tokio-multicast-tests",
-      "why": "tests of the AP runtime, built for no image"
-    },
-    {
       "crate": "wz-runtime-tokio-test-support",
       "why": "fixtures of the AP runtime, built only for its tests"
     }
@@ -138,10 +134,6 @@
     },
     {
       "name": "PooledIdMap",
-      "at": "crates/wz-session-core/src/id_map.rs"
-    },
-    {
-      "name": "CountedIdMap",
       "at": "crates/wz-session-core/src/id_map.rs"
     },
     {
@@ -181,10 +173,6 @@
       "at": "crates/wz-session-core/src/row_pool.rs"
     },
     {
-      "name": "CountedSeq",
-      "at": "crates/wz-session-core/src/row_pool.rs"
-    },
-    {
       "name": "FaceSlots",
       "at": "crates/wz-session-core/src/handed.rs"
     },
@@ -199,10 +187,6 @@
     {
       "name": "KeyArena",
       "at": "crates/wz-session-core/src/key_arena.rs"
-    },
-    {
-      "name": "OnceRows",
-      "at": "crates/wz-runtime-coop/src/once_rows.rs"
     },
     {
       "name": "BlockRows",
@@ -340,6 +324,7 @@
         "wz-runtime-posix::interfaces",
         "wz-runtime-posix::net",
         "wz-capi-coop::tls",
+        "wz-capi-coop::quic::HostQuic",
         "wz-runtime-posix::scouting",
         "wz-capi-coop::look_up",
         "wz-capi-coop::scout_answer::ScoutAnswer.own",
@@ -537,7 +522,7 @@
         "wz-capi-pico::link_table",
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
-        "wz-capi-pico::session::OpenReading",
+        "wz-capi-pico::session::TablesAtOpen",
         "wz-capi-pico::session::ReadEndpoints",
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",
@@ -817,9 +802,7 @@
       "fact": "endpoints",
       "to": "docs/c-abi-engine-and-memory.md P5",
       "sites": [
-        "FaceEntry.groups",
         "Inner.group_locators",
-        "Inner.groups",
         "Inner.listen_locators"
       ]
     },
@@ -1081,7 +1064,6 @@
     "wz-capi-coop::arena::PlaceTables.abi_value",
     "wz-capi-coop::arena::PlaceTables.handle",
     "wz-capi-coop::arena::PlaceTables.lookup",
-    "wz-capi-coop::arena::TransportTables.cells",
     "wz-capi-coop::engine::CoopConfig.groups",
     "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
     "wz-capi-coop::engine::gossip::held::OwedSpace._bytes",
@@ -1107,6 +1089,8 @@
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
     "wz-capi-coop::region::StateRegion.keys",
+    "wz-capi-core::faces::FaceEntry.groups",
+    "wz-capi-core::faces::Inner.groups",
     "wz-capi-core::faces::NamedRows.rows",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",
@@ -1353,10 +1337,11 @@
         "wz-capi-coop::engine::CoopDrive",
         "wz-capi-coop::engine::EngineHalf",
         "wz-capi-coop::engine::EngineParts",
+        "wz-capi-coop::engine::Prepared",
         "wz-capi-coop::engine::ProgramDrive",
         "wz-capi-coop::engine::Session",
-        "wz-capi-coop::engine::open::Lent",
-        "wz-capi-coop::engine::open::on_use::OpenHold",
+        "wz-capi-coop::engine::TakenOpen",
+        "wz-capi-coop::engine::open::region::OpenReserved",
         "wz-capi-coop::open_plan::PlannedOpen",
         "wz-capi-coop::open_source::OpenInput",
         "wz-capi-coop::scout::autoconnect::Connecting",
@@ -1364,6 +1349,7 @@
         "wz-capi-pico::advanced_block::Block",
         "wz-capi-pico::drive_mode::DriveThread",
         "wz-capi-pico::last_timestamp::SessionTime",
+        "wz-capi-pico::session::OpenRoom",
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session_ext::PicoSessionExt",
         "wz-capi-pico::session_places::PicoPlaces",
@@ -1480,7 +1466,6 @@
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::Column", "wz-capi-port::column::Column"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::open::Lent", "wz-capi-pico-ext::lent::Lent", "wz-capi-pico::link_cause::Lent", "wz-capi-pico::publisher_record::Lent", "wz-capi-port::lent::Lent", "wz-capi-port::lodge::Lent", "wz-ext-pubsub::advanced_subscriber::state::Lent", "wz-host-sync::windows::Lent", "wz-link-lwip::tx_pool::Lent", "wz-runtime-tokio::stream_link::Lent", "wz-runtime-tokio::zero_copy::Lent", "wz-session-core::bounded::Lent", "wz-session-core::serde_format::Lent", "wz-session-core::transport_tx::link_place::Lent", "wz-session-mcu::group_drive::driver::Lent", "wz-tls-mbedtls::datagram::Lent"]},
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},
     {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-port::payload::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
     {"kind": "name", "types": ["wz-capi-port::payload::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},

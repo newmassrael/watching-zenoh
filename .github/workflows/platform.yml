@@ -117,9 +117,9 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
-      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-size-join","pico-size-libraries","pico-size-recorded","pico-upstream-windows","pico-upstream-windows-single-thread","windows-router"]' }}
+      # Where the plan step wrote no outputs (a planner that did not plan) or the plan job did not
+      # pass, each job's guard runs it: no list of the jobs is kept here. A matrix has every row.
+      jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -150,8 +150,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
         # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
-        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
-        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # syntax) has the outputs it may have written emptied, so every job runs by its guard
+        # and each matrix has every row, and keeps a plan saying so for the record of the run's unjudged
         # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
         # parser and this fallback.
         run: |
@@ -190,7 +190,7 @@ jobs:
   leg:
     name: leg (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'leg')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'leg')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -416,7 +416,7 @@ jobs:
   interop:
     name: interop (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -649,7 +649,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 30
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'windows-router')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'windows-router')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -715,7 +715,7 @@ jobs:
     needs: [plan, windows-router]
     # A run of macOS alone makes no Windows router, and a router that did not build is the red of the
     # step that takes it: neither keeps the crates below from their verdict.
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capi')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -1115,7 +1115,7 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop')) }}
     runs-on: ${{ matrix.os }}
     # The sum of its steps' bounds, since each step runs after a red one before it.
     timeout-minutes: 210
@@ -1295,17 +1295,16 @@ jobs:
         timeout-minutes: 30
         shell: bash
         run: |
-          # Two peers over tcp/ on the loopback exchange round trips, the listening one answering
-          # from inside its subscriber's callback; then each teardown call of the dialling one
-          # returns in time, with its peer open and with its peer gone
-          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). A filter that selects
-          # nothing passes, so the leg is judged by the tests its listing names
+          # A session over tcp/ whose peer ended the link and let its port go is torn down while it
+          # dials that port again, which each host refuses in its own way: at once, or after tries
+          # of its own (crates/wz-capi-pico/tests/system/files/teardown_after_the_peer.rs). A filter
+          # that selects nothing passes, so the leg is judged by the tests its listing names
           # (scripts/lib/guarded-test.sh).
           source scripts/lib/guarded-test.sh
           verdict=FAIL
           if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,link-tcp,peer,multi-thread,object-pool --test wz_capi_pico_it files::coop_tcp_teardown::; then
+            --features os-host,link-tcp,peer,multi-thread --test wz_capi_pico_system files::teardown_after_the_peer::; then
             verdict=PASS
           fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
@@ -1399,40 +1398,6 @@ jobs:
             exit 1
           fi
 
-      # zenoh-c's shared-memory arm (`zenoh-c-shared-memory`) on the cooperative engine, on Windows
-      # alone, beside the `capi` job's arm on the tokio engine: the library moves onto this engine,
-      # and its segments must map on Windows before it does (docs/design/tokio-engine-exit.md, 5.2
-      # and A7). The segment is the named file mapping `wz-shm-host` makes through `zenoh-shm`, as
-      # on the tokio engine; on Linux the row table runs the sessions' shared-memory tests
-      # (scripts/lib/nondefault_test_legs.toml). `peer`: its sessions listen. A pass needs the
-      # library's tests to have run and among them its shared-memory ones (`shm::` and the
-      # sessions' `shared_memory` tests), so a feature set that compiled them out is no pass.
-      - name: the zenoh-c library's shared memory on the cooperative engine (observed)
-        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
-        timeout-minutes: 30
-        continue-on-error: true
-        shell: bash
-        run: |
-          # One verdict line: the library's tests ran, its shared-memory ones among them.
-          verdict() {
-            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1"
-            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          log="$(mktemp)"
-          rc=0
-          source scripts/lib/guarded-test.sh
-          _runci_guarded_test "capi-coop zenoh-c shared memory" cargo test -p wz-capi-c --no-default-features \
-            --features os-host,peer,zenoh-c-shared-memory --lib > "$log" 2>&1 || rc=$?
-          cat "$log"
-          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
-          shm_ran="$(grep -Ec '^test (shm::[^ ]*|[^ ]*shared_memory[^ ]*) \.\.\. ok$' "$log" || true)"
-          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$shm_ran" -gt 0 ]; then
-            verdict "PASS (ran=$ran, shared memory ran=$shm_ran)"
-          else
-            verdict "FAIL (rc=$rc, ran=$ran, shared memory ran=$shm_ran)"
-            exit 1
-          fi
-
   # The C examples of the pico C ABI (crates/wz-capi-pico/examples/c/), on Linux and on
   # Windows: the policy profile a session opens under, the build's and one a configuration
   # document chooses when the session opens, the three transport configs over
@@ -1469,7 +1434,7 @@ jobs:
   capi-examples:
     name: C ABI examples (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -1732,6 +1697,49 @@ jobs:
         shell: bash
         run: WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN=on ZEXT_EXAMPLE_TIMESTAMP_OPT_IN=on bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
 
+  # THE PLANS of the Windows packages below: a DLL's code is laid out by the run of its own build
+  # (docs/design/rss-parity.md section 7.7), which only a host with callgrind traces, so this Linux job makes the
+  # plan of every build the package jobs make and each takes its own from the artifact. A job whose plan is not
+  # there builds no package: the download fails, and nothing is packaged by another order in its place.
+  #
+  # NO BUDGET READING YET: each plan is one release build of the library and one traced run of the matrix's
+  # cells, and the first hosted run is the measurement. ubuntu-24.04: the traced libraries have their relative
+  # relocations packed, which glibc loads from 2.36, and the 22.04 image's is 2.35.
+  pico-windows-plans:
+    name: the plans of the pico library packages (ubuntu-24.04)
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-plans')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: the plan of each package's build
+        uses: ./.github/actions/pico-windows-plans
+        with:
+          directory: ${{ runner.temp }}/pico-windows-plans
+          builds: |
+            host-peer-ext-admin --profile host-peer-ext-admin
+            host-peer-ext-admin-st --profile host-peer-ext-admin-st
+            zenoh-pico --preset zenoh-pico
+            zenoh-pico-udp-listen --preset zenoh-pico --with udp-listen
+            pinned-library --profile host-peer-ext-admin --library pinned_pico --crate wz-example-pinned-library --manifest-path examples/pinned-library/Cargo.toml
+
+      - name: Upload the plans
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans/*.json
+          if-no-files-found: error
+          retention-days: 7
+
   # The Windows packages of the pico C ABI library (scripts/lib/pico_windows_package.py), one per
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
   # (`x86_64-pc-windows-msvc`) and x86 (`i686-pc-windows-msvc`, a 32-bit program, which the 64-bit
@@ -1781,10 +1789,10 @@ jobs:
   # entry of the cached workspace was built with.
   package-windows:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
-    needs: plan
+    needs: [plan, pico-windows-plans]
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1808,6 +1816,13 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Download the plans
+        if: ${{ matrix.form == 'single' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans
+
       # The toolchain, the build and the package's test are the composite action the release
       # workflow's `windows-packages` job runs too, so the two cannot build a package differently.
       - name: build the package and run its regression test
@@ -1816,6 +1831,7 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
+          plan: ${{ matrix.form == 'single' && format('{0}/pico-windows-plans/host-peer-ext-admin.json', runner.temp) || '' }}
 
       # Uploaded whether or not the package passed its test, as ci.yml's push lane uploads its own:
       # a package whose test failed is the one whose DLL and symbols are read to find why.
@@ -1827,7 +1843,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
+            ${{ steps.package.outputs.directory }}/inputs/*.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -1907,7 +1923,7 @@ jobs:
     needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-libraries')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-libraries')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1970,7 +1986,7 @@ jobs:
     needs: [plan, pico-size-libraries]
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-recorded')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-recorded')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2044,7 +2060,7 @@ jobs:
     needs: [plan, pico-size-libraries, pico-size-recorded]
     runs-on: ubuntu-22.04
     timeout-minutes: 20
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-join')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-size-join')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2100,10 +2116,10 @@ jobs:
   # `package-windows`.
   package-windows-single-thread:
     name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
-    needs: plan
+    needs: [plan, pico-windows-plans]
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2126,12 +2142,19 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Download the plans
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans
+
       - name: build the package and run its regression test
         id: package
         uses: ./.github/actions/pico-windows-package
         with:
           arch: ${{ matrix.arch }}
           form: single
+          plan: ${{ runner.temp }}/pico-windows-plans/host-peer-ext-admin-st.json
           arm: single-thread
 
       - name: Upload the package
@@ -2142,7 +2165,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
+            ${{ steps.package.outputs.directory }}/inputs/*.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2179,10 +2202,10 @@ jobs:
   # and no package of the host profiles carries it. No Rust cache, as for `package-windows`.
   package-windows-preset:
     name: pico library package x64 zenoh-pico preset (windows-latest)
-    needs: plan
+    needs: [plan, pico-windows-plans]
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2201,12 +2224,19 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Download the plans
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans
+
       - name: build the package and run its regression test
         id: package
         uses: ./.github/actions/pico-windows-package
         with:
           arch: x64
           form: single
+          plan: ${{ runner.temp }}/pico-windows-plans/zenoh-pico.json
           preset: zenoh-pico
 
       - name: Upload the package
@@ -2217,7 +2247,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
+            ${{ steps.package.outputs.directory }}/inputs/*.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2226,10 +2256,10 @@ jobs:
   # and 6; `perf_matrix.py windows-plan` takes it beside the preset's package).
   package-windows-preset-udp:
     name: pico library package x64 zenoh-pico preset with udp-listen (windows-latest)
-    needs: plan
+    needs: [plan, pico-windows-plans]
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2248,12 +2278,19 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Download the plans
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans
+
       - name: build the package and run its regression test
         id: package
         uses: ./.github/actions/pico-windows-package
         with:
           arch: x64
           form: single
+          plan: ${{ runner.temp }}/pico-windows-plans/zenoh-pico-udp-listen.json
           preset: zenoh-pico
           with: udp-listen
 
@@ -2265,7 +2302,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
+            ${{ steps.package.outputs.directory }}/inputs/*.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2281,10 +2318,10 @@ jobs:
   # for `package-windows`.
   package-windows-pinned-library:
     name: pico library package x64 of a pinning repository's name (windows-latest)
-    needs: plan
+    needs: [plan, pico-windows-plans]
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2304,12 +2341,19 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Download the plans
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans
+
       - name: build the package and run its regression test
         id: package
         uses: ./.github/actions/pico-windows-package
         with:
           arch: x64
           form: single
+          plan: ${{ runner.temp }}/pico-windows-plans/pinned-library.json
           library: pinned_pico,wz-example-pinned-library,examples/pinned-library/Cargo.toml
 
       - name: Upload the package
@@ -2320,7 +2364,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
+            ${{ steps.package.outputs.directory }}/inputs/*.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2364,7 +2408,7 @@ jobs:
     # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
     # and a skip here would hide these programs behind it. Where no package was uploaded the
     # download below fails.
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2419,7 +2463,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     continue-on-error: true
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:

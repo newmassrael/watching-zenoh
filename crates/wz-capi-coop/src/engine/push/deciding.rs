@@ -78,8 +78,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// How the leg of `put` that holds the take `fresh` sends it, its filter's word having let it through
     /// as plain where it is (`Self::way_of`). The filter's row is looked up once, for its plan and
-    /// the plain way it keeps, whose head the leg's send writes a plain Put from
-    /// (`Publication::head`). A plain put of the row's way on the row's key is written from the
+    /// the plain way it keeps. A plain put of the row's way on the row's key is written from the
     /// plan while it stands, as what the filter's answer, the key's naming and each link's form of
     /// it are read from has not moved since (`Declarations::publish_verdicts` forgets it once one
     /// has, as the hold that moved it lets go, and `fresh` has read and written nothing of the
@@ -114,14 +113,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A bare put of the row's way, where no group the session joined is sent it the general
         // way, is sent from the plan while it stands, and plans the way once it is sent otherwise.
-        // A put whose filter sends it only to the faces whose peers declared a match
-        // (`write-filter-scope = link`) is not planned and not sent from a plan: a match moves with
-        // what the peers declare. A row's plan sends to every face, so a publisher limited to a set
-        // plans only where a take keeps the put with the faces it reached (`HeldPuts::keep`), which
-        // are the set's.
-        // A plan names the key by its declaration: it is kept only from a put named so
-        // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
-        // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
+        // A row's plan sends to every face, so a put that goes to some alone, its publisher limited
+        // to a set or its faces asked what their peers declared (`FilterMatch`), is planned only
+        // where a take keeps the put with the faces it reached (`HeldPuts::keep`). Which those are
+        // stands until a hold moves what a kept put stands on, as a peer's declaration and the end
+        // of its initial ones do (`MatchingRead::written`), and is read again by the next take.
+        // A plan names the key by the one id every link that is up names it by to a peer that knows
+        // it (`Self::keep_plan`), and is forgotten as the links move
+        // (`Declarations::write_verdicts_at`), so a face not told it finds none standing.
         // What a plan stands on counts the session's own subscribers, the queryables none
         // (`PlanInputs`), so a filter that counts queryables plans nothing.
         // What the record is made from, read in one place, so it is written once whichever way the
@@ -130,8 +129,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let plans = match (put.by, row) {
                 (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
-                        && key.matching.is_none()
-                        && (cfg!(wz_prepared_puts) || link_sets::states_no_set(row.links()))
+                        && (cfg!(wz_prepared_puts)
+                            || key.matching.is_none() && link_sets::states_no_set(row.links()))
                         && key.ungated() =>
                 {
                     #[cfg(feature = "group")]
@@ -145,7 +144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if let Some(planned) = row.planned_put(key.keyexpr) {
                             let own = match put.by {
                                 PutBy::Bare(_, own) => {
-                                    own.levels.get().and_then(|levels| levels.plain_params())
+                                    own.levels.bits().and_then(QosLevels::plain_params_in)
                                 }
                                 _ => None,
                             };
@@ -160,12 +159,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => false,
             };
-            // The way the row keeps, read once: what a bare put is sent from, read off the levels
-            // the row's facts word keeps.
-            let way = row.and_then(|row| row.plain_params());
-            let bodied = row
-                .and_then(|row| row.plain())
-                .is_some_and(|way| way.bodied);
+            // The way the row keeps, looked up once.
+            let kept = row.and_then(|row| row.plain());
             // A group is no one node's link, and reaches none. A node whose link's gate is closed is
             // not reached now.
             #[cfg(feature = "publish-targets")]
@@ -197,16 +192,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 PutBy::Bare(_, brings) => {
                     // One of a payload alone is not all that an entity whose writes carry more
                     // sends.
-                    let whole = brings.body.is_some() || !bodied;
-                    let Some(mut rides) = way.filter(|_| whole) else {
+                    let whole = brings.body.is_some() || !kept.is_some_and(|way| way.bodied);
+                    let way = row
+                        .filter(|_| whole)
+                        .and_then(|row| row.plain_params_by(brings.levels.bits()));
+                    let Some(rides) = way else {
                         return PutGoes::Unsent(Answer::NotPlain);
                     };
-                    if let Some(levels) = brings.levels.get() {
-                        let Some(own) = levels.plain_params() else {
-                            return PutGoes::Unsent(Answer::NotPlain);
-                        };
-                        rides = own;
-                    }
                     #[cfg(wz_kept_lists)]
                     if let Some(nodes) = brings.asks.and_then(|asks| asks.nodes()) {
                         let list = wz_session_core::peer_target::Target::Nodes(nodes);
@@ -225,19 +217,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        // The head the plan of a put that plans its way is made of.
-        #[cfg(wz_prepared_puts)]
-        let head = row
-            .filter(|_| plans)
-            .and_then(|row| row.plain())
-            .and_then(|way| way.head);
-        PutGoes::Sent(put.decided(
-            key,
-            facts,
-            #[cfg(wz_prepared_puts)]
-            head,
-            planned,
-            plans,
-        ))
+        PutGoes::Sent(put.decided(key, facts, planned, plans))
     }
 }

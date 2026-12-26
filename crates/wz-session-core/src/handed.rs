@@ -13,23 +13,18 @@
 //! attachment together, and a row beside it for the rest of the publish's options. A publish that
 //! finds no place, or is longer than one, is dropped on every face, the drop it already is.
 //!
-//! Where the places and the rows lie is the table's storage policy ([`LegStorage`]): room the
-//! session took when it opened (`Lent`), where nothing here takes memory of the heap; or, where
-//! the session's tables take their memory on use (`OnUse`), the rows taken at the first publish
-//! kept and each place a buffer of its own, taken when a publish finds every place taken before
-//! held, at most as many as the rows, and kept for the next once its publish is sent. A refusal of
-//! the heap is a publish not kept, the drop it already is.
+//! The places and the rows lie in room the session took when it opened, so nothing here takes
+//! memory of the heap.
 //!
 //! The faces a publish was dropped on are the places their rooms hold in the session's table of
 //! rooms ([`FaceSlots`]), with the mark of when the set was read: a face that took a place after
 //! that is not one the publish was dropped on, whatever place it holds.
 
-use alloc::vec::Vec;
 use core::cell::Cell;
 use core::mem::MaybeUninit;
 
-use crate::bounded::{room, BoundedVec, CapacityFull, Lent, OnUse, SeqsGrow};
-use crate::byte_cells::{zeroed_bytes, ByteBuf, CellFlag, LentByteCells};
+use crate::bounded::{room, BoundedVec, Lent};
+use crate::byte_cells::{ByteBuf, CellFlag, LentByteCells};
 use crate::publish_options::{PublishEncoding, PublishOptions};
 use crate::qos::Priority;
 use crate::sample::BoundedEncoding;
@@ -388,10 +383,10 @@ impl<'a> From<&'a str> for HandedKey<'a> {
 }
 
 /// One publish a session keeps for its other faces: its key (or the write filter whose row names
-/// it), payload and attachment in a place of its own, of the table's storage `P`, the rest of its
-/// options beside them, and the faces it was dropped on.
-pub struct HandedLeg<const WORDS: usize, P: LegStorage<F> = Lent, F: CellFlag = Cell<bool>> {
-    bytes: P::Place,
+/// it), payload and attachment in a place of its own, claimed as it is kept and given back
+/// as it is dropped, the rest of its options beside them, and the faces it was dropped on.
+pub struct HandedLeg<const WORDS: usize, F: CellFlag = Cell<bool>> {
+    bytes: ByteBuf<F>,
     key: usize,
     /// The write filter whose row names the key, `None` for a key kept as text.
     filter: Option<u32>,
@@ -402,7 +397,7 @@ pub struct HandedLeg<const WORDS: usize, P: LegStorage<F> = Lent, F: CellFlag = 
     dropped_on: FaceSlots<WORDS>,
 }
 
-impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLeg<WORDS, P, F> {
+impl<const WORDS: usize, F: CellFlag> HandedLeg<WORDS, F> {
     /// The write filter whose row names the publish's key, `None` for a key kept as text
     /// ([`Self::keyexpr`]).
     pub fn filter(&self) -> Option<u32> {
@@ -411,14 +406,14 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLeg<WORDS, P, F> {
 
     /// The publish's key expression, empty for one named by its write filter ([`Self::filter`]).
     pub fn keyexpr(&self) -> &str {
-        let key = P::bytes(&self.bytes).get(..self.key).unwrap_or_default();
+        let key = self.bytes.as_slice().get(..self.key).unwrap_or_default();
         core::str::from_utf8(key).unwrap_or_default()
     }
 
     /// The publish's payload.
     pub fn payload(&self) -> &[u8] {
         let end = self.key.saturating_add(self.payload);
-        P::bytes(&self.bytes).get(self.key..end).unwrap_or_default()
+        self.bytes.as_slice().get(self.key..end).unwrap_or_default()
     }
 
     /// The publish's options as it was made with them: its encoding and attachment read where the
@@ -431,7 +426,7 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLeg<WORDS, P, F> {
             .map(|encoding| PublishEncoding::Lent(encoding.view()));
         options.attachment = self.attachment.and_then(|len| {
             let from = self.key.saturating_add(self.payload);
-            P::bytes(&self.bytes).get(from..from.saturating_add(len))
+            self.bytes.as_slice().get(from..from.saturating_add(len))
         });
         options
     }
@@ -447,131 +442,19 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLeg<WORDS, P, F> {
     }
 }
 
-/// Where a table of kept publishes keeps them, by the storage policy of its rows: the places each
-/// publish's bytes lie in, claimed as a publish is kept and given back once it is sent. A type, so a
-/// session that lends its tables at the open names no allocation, and one whose tables take their
-/// memory on use names no lent table. `F` is the flag of a lent table's cells, the one form the
-/// session's tables are lent in.
-pub trait LegStorage<F: CellFlag = Cell<bool>>: SeqsGrow {
-    /// What the table's places are taken from; by [`Default`], none.
-    type Places: Default;
-
-    /// A place one publish's bytes lie in.
-    type Place;
-
-    /// A place for a publish kept now; `None` when every place is held, or there is no memory for
-    /// another, and the publish is not kept.
-    fn claim(places: &mut Self::Places) -> Option<Self::Place>;
-
-    /// `place`, its publish sent or not kept, back to `places` for the next.
-    fn give_back(places: &mut Self::Places, place: Self::Place);
-
-    /// The bytes of `place`.
-    fn bytes(place: &Self::Place) -> &[u8];
-
-    /// The bytes of `place`, to write a publish into.
-    fn bytes_mut(place: &mut Self::Place) -> &mut [u8];
-}
-
-/// The places a session lent from the memory it reserved when it opened, while it lent some.
-impl<F: CellFlag> LegStorage<F> for Lent {
-    type Places = Option<LentByteCells<F>>;
-    type Place = ByteBuf<F>;
-
-    fn claim(places: &mut Option<LentByteCells<F>>) -> Option<ByteBuf<F>> {
-        places.as_ref().and_then(LentByteCells::claim)
-    }
-
-    /// The place goes back to its table as it is dropped.
-    fn give_back(_places: &mut Option<LentByteCells<F>>, _place: ByteBuf<F>) {}
-
-    fn bytes(place: &ByteBuf<F>) -> &[u8] {
-        place.as_slice()
-    }
-
-    fn bytes_mut(place: &mut ByteBuf<F>) -> &mut [u8] {
-        place.as_mut_slice()
-    }
-}
-
-/// The places of a table whose rows take their memory on use ([`OnUse`]): each a buffer of the
-/// session's batch, taken of the heap when a publish finds every place taken before held, at most
-/// as many as the table has rows, and kept once its publish is sent for the next. Unsized
-/// ([`Default`]), it gives no place.
-#[derive(Debug, Default)]
-pub struct OwnPlaces {
-    /// The bytes of each place.
-    bytes: usize,
-    /// The most places taken.
-    count: usize,
-    /// The places taken and not let go of: held by a publish, or spare.
-    taken: usize,
-    /// The places whose publishes were sent.
-    spare: Vec<Vec<u8>>,
-}
-
-impl OwnPlaces {
-    /// At most `count` places of `bytes` each, none taken.
-    pub const fn sized(bytes: usize, count: usize) -> Self {
-        Self {
-            bytes,
-            count,
-            taken: 0,
-            spare: Vec::new(),
-        }
-    }
-}
-
-// A place of the allocator's is lent no cell, so the form of the lent tables is none of its.
-impl<F: CellFlag> LegStorage<F> for OnUse {
-    type Places = OwnPlaces;
-    type Place = Vec<u8>;
-
-    /// A spare place, or one taken now while fewer than its count are; a place the heap has no
-    /// room for is none.
-    fn claim(places: &mut OwnPlaces) -> Option<Vec<u8>> {
-        if let Some(place) = places.spare.pop() {
-            return Some(place);
-        }
-        if places.taken >= places.count {
-            return None;
-        }
-        let place = zeroed_bytes(places.bytes)?;
-        places.taken = places.taken.saturating_add(1);
-        Some(place)
-    }
-
-    /// Kept for the next publish; let go of, and no longer counted, where the heap has no room to
-    /// list it.
-    fn give_back(places: &mut OwnPlaces, place: Vec<u8>) {
-        if places.spare.try_reserve(1).is_ok() {
-            places.spare.push(place);
-        } else {
-            places.taken = places.taken.saturating_sub(1);
-        }
-    }
-
-    fn bytes(place: &Vec<u8>) -> &[u8] {
-        place
-    }
-
-    fn bytes_mut(place: &mut Vec<u8>) -> &mut [u8] {
-        place
-    }
-}
-
 /// The publishes a session keeps for its other faces, in the order they were kept: a place for
-/// each, and a row for each, as many rows as places, both of the storage `P` ([`LegStorage`]). A
-/// session that keeps none has neither ([`Default`]).
-pub struct HandedLegs<const WORDS: usize, P: LegStorage<F> = Lent, F: CellFlag = Cell<bool>> {
-    places: P::Places,
-    legs: BoundedVec<HandedLeg<WORDS, P, F>, { usize::MAX }, P>,
+/// each, and a row for each, as many rows as places, both lent from the memory the session reserved
+/// when it opened, `F` the flag of the places' cells. A session that keeps none has neither
+/// ([`Default`]).
+pub struct HandedLegs<const WORDS: usize, F: CellFlag = Cell<bool>> {
+    places: Option<LentByteCells<F>>,
+    legs: BoundedVec<HandedLeg<WORDS, F>, { usize::MAX }, Lent>,
 }
 
-impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> Default for HandedLegs<WORDS, P, F> {
+impl<const WORDS: usize, F: CellFlag> Default for HandedLegs<WORDS, F> {
     fn default() -> Self {
         Self {
-            places: P::Places::default(),
+            places: None,
             legs: BoundedVec::default(),
         }
     }
@@ -581,14 +464,9 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> Default for HandedLegs<W
 // table, and its holder reaches the table only under one lock: a place is claimed and given back,
 // and a row pushed and taken, by one thread at a time. A leg taken out stays with the thread that
 // took it and is given back under the same lock (`HandedLegs::give_back`).
-unsafe impl<const WORDS: usize, F: CellFlag> Send for HandedLegs<WORDS, Lent, F> {}
+unsafe impl<const WORDS: usize, F: CellFlag> Send for HandedLegs<WORDS, F> {}
 
-// SAFETY: the table's places and rows are allocations of its own, reached by nothing but this
-// table, and its holder reaches the table only under one lock, as the lent form's; a leg keeps no
-// borrow, its encoding and attachment copied into the leg (`HandedLegs::keep`).
-unsafe impl<const WORDS: usize, F: CellFlag> Send for HandedLegs<WORDS, OnUse, F> {}
-
-impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, Lent, F> {
+impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, F> {
     /// The publishes a session keeps in `places`, one to a place, each with its row of `legs`.
     /// The places are a table of the rows' own flag: a table of another form, whose claims and
     /// releases are not of the kind the rows' holders make, is refused:
@@ -601,8 +479,8 @@ impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, Lent, F> {
     /// use wz_session_core::handed::{HandedLeg, HandedLegs};
     /// fn over_another_form(
     ///     places: LentByteCells<Cell<bool>>,
-    ///     legs: BoundedVec<HandedLeg<1, Lent, AtomicBool>, { usize::MAX }, Lent>,
-    /// ) -> HandedLegs<1, Lent, AtomicBool> {
+    ///     legs: BoundedVec<HandedLeg<1, AtomicBool>, { usize::MAX }, Lent>,
+    /// ) -> HandedLegs<1, AtomicBool> {
     ///     HandedLegs::over(places, legs)
     /// }
     /// ```
@@ -616,35 +494,22 @@ impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, Lent, F> {
     /// use wz_session_core::handed::{HandedLeg, HandedLegs};
     /// fn over_its_form(
     ///     places: LentByteCells<AtomicBool>,
-    ///     legs: BoundedVec<HandedLeg<1, Lent, AtomicBool>, { usize::MAX }, Lent>,
-    /// ) -> HandedLegs<1, Lent, AtomicBool> {
+    ///     legs: BoundedVec<HandedLeg<1, AtomicBool>, { usize::MAX }, Lent>,
+    /// ) -> HandedLegs<1, AtomicBool> {
     ///     HandedLegs::over(places, legs)
     /// }
     /// let _ = over_its_form;
     /// ```
     pub fn over(
         places: LentByteCells<F>,
-        legs: BoundedVec<HandedLeg<WORDS, Lent, F>, { usize::MAX }, Lent>,
+        legs: BoundedVec<HandedLeg<WORDS, F>, { usize::MAX }, Lent>,
     ) -> Self {
         Self {
             places: Some(places),
             legs,
         }
     }
-}
 
-impl<const WORDS: usize, F: CellFlag> HandedLegs<WORDS, OnUse, F> {
-    /// At most `legs` publishes, each in a place of `place_bytes`: the rows taken at the first
-    /// publish kept, all of them at once, and each place as it is first needed.
-    pub const fn counted(place_bytes: usize, legs: usize) -> Self {
-        Self {
-            places: OwnPlaces::sized(place_bytes, legs),
-            legs: BoundedVec::counted(legs),
-        }
-    }
-}
-
-impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> {
     /// Whether no publish is kept.
     pub fn is_empty(&self) -> bool {
         self.legs.is_empty()
@@ -659,8 +524,7 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> 
     }
 
     /// Keep the publish of `payload` on `keyexpr` with `options`, dropped on `dropped_on`:
-    /// `false`, keeping nothing, when no place is free or none can be taken, no row can be, the
-    /// publish is longer than a place, its encoding's schema is longer than a kept encoding
+    /// `false`, keeping nothing, when no place or no row is free, the publish is longer than a place, its encoding's schema is longer than a kept encoding
     /// holds, or it is addressed to a set of nodes, which it borrows for its call alone and a kept
     /// copy would not hold, so the holder that sent it would send it to every face. A place claimed
     /// for a publish not kept is given back. A key named by a write filter keeps no text
@@ -679,7 +543,7 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> 
         let Ok(encoding) = encoding.map(BoundedEncoding::of).transpose() else {
             return false;
         };
-        let Some(mut bytes) = P::claim(&mut self.places) else {
+        let Some(mut bytes) = self.places.as_ref().and_then(LentByteCells::claim) else {
             return false;
         };
         let (key, filter) = match keyexpr.into() {
@@ -687,10 +551,9 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> 
             HandedKey::Filter(id) => (&[][..], Some(id)),
         };
         if !write_parts(
-            P::bytes_mut(&mut bytes),
+            bytes.as_mut_slice(),
             [key, payload, attachment.unwrap_or_default()],
         ) {
-            P::give_back(&mut self.places, bytes);
             return false;
         }
         let leg = HandedLeg {
@@ -703,13 +566,7 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> 
             options: kept,
             dropped_on,
         };
-        match self.legs.push(leg) {
-            Ok(()) => true,
-            Err(CapacityFull(leg)) => {
-                P::give_back(&mut self.places, leg.bytes);
-                false
-            }
-        }
+        self.legs.push(leg).is_ok()
     }
 
     /// Keep the publish as [`Self::keep`] does, within `limits`: `false`, keeping nothing, where
@@ -730,7 +587,7 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> 
 
     /// The first publish kept, taken out to be sent. Its taker gives it back under the same lock it
     /// took it under ([`Self::give_back`]), so that its place is free for the next.
-    pub fn take_first(&mut self) -> Option<HandedLeg<WORDS, P, F>> {
+    pub fn take_first(&mut self) -> Option<HandedLeg<WORDS, F>> {
         if self.legs.is_empty() {
             None
         } else {
@@ -739,15 +596,13 @@ impl<const WORDS: usize, P: LegStorage<F>, F: CellFlag> HandedLegs<WORDS, P, F> 
     }
 
     /// Give back `leg`'s place: what a taker does once it has sent it.
-    pub fn give_back(&mut self, leg: HandedLeg<WORDS, P, F>) {
-        P::give_back(&mut self.places, leg.bytes);
+    pub fn give_back(&mut self, leg: HandedLeg<WORDS, F>) {
+        drop(leg);
     }
 
     /// Give back every place: what the session does before it lets go of the memory they lie in.
     pub fn clear(&mut self) {
-        while let Some(leg) = self.legs.pop() {
-            P::give_back(&mut self.places, leg.bytes);
-        }
+        self.legs.clear();
     }
 }
 
@@ -772,6 +627,7 @@ mod tests {
     use super::*;
     use crate::bounded::{Arena, ARENA_ALIGN};
     use crate::sample::QosLevel;
+    use alloc::vec::Vec;
     use core::alloc::Layout;
     use core::ptr::NonNull;
 
@@ -853,63 +709,70 @@ mod tests {
         HandedLegs::over(cells, legs)
     }
 
-    /// A table of the atomic hold keeps each publish for a sender on another thread, which gives
-    /// its place back by dropping the leg while the table keeps the next publishes: a place the
-    /// sender still holds is never kept into, and the sender reads the payload that was kept. Turned
-    /// red by a keep that claims a cell its flag marks held, or a drop that frees the place before
-    /// the sender is done with it.
-    #[test]
-    fn an_atomic_table_never_keeps_into_a_place_its_sender_on_another_thread_holds() {
-        use core::sync::atomic::AtomicBool;
-        use std::collections::BTreeSet;
-        use std::sync::{mpsc, Mutex};
+    /// A table beside the sender of its publishes, in every schedule and every store each step may
+    /// read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize as Seen, Ordering};
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::{check, scope, switch_point};
 
-        const PUBLISHES: u64 = 20_000;
-        let mut arena = arena(1 << 14);
-        let cells = arena
-            .lend_byte_cells_of::<AtomicBool>(32, 2)
-            .expect("the arena holds the places");
-        let legs = arena.lend(2).expect("the arena holds the rows");
-        let mut handed = HandedLegs::<WORDS, Lent, AtomicBool>::over(cells, legs);
-        let held = Mutex::new(BTreeSet::new());
-        std::thread::scope(|scope| {
-            let (sent, send) =
-                mpsc::sync_channel::<(HandedLeg<WORDS, Lent, AtomicBool>, [u8; 8])>(4);
-            let held = &held;
-            scope.spawn(move || {
-                for (leg, stamp) in send {
-                    assert_eq!(leg.payload(), &stamp[..], "the sender reads what was kept");
-                    let at = leg.payload().as_ptr() as usize;
-                    assert!(
-                        held.lock().expect("held").remove(&at),
-                        "a place it was sent"
-                    );
-                    drop(leg);
-                }
+        /// A table of the atomic hold keeps each publish for a sender on another thread, which
+        /// gives its place back by dropping the leg while the table keeps the next publishes: a
+        /// place the sender still holds is never kept into, so the sender reads the payload that
+        /// was kept for as long as it holds it. The CONTROLs are that a keep beside the sender was
+        /// refused in some schedule and took a place given back in another. Turned red by a keep
+        /// that claims a cell its flag marks held, or a drop that frees the place before the
+        /// sender is done with it.
+        #[test]
+        fn a_table_never_keeps_into_a_place_its_sender_on_another_thread_holds() {
+            let keeps = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&keeps);
+            check(move || {
+                let mut arena = arena(1 << 12);
+                let cells = arena
+                    .lend_byte_cells_of::<AtomicBool>(32, 2)
+                    .expect("the arena holds the places");
+                let legs = arena.lend(2).expect("the arena holds the rows");
+                let mut handed = HandedLegs::<WORDS, AtomicBool>::over(cells, legs);
+                let mut publish = |stamp: u64| {
+                    handed
+                        .keep(
+                            "demo/a",
+                            &stamp.to_le_bytes(),
+                            &PublishOptions::put(),
+                            FaceSlots::none(0),
+                        )
+                        .then(|| handed.take_first().expect("the publish just kept"))
+                };
+                let first = [0, 1].map(|stamp| publish(stamp).expect("both places are free"));
+                scope(|threads| {
+                    threads.spawn(move || {
+                        for (leg, stamp) in first.into_iter().zip(0u64..) {
+                            assert_eq!(leg.payload(), &stamp.to_le_bytes(), "what was kept");
+                            switch_point();
+                            assert_eq!(leg.payload(), &stamp.to_le_bytes(), "while it is held");
+                            drop(leg);
+                        }
+                    });
+                    for stamp in 2..4u64 {
+                        let leg = publish(stamp);
+                        counted[usize::from(leg.is_some())].fetch_add(1, Ordering::Relaxed);
+                        if let Some(leg) = leg {
+                            assert_eq!(leg.payload(), &stamp.to_le_bytes());
+                        }
+                    }
+                });
+                let again = [4, 5].map(|stamp| publish(stamp).is_some());
+                assert_eq!(again, [true, true], "every place given back");
             });
-            let mut publish = 0u64;
-            while publish < PUBLISHES {
-                let stamp = publish.to_le_bytes();
-                if !handed.keep("demo/a", &stamp, &PublishOptions::put(), FaceSlots::none(0)) {
-                    std::thread::yield_now();
-                    continue;
-                }
-                let leg = handed.take_first().expect("the publish just kept");
-                let at = leg.payload().as_ptr() as usize;
-                assert!(
-                    held.lock().expect("held").insert(at),
-                    "a place kept into while its sender holds it"
-                );
-                sent.send((leg, stamp)).expect("the sender takes it");
-                publish += 1;
-            }
-        });
-        assert!(handed.is_empty());
-        assert!(held.lock().expect("held").is_empty());
-        assert!(
-            handed.keep("demo/a", b"one", &PublishOptions::put(), FaceSlots::none(0)),
-            "every place given back"
-        );
+            assert!(
+                keeps.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: {keeps:?}"
+            );
+        }
     }
 
     /// A set of one place names it as its only one, in any word, and a set of none, of two in one
@@ -1070,17 +933,9 @@ mod tests {
         assert_eq!(walked(&every), [0, 1, 2], "every place up to its last");
     }
 
-    /// The same where the table takes its memory on use: its rows and its places its own, two of
-    /// each, places of 32 bytes. Turned red by a place given back that the next publish does not
-    /// find, or a place taken past the count.
-    #[test]
-    fn a_publish_kept_in_its_own_place_reads_back_whole_and_its_place_comes_back() {
-        reads_back_whole(HandedLegs::<WORDS, OnUse>::counted(32, 2));
-    }
-
     /// Two publishes kept in `handed`, a table of two places of 32 bytes, read back whole and in
     /// order, a third and one longer than a place refused, and a place given back kept into.
-    fn reads_back_whole<P: LegStorage>(mut handed: HandedLegs<WORDS, P>) {
+    fn reads_back_whole(mut handed: HandedLegs<WORDS>) {
         let mut dropped = FaceSlots::<WORDS>::none(3);
         dropped.insert(1);
         let attached = *b"att";
@@ -1249,69 +1104,5 @@ mod tests {
         let mut none = HandedLegs::<WORDS>::default();
         assert!(!none.keep("demo/a", b"x", &PublishOptions::put(), FaceSlots::none(0)));
         assert!(none.is_empty());
-    }
-
-    /// A table that takes its memory on use takes nothing when it is made, its rows at its first
-    /// publish, a place for each publish that finds every place taken before held and none past its
-    /// count, and keeps a place given back for the next. Turned red by rows taken when the table is
-    /// made, a place taken past the count, or a place given back let go of.
-    #[test]
-    fn an_own_table_takes_its_rows_at_its_first_publish_and_no_place_past_its_count() {
-        let mut handed = HandedLegs::<WORDS, OnUse>::counted(32, 2);
-        assert!(!handed.legs.holds_rows(), "a table made takes no row");
-        assert_eq!(handed.places.taken, 0, "nor any place");
-        assert!(handed.keep("demo/a", b"one", &PublishOptions::put(), FaceSlots::none(0)));
-        assert!(handed.legs.holds_rows(), "the first publish takes the rows");
-        assert_eq!(handed.places.taken, 1, "and one place");
-        assert!(handed.keep("demo/b", b"two", &PublishOptions::put(), FaceSlots::none(0)));
-        assert!(
-            !handed.keep(
-                "demo/c",
-                b"three",
-                &PublishOptions::put(),
-                FaceSlots::none(0)
-            ),
-            "a third publish finds no place"
-        );
-        assert_eq!(handed.places.taken, 2, "no place past the count");
-        let first = handed.take_first().expect("the first kept");
-        handed.give_back(first);
-        assert_eq!(handed.places.spare.len(), 1, "a place given back is kept");
-        assert!(handed.keep(
-            "demo/c",
-            b"three",
-            &PublishOptions::put(),
-            FaceSlots::none(0)
-        ));
-        assert_eq!(
-            (handed.places.taken, handed.places.spare.len()),
-            (2, 0),
-            "the place given back is the one kept into"
-        );
-        handed.clear();
-        assert_eq!(
-            (handed.places.taken, handed.places.spare.len()),
-            (2, 2),
-            "clearing gives every place back"
-        );
-        assert!(handed.is_empty());
-    }
-
-    /// A table sized to nothing keeps nothing, and a place the heap has no room for is a publish not
-    /// kept, which takes no row: the refusal is a value. Turned red by a place made by a path that
-    /// ends the process when the heap refuses it, or rows taken before the place they would hold.
-    #[test]
-    fn a_place_the_heap_refuses_keeps_nothing_and_takes_no_row() {
-        let mut none = HandedLegs::<WORDS, OnUse>::default();
-        assert!(!none.keep("demo/a", b"x", &PublishOptions::put(), FaceSlots::none(0)));
-        assert!(!none.legs.holds_rows() && none.places.taken == 0);
-        let mut refused = HandedLegs::<WORDS, OnUse>::counted(usize::MAX, 1);
-        assert!(
-            !refused.keep("demo/a", b"x", &PublishOptions::put(), FaceSlots::none(0)),
-            "a place the heap has no room for keeps nothing"
-        );
-        assert!(!refused.legs.holds_rows(), "and takes no row");
-        assert_eq!(refused.places.taken, 0);
-        assert!(refused.is_empty());
     }
 }

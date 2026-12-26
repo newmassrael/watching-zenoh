@@ -33,13 +33,14 @@
 //!   elements in proto3 unless it says `[packed = false]`, and one tag per
 //!   element in proto2 unless it says `[packed = true]`; a repeated string,
 //!   bytes or message field is one tag per element; an empty one writes nothing
-//!   ([`packed`], [`put_repeated`]).
+//!   ([`packed`]).
 //! * A map entry is a message whose key is field 1 and whose value is field 2,
-//!   both written whatever their value ([`map_entry`]).
+//!   both written whatever their value.
 //!
-//! The caller writes the fields of a message in ascending number and nests a
-//! message by writing its bytes first and handing them over as one
-//! length-delimited value.
+//! The caller writes the fields of a message in ascending number, and what is
+//! length-delimited and holds values of its own (a message, a map entry, a packed
+//! run) as its tag, its length, which [`Count`] gives before a byte is written,
+//! and then its values where they belong.
 //!
 //! ## Narrowing: which integers a field takes
 //!
@@ -52,7 +53,6 @@
 //! nanopb receiver is told at the value it sets and not by a receiver that
 //! drops the message.
 
-use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use crate::proto_range::{
@@ -69,7 +69,7 @@ pub const WIRE_LEN: u64 = 2;
 const WIRE_I32: u64 = 5;
 
 /// One value as the wire carries it, before its tag.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wire<'b> {
     /// A varint: the integer kinds that are not fixed-width, an enum, a `bool`.
     Varint(u64),
@@ -78,13 +78,13 @@ pub enum Wire<'b> {
     /// Eight bytes little-endian: `fixed64`, `sfixed64`, `double`.
     Fixed64(u64),
     /// A length, then the bytes: `string`, `bytes`, a message, a packed run.
-    Len(Cow<'b, [u8]>),
+    Len(&'b [u8]),
 }
 
 impl<'b> Wire<'b> {
-    /// A length-delimited value, borrowed or owned.
-    pub fn delimited(bytes: impl Into<Cow<'b, [u8]>>) -> Self {
-        Self::Len(bytes.into())
+    /// A length-delimited value.
+    pub const fn delimited(bytes: &'b [u8]) -> Self {
+        Self::Len(bytes)
     }
 
     /// The wire type the tag of this value carries.
@@ -260,46 +260,6 @@ pub fn put_singular<O: Out + ?Sized>(out: &mut O, number: u64, presence: bool, v
     if presence || !value.is_default() {
         put_field(out, number, value);
     }
-}
-
-/// Append the elements of a repeated field: one length-delimited run of them
-/// when `packed` ([`packed`] decides it), else each under its own tag. No
-/// element writes nothing. A run's length is counted before it is written, so nothing is
-/// gathered apart.
-pub fn put_repeated<O: Out + ?Sized>(
-    out: &mut O,
-    number: u64,
-    packed: bool,
-    elements: &[Wire<'_>],
-) {
-    if elements.is_empty() {
-        return;
-    }
-    if packed {
-        let mut run = Count::default();
-        for element in elements {
-            element.put(&mut run);
-        }
-        put_tag(out, number, WIRE_LEN);
-        put_varint(out, run.0 as u64);
-        for element in elements {
-            element.put(out);
-        }
-    } else {
-        for element in elements {
-            put_field(out, number, element);
-        }
-    }
-}
-
-/// The bytes of one entry of a map field: the key as field 1 and the value as
-/// field 2, both written whatever their value. The entry is written into its
-/// map's field as a length-delimited value ([`put_field`]).
-pub fn map_entry(key: &Wire<'_>, value: &Wire<'_>) -> Vec<u8> {
-    let mut entry = Vec::new();
-    put_field(&mut entry, 1, key);
-    put_field(&mut entry, 2, value);
-    entry
 }
 
 /// Whether `field` of `holder` has presence: whether "not set" is a state of

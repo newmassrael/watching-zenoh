@@ -70,6 +70,8 @@
 //! file is an executable of its own. A build with the tokio engine runs its sessions there and is
 //! not the cooperative engine's, so it compiles none of this file.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout};
 use std::backtrace::Backtrace;
 use std::cell::Cell;
@@ -858,8 +860,7 @@ impl Round {
             }
             Round::EntityLinkTable => cfg!(all(
                 feature = "config-policy",
-                feature = "entity-link-table",
-                feature = "key-set-closed"
+                feature = "entity-link-table"
             )),
             Round::KeySetClosed => cfg!(all(feature = "config-policy", feature = "key-set-closed")),
             Round::SessionStep => cfg!(all(feature = "session-step", feature = "multi-thread")),
@@ -3905,17 +3906,23 @@ impl Doors {
             zext_session_get_links(z_session_loan(self.pair.dialler()), &mut links),
             Z_OK
         );
-        assert_eq!(links.dialled, 1, "the dialling session holds its one link");
+        assert_eq!(
+            links.counts.dialled, 1,
+            "the dialling session holds its one link"
+        );
         #[cfg(feature = "session-counts")]
         {
             use wz_capi_pico::session_counts::{zext_session_counts_t, zext_session_get_counts};
-            let mut counts: zext_session_counts_t = std::mem::zeroed();
-            counts.struct_size = std::mem::size_of::<zext_session_counts_t>();
+            let mut said: zext_session_counts_t = std::mem::zeroed();
+            said.struct_size = std::mem::size_of::<zext_session_counts_t>();
             assert_eq!(
-                zext_session_get_counts(z_session_loan(self.pair.dialler()), &mut counts),
+                zext_session_get_counts(z_session_loan(self.pair.dialler()), &mut said),
                 Z_OK
             );
-            assert!(counts.tx_bytes > 0, "the dialling session sent its open");
+            assert!(
+                said.counts.tx_bytes > 0,
+                "the dialling session sent its open"
+            );
         }
         #[cfg(feature = "session-state")]
         {
@@ -4518,10 +4525,12 @@ unsafe fn supervision() {
     assert_eq!(zext_supervision_stop(0), Z_OK, "a checkpoint is disarmed");
 }
 
-/// Make an encoding with a schema, read its parts and let it go.
+/// Make an encoding with a schema, read its parts and its name and let it go.
 #[cfg(feature = "encoding-parts")]
 unsafe fn encoding_parts() {
-    use wz_capi_pico::encoding_parts::{zext_encoding_get_parts, zext_encoding_parts_t};
+    use wz_capi_pico::encoding_parts::{
+        zext_encoding_get_parts, zext_encoding_name, zext_encoding_parts_t,
+    };
     let mut encoding: z_owned_encoding_t = std::mem::zeroed();
     assert_eq!(z_encoding_from_str(&mut encoding, ENCODED.as_ptr()), Z_OK);
     let mut parts: zext_encoding_parts_t = std::mem::zeroed();
@@ -4531,6 +4540,11 @@ unsafe fn encoding_parts() {
         Z_OK
     );
     assert!(parts.schema_len > 0, "the encoding's schema is read");
+    assert_eq!(
+        zext_encoding_name(wz_capi_pico::z_encoding_loan(&encoding)),
+        parts.mime,
+        "the name is the text the parts name"
+    );
     wz_capi_pico::z_encoding_drop(z_encoding_move(&mut encoding));
 }
 
@@ -7795,7 +7809,7 @@ impl TimeBasePair {
                 Z_OK,
                 "a session's links are read"
             );
-            links
+            links.counts
         };
         (
             read(self.pair.dialler()).dialled,
@@ -8008,11 +8022,7 @@ fn uncounted(f: impl FnOnce()) {
 
 /// The key of the dialling session's subscriber whose row of the key set pair's closed set names
 /// the set of the dialled link. Synthetic.
-#[cfg(all(
-    feature = "config-policy",
-    feature = "entity-link-table",
-    feature = "key-set-closed"
-))]
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
 const TABLE_KEY: &CStr = c"noheap/table/sub";
 
 /// The dialling session's link to the listener: the first it dials, its slot 0.
@@ -8029,11 +8039,7 @@ const DIALLED_LINK: u64 = 1;
 /// The sets of links of the key set pair's sessions: set 1, the dialled link, which the row of the
 /// subscriber on `TABLE_KEY` names. Static, since a config borrows its sets for as long as a
 /// session opened from it stands.
-#[cfg(all(
-    feature = "config-policy",
-    feature = "entity-link-table",
-    feature = "key-set-closed"
-))]
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
 static LINK_SETS: [wz_capi_pico::link_sets::zext_link_set_t; 1] =
     [wz_capi_pico::link_sets::zext_link_set_t {
         slots: DIALLED_LINK,
@@ -8459,11 +8465,7 @@ unsafe fn state_key_set(config: &mut wz_capi_pico::z_owned_config_t) {
 
 /// Declare a subscriber stating no set on the key whose row of the key set names a set, on the
 /// pair's dialler, and undeclare it.
-#[cfg(all(
-    feature = "config-policy",
-    feature = "entity-link-table",
-    feature = "key-set-closed"
-))]
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
 unsafe fn declared_by_the_table(pair: &Pair) {
     let mut closure = pipe_pair::sample_closure(&pair.counts);
     let mut subscriber: wz_capi_pico::z_owned_subscriber_t = std::mem::zeroed();

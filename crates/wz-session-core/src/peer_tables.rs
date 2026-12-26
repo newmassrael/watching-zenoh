@@ -559,42 +559,6 @@ impl PeerTables<Lent> {
     }
 }
 
-#[cfg(feature = "alloc")]
-impl PeerTables<crate::bounded::OnUse> {
-    /// Empty tables, for a peer that has said nothing yet, each of at most the rows `rows` states,
-    /// under the build's bound, none taking memory until its first row; the keys of every row
-    /// counted against `keys`, the session's key budget; held to `limits` as
-    /// [`PeerTables::limit_to`] holds them. What the peer writes by its own choice (its aliases,
-    /// its declarations, their repeats, its interests) takes its rows at its first value too, each
-    /// a row of its kind of the session's bounds that `keys` holds, so there is no pool to hand
-    /// them. Nothing is taken, so nothing is refused here: a row past a table's count, or one the
-    /// allocator or the budget has no room for, is refused when the peer asks for it.
-    pub fn counted(
-        keys: crate::on_use::BudgetKeys,
-        rows: PeerRows,
-        limits: &crate::limits::SessionLimits,
-    ) -> Self {
-        let mut tables = Self::default();
-        tables.count_rows(keys, rows, limits);
-        tables
-    }
-
-    /// Count tables of no rows ([`PeerTables::init_in`]) the rows `rows` states where they lie,
-    /// hand them `keys` to count their rows' keys against and hold them to `limits`: what
-    /// [`Self::counted`] makes, without the tables being a value of their own. Rows of queries
-    /// answered that the tables held are let go.
-    pub fn count_rows(
-        &mut self,
-        keys: crate::on_use::BudgetKeys,
-        rows: PeerRows,
-        limits: &crate::limits::SessionLimits,
-    ) {
-        self.keep_keys_in(keys);
-        self.finals = FinalHolds::over(crate::bounded::BoundedVec::counted(rows.finals));
-        self.limit_to(limits);
-    }
-}
-
 /// Whether this build's lent tables keep what a peer writes in pools a session's faces share
 /// (`peer-row-pools`): an engine that lends no pool where it is off reads this as a constant, so
 /// the code that sizes and lends them is not in its text.
@@ -611,18 +575,20 @@ pub const KEEPS_INTEREST_ROWS: bool = cfg!(all(
 ));
 
 /// How many rows each kind of what the peers of one session write by their own choice is lent
-/// ([`lend_peer_pools`]): one pool of each kind, which every face of the session shares.
+/// ([`lend_peer_pools`]): one pool of each kind, which every face of the session shares. `N` is what
+/// a number of them is counted in: a plan that keeps them for every shape of session keeps them
+/// narrower than an address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PeerPoolRows {
+pub struct PeerPoolRows<N = usize> {
     /// The peers' keyexpr aliases (`SESSION_MAX_PEER_KEYEXPR_ALIASES`).
-    pub aliases: usize,
+    pub aliases: N,
     /// The peers' declarations of one kind (`SESSION_MAX_REMOTE_DECLS`): the subscribers, the
     /// queryables and the tokens each this many, and with `alloc` the repeats of the subscribers
     /// and of the queryables each this many, as a repeat is an id its kind's table holds.
-    pub remote_decls: usize,
+    pub remote_decls: N,
     /// The peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`); none in a build
     /// without `interest-future`.
-    pub interests: usize,
+    pub interests: N,
 }
 
 /// The kind of row of the peer's keyexpr aliases: a key's place and, where the region policy keeps
@@ -1229,18 +1195,41 @@ impl<P: Storage> PeerTables<P> {
 /// peer's declarations, written by the one writer of the declarations a node relays.
 #[cfg(feature = "declare-relay")]
 impl<P: Storage> PeerTables<P> {
-    /// What the peer declared and asked, as the messages that say each of it again, under `form`,
-    /// and the tables keep none of it: its keyexpr aliases first, so a later message of the peer's
+    /// What the peer declared and asked ([`Self::say_again`]), and the tables keep none of it
+    /// ([`Self::forget_said`]): what a reader that takes the face's link over from the session is
+    /// handed, so that each of these has one holder, as the session's router is a face whose peer
+    /// spoke to the session first.
+    pub fn hand_over(
+        &mut self,
+        form: crate::policy::DeclareQosExt,
+    ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
+        let said = self.say_again(form);
+        self.forget_said();
+        said
+    }
+
+    /// Keep nothing of what the peer declared and asked ([`Self::say_again`]). What the tables keep
+    /// of the session's own side (its id space, its zid) and the queries the peer is owed stay.
+    pub fn forget_said(&mut self) {
+        let keys = &self.keys;
+        self.subscribers.forget_aliases(keys);
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        self.subscribers.forget_interests(keys);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            self.remote.forget(keys, kind);
+        }
+        self.remote.final_forgotten();
+    }
+
+    /// What the peer declared and asked, as the messages that say each of it again, under `form`:
+    /// its keyexpr aliases first, so a later message of the peer's
     /// that names one is read by whoever reads these; each entity it declared, named by its whole
     /// key and by the id it declared it under; the FUTURE half of each subscriber Interest it
     /// asked, whose CURRENT half was answered; and the end of its initial declarations where it
     /// sent one. Rows that missed a declaration of the peer's hand over an entity on every key in
-    /// its place, as they reach every key themselves. What a reader that takes the face's link over from the session is handed, so that
-    /// each of these has one holder: the session's router, made over a face whose peer spoke to
-    /// the session first. What the tables keep of the session's own side (its id space, its zid)
-    /// and the queries the peer is owed stay.
-    pub fn hand_over(
-        &mut self,
+    /// its place, as they reach every key themselves.
+    pub fn say_again(
+        &self,
         form: crate::policy::DeclareQosExt,
     ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
         use crate::lent_control::LentDeclaration;
@@ -1313,13 +1302,6 @@ impl<P: Storage> PeerTables<P> {
                 said.push(NetworkMessage::Interest(interest));
             }
         }
-        self.subscribers.forget_aliases(keys);
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        self.subscribers.forget_interests(keys);
-        for kind in KINDS {
-            self.remote.forget(keys, kind);
-        }
-        self.remote.final_forgotten();
         said
     }
 }
@@ -3622,211 +3604,6 @@ mod lent_tests {
             keys.counts().used,
             0,
             "tables dropped give every block back"
-        );
-    }
-}
-
-#[cfg(all(test, feature = "alloc"))]
-mod on_use_tests {
-    //! The tables of a peer of the on-use policy: made with their counts and no memory, each takes
-    //! its rows at its first value and refuses past its count, and the keys of what the peer
-    //! declares are counted against the session's key budget.
-    use super::lent_tests::rows;
-    use super::*;
-    use crate::bounded::OnUse;
-    use crate::limits::SessionLimits;
-    use crate::on_use::KeyBudget;
-    use crate::sample::QosLevel;
-
-    /// A key budget of `bytes` the test leaks, so it outlives every table and key counted against
-    /// it.
-    fn budget(bytes: usize) -> &'static KeyBudget {
-        std::boxed::Box::leak(std::boxed::Box::new(KeyBudget::new(
-            bytes,
-            SessionLimits::defaults().max_keyexpr_bytes_held(),
-        )))
-    }
-
-    /// A peer's tables of `rows`, their keys counted against `budget`.
-    fn counted(rows: PeerRows, budget: &'static KeyBudget) -> PeerTables<OnUse> {
-        // SAFETY: the budget is leaked, so it neither moves nor goes while the tables and their keys
-        // live.
-        let keys = unsafe { budget.keys() };
-        PeerTables::<OnUse>::counted(keys, rows, &SessionLimits::defaults())
-    }
-
-    /// One `Final` counted: the next query is refused while it is owed, and letting go of it keeps
-    /// the row it took. Turned red by tables made with the build's bounds rather than the counts
-    /// `PeerTables::counted` is handed.
-    #[test]
-    fn on_use_peer_tables_refuse_past_their_counts_and_keep_their_rows_across_a_drain() {
-        let mut tables = counted(rows(1), budget(256));
-        assert!(tables.finals.has_room());
-        assert!(tables.finals.arrive(PEER_LINK, 1, 0));
-        let _ = tables
-            .finals
-            .keeping_finals(|finals| finals.end_owing(PEER_LINK, 1, QosLevel::DEFAULT));
-        assert!(!tables.finals.has_room(), "one row of Finals");
-        let mut owed = 0;
-        tables.finals.take_owed(PEER_LINK, |_, _| owed += 1);
-        assert_eq!(owed, 1);
-        assert!(tables.finals.has_room());
-    }
-
-    /// What a peer declares keeps its key counted against the session's budget, as the key arena
-    /// would count its block, and reads back as it was declared; forgetting the peer gives every
-    /// key's bytes back. Turned red by tables that are not handed the budget (a peer's key is then
-    /// refused), or by a key whose bytes the budget does not get back.
-    #[cfg(all(feature = "codec-declare", feature = "declare-subscriber"))]
-    #[test]
-    fn an_on_use_peers_keys_are_counted_against_the_budget_and_given_back() {
-        use crate::key_arena::block_bytes;
-        use crate::transport_profile::owned::DeclareOwnedVariant;
-        use wz_session_core_test_support as fx;
-
-        let budget = budget(256);
-        let mut tables = counted(rows(1), budget);
-        tables.subscribers.absorb_declare(
-            &tables.keys,
-            &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(3, "demo/alias")),
-            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
-        );
-        let mut table = crate::declare::subscriber::RemoteSubscriberTable::<
-            crate::decl_sink::BoxedDeclSink,
-            crate::decl_sink::BoxedUndeclSink,
-        >::default();
-        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
-        table.dispatch_declare(
-            tables.remote_subscribers_mut(),
-            &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
-                1,
-                0,
-                Some("demo/sub/x"),
-            )),
-            &none,
-        );
-        assert_eq!(
-            tables
-                .subscribers
-                .resolve_inbound_mapping(&tables.keys, 3)
-                .as_deref(),
-            Some("demo/alias")
-        );
-        assert!(tables.remote_subscribers().has_matching("demo/sub/x"));
-        let blocks = block_bytes("demo/alias".len()).expect("short")
-            + block_bytes("demo/sub/x".len()).expect("short");
-        assert_eq!(
-            budget.counts().used,
-            blocks,
-            "each key counted as its block"
-        );
-        tables.forget_peer();
-        assert_eq!(
-            budget.counts().used,
-            0,
-            "a forgotten peer gives every key's bytes back"
-        );
-    }
-
-    /// A peer's repeat of a subscriber keyexpr it declared is kept as an alias, whose rows are
-    /// taken at the first alias: where the allocator has none, the repeat is refused whole and
-    /// counted before its key is made, so no id stands that the application was not told of.
-    /// Turned red by a repeat bound before its alias's rows are taken (it would stand, its alias
-    /// lost), or by one whose key is made first (the budget would count a refused key).
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "declare-subscriber",
-        feature = "declaration-repeats-once"
-    ))]
-    #[test]
-    fn an_on_use_subscriber_repeat_with_no_alias_row_is_refused_whole() {
-        use crate::transport_profile::owned::DeclareOwnedVariant;
-        use wz_session_core_test_support as fx;
-
-        let budget = budget(256);
-        let mut tables = counted(rows(1), budget);
-        let mut table = crate::declare::subscriber::RemoteSubscriberTable::<
-            crate::decl_sink::BoxedDeclSink,
-            crate::decl_sink::BoxedUndeclSink,
-        >::default();
-        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
-        let declare = |id| {
-            DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
-                id,
-                0,
-                Some("demo/sub/x"),
-            ))
-        };
-        let (first, repeat) = (declare(1), declare(2));
-        table.dispatch_declare(tables.remote_subscribers_mut(), &first, &none);
-        assert_eq!(tables.remote_subscribers().declared_count(), 1);
-        crate::test_heap::refused(|| {
-            table.dispatch_declare(tables.remote_subscribers_mut(), &repeat, &none);
-        });
-        assert_eq!(
-            tables.remote_subscribers().declared_count(),
-            1,
-            "the repeat is not bound"
-        );
-        assert_eq!(
-            tables.remote_subscribers().refusals(),
-            1,
-            "it is counted as refused"
-        );
-        assert_eq!(budget.counts().refused, 0, "its key was never made");
-        table.dispatch_declare(tables.remote_subscribers_mut(), &repeat, &none);
-        assert_eq!(
-            tables.remote_subscribers().declared_count(),
-            2,
-            "CONTROL: with the allocator's rows the repeat is bound"
-        );
-    }
-
-    /// The queryable side of the repeat above: a repeat whose alias finds no row is refused whole
-    /// and counted before its key is made. Turned red as that test is.
-    #[cfg(all(feature = "codec-declare", feature = "declaration-repeats-once"))]
-    #[test]
-    fn an_on_use_queryable_repeat_with_no_alias_row_is_refused_whole() {
-        use crate::transport_profile::owned::DeclareOwnedVariant;
-        use wz_session_core_test_support as fx;
-
-        let budget = budget(256);
-        let mut tables = counted(rows(1), budget);
-        let mut table = crate::declare::queryable::RemoteQueryableTable::<
-            crate::decl_sink::BoxedDeclSink,
-            crate::decl_sink::BoxedUndeclSink,
-        >::default();
-        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
-        let declare = |id| {
-            DeclareOwnedVariant::CodecZenohDeclQueryable(fx::decl_queryable(
-                id,
-                0,
-                Some("demo/q/x"),
-            ))
-        };
-        let (first, repeat) = (declare(1), declare(2));
-        table.dispatch_declare(tables.remote_queryables_mut(), &first, &none);
-        assert_eq!(tables.remote_queryables().declared_count(), 1);
-        crate::test_heap::refused(|| {
-            table.dispatch_declare(tables.remote_queryables_mut(), &repeat, &none);
-        });
-        assert_eq!(
-            tables.remote_queryables().declared_count(),
-            1,
-            "the repeat is not bound"
-        );
-        assert_eq!(
-            tables.remote_queryables().refusals(),
-            1,
-            "it is counted as refused"
-        );
-        assert_eq!(budget.counts().refused, 0, "its key was never made");
-        table.dispatch_declare(tables.remote_queryables_mut(), &repeat, &none);
-        assert_eq!(
-            tables.remote_queryables().declared_count(),
-            2,
-            "CONTROL: with the allocator's rows the repeat is bound"
         );
     }
 }

@@ -71,7 +71,7 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           each a count from 1 to MAX_PARALLELISM / MAX_MEM_GB.
                                           Absent, bx's defaults and what it learned
 
-Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
+Every value is on one line (the floor interpreter's reader, `decl_toml.read_decl_toml`).
 `wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`,
 `wz-lanes/4` added `cadence`, `wz-lanes/5` the cadence "change" and `cadence_reason`,
 `wz-lanes/6` `resources` and `shards`, and `wz-lanes/7` took `shards` back: how many
@@ -116,7 +116,7 @@ from typing import Callable, NamedTuple
 # The floor interpreter's TOML reader is a sibling; the callers may run this isolated (`-I`).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_tree import MemoryTree, glob_regex  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 import row_table  # noqa: E402
 
 DECL_PATH = "scripts/lib/lanes.toml"

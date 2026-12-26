@@ -443,7 +443,7 @@ No old path stays beside the new one: at PA-5 none of these exists.
 | the limit `PAYLOAD_CHAIN_PIECES` and its use in `crates/wz-session-core/src/byte_run.rs:28, 538` | `deploy/Kconfig.limits`, `deploy/wz-config.toml`, the generated `caps_generated.rs`, `caps_binding_generated.rs`, `limits_generated.rs`, `items_generated.rs` | PA-3 |
 | every block the session's thread takes for no entity (the inventory's findings) | found at PA-4 | PA-4 |
 | the limits `PAYLOAD_SMALL_BLOCK_BYTES`, `PAYLOAD_MEDIUM_BLOCK_BYTES`, `HELD_SMALL_PAYLOAD_BLOCKS`, `HELD_MEDIUM_PAYLOAD_BLOCKS`, `HELD_LARGE_PAYLOAD_BLOCKS`, for one, `HELD_PAYLOAD_BYTES` | the same files, `crates/wz-session-core/src/caps.rs:360-389`, the profiles under `configs/profiles/`, the Zephyr fragments, `deploy/zephyr-mcu-speed/src/main.c`'s three `BUILD_ASSERT`s | PA-5 |
-| the object-pool kinds `ZEXT_OBJECT_POOL_KIND_*_PAYLOAD_BLOCK` (24, 25, 26), read from then on as one kind in bytes | `crates/wz-capi-core/include/zext/memory.h:54-66, 521-523`, `crates/wz-capi-pico/src/object_pool.rs`, `config_limits.rs` | PA-5 |
+| the object-pool kinds `ZEXT_OBJECT_POOL_KIND_*_PAYLOAD_BLOCK` (24, 25, 26), read from then on as one kind in bytes | `crates/wz-capi-port/include/zext/memory.h:54-66, 521-523`, `crates/wz-capi-pico/src/object_pool.rs`, `config_limits.rs` | PA-5 |
 
 `LARGEST_MESSAGE` and `LARGEST_BLOCK` stay: they are E, the element a reservation holds (3.10).
 The tests that name these are rewritten in the step that deletes them: `process_pool.rs`'s

@@ -29,6 +29,9 @@
 
 #![cfg_attr(not(any(test, feature = "runtime-tokio")), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // runtime-tokio and runtime-coop are two runtimes a build may hold together. They used to be
 // refused together by a `compile_error!` ("pick one per deploy"), on the ground that Cargo
 // features are additive and cannot say "exactly one". That is the same thing a feature of the

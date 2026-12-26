@@ -9,6 +9,25 @@
 
 #![cfg(feature = "log-sink")]
 
+use wz_test_panics as _;
+
+// The program's sessions, on its own time and over its own streams.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[path = "support/program_streams.rs"]
+mod streams;
+#[cfg(all(
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[path = "support/program_world.rs"]
+mod world;
+
 use std::cell::Cell;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -351,10 +370,17 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
 /// An open whose endpoint refuses the dial tells the library's log why, named by the endpoint,
 /// and the record reaches the sink by the open's return. Turned red by a refusal kept with no
 /// record, or a record left in the ring past the open.
-#[cfg(feature = "peer")]
+#[cfg(all(
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 #[test]
-#[cfg(feature = "link-tcp")]
 fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
+    use streams::{Answers, Streams};
     use wz_capi_pico::{
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
         z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
@@ -363,11 +389,8 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    let locator = std::ffi::CString::new(format!(
-        "tcp/127.0.0.1:{}",
-        wz_host_test_support::free_port()
-    ))
-    .expect("no NUL");
+    let streams = Streams::new();
+    streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
     // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
     let opened = unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -376,14 +399,15 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
             zp_config_insert(
                 z_config_loan_mut(&mut cfg),
                 Z_CONFIG_CONNECT_KEY,
-                locator.as_ptr()
+                Streams::LOCATOR.as_ptr()
             ),
             Z_OK
         );
+        streams.carry(&mut cfg);
         let mut session: z_owned_session_t = std::mem::zeroed();
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
     };
-    assert_ne!(opened, Z_OK, "nothing listens on the port");
+    assert_ne!(opened, Z_OK, "the dial is refused");
     let link = kept.of("link");
     assert!(
         link.iter()
@@ -393,163 +417,69 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     unset();
 }
 
-/// In sessions the application drives, every record is handed on a drive thread: the listener's
-/// and the dialer's, each its session's opening thread, and the end of the dialer's link, which the
-/// listener's close makes and the dialer's step writes, reaches the sink. The ring is the
-/// process's and a delivery hands on whatever it holds, so that record is handed on by the
-/// dialer's step, or by the listener's close where its delivery began after the record was
-/// written. Turned red by a delivery on a thread of the library, or a link's end that tells the
-/// sink nothing.
+/// In sessions the application drives, every record is handed on their drive thread, the end of
+/// the dialler's link among them, which the listener's close makes and the dialler's step writes
+/// and hands on. Turned red by a delivery on a thread of the library, a step that hands nothing
+/// on, or a link's end that tells the sink nothing.
 #[cfg(all(
     feature = "peer",
-    feature = "multi-thread",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 #[test]
-#[cfg(feature = "link-tcp")]
-fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads() {
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-    use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
-    use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
+fn in_sessions_the_application_drives_records_are_handed_on_their_drive_thread() {
+    use streams::Streams;
+    use world::{Node, World};
     use wz_capi_pico::{
-        z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-        z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-        zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+        z_config_default, z_owned_config_t, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     };
-
-    /// A session the application drives, of one locator under `key`, opened on this thread.
-    unsafe fn open_driven(key: u8, locator: &CStr) -> z_owned_session_t {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
-            Z_OK
-        );
-        assert_eq!(
-            zext_config_set_drive(z_config_loan_mut(&mut cfg), ZEXT_DRIVE_APPLICATION),
-            Z_OK
-        );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
-        session
-    }
-
-    /// Tells the listener to close when dropped.
-    struct CloseOnDrop(Arc<AtomicBool>);
-    impl Drop for CloseOnDrop {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
 
     let _alone = alone();
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    let locator = Arc::new(
-        std::ffi::CString::new(format!(
-            "tcp/127.0.0.1:{}",
-            wz_host_test_support::free_port()
-        ))
-        .expect("no NUL"),
-    );
-    let (listening, close) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let listener = {
-        let (locator, listening, close) = (locator.clone(), listening.clone(), close.clone());
-        std::thread::spawn(move || {
-            // SAFETY: a session of this thread, stepped and closed on it alone.
-            unsafe {
-                let mut session = open_driven(Z_CONFIG_LISTEN_KEY, &locator);
-                listening.store(true, Ordering::SeqCst);
-                while !close.load(Ordering::SeqCst) {
-                    zext_session_step(z_session_loan(&session), 10, std::ptr::null_mut());
-                }
-                z_close(z_session_loan_mut(&mut session), std::ptr::null());
-                z_session_drop(z_session_move(&mut session));
-            }
-            std::thread::current().id()
-        })
+    let world = World::new();
+    let streams = Streams::new();
+    let open = |key: u8| -> Node {
+        // SAFETY: a config of this frame, which the open consumes.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            streams
+                .open_with(&world, &mut cfg, &[(key, Streams::LOCATOR)])
+                .expect("a session of the world opens")
+        }
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !listening.load(Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "the listener did not open");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let dialer = {
-        let (locator, close) = (locator.clone(), close.clone());
-        std::thread::spawn(move || {
-            // The listener is let go of however the dialer ends, so a failed dialer fails the
-            // test rather than leaving it waiting on the listener's thread.
-            let _close = CloseOnDrop(close.clone());
-            // SAFETY: a session of this thread, stepped and closed on it alone.
-            unsafe {
-                let mut session = open_driven(Z_CONFIG_CONNECT_KEY, &locator);
-                // The listener closes once the dialer's link is up, and the link's end is told on
-                // one of the dialer's steps.
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let mut report = zext_session_step_report_t::default();
-                while report.faces_up == 0 {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the dialer's link did not come up"
-                    );
-                    zext_session_step(z_session_loan(&session), 10, &mut report);
-                }
-                close.store(true, Ordering::SeqCst);
-                // A build that keeps no row of its links has no locator to name the ended link by.
-                let ended = if cfg!(feature = "connectivity") {
-                    format!(
-                        "link to {} ended: ",
-                        locator.to_str().expect("a locator of ASCII")
-                    )
-                } else {
-                    "a link ended: closed by the peer".to_owned()
-                };
-                while !kept
-                    .of("link")
-                    .iter()
-                    .any(|seen| seen.message.starts_with(&ended))
-                {
-                    assert!(
-                        Instant::now() < deadline,
-                        "no link's end reached the sink on the dialer's step: {:?}",
-                        kept.of("link")
-                    );
-                    zext_session_step(z_session_loan(&session), 10, std::ptr::null_mut());
-                }
-                z_close(z_session_loan_mut(&mut session), std::ptr::null());
-                z_session_drop(z_session_move(&mut session));
-            }
-            std::thread::current().id()
-        })
+    let listener = open(Z_CONFIG_LISTEN_KEY);
+    let dialler = open(Z_CONFIG_CONNECT_KEY);
+    world.until("the dialler's link to come up", || {
+        world.faces_up(&dialler) == 1
+    });
+    world.close(listener);
+    // A build that keeps no row of its links has no locator to name the ended link by.
+    let ended = if cfg!(feature = "connectivity") {
+        format!("link to {} ended: ", Streams::LOCATOR.to_string_lossy())
+    } else {
+        "a link ended: closed by the peer".to_owned()
     };
-    let dialer = dialer.join().expect("the dialer ran");
-    let listener = listener.join().expect("the listener ran");
+    world.until("the link's end to reach the sink on a step", || {
+        kept.of("link")
+            .iter()
+            .any(|seen| seen.message.starts_with(&ended))
+    });
+    let here = std::thread::current().id();
     let records = kept
         .records
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    assert!(!records.is_empty());
     for seen in &records {
-        assert!(
-            seen.thread == dialer || seen.thread == listener,
-            "handed on a thread no session is driven on: {seen:?}"
-        );
+        assert_eq!(seen.thread, here, "handed on another thread: {seen:?}");
     }
-    // Which of the two hands the end on is the schedule's: the listener's close delivers whatever
-    // the ring holds, the dialer's record among it where its step wrote it first.
-    assert!(
-        records.iter().any(|seen| seen.message.contains("ended: ")),
-        "the dialer's link's end reached the sink on a drive thread: {records:?}"
-    );
+    world.close(dialler);
     unset();
 }

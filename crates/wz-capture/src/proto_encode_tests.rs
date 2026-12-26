@@ -1026,9 +1026,13 @@ fn the_output_is_bounded() {
     let values = format!(r#"{{"a":"{}"}}"#, "AAAA".repeat(groups));
     let e = value_error("M", &schema, &values);
     assert!(e.reason.contains("more than"), "{}", e.reason);
-    // Exactly at the bound (less the tag and length) is fine.
-    let ok = format!(r#"{{"a":"{}"}}"#, "AAAA".repeat(1000));
-    assert_eq!(run("M", &schema, &ok).expect("encodes").len(), 3000 + 1 + 2);
+    // At the bound, with a tag and four bytes of length, and one byte past it.
+    let schema = m(P3, "string a = 1;");
+    let text = |len: usize| format!(r#"{{"a":"{}"}}"#, "x".repeat(len));
+    let built = run("M", &schema, &text(MAX_ENCODED_BYTES - 5));
+    assert_eq!(built.map(|b| b.len()), Ok(MAX_ENCODED_BYTES));
+    let e = value_error("M", &schema, &text(MAX_ENCODED_BYTES - 4));
+    assert_eq!(e.path, "/a");
 }
 
 // ---- the schema's own refusals come first ----------------------------------
@@ -1213,4 +1217,81 @@ fn the_json_writer_and_a_programs_payload_write_one_message_alike() {
         Err(EncodeError::Value(_))
     ));
     assert!(payload.set("small", Given::Unsigned(256)).is_err());
+}
+
+/// Base64 is decoded a run of characters at a time, so every remainder is held at
+/// every length from nothing to past two runs: the same bytes given as a string.
+#[test]
+fn bytes_of_every_length_are_the_bytes_of_the_same_text() {
+    for groups in 0..=130 {
+        for (tail, text) in [
+            ("", ""),
+            ("QQ", "A"),
+            ("QQ==", "A"),
+            ("QUI", "AB"),
+            ("QUI=", "AB"),
+        ] {
+            let bytes = format!("{{\"v\":\"{}{tail}\"}}", "QUJD".repeat(groups));
+            let string = format!("{{\"v\":\"{}{text}\"}}", "ABC".repeat(groups));
+            assert_eq!(
+                run("M", &format!("{P3}message M {{ bytes v = 1; }}"), &bytes),
+                run("M", &format!("{P3}message M {{ string v = 1; }}"), &string),
+                "{groups} groups and {tail:?}"
+            );
+        }
+    }
+}
+
+/// A length is stated before the bytes it counts, at every level: the bytes are
+/// those a writer gets that builds the innermost message first and copies it
+/// outwards, on both sides of the lengths that take one more byte.
+#[test]
+fn every_nested_length_is_that_of_the_bytes_after_it() {
+    let schema = format!("{P3}message M {{ string s = 1; M m = 2; }}");
+    let delimited = |tag: u8, bytes: &[u8]| {
+        let mut out = alloc::vec![tag];
+        let mut length = bytes.len();
+        while length >= 0x80 {
+            out.push((length & 0x7f) as u8 | 0x80);
+            length >>= 7;
+        }
+        out.push(length as u8);
+        out.extend_from_slice(bytes);
+        out
+    };
+    for size in (115..135).chain(16_370..16_390) {
+        let text = "x".repeat(size);
+        let mut values = format!("{{\"s\":\"{text}\"}}");
+        let mut want = delimited(0x0A, text.as_bytes());
+        for _ in 0..4 {
+            values = format!("{{\"m\":{values},\"s\":\"y\"}}");
+            let inner = delimited(0x12, &want);
+            want = delimited(0x0A, b"y");
+            want.extend_from_slice(&inner);
+        }
+        assert!(run("M", &schema, &values) == Ok(want), "a text of {size}");
+    }
+}
+
+/// Entries are judged as they are given and written by key, each with all it
+/// holds: here messages, one of which holds a map of its own out of order.
+#[test]
+fn map_entries_move_whole_into_key_order() {
+    assert_eq!(
+        enc(
+            "M",
+            &format!("{P3}message M {{ map<int32, M> m = 1; string s = 2; }}"),
+            r#"{"s":"z","m":{"9":{"s":"i"},"-1":{"m":{"2":{},"1":{}}},"3":{}}}"#,
+        ),
+        concat!(
+            "0a19",
+            "08ffffffffffffffffff01",
+            "120c",
+            "0a0408011200",
+            "0a0408021200",
+            "0a0408031200",
+            "0a0708091203120169",
+            "12017a",
+        )
+    );
 }

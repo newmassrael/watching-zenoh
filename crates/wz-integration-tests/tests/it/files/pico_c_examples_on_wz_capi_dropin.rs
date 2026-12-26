@@ -2451,7 +2451,7 @@ fn pico_zsub_source_on_wz_capi_receives_from_a_real_pico_declared_publisher() {
         let run = wildcard_subscriber_against_a_declared_publisher(
             "z_sub.c on wz-capi-pico (wildcard)",
             &dropin,
-            EXCHANGE_TIMEOUT,
+            Listen::ForThePublisher,
         );
         assert!(
             run.delivered,
@@ -2482,7 +2482,7 @@ fn pico_zsub_source_on_wz_capi_receives_from_a_real_pico_declared_publisher() {
     let oracle = wildcard_subscriber_against_a_declared_publisher(
         "REAL pico z_sub (wildcard)",
         &zenoh_pico_cli_binary("z_sub"),
-        PRESET_SILENCE,
+        Listen::PastThePublisher,
     );
     assert!(
         oracle.reached_puts && !oracle.delivered,
@@ -2502,7 +2502,7 @@ fn pico_zsub_source_on_wz_capi_receives_from_a_real_pico_declared_publisher() {
     let run = wildcard_subscriber_against_a_declared_publisher(
         "z_sub.c on wz-capi-pico (wildcard)",
         &dropin,
-        PRESET_SILENCE,
+        Listen::PastThePublisher,
     );
     assert!(
         run.reached_puts,
@@ -2522,10 +2522,18 @@ fn pico_zsub_source_on_wz_capi_receives_from_a_real_pico_declared_publisher() {
     );
 }
 
-/// How long a subscriber that should hear nothing is listened to after the publisher has ended.
-/// Everything the publisher sent left it before it exited, and on a loopback link a sample it
-/// sent is printed within milliseconds, so this bounds a delivery already in flight.
-const PRESET_SILENCE: Duration = Duration::from_secs(3);
+/// What the subscriber of [`wildcard_subscriber_against_a_declared_publisher`] is waited to hear.
+#[derive(Clone, Copy)]
+enum Listen {
+    /// The declared publisher's key.
+    ForThePublisher,
+    /// Two plain puts made one after the other once the publisher has ended, which no write filter
+    /// holds back. What the publisher sent was in the subscriber's socket before the first of them
+    /// was, and the subscriber reads every link that has something each time round, so once it has
+    /// printed the first there is nothing of the publisher's left to read, and once it has printed
+    /// the second it has printed all it read before.
+    PastThePublisher,
+}
 
 /// What one wildcard subscriber heard from the REAL zenoh-pico declared publisher.
 struct DeclaredPublisherRun {
@@ -2540,11 +2548,11 @@ struct DeclaredPublisherRun {
 /// Run `subscriber` (a `z_sub` that takes zenoh-pico's CLI arguments) as a peer listening on a
 /// fresh loopback port and subscribed to `demo/**`, then the REAL zenoh-pico `z_pub` as a client
 /// of it, declaring `demo/declared/leg14` and putting four times; after the publisher has
-/// ended, listen for its key for `listen`.
+/// ended, listen for its key as `listen` says.
 fn wildcard_subscriber_against_a_declared_publisher(
     label: &str,
     subscriber: &std::path::Path,
-    listen: Duration,
+    listen: Listen,
 ) -> DeclaredPublisherRun {
     let z_pub = zenoh_pico_cli_binary("z_pub");
     let reservation = PortReservation::pick();
@@ -2561,7 +2569,7 @@ fn wildcard_subscriber_against_a_declared_publisher(
         Command::new("stdbuf")
             .args(["-oL", "-eL"])
             .arg(subscriber)
-            .args(["-l", &endpoint, "-m", "peer", "-k", "demo/**", "-n", "1"])
+            .args(["-l", &endpoint, "-m", "peer", "-k", "demo/**"])
             .stdout(Stdio::from(writer))
             .stderr(Stdio::from(sub_out.try_clone().expect("dup stderr handle")))
             .spawn()
@@ -2594,10 +2602,35 @@ fn wildcard_subscriber_against_a_declared_publisher(
          --- {label} stdout+stderr: the listener's side of the same attempt ---\n{}",
         read_captured(&mut sub_out)
     );
-    let (delivered, subscriber) = match wait_for_substring(&mut sub_out, key, listen) {
-        Ok(captured) => (true, captured),
-        Err(captured) => (false, captured),
+    let subscriber = match listen {
+        Listen::ForThePublisher => wait_for_substring(&mut sub_out, key, EXCHANGE_TIMEOUT)
+            .unwrap_or_else(|captured| captured),
+        Listen::PastThePublisher => {
+            let mut heard = String::new();
+            for fence in ["demo/past/first", "demo/past/second"] {
+                let put = Command::new(zenoh_pico_cli_binary("z_put"))
+                    .args(["-e", &endpoint, "-m", "client", "-k", fence, "-v", "past"])
+                    .output_bounded()
+                    .expect("run the real zenoh-pico z_put");
+                assert!(
+                    put.status.success(),
+                    "z_put on {fence} exited {:?}\n--- its stdout ---\n{}",
+                    put.status,
+                    String::from_utf8_lossy(&put.stdout)
+                );
+                heard = wait_for_substring(&mut sub_out, fence, EXCHANGE_TIMEOUT).unwrap_or_else(
+                    |captured| {
+                        panic!(
+                            "{label} never heard the plain put on {fence}, so its silence about \
+                             {key} says nothing\n--- {label} stdout+stderr ---\n{captured}"
+                        )
+                    },
+                );
+            }
+            heard
+        }
     };
+    let delivered = subscriber.contains(key);
     graceful_terminate(sub.child_mut(), Duration::from_secs(5));
     DeclaredPublisherRun {
         delivered,

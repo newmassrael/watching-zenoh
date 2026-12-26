@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
 
-use wz_runtime_coop::session_drive::Locator;
+use wz_runtime_coop::session_drive::{Locator, PortLocator};
 
 /// The locators a session's ports are reached at: by a node on this host and by one beside it,
 /// which differ by the loopback addresses an unspecified port stands for.
@@ -27,11 +27,11 @@ impl Advertised {
     /// The locators of the ports `listening`, as bound. A port bound to the unspecified address
     /// stands for the host's addresses (`wz_host_net::link_interfaces::expand_unspecified`), and
     /// for none when they cannot be read; a locator two ports name is listed once.
-    pub(crate) fn of(listening: impl Iterator<Item = Locator>) -> Self {
-        let listening: Vec<Locator> = listening.collect();
+    pub(crate) fn of<'a>(listening: impl Iterator<Item = PortLocator<'a>>) -> Self {
+        let listening: Vec<PortLocator<'a>> = listening.collect();
         let local = if listening
             .iter()
-            .any(|locator| end_of(*locator).is_some_and(|at| at.ip().is_unspecified()))
+            .any(|port| end_of(port.at()).is_some_and(|at| at.ip().is_unspecified()))
         {
             wz_host_net::link_interfaces::local_addresses().unwrap_or_default()
         } else {
@@ -42,11 +42,11 @@ impl Advertised {
 
     /// [`Self::of`] on a host whose addresses are `local`, so the reading is testable on any
     /// host.
-    fn on(listening: &[Locator], local: &[IpAddr]) -> Self {
+    fn on(listening: &[PortLocator<'_>], local: &[IpAddr]) -> Self {
         let reached = |exclude_loopback: bool| {
             let mut texts: Vec<String> = Vec::new();
-            for locator in listening {
-                for text in expanded(*locator, local, exclude_loopback) {
+            for port in listening {
+                for text in expanded(*port, local, exclude_loopback) {
                     if !texts.contains(&text) {
                         texts.push(text);
                     }
@@ -73,16 +73,42 @@ fn end_of(locator: Locator) -> Option<SocketAddr> {
     None
 }
 
-/// The texts `locator` is reached at from a host whose addresses are `local`: one for each
-/// address an unspecified end stands for, and the locator's own text otherwise.
-fn expanded(locator: Locator, local: &[IpAddr], exclude_loopback: bool) -> Vec<String> {
-    let Some(at) = end_of(locator).filter(|at| at.ip().is_unspecified()) else {
-        return vec![locator.to_string()];
+/// The texts `port` is reached at from a host whose addresses are `local`: one for each
+/// address an unspecified end stands for, and the port's own text otherwise.
+fn expanded(port: PortLocator<'_>, local: &[IpAddr], exclude_loopback: bool) -> Vec<String> {
+    let Some(at) = end_of(port.at()).filter(|at| at.ip().is_unspecified()) else {
+        return vec![port.to_string()];
     };
     wz_host_net::link_interfaces::expand_unspecified(at, local, exclude_loopback)
         .into_iter()
-        .map(|end| with_end(locator, end).to_string())
+        .map(|end| port.reached_at(with_end(port.at(), end)).to_string())
         .collect()
+}
+
+/// A digest of the ports `listening`, as bound, with what their endpoints state, in their order:
+/// what says whether the list [`Advertised::of`] made of them last still stands, with no copy of
+/// them kept and nothing of the heap taken.
+#[cfg(feature = "router")]
+pub(crate) fn digest_of<'a>(listening: impl Iterator<Item = PortLocator<'a>>) -> u64 {
+    use core::fmt::Write;
+    use core::hash::Hasher;
+
+    struct Digest(std::hash::DefaultHasher);
+
+    impl Write for Digest {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+
+    let mut digest = Digest(std::hash::DefaultHasher::new());
+    for port in listening {
+        // A port's text holds no line end, so no two lists run together. The writer above
+        // refuses nothing.
+        let _ = writeln!(digest, "{port}");
+    }
+    digest.0.finish()
 }
 
 /// `locator` reaching `end` in place of its own end.
@@ -103,8 +129,14 @@ mod tests {
     use core::net::Ipv4Addr;
     use wz_runtime_coop::session_drive::LinkProto;
 
-    fn tcp(at: &str) -> Locator {
-        Locator::ip(LinkProto::Tcp, at.parse().expect("a socket address"))
+    fn tcp(at: &str) -> PortLocator<'static> {
+        stated(at, "")
+    }
+
+    /// The port bound to `at`, whose endpoint was written as `endpoint`.
+    fn stated<'a>(at: &str, endpoint: &'a str) -> PortLocator<'a> {
+        let at = Locator::ip(LinkProto::Tcp, at.parse().expect("a socket address"));
+        PortLocator::of(at, endpoint)
     }
 
     const LOCAL: [IpAddr; 2] = [
@@ -130,6 +162,47 @@ mod tests {
         let reached = Advertised::on(&[tcp("0.0.0.0:7447")], &LOCAL);
         assert_eq!(reached.remote, ["tcp/192.0.2.7:7447"]);
         assert_eq!(reached.local, ["tcp/127.0.0.1:7447", "tcp/192.0.2.7:7447"]);
+    }
+
+    /// What a port's endpoint states goes with each address the port is reached at, and its config
+    /// with none, as upstream names a listener
+    /// (`io/zenoh-link-commons/src/listener.rs` @ `value.endpoint.metadata(),`). Turned red by
+    /// a text written off the end alone.
+    #[cfg(feature = "endpoint-metadata")]
+    #[test]
+    fn a_ports_metadata_is_told_with_each_address_it_is_reached_at() {
+        let any = "tcp/0.0.0.0:0?prio=0-3#so_sndbuf=1";
+        let one = "tcp/192.0.2.9:0?prio=4-7";
+        let ports = [stated("0.0.0.0:7447", any), stated("192.0.2.9:7448", one)];
+        assert_eq!(
+            Advertised::on(&ports, &LOCAL).remote,
+            ["tcp/192.0.2.7:7447?prio=0-3", "tcp/192.0.2.9:7448?prio=4-7"]
+        );
+    }
+
+    /// The digest of a list of ports is another's where a port of it is bound again elsewhere, is
+    /// gone or is moved in the list, and the same where nothing changed. Turned red by a digest
+    /// that leaves a port out, or its end.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_digest_is_of_every_port_where_it_is_bound() {
+        let digest = |ports: &[&str]| digest_of(ports.iter().map(|at| tcp(at)));
+        let two = ["192.0.2.7:7447", "192.0.2.7:7448"];
+        assert_eq!(digest(&two), digest(&two), "CONTROL");
+        for other in [
+            &["192.0.2.7:7447", "192.0.2.7:7449"][..],
+            &["192.0.2.7:7448", "192.0.2.7:7447"],
+            &["192.0.2.7:7447"],
+            &[],
+        ] {
+            assert_ne!(digest(&two), digest(other), "{other:?}");
+        }
+        #[cfg(feature = "endpoint-metadata")]
+        assert_ne!(
+            digest_of([stated("192.0.2.7:7447", "tcp/192.0.2.7:0?prio=0-3")].into_iter()),
+            digest(&two[..1]),
+            "a port that states a band is another"
+        );
     }
 
     /// A text two ports expand to is listed once. Turned red by a list that appends each port's

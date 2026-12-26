@@ -69,7 +69,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   for main that reaches the host outside its crate's `tests/system` and did not on main (1g), the
   pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
-  as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
+  as its row of `scripts/lib/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
   no crate's tests waiting on the host outside the
@@ -98,23 +98,36 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   by its path (`conformance/differential-coop`, whose tests are lane E19) is
   asked where it names a `pub` item the change took or moved. Each is a unit
   of `[checks.land-forms]`, one package a unit, never two packages with
-  `--all-features` in one command. They compile after the landing, in the
-  postsubmit tier
-  (`scripts/lib/postsubmit_forms.py`): a turn compiles, at main's
-  tip, the red ones, those main's landings asked for and those of the
-  package that has waited longest, and keeps each answer by the digest of
-  the command and of every file it reads (`leg_forms.key_of`). Its units
+  `--all-features` in one command. They compile after the landing: bx judges the set
+  `[checks.postsubmit-forms]` at each landing (`[land] after` of `bx.toml`),
+  whose plan (`scripts/lib/postsubmit_forms.py`) asks for the forms the
+  landing reaches, the red ones and those of the packages that have waited
+  longest, each by the digest of the command and of every file it reads
+  (`leg_forms.key_of`). Its units
   ask for the fleet's lowest band, so what a landing waits for goes first
   and bx decides how many run at once. Beside the forms a turn judges the
   lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine;
-  C0, a verdict for each static gate, and C0s; C0wv, the tests of
-  `tools/wz-verify` and each gate held to its reads), each by what it reads; one
-  main already knows is red is run once when that moves and not confirmed. `scripts/land.sh` starts a turn
-  after each submission, one at a time in a clone, and prints what is known,
-  as `--status` does: each red form with the landings that may have broken it,
-  each red lane with the landing that turned it red, how old the oldest
-  answer is, and RED where main got no answer. The postsubmit sheriff's clone keeps a
-  red form as a row of `deploy/red-lanes.json` (`source: land`). Changes of
+  C0s; C0wv, the tests of
+  `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
+  conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
+  above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
+  back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
+  reads, in the set
+  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
+  whether the C interface compiles with every feature a host holds at once, and what a landing put
+  together of files its item and main never had in one tree (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
+  static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
+  line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
+  judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
+  those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
+  round the other lanes that the hosted night does not run, the longest unjudged first
+  (`docs/verdicts-in-the-fleet.md` § 8). bx keeps the answers with
+  the queue's record, and `scripts/land.sh` prints what is red there after
+  each submission, as `--status` does: each red unit of either set with the
+  landings since it last passed and the item and branch of each, of a form
+  those alone that changed a file it reads, and RED where main got no answer.
+  Whoever landed one of those items repairs it. `bx --land-queue --after N`
+  counts the last N landings whose turn answered. Changes of
   2026-12-19 reached 1, 5, 92 and 233 forms, so most items are compiled
   whole before they land. `--first N` and `--after N` print a part of the
   ranking; run the first forms yourself before you submit an item that
@@ -139,7 +152,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `bx.toml`). `land.sh --commit <sha>` submits that commit, which must be the
   folder's HEAD, as `refs/bx-land/main/items/<id>`,
   prints `LAND_ITEM=<id>` and ends without waiting, so a session keeps more
-  than one item open; one integrator, a systemd user unit
+  than one item open (an item whose generated code nobody made yet prints
+  `LAND_MAKING=<commit>` and is submitted by itself once it is made, unless
+  `land.sh --cancel <commit>` takes it back); one integrator, a systemd user unit
   `bx-land@<key>.service` over its own clone, merges it onto `main`, files
   the ledger round its descriptor carries (`file-round`, placed on a machine
   that holds the pinned ledger CLI, with the number the store gives it on that
@@ -443,6 +458,16 @@ found current, and a bin unit's program, are not taken as built tests.
 Residue: a cargo outside `run-tests` that runs a test of the very unit a leg
 built is not covered by the run lock.
 
+### The tests owed a leg
+
+Each test no leg runs, as the last night's census read it, a line each (`<package> <test> asks
+<features>`): the newest artifact `tests-owed-a-leg` of `nightly.yml`.
+
+```
+id=$(gh api "repos/{owner}/{repo}/actions/artifacts?name=tests-owed-a-leg&per_page=1" --jq '.artifacts[0].id')
+gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p owed.zip
+```
+
 ### Oracles a machine builds once (the oracle store)
 
 `$WZ_ORACLE_STORE`, else `$XDG_CACHE_HOME/watching-zenoh/oracles`, else
@@ -450,12 +475,15 @@ built is not covered by the run lock.
 for all of them: zenohd per version (`scripts/lib/oracle_store.py`) and
 `sce-codegen` per SCE source state, `build-sce.sh` digest and toolchain
 (`<store>/sce-codegen/<rev>-<dirty>-<recipe>-<toolchain>/`, "The store" in
-`scripts/lib/sce-codegen-oracle.sh`). A new worktree, or a build machine's copy
+`scripts/lib/sce-codegen-store.sh`). A new worktree, or a build machine's copy
 of the tree, at a pin another checkout built runs that binary instead of
 building it again; both doors still grade its stamp against the tree. A
 `vendor/sce` with local changes is built in its checkout only. Remove an
 entry to have it built again. `bx.toml`'s `[view] shared` names the
-`sce-codegen` part so the slots of a build machine share it.
+`sce-codegen` part so the slots of a build machine share it. The landing's
+regeneration takes no program from a store and compiles none: bx makes each once
+for the fleet (`[actions.sce-codegen]`, `[actions.xtask]`) and lays it in the
+copy.
 
 ### Attributing a kit image's size change
 
@@ -591,8 +619,8 @@ one -- SCE owns the generation-time header policy (see
 `LICENSE-GENERATED.md` in the SCE repo). They are regenerated by the
 `xtask` codegen SSOT and gated by run-ci Layer B2. A commit that changes
 what they are made of carries the sources alone: the landing queue derives
-them (bx.toml's `regen-codegen`), and `bx --action regen-codegen` writes
-them in a tree that wants them sooner.
+them (bx.toml's `regen-codegen`), and `bx --actions -- regen-codegen`
+writes them in a tree that wants them sooner, with the generators the fleet keeps.
 
 **Third-party vendored code** keeps its original SPDX header. When the
 first vendored snippet lands, add a top-level `THIRD_PARTY.md` ledger

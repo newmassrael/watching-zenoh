@@ -914,6 +914,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -970,6 +980,7 @@ name = "freertos-sys"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -1708,6 +1719,7 @@ version = "0.1.0"
 dependencies = [
  "bindgen",
  "cc",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -2806,6 +2818,8 @@ dependencies = [
  "base64ct",
  "clap",
  "dunce",
+ "flate2",
+ "jobserver",
  "minijinja",
  "minijinja-contrib",
  "object",
@@ -2817,6 +2831,7 @@ dependencies = [
  "rustix",
  "sce-codegen-build",
  "sce-decimal",
+ "sce-json-text",
  "sce-rust-crypto",
  "sce-rust-regexp",
  "sce-rust-runtime",
@@ -2828,6 +2843,7 @@ dependencies = [
  "sha2",
  "signal-hook",
  "syn 2.0.117",
+ "tar",
  "thiserror",
  "toml 0.8.23",
  "yaml-rust2",
@@ -2897,6 +2913,7 @@ dependencies = [
  "sce-rust-runtime",
  "sce-rust-session-store",
  "sce-rust-tls",
+ "sha2",
 ]
 
 [[package]]
@@ -3460,6 +3477,16 @@ name = "talc"
 version = "4.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a3ae828aa394de34c7de08f522d1b86bd1c182c668d27da69caadda00590f26d"
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
 
 [[package]]
 name = "tempfile"
@@ -4539,6 +4566,7 @@ dependencies = [
  "wz-session-lwip",
  "wz-storage-filesystem",
  "wz-storage-host",
+ "wz-test-panics",
  "zenoh",
  "zenoh-buffers",
  "zenoh-codec",
@@ -4560,6 +4588,9 @@ dependencies = [
 [[package]]
 name = "wz-abi-stamp"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-access-control"
@@ -4567,6 +4598,7 @@ version = "0.1.0"
 dependencies = [
  "wz-routing-graph",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4582,6 +4614,7 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-storage",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4595,6 +4628,7 @@ dependencies = [
  "wz-packet-fixtures",
  "wz-packet-socket",
  "wz-session-core",
+ "wz-test-panics",
  "wz-tls-record",
 ]
 
@@ -4613,6 +4647,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-runtime-tokio-test-support",
  "wz-storage-volumes",
+ "wz-test-panics",
  "wz-workload",
  "zenoh",
 ]
@@ -4627,6 +4662,7 @@ dependencies = [
  "wz-host-test-support",
  "wz-session-core",
  "wz-switchboard-schema",
+ "wz-test-panics",
  "zenoh",
 ]
 
@@ -4636,6 +4672,7 @@ version = "0.1.0"
 dependencies = [
  "wz-app-schema",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4643,6 +4680,7 @@ name = "wz-app-schema"
 version = "0.1.0"
 dependencies = [
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4656,6 +4694,7 @@ dependencies = [
  "sha3",
  "wz-codecs",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4676,6 +4715,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
+ "wz-conformance-suite",
  "wz-ext-pubsub",
  "wz-host-file",
  "wz-host-sync",
@@ -4687,6 +4727,7 @@ dependencies = [
  "wz-runtime-posix",
  "wz-session-core",
  "wz-shm-host",
+ "wz-test-panics",
  "wz-tls-rustls",
  "zenoh-core",
  "zenoh-shm",
@@ -4730,6 +4771,7 @@ dependencies = [
  "wz-session-mcu",
  "wz-session-wire-fixtures",
  "wz-shm-host",
+ "wz-test-panics",
  "wz-tls-mbedtls",
  "wz-tls-rustls",
 ]
@@ -4744,7 +4786,6 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
- "wz-ext-pubsub",
  "wz-host-sync",
  "wz-open-plan",
  "wz-platform",
@@ -4756,6 +4797,7 @@ dependencies = [
  "wz-session-core-test-support",
  "wz-session-wire-fixtures",
  "wz-shm-host",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4768,6 +4810,7 @@ dependencies = [
  "wz-codecs",
  "wz-packet-fixtures",
  "wz-session-core",
+ "wz-test-panics",
  "wz-tls-record",
 ]
 
@@ -4789,6 +4832,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
+ "wz-conformance-suite",
  "wz-ext-pubsub",
  "wz-heap",
  "wz-host-sync",
@@ -4805,6 +4849,7 @@ dependencies = [
  "wz-runtime-posix",
  "wz-runtime-zephyr",
  "wz-session-core",
+ "wz-test-panics",
  "wz-tls-pem",
 ]
 
@@ -4837,6 +4882,7 @@ dependencies = [
  "wz-own",
  "wz-platform",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4846,6 +4892,7 @@ dependencies = [
  "wz-capi-dissect",
  "wz-cdylib-build",
  "wz-replay",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4860,6 +4907,7 @@ dependencies = [
  "wz-packet-fixtures",
  "wz-session-core",
  "wz-session-wire-fixtures",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4867,6 +4915,7 @@ name = "wz-cdylib-build"
 version = "0.1.0"
 dependencies = [
  "wz-codegen-build",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4876,6 +4925,7 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "wz-msvc-runtime",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4885,6 +4935,7 @@ dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
  "wz-codegen-build",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4892,6 +4943,7 @@ name = "wz-codecs-test-support"
 version = "0.1.0"
 dependencies = [
  "wz-codecs",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4899,6 +4951,7 @@ name = "wz-codegen-build"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4908,6 +4961,7 @@ dependencies = [
  "base64",
  "ring",
  "sha2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4917,6 +4971,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "wz-codegen-build",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4926,16 +4981,21 @@ dependencies = [
  "sce-rust-runtime",
  "socket2",
  "wz-host-test-support",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-conformance-run"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
+ "sce-forge-runtime",
  "sce-rust-runtime",
+ "wz-codegen-build",
  "wz-conformance-lt",
  "wz-conformance-suite",
  "wz-host-test-support",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4947,6 +5007,7 @@ dependencies = [
  "sha2",
  "toml 0.9.12+spec-1.1.0",
  "wz-codegen-build",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4955,6 +5016,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "wz-codegen-build",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4964,6 +5026,7 @@ dependencies = [
  "sce-forge-runtime",
  "wz-codegen-build",
  "wz-conformance-ut",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4972,6 +5035,7 @@ version = "0.1.0"
 dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "wz-codegen-build",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4980,6 +5044,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4988,6 +5053,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wz-capi-port",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -4995,9 +5061,9 @@ name = "wz-e2e-admin-probe"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5007,6 +5073,7 @@ dependencies = [
  "log",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5015,9 +5082,12 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
- "tokio",
  "wz",
- "wz-runtime-tokio-test-support",
+ "wz-capi-port",
+ "wz-open-plan",
+ "wz-runtime-posix",
+ "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5027,6 +5097,7 @@ dependencies = [
  "log",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5036,6 +5107,7 @@ dependencies = [
  "log",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5043,9 +5115,9 @@ name = "wz-e2e-pubsub"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5055,6 +5127,7 @@ dependencies = [
  "log",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5063,6 +5136,7 @@ version = "0.1.0"
 dependencies = [
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5070,9 +5144,9 @@ name = "wz-e2e-zget"
 version = "0.1.0"
 dependencies = [
  "log",
- "tokio",
  "wz",
  "wz-e2e-harness",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5081,6 +5155,7 @@ version = "0.1.0"
 dependencies = [
  "wz-oa-tc6",
  "wz-runtime-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5089,6 +5164,7 @@ version = "0.1.0"
 dependencies = [
  "wz-link-lwip",
  "wz-runtime-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5096,6 +5172,7 @@ name = "wz-eth-mac-lan9118"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5109,6 +5186,7 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5117,6 +5195,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wz",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5125,6 +5204,7 @@ version = "0.1.0"
 dependencies = [
  "wz-host-sync",
  "wz-runtime-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5133,6 +5213,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5142,6 +5223,7 @@ dependencies = [
  "tempfile",
  "wz-host-test-support",
  "wz-integration-tests",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5154,6 +5236,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "wz-codegen-build",
  "wz-dgram-dest",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5174,6 +5257,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5203,6 +5287,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-conformance-run",
  "wz-conformance-suite",
  "wz-conformance-ut",
  "wz-conformance-ut-c",
@@ -5220,6 +5305,7 @@ dependencies = [
  "wz-storage",
  "wz-storage-host",
  "wz-storage-volumes",
+ "wz-test-panics",
  "zenoh",
  "zenoh-pico-sys",
 ]
@@ -5230,6 +5316,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5238,6 +5325,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5252,6 +5340,7 @@ dependencies = [
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5265,6 +5354,7 @@ dependencies = [
  "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
+ "wz-test-panics",
  "wz-tls-rustls",
 ]
 
@@ -5273,6 +5363,7 @@ name = "wz-mcu-clock"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5285,6 +5376,7 @@ dependencies = [
  "wz-link-lwip",
  "wz-session-core",
  "wz-session-lwip",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5299,11 +5391,15 @@ dependencies = [
  "wz-session-core",
  "wz-session-lwip",
  "wz-session-wire-fixtures",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-mcu-stack"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-mesh-client"
@@ -5312,12 +5408,16 @@ dependencies = [
  "sce-rust-mesh",
  "wz-host-sync",
  "wz-host-test-support",
+ "wz-test-panics",
  "zenoh",
 ]
 
 [[package]]
 name = "wz-msvc-runtime"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-node-time"
@@ -5327,6 +5427,7 @@ dependencies = [
  "wz-codecs",
  "wz-host-sync",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5334,6 +5435,7 @@ name = "wz-oa-tc6"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5356,6 +5458,7 @@ dependencies = [
  "wz-router-core",
  "wz-routing-graph",
  "wz-session-core",
+ "wz-test-panics",
  "wz-tls-pem",
  "zeroize",
 ]
@@ -5366,11 +5469,15 @@ version = "0.1.0"
 dependencies = [
  "loom",
  "portable-atomic",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-package-face"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-package-slot"
@@ -5382,6 +5489,9 @@ dependencies = [
 [[package]]
 name = "wz-packet-fixtures"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-packet-socket"
@@ -5391,6 +5501,7 @@ dependencies = [
  "wz-capture",
  "wz-host-test-support",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5402,11 +5513,15 @@ dependencies = [
  "tracing-subscriber",
  "wz-host-sync",
  "wz-host-test-support",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-plugin-abi"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-plugin-example"
@@ -5415,6 +5530,7 @@ dependencies = [
  "wz-cdylib-build",
  "wz-codegen-build",
  "wz-plugin-abi",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5423,6 +5539,7 @@ version = "0.1.0"
 dependencies = [
  "ring",
  "rustls",
+ "wz-test-panics",
  "wz-tls-record",
 ]
 
@@ -5437,6 +5554,7 @@ dependencies = [
  "wz-host-test-support",
  "wz-packet-fixtures",
  "wz-session-core",
+ "wz-test-panics",
  "wz-workload",
  "zenoh",
 ]
@@ -5450,6 +5568,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-host-test-support",
  "wz-session-core",
+ "wz-test-panics",
  "zenoh",
 ]
 
@@ -5473,6 +5592,7 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-shm-host",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5485,6 +5605,7 @@ dependencies = [
  "siphasher",
  "wz-codecs",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5504,11 +5625,15 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-shm-host",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-runtime-freertos"
@@ -5518,6 +5643,7 @@ dependencies = [
  "freertos-sys",
  "wz-runtime-coop",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5533,6 +5659,7 @@ dependencies = [
  "wz-host-test-support",
  "wz-runtime-coop",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5602,18 +5729,10 @@ dependencies = [
  "wz-storage-filesystem",
  "wz-storage-volumes",
  "wz-switchboard-schema",
+ "wz-test-panics",
  "wz-tls-pem",
  "x509-parser",
  "zeroize",
-]
-
-[[package]]
-name = "wz-runtime-tokio-multicast-tests"
-version = "0.1.0"
-dependencies = [
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
 ]
 
 [[package]]
@@ -5623,6 +5742,7 @@ dependencies = [
  "tokio",
  "wz-host-test-support",
  "wz-runtime-tokio",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5631,6 +5751,7 @@ version = "0.1.0"
 dependencies = [
  "wz-runtime-coop",
  "wz-session-core",
+ "wz-test-panics",
  "zephyr-sys",
 ]
 
@@ -5639,6 +5760,7 @@ name = "wz-session-control"
 version = "0.1.0"
 dependencies = [
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5681,6 +5803,7 @@ dependencies = [
  "wz-session-core-test-support",
  "wz-session-wire-fixtures",
  "wz-switchboard-schema",
+ "wz-test-panics",
  "zeroize",
  "zmij",
 ]
@@ -5690,6 +5813,7 @@ name = "wz-session-core-test-support"
 version = "0.1.0"
 dependencies = [
  "wz-codecs",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5707,6 +5831,7 @@ dependencies = [
  "wz-session-core",
  "wz-session-mcu",
  "wz-session-wire-fixtures",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5721,12 +5846,16 @@ dependencies = [
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-test-panics",
  "wz-workload",
 ]
 
 [[package]]
 name = "wz-session-wire-fixtures"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-shm-host"
@@ -5736,6 +5865,7 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-host-sync",
  "wz-session-core",
+ "wz-test-panics",
  "zenoh-core",
  "zenoh-result",
  "zenoh-shm",
@@ -5746,6 +5876,7 @@ name = "wz-spi-scb"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5754,6 +5885,7 @@ version = "0.1.0"
 dependencies = [
  "sce-rust-runtime",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5765,6 +5897,7 @@ dependencies = [
  "serde",
  "wz-platform",
  "wz-session-core",
+ "wz-test-panics",
  "xxhash-rust",
 ]
 
@@ -5781,6 +5914,7 @@ dependencies = [
  "walkdir",
  "wz-session-core",
  "wz-storage",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5799,6 +5933,7 @@ dependencies = [
  "wz-session-core",
  "wz-storage",
  "wz-storage-volumes",
+ "wz-test-panics",
  "zenoh",
  "zenoh-buffers",
  "zenoh-protocol",
@@ -5816,6 +5951,7 @@ dependencies = [
  "wz-session-core",
  "wz-storage",
  "wz-storage-filesystem",
+ "wz-test-panics",
  "wz-volume-abi",
 ]
 
@@ -5826,6 +5962,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wz-switchboard-schema",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5835,6 +5972,7 @@ dependencies = [
  "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5843,14 +5981,12 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-test-panics"
 version = "0.1.0"
-dependencies = [
- "wz-host-test-support",
-]
 
 [[package]]
 name = "wz-tls-mbedtls"
@@ -5871,6 +6007,7 @@ dependencies = [
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5878,6 +6015,7 @@ name = "wz-tls-pem"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5888,6 +6026,7 @@ dependencies = [
  "rustls",
  "wz-capture",
  "wz-packet-fixtures",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5900,17 +6039,22 @@ dependencies = [
  "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]
 name = "wz-volume-abi"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "wz-volume-example"
 version = "0.1.0"
 dependencies = [
  "wz-cdylib-build",
+ "wz-test-panics",
  "wz-volume-abi",
 ]
 
@@ -5919,6 +6063,7 @@ name = "wz-workload"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -6011,6 +6156,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-codegen-build",
+ "wz-conformance-suite",
  "wz-driver-tokio",
  "wz-host-sync",
  "wz-host-test-support",
@@ -6023,6 +6169,7 @@ dependencies = [
  "wz-session-core",
  "wz-shm-host",
  "wz-storage",
+ "wz-test-panics",
  "wz-workload",
  "zenoh-buffers",
  "zenoh-codec",
@@ -6045,6 +6192,7 @@ name = "zenoh-buffers"
 version = "1.10.2"
 dependencies = [
  "rand 0.8.6",
+ "wz-test-panics",
  "zenoh-collections",
 ]
 
@@ -6055,6 +6203,7 @@ dependencies = [
  "rand 0.8.6",
  "tracing",
  "uhlc",
+ "wz-test-panics",
  "zenoh-buffers",
  "zenoh-protocol",
  "zenoh-shm",
@@ -6065,6 +6214,7 @@ name = "zenoh-collections"
 version = "1.10.2"
 dependencies = [
  "ahash",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -6083,6 +6233,7 @@ dependencies = [
  "tracing",
  "uhlc",
  "validated_struct",
+ "wz-test-panics",
  "zenoh-core",
  "zenoh-keyexpr",
  "zenoh-macros",
@@ -6097,6 +6248,7 @@ version = "1.10.2"
 dependencies = [
  "lazy_static",
  "tokio",
+ "wz-test-panics",
  "zenoh-result",
  "zenoh-runtime",
 ]
@@ -6113,6 +6265,7 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-host-test-support",
  "wz-session-core",
+ "wz-test-panics",
  "zenoh",
  "zenoh-macros",
 ]
@@ -6128,6 +6281,7 @@ dependencies = [
  "serde",
  "token-cell",
  "wz-keyexpr-match",
+ "wz-test-panics",
  "zenoh-result",
 ]
 
@@ -6138,6 +6292,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+ "wz-test-panics",
  "zenoh-keyexpr",
 ]
 
@@ -6149,6 +6304,7 @@ dependencies = [
  "cc",
  "cmake",
  "dunce",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -6161,6 +6317,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uhlc",
+ "wz-test-panics",
  "zenoh-buffers",
  "zenoh-keyexpr",
  "zenoh-macros",
@@ -6172,6 +6329,7 @@ name = "zenoh-result"
 version = "1.10.2"
 dependencies = [
  "anyhow",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -6184,6 +6342,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wz-test-panics",
  "zenoh-result",
 ]
 
@@ -6210,6 +6369,7 @@ dependencies = [
  "win-sys",
  "winapi",
  "wz-host-test-support",
+ "wz-test-panics",
  "zenoh-buffers",
  "zenoh-core",
  "zenoh-macros",
@@ -6225,6 +6385,7 @@ dependencies = [
  "futures",
  "tokio",
  "wz-host-test-support",
+ "wz-test-panics",
  "zenoh-buffers",
  "zenoh-collections",
  "zenoh-core",
@@ -6238,6 +6399,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "wz-test-panics",
  "zenoh-core",
  "zenoh-runtime",
 ]
@@ -6264,6 +6426,7 @@ dependencies = [
  "tracing-subscriber",
  "winapi",
  "wz-session-core",
+ "wz-test-panics",
  "zenoh-core",
  "zenoh-result",
 ]
@@ -6271,6 +6434,9 @@ dependencies = [
 [[package]]
 name = "zephyr-sys"
 version = "0.1.0"
+dependencies = [
+ "wz-test-panics",
+]
 
 [[package]]
 name = "zerocopy"

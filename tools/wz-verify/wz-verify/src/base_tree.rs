@@ -61,7 +61,7 @@ pub fn of(cx: &Context, named: &str) -> Result<(String, Corpus), String> {
         .ok_or("the tree is no checkout, so git has no base to count against")?;
     let base = base_of(root, named, &tracer)?;
     let tree = Corpus::commit(root, &base).map_err(|e| format!("base {base}: {e}"))?;
-    Ok((base, tree.traced(tracer)))
+    Ok((base, tree.traced(tracer).reading(cx.readings())))
 }
 
 #[cfg(test)]

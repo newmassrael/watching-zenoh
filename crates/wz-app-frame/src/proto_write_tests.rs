@@ -16,8 +16,7 @@ use crate::proto_parse::ScalarKind;
 use crate::proto_range::{RangeRefusal, RangeSource, ValueRange};
 use crate::proto_schema::{FileOptions, Fld, Linker, Msg, ProtoFile};
 use crate::proto_write::{
-    has_presence, map_entry, packed, put_field, put_repeated, put_singular, Narrowing,
-    PackedRefusal, Wire,
+    has_presence, packed, put_field, put_singular, Narrowing, PackedRefusal, Wire,
 };
 
 const THREE: &str = r#"
@@ -160,10 +159,10 @@ fn each_scalar_takes_its_wire_form() {
         [0x01, 0, 0, 0, 0, 0, 0, 0]
     );
     assert_eq!(put(&Wire::enum_number(-1)), ten_bytes_of_minus_one());
-    assert_eq!(put(&Wire::delimited(&b"hi"[..])), [0x02, b'h', b'i']);
+    assert_eq!(put(&Wire::delimited(b"hi")), [0x02, b'h', b'i']);
     assert_eq!(Wire::Varint(0).wire_type(), 0);
     assert_eq!(Wire::Fixed64(0).wire_type(), 1);
-    assert_eq!(Wire::delimited(Vec::<u8>::new()).wire_type(), 2);
+    assert_eq!(Wire::delimited(b"").wire_type(), 2);
     assert_eq!(Wire::Fixed32(0).wire_type(), 5);
 }
 
@@ -171,7 +170,7 @@ fn each_scalar_takes_its_wire_form() {
 fn a_field_without_presence_is_left_out_at_its_default_and_negative_zero_is_not() {
     let mut out: Vec<u8> = Vec::new();
     put_singular(&mut out, 1, false, &Wire::Varint(0));
-    put_singular(&mut out, 2, false, &Wire::delimited(Vec::<u8>::new()));
+    put_singular(&mut out, 2, false, &Wire::delimited(b""));
     put_singular(&mut out, 4, false, &Wire::Fixed64(0));
     assert!(out.is_empty(), "{out:02X?}");
     put_singular(&mut out, 1, true, &Wire::Varint(0));
@@ -180,33 +179,11 @@ fn a_field_without_presence_is_left_out_at_its_default_and_negative_zero_is_not(
 }
 
 #[test]
-fn a_repeated_field_is_one_run_when_packed_and_a_tag_each_when_not() {
-    let numbers = [Wire::Varint(1), Wire::Varint(300)];
+fn a_field_is_written_whatever_its_value_and_a_large_number_takes_two_bytes() {
     let mut out: Vec<u8> = Vec::new();
-    put_repeated(&mut out, 4, true, &numbers);
-    assert_eq!(out, [0x22, 0x03, 0x01, 0xAC, 0x02]);
-    let mut out: Vec<u8> = Vec::new();
-    put_repeated(&mut out, 4, false, &numbers);
-    assert_eq!(out, [0x20, 0x01, 0x20, 0xAC, 0x02]);
-    let words = [Wire::delimited(&b"a"[..]), Wire::delimited(&b""[..])];
-    let mut out: Vec<u8> = Vec::new();
-    put_repeated(&mut out, 7, false, &words);
-    assert_eq!(out, [0x3A, 0x01, b'a', 0x3A, 0x00]);
-    // No element writes nothing, packed or not.
-    let mut out: Vec<u8> = Vec::new();
-    put_repeated(&mut out, 4, true, &[]);
-    put_repeated(&mut out, 4, false, &[]);
-    assert!(out.is_empty(), "{out:02X?}");
-}
-
-#[test]
-fn a_map_entry_writes_its_key_and_value_even_at_their_defaults() {
-    let entry = map_entry(&Wire::delimited(&b""[..]), &Wire::Varint(0));
-    assert_eq!(entry, [0x0A, 0x00, 0x10, 0x00]);
-    let mut out: Vec<u8> = Vec::new();
-    put_field(&mut out, 11, &Wire::delimited(entry));
-    assert_eq!(out, [0x5A, 0x04, 0x0A, 0x00, 0x10, 0x00]);
-    // A field number whose tag takes two bytes.
+    put_field(&mut out, 1, &Wire::delimited(b""));
+    put_field(&mut out, 2, &Wire::Varint(0));
+    assert_eq!(out, [0x0A, 0x00, 0x10, 0x00]);
     let mut out: Vec<u8> = Vec::new();
     put_field(&mut out, 16, &Wire::Varint(1));
     assert_eq!(out, [0x80, 0x01, 0x01]);

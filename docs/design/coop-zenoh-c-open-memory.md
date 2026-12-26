@@ -31,7 +31,7 @@ Two measurements were added on this branch to read the difference, both ignored 
   `PlannedOpen::of`), row by row as the engine plans it (`tests::arena::plan_over`); then the
   resident set an open of it adds over the allocator and over the system's fresh pages, and, over
   fresh pages, which pages of the block the open wrote (`mincore`).
-- `wz-capi-c`, `tests/peer_open_resident.rs`: a listening and a dialling peer opened through
+- `wz-capi-c`, `tests/system/peer_open_resident.rs`: a listening and a dialling peer opened through
   `z_open` in one process, the resident set after each step and what each kind of mapping holds.
 
 Readings on this host (debug test builds, 2026-12-06):
@@ -205,9 +205,9 @@ trades the resident set back.
 bx -- cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop \
   --features <the W build's wz-capi-coop features>,wz-session-core/limits-zenoh,wz-session-core/pubsub-source-info \
   print_what_a_peer_of_zenohs_document -- --ignored --nocapture
-bx -- cargo test --manifest-path crates/Cargo.toml -p wz-capi-c \
+bx -- cargo test --manifest-path Cargo.toml -p wz-capi-c \
   --no-default-features --features os-host,peer,interest-answer \
-  --test peer_open_resident print_what_a_listening -- --ignored --nocapture
+  --test wz_capi_c_peer_open_resident print_what_a_listening -- --ignored --nocapture
 ```
 
 The W build's `wz-capi-coop` features are the ones `cargo tree -e features` lists for
@@ -215,7 +215,7 @@ The W build's `wz-capi-coop` features are the ones `cargo tree -e features` list
 
 ## 8. After S1: the resident set by its cells
 
-The probe `tests/peer_open_resident.rs` of `wz-capi-c`, built on either engine with the parity
+The probe `tests/system/peer_open_resident.rs` of `wz-capi-c`, built on either engine with the parity
 run's words (`--release --no-default-features --features <engine>,peer,interest-answer`) and read
 with `--ignored --nocapture` (section 7's command with `--release` and the engine named), on the
 workstation, origin/main of 2026-12-07. A listening and a dialling peer in one process, both open

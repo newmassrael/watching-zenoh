@@ -61,6 +61,37 @@ fn a_client_reaches_a_peer_over_udp_through_a_named_device() {
     a_put_crosses_the_link_of("udp", "#iface=lo");
 }
 
+/// The sockets of a `tcp/` and a `udp/` link are placed as their endpoints state, read back from the
+/// kernel: the peer's port on the device it names, the client's socket at the address it binds by,
+/// each with its mark, and a put crosses between them. Turned red by a library whose links are
+/// built without `link-socket-place`, which refuses the keys as zenoh's does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sockets_of_a_link_are_placed_as_their_endpoints_state() {
+    use wz_host_test_support::socket_place::{of_datagram_port, of_dial_to, of_listener};
+
+    let schemes: &[&str] = &[
+        "tcp",
+        #[cfg(feature = "link-udp")]
+        "udp",
+    ];
+    for scheme in schemes {
+        let peer = listening(&format!("{scheme}/127.0.0.1:0#iface=lo;dscp=0x28"), &[]);
+        let port = port_of(&peer);
+        let held = match *scheme {
+            "tcp" => of_listener(port),
+            _ => of_datagram_port(port),
+        };
+        assert_eq!((held.device.as_str(), held.class), ("lo", 0x28), "{scheme}");
+        let at = format!("{scheme}/127.0.0.1:{port}#bind=127.0.0.2:0;dscp=0x50");
+        let client = dialled(&at, &[]);
+        let held = of_dial_to(port);
+        assert_eq!((held.device.as_str(), held.class), ("", 0x50), "{scheme}");
+        assert_eq!(held.local.ip().octets(), [127, 0, 0, 2], "{scheme}");
+        a_put_crosses(&client, &peer, "wz/links/placed", 9);
+    }
+}
+
 /// The WebSocket upgrade and its framing carry the session over the host's TCP. Turned red by links
 /// built without the WebSocket stack (the `ws/` endpoint is a scheme the stack does not carry and
 /// neither open answers `Z_OK`), or by framing that drops or alters what it carries. The host is

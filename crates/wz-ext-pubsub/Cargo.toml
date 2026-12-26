@@ -249,6 +249,7 @@ wz-node-time = { path = "../wz-node-time", features = ["time-hlc"] }
 # The model checker (`model`): a group's lock and condition variable are its in a test, which runs a
 # wait for a member beside the join it waits for under every schedule of the two.
 wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

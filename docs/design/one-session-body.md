@@ -78,7 +78,7 @@ The row's fields and the lanes whose parts they are:
 | link | the link body (`StreamFlow`, `DatagramFlow`) in the link driver: socket, receive buffer | the link's; the read alone receives |
 | tx ring | `TxRegion` (`link/records.rs`): `TxRing` + record length + bytes + parked, inside the link body behind its send half's lock (`TxHold`) | kept whole; the read's `try_hold` never waits; the send half's lock stays a layer below the send place's |
 | send place | `SendPlace<RingLend>` (`transport_tx/ring_lend.rs`) and `LinkTx.batch_slots` | the row's send place lock, the one place a send waits |
-| routes | `PushRepeats` / `PushApart` today, one `LinkRoutes` (`push/routes.rs`) in the rx lane | the link's: empty for a new link, emptied on any event of the link, a record not a push, a move of the session's rows or of the face's joins; written and read by the link's read alone, lent to its walk, no lock |
+| routes | `PushRepeats` today, one `LinkRoutes` (`push/routes.rs`) in the rx lane | the link's: empty for a new link, emptied on any event of the link, a record not a push, a move of the session's rows or of the face's joins; written and read by the link's read alone, lent to its walk, no lock |
 | life | the link machine's value | the read's |
 | dues | lease, keep-alive, the open's handshake deadline | the read's; the table's due is their least |
 | interest | the bits W waits on: readable, and room only while a write was refused for room | the read's, changed at edges |

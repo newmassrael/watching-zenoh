@@ -1121,13 +1121,6 @@ reason = "it runs zephyr, which the machine provides and the key does not hold"
 packages = [".:*"]
 
 [[lane]]
-id = "C1s"
-fn = "layer_c1s_runtime_tokio_multicast_tests"
-class = "D"
-tier = "presubmit"
-cadence = "change"
-
-[[lane]]
 id = "C1o"
 fn = "layer_c1o_keyexpr_gating_behavior"
 class = "D"
@@ -1285,6 +1278,17 @@ reason = "it runs the C ABI tests under the machine's valgrind, which the key do
 packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-core", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
 
 [[lane]]
+id = "C1ut"
+fn = "layer_c1ut_upper_testers"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "its hosted job (upper-testers) provisions what it runs against on the machine, which the key does not hold"
+# The upper testers are built as test fixtures (scripts/lib/wz-builds.sh), whose packages these are.
+packages = [".:wz-capi-c", ".:wz-capi-pico-lib", ".:wz-conformance-ut-c", ".:wz-integration-tests",
+            "conformance/ut-zenoh:wz-conformance-ut-zenoh", "conformance/ut-zenoh:wz-conformance-ut-zenoh-wz"]
+
+[[lane]]
 id = "C1ce"
 fn = "layer_c1ce_api_compat_c_unstable_oracle"
 class = "E"
@@ -1381,7 +1385,7 @@ tier = "postsubmit"
 cadence = "change"
 reason = "its hosted job (e2e-demo-pico) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = [".:wz-ap-demo", ".:wz-capi-pico-lib", ".:wz-e2e-silent-peer", ".:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-pico-lib", ".:wz-conformance-ut-c", ".:wz-e2e-silent-peer", ".:wz-integration-tests"]
 
 [[lane]]
 id = "E2"

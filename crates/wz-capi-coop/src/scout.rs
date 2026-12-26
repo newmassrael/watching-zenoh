@@ -115,7 +115,7 @@ where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
 {
-    scout_window::<S, C>(clock, ask, sockets, table);
+    let _ = scout_window::<S, C>(clock, ask, sockets, table);
     table.deliver_in_upstream_order(on_hello)
 }
 
@@ -125,12 +125,14 @@ where
 /// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`).
 /// The Scout leaves by the sockets `members_by` opens for `sockets`, held on this call's frame and
 /// read by the one stepped scout (`crate::scout_port`), which a session's lookup steps too.
+/// Whether one opened: a window with none asked nobody.
 pub fn scout_window<S, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
     table: &mut HelloTable<'_>,
-) where
+) -> bool
+where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
 {
@@ -138,7 +140,7 @@ pub fn scout_window<S, C: ClockSource>(
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
     // session's policies ask.
     table.read_chains_by(ask.chains, ask.chain_rules);
-    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, table);
+    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, table)
 }
 
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
@@ -302,15 +304,15 @@ fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bo
     let hops = sockets.ttl.is_none_or(|ttl| {
         u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
     });
-    let looped = loopback_set(sockets.loopback.in_build())
-        .is_none_or(|on| socket.set_multicast_loopback(on).is_ok());
+    let looped =
+        loopback_set(sockets.loopback).is_none_or(|on| socket.set_multicast_loopback(on).is_ok());
     hops && looped
 }
 
 /// What `loopback` sets an ask socket's loopback to: `None` leaves the socket as the system made
 /// it.
 fn loopback_set(loopback: MulticastLoopback) -> Option<bool> {
-    match loopback {
+    match loopback.in_build() {
         MulticastLoopback::OsDefault => None,
         MulticastLoopback::On => Some(true),
         MulticastLoopback::Off => Some(false),

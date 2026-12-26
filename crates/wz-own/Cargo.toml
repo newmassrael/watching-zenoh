@@ -49,5 +49,8 @@ loom = "0.7"
 one-thread = "upstream: zenoh-pico's single-threaded build guards nothing it shares, each of its mutex calls being nothing there (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `static inline z_result_t _z_transport_tx_mutex_lock(`)"
 threads-let-go = "use: A program whose stack receives into a buffer handed to it ahead gives that buffer back on the thread its stack runs on, whichever thread calls the library."
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

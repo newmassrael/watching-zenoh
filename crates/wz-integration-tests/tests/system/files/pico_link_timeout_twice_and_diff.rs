@@ -75,12 +75,20 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// The driver compiled against the library `link` of `libdir`, under the headers of `arm`.
-fn compiled(dir: &Path, name: &str, arm: PicoHeaderArm, libdir: &Path, link: &str) -> PathBuf {
+/// `driver` compiled against the library `link` of `libdir`, under the headers of `arm`, with
+/// `WZ_DRIVER_REFERENCE` defined against zenoh-pico's.
+pub fn compiled(
+    dir: &Path,
+    name: &str,
+    driver: &str,
+    arm: PicoHeaderArm,
+    libdir: &Path,
+    link: &str,
+) -> PathBuf {
     let dir = dir.join(name);
     std::fs::create_dir_all(&dir).expect("the arm's build dir");
-    let src = dir.join("wz_pico_link_timeout.c");
-    std::fs::write(&src, DRIVER).expect("write the driver source");
+    let src = dir.join("wz_pico_driver.c");
+    std::fs::write(&src, driver).expect("write the driver source");
     let defines: &[&str] = if link == "zenohpico" {
         &["WZ_DRIVER_REFERENCE"]
     } else {
@@ -136,11 +144,12 @@ fn a_link_timeout_is_kept_or_its_endpoint_refused() {
     let of_wz = |name: &str, arm: PicoHeaderArm| {
         let cdylib = arm.wz_cdylib();
         let libdir = cdylib.parent().expect("the cdylib has a parent");
-        compiled(dir.path(), name, arm, libdir, "wz_capi_pico")
+        compiled(dir.path(), name, DRIVER, arm, libdir, "wz_capi_pico")
     };
     let pico = compiled(
         dir.path(),
         "pico",
+        DRIVER,
         PicoHeaderArm::MultiThreaded,
         &zenoh_pico_library_dir(),
         "zenohpico",

@@ -18,6 +18,8 @@
     any(feature = "multi-thread", feature = "single-thread")
 ))]
 
+use wz_test_panics as _;
+
 #[path = "support/still_program.rs"]
 mod still_program;
 

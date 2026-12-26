@@ -1,39 +1,23 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Minimal pubsub-only facade-subset e2e consumer binary.
+//! Publishes one Put on a literal key expression to a foreign zenoh-pico `z_sub` client.
 //!
-//! Pins EXACTLY the pubsub-only coherent facade subset (see this crate's
-//! `Cargo.toml`) and PUBLISHES a small burst of literal-keyexpr Put
-//! Pushes that a foreign zenoh-pico `z_sub` client receives. Direction
-//! is wz = data SOURCE.
-//!
-//! Deliberately uses ONLY the pub/sub surface (`Session::publish`) so the
-//! source compiles under the pinned subset with zero `#[cfg]`. The
-//! acceptor scaffolding (bind / accept / open / drive / teardown) lives
-//! in [`wz_e2e_harness`]; this binary is its CLI + the publish-burst
-//! setup closure (the one wz-e2e-* setup that EMITS rather than registers
-//! a reactive handle — it returns an [`wz_e2e_harness::AbortOnDrop`] so
-//! the harness stops the burst at teardown).
+//! The Put goes out in the first turn that finds the peer's subscriber declared: before that it
+//! would reach nobody, and after it one is enough.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
+use std::io;
 use std::process::ExitCode;
 
-use wz::runtime_core::TimeSource;
-use wz::runtime_tokio::sample::SampleKind;
-use wz::runtime_tokio::session::PublishOptions;
-use wz::runtime_tokio::Reliability;
-use wz_e2e_harness::{run_acceptor_e2e, run_main, AbortOnDrop};
+use wz_e2e_harness::wz_capi_port::{FilterPlane, WireKey};
+use wz_e2e_harness::wz_session_core::locality::Locality;
+use wz_e2e_harness::wz_session_core::publish_options::PublishOptions;
+use wz_e2e_harness::{run, Endpoint};
 
 const BINARY: &str = "wz-e2e-pubsub";
-
-/// Number of Put Pushes emitted once Established. A short burst (rather
-/// than a single Push) makes the round-trip robust against the foreign
-/// subscriber's receive-task scheduling without depending on exact
-/// timing.
-const PUBLISH_BURST: usize = 8;
-/// Spacing between burst Pushes; keeps the burst well inside the
-/// integration test's receive window while not hammering the link.
-const BURST_INTERVAL_MS: u64 = 150;
 
 fn main() -> ExitCode {
     let Some(args) = CliArgs::parse(std::env::args().skip(1)) else {
@@ -46,38 +30,35 @@ fn main() -> ExitCode {
         value,
     } = args;
 
-    run_main(
+    let mut published = false;
+    run(
         BINARY,
-        run_acceptor_e2e(BINARY, listen, move |opened| {
-            // Spawn the publish burst. A pure publisher registers no
-            // reactive callback; the burst runs as a background task and
-            // is returned wrapped in AbortOnDrop so the harness stops it
-            // at teardown. The Session + clock are cloned/copied into the
-            // task (the harness keeps its own clones alive across the
-            // loop).
-            let session = opened.session.clone();
-            let clock = opened.clock;
-            // APPLICATION — the burst is this binary's own workload.
-            let publisher =
-                wz::runtime_tokio::runtime_pool::WzRuntime::Application.spawn(async move {
-                    for idx in 0..PUBLISH_BURST {
-                        let mut opts =
-                            PublishOptions::default().with_reliability(Reliability::Reliable);
-                        opts.kind = SampleKind::Put;
-                        let fired = session
-                            .publish(&publish_key, value.as_bytes(), opts)
-                            .unwrap();
-                        log::info!(
-                            "{BINARY}: PUBLISHER EMITTED idx={idx} keyexpr='{publish_key}' \
-                         payload_len={} loopback_fired={fired}",
-                            value.len()
-                        );
-                        clock.sleep(BURST_INTERVAL_MS).await;
-                    }
-                    log::info!("{BINARY}: publisher burst complete");
-                });
-            Ok::<_, std::io::Error>(AbortOnDrop(publisher))
-        }),
+        Endpoint::Listen(listen),
+        |_| Ok(()),
+        move |engine| {
+            if published {
+                return Ok(());
+            }
+            match engine.matching_status(FilterPlane::Subscribers, &publish_key, Locality::Remote) {
+                Some(true) => {}
+                Some(false) => return Ok(()),
+                None => return Err(io::Error::other("the session reads no peer's subscribers")),
+            }
+            engine
+                .publish_on_wire_all(
+                    &publish_key,
+                    &WireKey::literal(),
+                    value.as_bytes(),
+                    &PublishOptions::put(),
+                )
+                .map_err(|e| io::Error::other(format!("the Put was refused: {e:?}")))?;
+            published = true;
+            log::info!(
+                "{BINARY}: PUBLISHER EMITTED keyexpr='{publish_key}' payload_len={}",
+                value.len()
+            );
+            Ok(())
+        },
     )
 }
 

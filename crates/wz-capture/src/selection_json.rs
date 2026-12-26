@@ -133,7 +133,7 @@ use crate::fields_json::{
     judged_by, PlaneReadings, RenderedLists, RowCoordinates, RowJudgement, RowVerdict,
 };
 use crate::list_moves::ListMoves;
-use crate::ordered_fold::OrderedFold;
+use crate::ordered_fold::{first_held, is_held, OrderedFold};
 use crate::payload::RowKey;
 
 /// Who says the word of a row, by the row's key: the judgement one walk made
@@ -173,6 +173,11 @@ pub(crate) struct Row<'a> {
     pub(crate) verdict: Option<RowVerdict>,
     /// The row let go of its body to stay inside the byte ceiling.
     pub(crate) retired: bool,
+    /// Its place among the rows of its list in the order they are written in,
+    /// which no later call changes: the packet a stream row's first byte came in
+    /// and its produced-index, and the produced-index alone of a list whose rows
+    /// are written as they were read.
+    pub(crate) order: (usize, u64),
     pub(crate) source: RowSource<'a>,
 }
 
@@ -307,7 +312,7 @@ pub(crate) fn for_each_row<'d>(
     coordinates: &dyn RowCoordinates,
     each: &mut dyn FnMut(Row<'d>),
 ) {
-    for_each_row_after(d, verdicts, coordinates, None, each)
+    for_each_row_after(d, verdicts, coordinates, None, &BTreeSet::new(), each)
         .expect("rows enumerated from the first have nothing before them to disagree with");
 }
 
@@ -325,14 +330,14 @@ pub(crate) struct RowMarks {
     datagram: Vec<DatagramMark>,
 }
 
-/// Where a stream flow's rows ended: the produced-index reached, and the state
-/// its capture order continues from ([`crate::FlowDissection::capture_order_from`]).
+/// Where a stream flow's rows ended: the produced-index reached, and the packet
+/// a row with none of its own takes after it
+/// ([`crate::FlowDissection::capture_order_from`]).
 #[derive(Debug, Clone)]
 struct StreamMark {
     flow: crate::link::FlowKey,
     produced: u64,
     last_packet: usize,
-    largest: Option<(usize, u64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -342,15 +347,17 @@ struct DatagramMark {
     scouting: u64,
 }
 
-/// [`for_each_row`] for the rows each list produced after `after`, in the same
-/// order and with the same numbers and words, and the marks to continue from;
-/// every row when `after` is `None`.
+/// [`for_each_row`] for the rows each list produced after `after` and the ones
+/// `again` names, in the same order and with the same numbers and words, and the
+/// marks to continue from; every row when `after` is `None`.
 ///
-/// `None`, before any row is handed to `each`, when the rows that arrived do
-/// not all sort after the ones enumerated: a list that left or appeared in
-/// front of one the marks name, or a stream message whose first byte came in a
-/// packet before the last one enumerated (a segment held behind a gap). A
-/// caller then enumerates every row, as it always did.
+/// `None`, before any row is handed to `each`, when the lists are not the ones
+/// the marks name: one that left, or appeared in front of one of them. A caller
+/// then enumerates every row, as it always did.
+///
+/// A stream message whose first byte came in a packet before the last one
+/// enumerated (a segment held behind a gap) sorts before rows enumerated
+/// earlier. [`Row::order`] says where it stands among them.
 ///
 /// The rows a list produced after the marks and a ceiling has since taken are
 /// not enumerated: they are not held. A stream row whose packet its flow cannot
@@ -362,9 +369,21 @@ pub(crate) fn for_each_row_after<'d>(
     verdicts: Option<&dyn JudgesRows>,
     coordinates: &dyn RowCoordinates,
     after: Option<&RowMarks>,
+    again: &BTreeSet<RowKey>,
     each: &mut dyn FnMut(Row<'d>),
 ) -> Option<RowMarks> {
     let lists = RenderedLists::of(d);
+    // The positions, in a list whose oldest row has the produced-index `first`,
+    // of the rows to be read again that it still holds.
+    let again_in = |list: Option<usize>, first: u64| -> BTreeSet<usize> {
+        let Some(list) = list else {
+            return BTreeSet::new();
+        };
+        again
+            .range(RowKey::from_parts(list, 0, 0)..RowKey::from_parts(list + 1, 0, 0))
+            .filter_map(|row| Some(row.produced().checked_sub(first)? as usize))
+            .collect()
+    };
     if let Some(after) = after {
         // A flow that left, or another flow standing where a mark's stood.
         let flows_kept = after.stream.len() <= d.flows().len()
@@ -383,41 +402,43 @@ pub(crate) fn for_each_row_after<'d>(
             return None;
         }
     }
-    // Every stream flow's order first, so a refusal hands out no row.
     let mut marks = RowMarks::default();
-    let mut orders = Vec::with_capacity(d.flows().len());
     for (i, flow) in d.flows().iter().enumerate() {
-        let first_produced = flow.frames.produced() - flow.frames.len() as u64;
-        let (start, last, largest) = match after.and_then(|a| a.stream.get(i)) {
-            Some(mark) => (
-                (mark.produced.max(first_produced) - first_produced) as usize,
-                mark.last_packet,
-                mark.largest,
-            ),
-            None => (0, 0, None),
-        };
-        // CAPTURE order, the field document's own: see
-        // `FlowDissection::capture_order_from`, whose rule this goes on with.
-        let (order, last_packet, largest) =
-            flow.capture_order_from(start, last, largest, usize::MAX)?;
-        marks.stream.push(StreamMark {
-            flow: flow.flow,
-            produced: flow.frames.produced(),
-            last_packet,
-            largest,
-        });
-        orders.push(order);
-    }
-
-    for ((i, flow), order) in d.flows().iter().enumerate().zip(orders) {
         let list = lists.stream.get(i).copied();
         let list_id = list.and_then(|l| coordinates.list_id(l));
         // The produced-index of the OLDEST message still held, so a row's number
         // is looked up by an index a front trim does not move: the field
         // document's own.
         let first_produced = flow.frames.produced() - flow.frames.len() as u64;
+        let (new_from, last) = match after.and_then(|a| a.stream.get(i)) {
+            Some(mark) => (
+                (mark.produced.max(first_produced) - first_produced) as usize,
+                mark.last_packet,
+            ),
+            None => (0, 0),
+        };
+        let again = again_in(list, first_produced);
+        let (start, last) = match again.first() {
+            Some(&first) if first < new_from => (
+                first,
+                crate::fields_json::inherited_order_packet(flow, 0, first).unwrap_or(0),
+            ),
+            _ => (new_from, last),
+        };
+        // CAPTURE order, the field document's own: see
+        // `FlowDissection::capture_order_from`, whose keys these are.
+        let (order, last_packet) = flow.capture_keys_from(start, last, usize::MAX);
+        marks.stream.push(StreamMark {
+            flow: flow.flow,
+            produced: flow.frames.produced(),
+            last_packet,
+        });
         let mut rows = crate::RowCursor::new(flow.frames());
-        for position in order {
+        for (packet, produced) in order {
+            let position = (produced - first_produced) as usize;
+            if position < new_from && !again.contains(&position) {
+                continue;
+            }
             let held = rows.row(position);
             let frame: &wz_session_core::passive::PassiveFrame = &held;
             let key = list.map(|l| RowKey::of(l, &held));
@@ -426,13 +447,14 @@ pub(crate) fn for_each_row_after<'d>(
                 .map(|(judge, key)| judge.word(key));
             each(Row {
                 key,
-                seq: list.and_then(|l| coordinates.row_seq(l, first_produced + position as u64)),
+                seq: list.and_then(|l| coordinates.row_seq(l, produced)),
                 direction: dir_name(frame.direction),
                 list_id,
                 anchor: frame.stream_offset as u64,
                 batch_index: frame.batch_index as u64,
                 verdict,
                 retired: frame.body.is_let_go(),
+                order: (packet, produced),
                 source: RowSource::Stream {
                     index: i,
                     flow,
@@ -448,11 +470,16 @@ pub(crate) fn for_each_row_after<'d>(
         let first_produced = flow.frames.produced() - flow.frames.len() as u64;
         let mark = after.and_then(|a| a.datagram.get(i));
         let from = |reached: u64, first: u64| (reached.max(first) - first) as usize;
-        let start = mark.map_or(0, |m| from(m.produced, first_produced));
+        let new_from = mark.map_or(0, |m| from(m.produced, first_produced));
+        let again = again_in(list, first_produced);
+        let start = again.first().map_or(new_from, |first| new_from.min(*first));
         let frames = flow.frames();
         // One walk forward, which reads each unit once for all of its rows
         // (see `RowCursor`): a lookup per position read a unit once per row.
         for (position, frame) in (start..frames.len()).zip(frames.rows_from(start)) {
+            if position < new_from && !again.contains(&position) {
+                continue;
+            }
             let key = list.map(|l| RowKey::of(l, &frame));
             let verdict = verdicts
                 .zip(key.as_ref())
@@ -468,6 +495,7 @@ pub(crate) fn for_each_row_after<'d>(
                 batch_index: frame.batch_index as u64,
                 verdict,
                 retired: frame.body.is_let_go(),
+                order: (0, first_produced + position as u64),
                 source: RowSource::Datagram {
                     index: i,
                     flow,
@@ -500,6 +528,7 @@ pub(crate) fn for_each_row_after<'d>(
                 batch_index: 0,
                 verdict,
                 retired: false,
+                order: (0, scouting_first + position as u64),
                 source: RowSource::Scouting {
                     index: i,
                     packet: datagram.packet_index,
@@ -749,6 +778,12 @@ impl SelectionFold {
 }
 
 impl OrderedFold for SelectionFold {
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        self.planes
+            .as_ref()
+            .map_or_else(Vec::new, |planes| planes.payloads.fixed_key_ids())
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             judged: _,
@@ -768,6 +803,14 @@ impl OrderedFold for SelectionFold {
         payloads.relist(moves);
         exchanges.relist(moves);
         rows.relist(moves);
+    }
+
+    fn settle(&mut self) {
+        if let Some(planes) = &mut self.planes {
+            planes.payloads.settle();
+            planes.exchanges.settle();
+            planes.rows.settle();
+        }
     }
 
     fn moving_facts(&self) -> crate::filter::MovingFacts {
@@ -808,12 +851,9 @@ impl OrderedFold for SelectionFold {
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut crate::agg::KeyexprSpaces,
     ) {
         let Some(SelectionPlanes {
             filter,
@@ -827,38 +867,21 @@ impl OrderedFold for SelectionFold {
         };
         // The census planes are handed the bytes exactly where their own walk
         // hands them, so each reads what it reads in one walk.
-        let census_bytes = message.filter(|_| payloads.wants_message(frame));
+        let message = ctx.message();
+        let census = ctx.holding(message.filter(|_| payloads.wants_message(frame)));
         // Its verdicts are what is asked of the payload plane, so the payloads the
         // selector picks are held against no encoding.
-        payloads.feed_selecting(
-            flow,
-            list,
-            packet,
-            frame,
-            census_bytes,
-            grouping,
-            Some(&mut |_| {}),
-        );
-        exchanges.feed(flow, list, packet, frame, census_bytes, grouping);
-        let ctx = grouping
-            .context(list)
-            .placed(*flow, Some(packet), frame.produced())
-            .holding(message);
+        payloads.feed_selecting(frame, census, keys, Some(&mut |_| {}));
+        exchanges.feed(frame, census, keys);
         rows.take(
             filter,
             ctx,
             *origin,
-            list,
+            ctx.list(),
             frame,
             message,
             exchanges.table_so_far(),
         );
-    }
-
-    fn settle(&mut self) {
-        if let Some(planes) = self.planes.as_mut() {
-            planes.exchanges.settle();
-        }
     }
 }
 
@@ -872,12 +895,15 @@ struct Remembered<'j> {
     /// The rows whose exchange was open at the last call: the planes kept them,
     /// and what was said of them may have moved since.
     kept_open: &'j BTreeSet<RowKey>,
+    /// The rows this call folded again: what was said of them was said without a
+    /// message read since.
+    again: &'j BTreeSet<RowKey>,
     coordinates: &'j dyn RowCoordinates,
 }
 
 impl JudgesRows for Remembered<'_> {
     fn word(&self, key: &RowKey) -> RowVerdict {
-        if !self.kept_open.contains(key) {
+        if !self.kept_open.contains(key) && !self.again.contains(key) {
             if let Some(word) = said_of(self.said, self.coordinates, key) {
                 return word;
             }
@@ -892,15 +918,6 @@ fn said_of(said: &Said, coordinates: &dyn RowCoordinates, key: &RowKey) -> Optio
     coordinates
         .row_seq(list, produced as u64)
         .and_then(|seq| said.get(seq))
-}
-
-/// Whether the list of `key` still holds its row, by the produced-index of each
-/// list's oldest row ([`first_held`]).
-pub(crate) fn is_held(first: &[u64], key: &RowKey) -> bool {
-    let (list, _, produced) = key.parts();
-    first
-        .get(list)
-        .is_some_and(|first| produced as u64 >= *first)
 }
 
 /// The word of a row read of a [`SelectionFold`]'s planes: `unjudged` for every
@@ -934,9 +951,8 @@ struct Left {
 #[derive(Debug, Clone, Copy)]
 struct Placed {
     group: Group,
-    /// Its place in the order rows were written in, which no later call
-    /// changes for a row already written.
-    order: u64,
+    /// Its place among the rows of its group ([`Row::order`]).
+    order: (usize, u64),
     direction: &'static str,
     anchor: u64,
     batch_index: u64,
@@ -1006,8 +1022,9 @@ pub struct SelectionMemory {
     /// The entries the planes kept when they last gave up the rows no list
     /// held, or were begun: they give them up again when they have doubled.
     kept_after_forget: usize,
-    /// The rows whose exchange was open when the last call ended: the planes
-    /// kept their verdicts, because their word could still move.
+    /// The rows whose exchange was open when the last call ended, in the planes
+    /// or in a copy of them a message read late goes on from: they kept their
+    /// verdicts, because their word could still move.
     kept_open: BTreeSet<RowKey>,
     /// Never give up a row nor begin again for what the planes keep: the memory
     /// a test holds one that gives them up against.
@@ -1015,8 +1032,6 @@ pub struct SelectionMemory {
     keeps_everything: bool,
     /// What the last document left, or `None` when the next call reads every row.
     left: Option<Left>,
-    /// The order the next row written takes.
-    next_order: u64,
     work: SelectionWork,
 }
 
@@ -1108,7 +1123,7 @@ impl SelectionMemory {
         if self.keeps_everything {
             return false;
         }
-        let Some(fold) = self.fold.fold_mut() else {
+        let Some(fold) = self.fold.fold() else {
             return false;
         };
         let held: usize = d
@@ -1118,13 +1133,16 @@ impl SelectionMemory {
         let outgrown = 4 * held + 1024;
         // Past the bound the rows are given up first, whether or not the
         // entries doubled: only what is left after that begins the planes again.
-        let kept = fold.kept_entries();
+        let mut kept = fold.kept_entries();
         if kept > 2 * self.kept_after_forget + 1024 || kept > outgrown {
-            fold.forget_rows_not_held(d);
-            self.kept_after_forget = fold.kept_entries();
+            for copy in self.fold.copies_mut() {
+                copy.forget_rows_not_held(d);
+            }
+            kept = self.fold.fold().map_or(0, SelectionFold::kept_entries);
+            self.kept_after_forget = kept;
             self.work.forgets += 1;
         }
-        fold.kept_entries() > outgrown
+        kept > outgrown
     }
 
     /// Let the planes give up the verdict of every row nothing will ask them for
@@ -1146,15 +1164,18 @@ impl SelectionMemory {
                 is_held(&first, key)
                     && (open.contains(key) || said_of(said, coordinates, key).is_none())
             };
-            if let Some(fold) = self.fold.fold_mut() {
-                let before = fold.kept_entries();
-                fold.forget_rows(&keep);
-                let after = fold.kept_entries();
-                if after < before {
-                    self.work.forgets += 1;
-                }
-                self.kept_after_forget = after;
+            let entries = |fold: &crate::ordered_fold::Resumable<SelectionFold>| {
+                fold.fold().map_or(0, SelectionFold::kept_entries)
+            };
+            let before = entries(&self.fold);
+            for copy in self.fold.copies_mut() {
+                copy.forget_rows(&keep);
             }
+            let after = entries(&self.fold);
+            if after < before {
+                self.work.forgets += 1;
+            }
+            self.kept_after_forget = after;
         }
         self.kept_open = open;
     }
@@ -1316,13 +1337,6 @@ fn body_let_go(d: &crate::Dissection, key: &RowKey) -> bool {
         .is_some_and(|frame| frame.body.is_let_go())
 }
 
-/// The produced-index of the oldest row each list holds, by the list's place.
-pub(crate) fn first_held(d: &crate::Dissection) -> Vec<u64> {
-    d.message_lists_with_origin()
-        .map(|(_, _, frames)| frames.produced() - frames.len() as u64)
-        .collect()
-}
-
 /// The selector's verdict over the rows issued AFTER a cursor, and the rows
 /// BEFORE it whose word has changed since the last time it was asked.
 ///
@@ -1445,7 +1459,7 @@ pub fn selection_since_json_coordinated(
     // The grouping goes on across front trims, as the field document's does: a
     // node whose handshake a ceiling has taken is still the node its messages
     // were judged against.
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(d));
     // A `flow` term compares the caller's list ids and a `row` term the
     // places of the rows, so the selector is read against them first, as
     // `judged_by` reads it. A `row` term read against places that have moved
@@ -1469,7 +1483,7 @@ pub fn selection_since_json_coordinated(
         || memory.reads_judged != judged.is_some()
         || memory.keep_to_what_is_held(d)
     {
-        memory.fold = crate::ordered_fold::Resumable::default();
+        memory.fold.begin_again();
         memory.asked = Some(numbered.clone());
         memory.declared = text.map(String::from);
         memory.reads_judged = judged.is_some();
@@ -1477,20 +1491,15 @@ pub fn selection_since_json_coordinated(
     let map = declarations.map(|declared| declared.map);
     // The judgements the planes read for this call: handed to a fold that goes
     // on, and given to one that begins.
-    if let Some(fold) = memory.fold.fold_mut() {
-        fold.read_judged(judged.cloned());
+    for copy in memory.fold.copies_mut() {
+        copy.read_judged(judged.cloned());
     }
     let restarts = memory.work.fold.restarts;
     memory
         .fold
-        .advance_across_trims(
-            d,
-            &grouping,
-            &mut memory.work.fold,
-            None,
-            || SelectionFold::begin(d, &numbered, &grouping, map, judged),
-            None,
-        )
+        .advance(d, &grouping, &mut memory.work.fold, None, || {
+            SelectionFold::begin(d, &numbered, &grouping, map, judged)
+        })
         .expect("a walk nobody can stop runs to its end");
     let resumed = memory.work.fold.restarts == restarts;
     memory.name_rows_as_the_fold_does();
@@ -1502,6 +1511,9 @@ pub fn selection_since_json_coordinated(
         memory.kept_after_forget = fold.kept_entries();
     }
 
+    // The rows a message read late made the planes fold again: what was said of
+    // them was said without it, so their words are the planes' now.
+    let again: BTreeSet<RowKey> = memory.fold.folded_again().iter().copied().collect();
     let open = fold.planes.as_ref().map(|p| p.exchanges.open_judged());
     let judge = fold.judge(open.as_ref());
     let planes = judge.as_ref().map(|j| j as &dyn JudgesRows);
@@ -1512,17 +1524,21 @@ pub fn selection_since_json_coordinated(
         planes,
         said: &memory.said,
         kept_open: &memory.kept_open,
+        again: &again,
         coordinates,
     });
     let verdicts = match &remembered {
         Some(remembered) => Some(remembered as &dyn JudgesRows),
         None => planes,
     };
-    let open_rows: BTreeSet<RowKey> = fold
-        .planes
-        .as_ref()
-        .map(|p| p.exchanges.open_rows().collect())
-        .unwrap_or_default();
+    // In a copy the planes may go on from too: a row it holds open is one a
+    // message read late can give another word, though a later message settled it.
+    let open_rows: BTreeSet<RowKey> = memory
+        .fold
+        .copies()
+        .filter_map(|fold| fold.planes.as_ref())
+        .flat_map(|planes| planes.exchanges.open_rows())
+        .collect();
 
     // The rows the last document left may be gone on from when the planes went
     // on from where they stopped (so no word of a row already written moved but
@@ -1534,12 +1550,11 @@ pub fn selection_since_json_coordinated(
         .filter(|left| resumed && since.after_seq >= left.through_seq);
 
     let mut fresh: Vec<Written> = Vec::new();
-    let mut revised: Vec<(Group, u64, Written, RowVerdict)> = Vec::new();
+    let mut revised: Vec<(Group, (usize, u64), Written, RowVerdict)> = Vec::new();
     let mut words: Vec<(u64, RowVerdict)> = Vec::new();
     let mut unsettled: BTreeMap<RowKey, Placed> = BTreeMap::new();
     let mut unnumbered = false;
     let mut rows_read = 0u64;
-    let mut next_order = memory.next_order;
     let said = &memory.said;
     let reads_content = filter.reads_content();
     // A word said while the row's body was here is the word of the row: planes
@@ -1559,8 +1574,7 @@ pub fn selection_since_json_coordinated(
     };
     let mut visit = |mut row: Row<'_>| {
         rows_read += 1;
-        let order = next_order;
-        next_order += 1;
+        let order = row.order;
         if let (Some(seq), Some(now)) = (row.seq, row.verdict) {
             let retired = row.retired;
             row.verdict = Some(stands(seq, now, &|| retired));
@@ -1598,12 +1612,25 @@ pub fn selection_since_json_coordinated(
         }
     };
     let gone_on = left.as_ref().and_then(|left| {
-        for_each_row_after(d, verdicts, coordinates, Some(&left.marks), &mut visit)
+        // The rows still open then are asked again below.
+        let again: BTreeSet<RowKey> = again
+            .iter()
+            .filter(|row| !left.unsettled.contains_key(row))
+            .copied()
+            .collect();
+        for_each_row_after(
+            d,
+            verdicts,
+            coordinates,
+            Some(&left.marks),
+            &again,
+            &mut visit,
+        )
     });
     let whole = gone_on.is_none();
     let marks = match gone_on {
         Some(marks) => marks,
-        None => for_each_row_after(d, verdicts, coordinates, None, &mut visit)
+        None => for_each_row_after(d, verdicts, coordinates, None, &BTreeSet::new(), &mut visit)
             .expect("rows enumerated from the first have nothing before them to disagree with"),
     };
     if let (false, Some(left), Some(judge)) = (whole, &left, planes) {
@@ -1648,7 +1675,7 @@ pub fn selection_since_json_coordinated(
         }
     }
     // In the order the rows are written: group by group, and within a group in
-    // the order the rows were first written, which a whole enumeration keeps.
+    // the order of its rows, which is a whole enumeration's.
     revised.sort_by_key(|(group, order, _, _)| (*group, *order));
     let ambiguities = fold.ambiguities.clone();
 
@@ -1667,7 +1694,6 @@ pub fn selection_since_json_coordinated(
         memory.work.continued += 1;
     }
     memory.work.rows_read += rows_read;
-    memory.next_order = next_order;
     // A row with no number was written whole and will be again, so the next call
     // reads every row; every other document leaves what the next goes on from.
     memory.left = (!unnumbered).then_some(Left {
@@ -1678,8 +1704,8 @@ pub fn selection_since_json_coordinated(
     memory.give_up_what_was_said(d, coordinates, open_rows);
     // The judgements are given back: between calls the judge that keeps them
     // is their only holder, so it adds to them in place when it next grows.
-    if let Some(fold) = memory.fold.fold_mut() {
-        fold.read_judged(None);
+    for copy in memory.fold.copies_mut() {
+        copy.read_judged(None);
     }
     // Read BEFORE it is set: whether this call found a memory an earlier call
     // had written, which is the only answer the caller cannot get anywhere else.

@@ -196,7 +196,7 @@ ROUTER_FREE_CASES = ("pico-client-coop-nostd", "pico-default", "pico-api-coop-no
 MCU_IMAGES = ("deploy/mcu-*/Cargo.toml", "deploy/zephyr-*/rust/Cargo.toml")
 # The one command that writes the images' lockfiles as cargo resolves them, which a reading that
 # found one stale names: a change to a dependency of a path crate the images build moves them all.
-REFRESH_LOCKS = "bash scripts/refresh-image-locks.sh"
+REFRESH_LOCKS = "python3 scripts/lib/cargo_locks.py --write"
 
 
 class Malformed(ValueError):

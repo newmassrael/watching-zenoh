@@ -10,6 +10,9 @@
 //! crate's graph holds no tokio. `wz-runtime-tokio-test-support` re-exports all of it for the
 //! tests that also take its session fixtures.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::sync::Mutex;
 
 // The one wait of a test on the host for an event of the code under test.
@@ -42,6 +45,14 @@ pub mod heap_count;
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;
+
+// Where the kernel holds this process's own sockets: their device, their mark, their address.
+#[cfg(target_os = "linux")]
+pub mod socket_place;
+
+// A port the kernel chose, which the test keeps while a listener of another's binds it.
+#[cfg(target_os = "linux")]
+pub mod kept_port;
 
 /// A command that runs one test of the running test binary, named by its whole path, as a process
 /// of its own: the test runs whether it is ignored or not, alone, with what it prints shown. The
@@ -721,8 +732,7 @@ impl RefusingPort {
 
 /// R311of — the loopback TLS config pair: one self-signed `localhost` cert the
 /// server presents and the client trusts (added to a fresh root store). The
-/// SSOT for every wz-runtime-tokio TLS e2e — `tls_e2e` and the
-/// `session_reconnect_e2e` `tls_reconnect` module — which previously copy-pasted this 26-line cert-generation block. Both
+/// `tls_reconnect` module of wz-runtime-tokio's `session_reconnect_e2e` dials under it. Both
 /// configs pin the `ring` crypto provider explicitly so the test does not
 /// depend on a process-default provider being installed. Returns pure rustls
 /// types and touches no wz type, so it carries no wz-runtime-tokio feature;

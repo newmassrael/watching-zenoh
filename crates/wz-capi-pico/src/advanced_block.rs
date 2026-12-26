@@ -60,7 +60,6 @@ use crate::write_filter::{PicoSession, WriteFilter};
 #[cfg(all(
     test,
     feature = "entity-link-table",
-    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
@@ -99,7 +98,6 @@ pub(crate) fn sequenced_adv_key(
 #[cfg(all(
     test,
     feature = "entity-link-table",
-    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
@@ -794,7 +792,7 @@ impl Block {
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
         if let Some(store) = cache.made.as_ref().map(|made| made.store) {
-            let key = publisher.key(session.engine());
+            let key = publisher.key();
             // A cached sample holds the publisher's own declaration, as pico's cached sample
             // copies it; a declaration whose count has no room is held by none. The answer names
             // the samples with the key's text alone, so the declaration goes where the block's
@@ -849,7 +847,6 @@ impl Block {
             self.token = Some(crate::liveliness::declare_token(
                 session,
                 adv_keyexpr,
-                None,
                 options.links,
             )?);
         }
@@ -1001,7 +998,7 @@ pub(crate) unsafe fn send_on_advanced(
     let mut sent = Z_OK;
     let published = publish_sample(
         &OnePut {
-            keyexpr: publisher.keyexpr(engine),
+            keyexpr: publisher.keyexpr(),
             payload: SamplePayload::Bytes(payload),
             options,
             kind,
@@ -1585,7 +1582,7 @@ mod tests {
                 || Ok(1),
                 &mut PublishOptions::put(),
                 |options| {
-                    *number = options.source_info.as_ref().map(|source| source.sn);
+                    *number = options.source_info.as_ref().map(|source| source.sn());
                     Ok(1)
                 },
             );

@@ -62,8 +62,8 @@ pub const GATE: &dyn Gate = &HookScriptReference;
 /// The files under `.githooks`, sorted.
 fn hook_files(corpus: &Corpus) -> Vec<String> {
     let mut files: Vec<String> = corpus
-        .entries()
-        .keys()
+        .entries_in(&[".githooks/**"])
+        .map(|(path, _)| path)
         .filter(|path| path.starts_with(".githooks/"))
         .cloned()
         .collect();
@@ -96,8 +96,7 @@ fn references(corpus: &Corpus, files: &[String]) -> Vec<(String, Vec<String>)> {
 /// Whether the tree holds `path`, as a file or as a directory above one.
 fn exists(corpus: &Corpus, path: &str) -> bool {
     let path = py::normpath(path);
-    let below = format!("{path}/");
-    corpus.entries().contains_key(&path) || corpus.entries().keys().any(|p| p.starts_with(&below))
+    corpus.holds(&path) || corpus.holds_under(&path)
 }
 
 fn check(corpus: &Corpus) -> Report {

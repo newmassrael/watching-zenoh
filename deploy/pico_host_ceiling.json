@@ -46,17 +46,6 @@
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2"
       }
     },
-    "pico-client-coop-nostd-on-use": {
-      "verdict": "win",
-      "debt": "debt-pico-host-size-ceiling",
-      "reading": {
-        "date": "2026-12-08",
-        "wz_text": 252668,
-        "pico_text": 330440,
-        "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
-      }
-    },
     "pico-client-coop-unstable": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
@@ -144,10 +133,6 @@
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2"
       }
-    },
-    "pico-peer-coop-on-use": {
-      "ratio_at_most": null,
-      "debt": "debt-pico-host-size-ceiling"
     },
     "pico-peer": {
       "verdict": "win",

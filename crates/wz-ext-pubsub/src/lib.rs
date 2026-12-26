@@ -24,6 +24,9 @@
 // build's own.
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 // The publisher and the subscriber hold their state under the host's lock (`wz-host-sync`), which

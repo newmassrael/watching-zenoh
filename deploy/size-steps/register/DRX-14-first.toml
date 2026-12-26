@@ -1,0 +1,13 @@
+title = "a peer's row is found from the table's first row alone, and the lookup keeps no frame"
+design = "docs/size/steps/decl-receive.md"
+section = "15"
+status = "branch"
+branch = "drx-14-first-1226"
+change = "I29cc80b6346cec58989d2284c3deb605dbe74092"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-14-ids", "DRX-14-run"]
+estimate = [-64, 64]
+measured = ["nostd=+0", "pdef=+48", "api=+48"]
+deletes = ["the circle a table's rows were linked in and the read of its last row's link", "the bit that said a table's ids climb", "the place a lookup of a row alone answered through memory"]

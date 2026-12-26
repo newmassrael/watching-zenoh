@@ -31,9 +31,10 @@ use std::collections::BTreeMap;
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, PUTS};
 use crate::streams::delivering;
 
-/// The most holds one put may cost its sender: what it costs in every form the legs build this file
-/// in. A change that takes a hold off the path lowers it; one that adds a hold is red here.
-const MOST_PER_PUT: usize = 8;
+/// The most holds one put may cost its sender: what it costs in the widest form, and no less than in
+/// each form the legs build this file in. A change that takes a hold off the path lowers it; one
+/// that adds a hold is red here.
+const MOST_PER_PUT: usize = 4;
 
 /// Whose holds let go of on this thread are counted.
 #[derive(Clone, Copy, PartialEq)]
@@ -75,8 +76,11 @@ fn counted<R>(whose: Counting, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The frames of `trace` past the release, the guard that made it and the standard library's
-/// glue, each as its function and its place: the take's site.
+/// The files whose functions only take a lock for their caller.
+const LOCK_KINDS: [&str; 2] = ["wz-runtime-coop/src/sync.rs", "wz-platform/src/sync.rs"];
+
+/// The frames of `trace` past the release, the guard that made it, the lock kinds it was taken
+/// through and the standard library's glue, each as its function and its place: the take's site.
 fn site(trace: &Backtrace) -> String {
     let text = trace.to_string();
     let mut frames: Vec<(String, String)> = Vec::new();
@@ -102,6 +106,7 @@ fn site(trace: &Backtrace) -> String {
                 && !name.starts_with("core::")
                 && !name.contains("drop_in_place")
                 && !name.contains("wz_host_sync::")
+                && !LOCK_KINDS.iter().any(|file| at.starts_with(file))
         })
         .take(3)
         .map(|(name, at)| format!("{name} @ {at}"))
@@ -182,10 +187,11 @@ mod get {
     use crate::streams::Streams;
     use crate::world::{Node, World, TURN_MS};
 
-    /// The most holds one get may cost the two sessions: what it costs in every form the legs
-    /// build this file in. A change that takes a hold off the path lowers it; one that adds a
-    /// hold is red here.
-    pub(super) const MOST_PER_GET: usize = 46;
+    /// The most holds one get may cost the two sessions: what it costs in the widest form, whose
+    /// sends read the link's QoS and its key form under the session's facts, and no less than in
+    /// each form the legs build this file in. A change that takes a hold off the path lowers it;
+    /// one that adds a hold is red here.
+    pub(super) const MOST_PER_GET: usize = 43;
 
     /// The key the queryable answers on and the get asks.
     const KEY: &CStr = c"demo/get/holds";

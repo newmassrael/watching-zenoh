@@ -1,0 +1,33 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh-pico reads what follows a Frame's header as network messages to the end of the batch. A
+transport message after a Frame is of no network message it knows, so it closes the session, and
+what the batch holds after the first Frame is lost. zenoh reads network messages until one does not
+begin, and the next transport message there.
+'''
+sources = [
+    '`commons/zenoh-codec/src/transport/frame.rs` @ `Ok(m) => payload.push(m),`',
+    '`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `while (_z_zbuf_len(msg->_payload) > 0) {`',
+]
+
+[faults]
+ReadsFirstMessage = "fail"
+LeavesAfterKeepAlive = "fail"
+GivesTwice = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

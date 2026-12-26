@@ -2,7 +2,7 @@
 
 Status: reference, 2026-12-22.
 
-Three parts of `zext.h` (`crates/wz-capi-core/include/zext.h` and its `zext/` headers): the rule
+Three parts of `zext.h` (`crates/wz-capi-port/include/zext.h` and its `zext/` headers): the rule
 by which every zext struct carries its size, which lets every later addition reach a program built
 against an earlier header within one ABI major (`zext-conventions.md`, R0); the cause of a lost
 link; and the library's log delivered to the program. The headers and `crates/wz-capi-pico/src/sized.rs`

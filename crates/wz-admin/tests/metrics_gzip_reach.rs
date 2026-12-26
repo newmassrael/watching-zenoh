@@ -7,6 +7,8 @@
 //! feature it has, so a feature line added anywhere that reaches the compressor from one of them
 //! is found whatever the feature is called.
 
+use wz_test_panics as _;
+
 use std::process::{Command, Stdio};
 
 /// The package that carries the compressor.

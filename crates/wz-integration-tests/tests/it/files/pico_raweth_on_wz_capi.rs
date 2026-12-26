@@ -42,6 +42,7 @@
 //! the host, and a run where the reference fails says the host cannot carry the scenario, not
 //! that the drop-in is wrong.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +51,9 @@ use std::time::Duration;
 use wz_integration_tests::common::{
     compile_pico_example_against_wz_capi_in, graceful_terminate, netns_sandboxed, read_captured,
     wait_for_substring, zenoh_pico_reth_cli_binary, ChildGuard, PicoHeaderArm,
+};
+use wz_integration_tests::two_libraries::{
+    each_its_own, member_ends_apart, Answer, JudgedCell, MemberEnds,
 };
 
 /// The subscriber's endpoint in upstream's scenario: its own MAC on `lo`, hearing only the
@@ -306,7 +310,8 @@ fn zinfo_reports(label: &str, exe: &Path) -> std::collections::BTreeSet<String> 
 /// Upstream's `z_info.c` reports the real publisher of the scenario as a member, once on the
 /// real library and once on wz's, and wz's report is the real one, line for line: the
 /// member's zid and role, `is_multicast=true`, and its link as pico labels a raweth member's,
-/// with the raweth link's MTU and flags.
+/// with the raweth link's MTU and flags, but for the two answers the cells of a group's member
+/// judge apart, the joined endpoint as the link's `src` and its group.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
 #[ignore = "opens raw Ethernet sockets on lo in a network stack of its own; Layer M runs via --ignored"]
@@ -334,8 +339,23 @@ fn upstream_zinfo_on_wz_reports_a_raweth_multicast_member_as_the_real_library_do
     let wz = zinfo_reports("z_info.c on wz-capi-pico", &on_wz("z_info", dir.path()));
     graceful_terminate(member.child_mut(), Duration::from_secs(5));
     eprintln!("the real library reported: {real:#?}");
+    let ((wz, wz_ends), (real, real_ends)) = (member_ends_apart(&wz), member_ends_apart(&real));
     assert_eq!(
         wz, real,
         "z_info.c on wz reports the raweth member otherwise than on the real library"
+    );
+    each_its_own(
+        &[
+            JudgedCell::named("z_link_src 0 scene-group-member"),
+            JudgedCell::named("z_link_group 0 scene-group-member"),
+        ],
+        Answer {
+            said: real_ends,
+            own: BTreeSet::from([MemberEnds::of(&SUB_ENDPOINT.replacen('#', "", 1), "")]),
+        },
+        Answer {
+            said: wz_ends,
+            own: BTreeSet::from([MemberEnds::of(SUB_ENDPOINT, SUB_ENDPOINT)]),
+        },
     );
 }

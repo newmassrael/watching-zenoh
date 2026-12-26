@@ -165,7 +165,7 @@ fn find_door(files: &[(String, Vec<String>)]) -> Option<(usize, usize, usize, Ve
 fn crate_files(corpus: &Corpus) -> Vec<(String, String)> {
     let prefix = format!("{CRATE}/");
     let mut files: Vec<(String, String)> = Vec::new();
-    for (path, entry) in corpus.entries() {
+    for (path, entry) in corpus.entries_in(&[format!("{prefix}**/*.rs")]) {
         let Some(rel) = path.strip_prefix(&prefix) else {
             continue;
         };

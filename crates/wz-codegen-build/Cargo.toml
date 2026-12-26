@@ -31,6 +31,7 @@ path = "src/lib.rs"
 # defined by what git says about a checkout, so a hand-rolled fake would be a
 # second implementation of the thing under test.
 tempfile = "3"
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests whose subject is the host itself, a program run as a process of its own, as one
 # executable named after the crate: a run of several packages prints a test by its executable's name

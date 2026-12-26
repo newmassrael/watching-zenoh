@@ -7,22 +7,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::LazyLock;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use wz_corpus::cargo_answers::CargoAnswers;
+use wz_corpus::readings::Readings;
 #[cfg(test)]
 use wz_corpus::records::Records;
 use wz_corpus::trace::{LOCATION, STDIN};
 #[cfg(test)]
 use wz_corpus::ObjectId;
-use wz_corpus::{Corpus, Error, Read, Tracer};
+use wz_corpus::{Corpus, Error, Read, SourceFile, Tracer};
+use wz_round_prose::Of;
 
-use crate::counts::Parts;
+use crate::counts::{OfFiles, Parts};
 #[cfg(test)]
 use crate::kept::{hold_unless_kept, HOLDS};
 use crate::text::fnmatch;
 
-pub use wz_corpus::argparse::{Arg, Cli, Exit};
+pub use wz_corpus::argparse::{Arg, Cli};
+pub use wz_corpus::Report;
 
 /// Every workflow whose steps wire a lane, the push gate first: `runci_plan.HOSTED_WORKFLOWS` of
 /// the scripts, read by every gate that reads a lane's hosted job.
@@ -59,7 +64,7 @@ pub struct Reads {
 }
 
 impl Reads {
-    /// Whether the declaration covers `read`: a path, or a directory's listing, at or under a
+    /// Whether the declaration covers `read`: a path, or a listing of a directory's names, at or under a
     /// declared path; the graph where it is declared; a variable or an outside thing it names.
     pub fn covers(&self, read: &Read) -> bool {
         let under = |path: &str| {
@@ -72,10 +77,10 @@ impl Reads {
             })
         };
         match read {
-            Read::Path(path) | Read::Listing(path) => under(path),
             Read::Graph(_) => self.graph,
             Read::Env(name) => self.env.contains(&name.as_str()),
             Read::Outside(what) => self.outside.contains(&what.as_str()),
+            of_the_tree => of_the_tree.place().is_some_and(under),
         }
     }
 }
@@ -255,16 +260,6 @@ pub trait Gate: Sync {
     }
 }
 
-impl From<Exit> for Report {
-    fn from(exit: Exit) -> Report {
-        Report {
-            stdout: exit.stdout,
-            stderr: exit.stderr,
-            code: exit.code,
-        }
-    }
-}
-
 /// What a change moves: the paths whose content is that of none of its parents.
 #[derive(Debug, Default)]
 pub struct Moved {
@@ -274,6 +269,17 @@ pub struct Moved {
     pub added: BTreeSet<String>,
 }
 
+#[cfg(test)]
+impl Moved {
+    /// A change that moves `paths`, all of which a parent holds.
+    pub fn of(paths: &[&str]) -> Moved {
+        Moved {
+            paths: paths.iter().map(ToString::to_string).collect(),
+            added: BTreeSet::new(),
+        }
+    }
+}
+
 /// One finding of [`Gate::change`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
@@ -281,6 +287,21 @@ pub struct Found {
     /// calls): a parent that has a finding of this key has this finding.
     pub key: String,
     pub text: String,
+}
+
+impl Found {
+    /// The finding whose text is `<file>:<line>: ...`, its key without the line; the key of any
+    /// other text is the text.
+    pub fn at_line(text: String) -> Found {
+        let mut parts = text.splitn(3, ':');
+        let key = match (parts.next(), parts.next(), parts.next()) {
+            (Some(file), Some(line), Some(rest)) if line.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("{file}:{rest}")
+            }
+            _ => text.clone(),
+        };
+        Found { key, text }
+    }
 }
 
 /// One count of [`Gate::counts`].
@@ -311,38 +332,6 @@ pub const NO_BASE: &str = "one tree has no base to compare a count with: a landi
 impl Tally {
     pub fn total(&self) -> usize {
         self.held.values().sum()
-    }
-}
-
-/// What a gate prints, and its exit code.
-#[derive(Debug, Default)]
-pub struct Report {
-    pub stdout: String,
-    pub stderr: String,
-    /// The exit code, as the script's `sys.exit` gives it: 0 passes, 1 fails, 2 is a usage
-    /// error, and a gate may give others.
-    pub code: u8,
-}
-
-impl Report {
-    pub fn out(&mut self, line: impl AsRef<str>) {
-        self.stdout.push_str(line.as_ref());
-        self.stdout.push('\n');
-    }
-
-    pub fn err(&mut self, line: impl AsRef<str>) {
-        self.stderr.push_str(line.as_ref());
-        self.stderr.push('\n');
-    }
-
-    /// A gate that could not judge: `message` on stderr, exit 1.
-    pub fn refused(message: impl AsRef<str>) -> Report {
-        let mut report = Report {
-            code: 1,
-            ..Report::default()
-        };
-        report.err(message);
-        report
     }
 }
 
@@ -423,6 +412,10 @@ pub struct Context {
     input: Option<Vec<u8>>,
     /// Whether the tree's `cargo tree` is answered from the machine's kept answers.
     keeping: bool,
+    /// What tells what the grammar reads of the tree's files, where a context has it.
+    readings: Option<Arc<Readings>>,
+    /// Where what each file gives a gate is kept, where a context has it.
+    of_files: Option<Arc<OfFiles>>,
 }
 
 impl Context {
@@ -433,14 +426,59 @@ impl Context {
             tracer: Tracer::default(),
             input: None,
             keeping: false,
+            readings: None,
+            of_files: None,
         }
     }
 
-    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]), which the
-    /// command line asks and no test does: a test's verdict takes nothing another process left.
-    pub fn keeping(mut self) -> Self {
+    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]), what the
+    /// grammar read of a file told by `readings` and what a file gave a gate by `of_files`, which
+    /// the command line asks and no test does: a test's verdict takes nothing another process left.
+    pub fn keeping(
+        mut self,
+        readings: Option<Arc<Readings>>,
+        of_files: Option<Arc<OfFiles>>,
+    ) -> Self {
         self.keeping = true;
+        self.readings = readings;
+        self.of_files = of_files;
         self
+    }
+
+    /// Where `gate` keeps what each file gave it, of this tree and of another a run reads.
+    pub fn parts(&self, gate: &'static str) -> Parts<'_> {
+        let kept = self.of_files.as_ref();
+        kept.map_or_else(Parts::none, |kept| kept.parts(gate))
+    }
+
+    /// What `of` makes of each of `paths` by the file alone, in their order. Of a file whose bytes
+    /// `gate` was given before by the same sources, it is told again where this context keeps it. The
+    /// error names a path the tree holds no readable file at.
+    pub fn of_files<T: Serialize + DeserializeOwned + Send>(
+        &self,
+        gate: &'static str,
+        paths: &[String],
+        of: impl Fn(&SourceFile) -> T + Sync,
+    ) -> Result<Vec<T>, String> {
+        let corpus = self.corpus().map_err(|e| e.to_string())?;
+        let made = self
+            .parts(gate)
+            .of_files(corpus, paths, |file| Some(of(file)));
+        let mut made: BTreeMap<String, T> = made.into_iter().collect();
+        let unread = |path: &String| match corpus.text(path) {
+            Err(e) => format!("{path}: {e}"),
+            Ok(_) => format!("{path}: not a file of the tree"),
+        };
+        let mut each = Vec::with_capacity(paths.len());
+        for path in paths {
+            each.push(made.remove(path).ok_or_else(|| unread(path))?);
+        }
+        Ok(each)
+    }
+
+    /// What tells what the grammar reads of a file, for another tree a run reads.
+    pub fn readings(&self) -> Option<Arc<Readings>> {
+        self.readings.clone()
     }
 
     /// This context with `input` as its standard input, as a lane that pipes it to the gate.
@@ -483,6 +521,8 @@ impl Context {
             tracer: self.tracer.beyond(what),
             input: self.input.clone(),
             keeping: self.keeping,
+            readings: self.readings(),
+            of_files: self.of_files.clone(),
         }
     }
 
@@ -503,11 +543,24 @@ impl Context {
         self.corpus
             .get_or_init(|| {
                 let answers = self.keeping.then(CargoAnswers::of_this_machine).flatten();
-                Corpus::directory(&self.root)
-                    .map(|corpus| corpus.traced(self.tracer.clone()).keeping(answers))
+                Corpus::directory(&self.root).map(|corpus| {
+                    corpus
+                        .traced(self.tracer.clone())
+                        .keeping(answers)
+                        .reading(self.readings())
+                })
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// What `question`, one of `wz-round-prose`, answers of this tree.
+    pub fn asked<T>(&self, question: impl FnOnce(&Of) -> T) -> T {
+        question(&Of {
+            root: &self.root,
+            tracer: &self.tracer,
+            corpus: &|| self.corpus(),
+        })
     }
 }
 
@@ -533,6 +586,15 @@ fn selftest_alone(argv: &[String]) -> bool {
 /// over that argv reads ([`declared_reads`]), held to the declaration: each read it does not
 /// cover is a line `gate <name> read <what> outside its READS` on stderr, and fails the run.
 pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    held_run(gate, cx, argv).0
+}
+
+/// [`held_main`], and what the run read.
+pub fn held_run<G: Gate + ?Sized>(
+    gate: &G,
+    cx: &Context,
+    argv: &[String],
+) -> (Report, BTreeSet<Read>) {
     let (mut report, reads) = traced_main(gate, cx, argv);
     let which = if selftest_alone(argv) && gate.selftest_reads() != gate.reads() {
         "SELFTEST_READS"
@@ -548,7 +610,15 @@ pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> R
             report.code = report.code.max(1);
         }
     }
-    report
+    (report, reads)
+}
+
+/// The arguments a lane runs `gate` with ([`Gate::check_args`]), as a command line gives them.
+pub fn default_args(gate: &dyn Gate) -> Vec<String> {
+    gate.check_args()
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect()
 }
 
 /// `gate.main` over `argv`, and what the run read.
@@ -577,13 +647,7 @@ pub fn this_repository() -> PathBuf {
 /// no other of them; every variable and everything outside.
 #[cfg(test)]
 pub fn covering(reads: &BTreeSet<Read>) -> String {
-    let places: BTreeSet<&str> = reads
-        .iter()
-        .filter_map(|read| match read {
-            Read::Path(path) | Read::Listing(path) => Some(path.as_str()),
-            _ => None,
-        })
-        .collect();
+    let places: BTreeSet<&str> = reads.iter().filter_map(Read::place).collect();
     let under = |path: &str, dir: &str| {
         dir.is_empty()
             || path
@@ -631,6 +695,10 @@ pub fn covering(reads: &BTreeSet<Read>) -> String {
 pub struct LaneRun {
     pub argv: Vec<String>,
     pub stdin: Vec<u8>,
+    /// The exit code with which this run says it read and judged everything and a figure it holds
+    /// is not measured yet, where the gate has one: a verdict of this run alone, since the same
+    /// code of another gate says it could not measure at all.
+    pub unmeasured: Option<u8>,
 }
 
 #[cfg(test)]
@@ -640,6 +708,15 @@ impl LaneRun {
         LaneRun {
             argv: argv.iter().map(|arg| arg.to_string()).collect(),
             stdin: Vec::new(),
+            unmeasured: None,
+        }
+    }
+
+    /// The run, which says with `code` that a figure is not measured yet.
+    pub fn unmeasured_with(self, code: u8) -> LaneRun {
+        LaneRun {
+            unmeasured: Some(code),
+            ..self
         }
     }
 }
@@ -766,6 +843,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         .map(|argv| LaneRun {
             argv,
             stdin: Vec::new(),
+            unmeasured: None,
         })
         .chain(gate.lane_runs(&scratch.path));
     let mut every = BTreeSet::new();
@@ -780,6 +858,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
     for run in runs {
         let argv = run.argv.clone();
         let fed = !run.stdin.is_empty();
+        let unmeasured = run.unmeasured;
         let traced = wz_corpus::hold::within(limit, move || {
             let cx = Context::new(this_repository()).fed(run.stdin);
             let (report, reads) = traced_main(gate, &cx, &run.argv);
@@ -804,7 +883,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         exits.push(format!("`{}` {code}", argv.join(" ")));
         if code != 0 {
             let run = format!("`{}` exited {code}:\n{failed}", argv.join(" "));
-            if JUDGED.contains(&code) {
+            if JUDGED.contains(&code) || unmeasured == Some(code) {
                 failing.push(run);
             } else {
                 unjudged.push(run);
@@ -920,8 +999,9 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
     }
 }
 
-/// The exit codes a run says a verdict with, it passes or it fails ([`Report::code`]). A gate that
-/// could not read its input exits 1 as well ([`Report::refused`]), and its lane fails on that too.
+/// The exit codes a run says a verdict with, it passes or it fails ([`Report::code`]), beside the
+/// one a lane's run may have of its own ([`LaneRun::unmeasured`]). A gate that could not read its
+/// input exits 1 as well ([`Report::refused`]), and its lane fails on that too.
 #[cfg(test)]
 const JUDGED: [u8; 2] = [0, 1];
 
@@ -1050,10 +1130,10 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 mod tests {
     use super::{
         declared_reads, failed_lines, held_main, hold_within, list_findings, prog, this_repository,
-        Context, Gate, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
+        Context, Gate, LaneRun, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
     };
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use wz_corpus::Read;
 
     /// Red if a hold of a run that did not pass leaves out the lines that say why, or writes more
@@ -1207,6 +1287,10 @@ mod tests {
             outside: &[],
         };
         assert!(whole.covers(&Read::Listing(String::new())));
+        assert!(whole.covers(&Read::Matching("**/*.rs".into())));
+        assert!(covered(Read::Matching("crates/a/src/**/*.rs".into())));
+        assert!(!covered(Read::Matching("crates/*/src/*.rs".into())));
+        assert!(!covered(Read::Below("crates".into())));
         assert!(whole.covers(&Read::Path("any/where".into())));
         assert!(whole.covers(&Read::Graph(String::new())));
     }
@@ -1394,6 +1478,70 @@ mod tests {
         let finding = hold_finding(stray, Duration::from_secs(60));
         assert!(
             finding.contains("--check read deploy/elsewhere.toml outside its READS"),
+            "{finding}"
+        );
+    }
+
+    /// A gate whose lane runs its check, which exits `exits`, and says with `unmeasured` that a
+    /// figure is not measured yet.
+    struct Unfilled {
+        exits: u8,
+        unmeasured: u8,
+    }
+
+    impl Gate for Unfilled {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/unfilled_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn hold_args(&self) -> &'static [&'static str] {
+            &[SELFTEST]
+        }
+
+        fn lane_runs(&self, _scratch: &Path) -> Vec<LaneRun> {
+            vec![LaneRun::of(self.check_args()).unmeasured_with(self.unmeasured)]
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report {
+                code: self.exits,
+                ..Report::default()
+            }
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_hold_takes_a_lanes_word_for_the_code_of_a_figure_not_measured_yet() {
+        use std::time::Duration;
+        static WAITS: Unfilled = Unfilled {
+            exits: 3,
+            unmeasured: 3,
+        };
+        static COULD_NOT: Unfilled = Unfilled {
+            exits: 2,
+            unmeasured: 3,
+        };
+        // Red when a check that judged a table with a row not filled yet fails its gate's hold.
+        hold_within(&WAITS, Duration::from_secs(60), None);
+        // Red when the word covers a code it does not name.
+        let finding = hold_finding(&COULD_NOT, Duration::from_secs(60));
+        assert!(
+            finding.starts_with(
+                "unfilled_gate: 1 of its 3 run(s) over this repository gave no verdict"
+            ) && finding.contains("`--check` exited 2"),
             "{finding}"
         );
     }
@@ -1695,6 +1843,38 @@ mod tests {
         assert_eq!(paths, ["README", "scripts/run-ci.sh"]);
         assert_eq!(corpus.text("scripts/run-ci.sh").unwrap(), Some("echo\n"));
         assert!(Context::new(dir.path.join("absent")).corpus().is_err());
+    }
+
+    #[test]
+    fn what_each_file_gives_a_gate_is_in_the_order_asked_and_told_again() {
+        use crate::counts::OfFiles;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let dir = wz_corpus::scratch::TempDir::new("wz-verify-of-files-").expect("a directory");
+        let tree = dir.path.join("tree");
+        std::fs::create_dir_all(&tree).expect("a directory");
+        for (name, text) in [("a.txt", "one"), ("b.txt", "seven")] {
+            std::fs::write(tree.join(name), text).expect("write");
+        }
+        let long = |paths: &[&str], kept: bool| {
+            let of_files = kept.then(|| Arc::new(OfFiles::at(dir.path.join("kept"))));
+            let cx = Context::new(tree.clone()).keeping(None, of_files);
+            let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+            let read = AtomicUsize::new(0);
+            let made = cx.of_files("g", &paths, |file| {
+                read.fetch_add(1, Ordering::SeqCst);
+                file.bytes().expect("read before").len()
+            });
+            (made, read.into_inner())
+        };
+        // Red when what a file gave is handed to another's place.
+        assert_eq!(long(&["b.txt", "a.txt"], true), (Ok(vec![5, 3]), 2));
+        // Red when a file that stands is read again, or is told in another order than was asked.
+        assert_eq!(long(&["a.txt", "b.txt"], true), (Ok(vec![3, 5]), 0));
+        assert_eq!(long(&["a.txt", "b.txt"], false), (Ok(vec![3, 5]), 2));
+        // Red when a file the tree does not hold is passed over.
+        let absent = Err("c.txt: not a file of the tree".to_string());
+        assert_eq!(long(&["a.txt", "c.txt"], true).0, absent);
     }
 
     #[test]

@@ -21,6 +21,9 @@
 // resolve until then (docs/zenoh-api-on-the-engine.md, section 6).
 #![allow(rustdoc::broken_intra_doc_links)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The macros of `zenoh-core` (`zlock!`, `zconfigurable!`), which the handlers and the size of the
 // channel they read use, and those of `zenoh-result` (`bail!`, `zerror!`), which the configuration,
 // the handlers and the cancellation token of the `unstable` arm use; upstream takes them for the
@@ -81,6 +84,7 @@ pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
     features = [
         "shared-memory",
         "transport_quic",
+        "transport_quic_datagram",
         "transport_serial",
         "transport_unixpipe",
         "transport_tcp",
@@ -482,9 +486,9 @@ pub mod internal {
     #[cfg(feature = "advanced-host")]
     pub mod advanced_host {
         pub use crate::api::session::advanced_host::{
-            encoding_hint, engine_congestion, engine_locality, engine_priority, entity_global_id,
-            hosted_subscriber, stamps_of, timestamp_hint, EngineHold, SampleReader, SessionHost,
-            WallClock,
+            declare_stamping, encoding_hint, engine_congestion, engine_locality, engine_priority,
+            entity_global_id, hosted_subscriber, stamps_of, timestamp_hint, EngineHold,
+            SampleReader, SessionHost, WallClock,
         };
     }
 

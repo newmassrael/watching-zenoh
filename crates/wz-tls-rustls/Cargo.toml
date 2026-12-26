@@ -57,6 +57,7 @@ channel = ["dep:wz-runtime-coop"]
 [dev-dependencies]
 # The certificate authorities and end certificates the tests verify, as an operator makes them.
 rcgen = "0.13"
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

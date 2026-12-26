@@ -17,6 +17,8 @@
 //! links the library `vendored` builds.
 #![cfg(feature = "vendored")]
 
+use wz_test_panics as _;
+
 mod common;
 #[path = "common/memory.rs"]
 mod memory;

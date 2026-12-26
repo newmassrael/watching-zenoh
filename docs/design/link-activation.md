@@ -2,10 +2,8 @@
 
 Status: reference, 2026-12-11.
 
-A session whose read task does not start with its open (`auto_start_read_task` false, the task
-then started by `zp_start_read_task` or run on a thread the program makes,
-`zext_session_task_arm` and `zext_session_task_run`) can open its links in the open or at the
-task's first run. The session policy `link-activation` decides which.
+A session can open its links in its open, or have the open return before them and its steps open
+them. The session policy `link-activation` decides which.
 
 ## 1. What upstream does
 
@@ -18,45 +16,56 @@ task's first run. The session policy `link-activation` decides which.
   `if (opts.auto_start_read_task) {`): a session opened without its read task is connected or
   bound and reads nothing until the task starts.
 
-Neither has a value that waits for the task: `at-first-run` is an extension of wz's, and the
+Neither has an open that returns before its links: `at-first-run` is an extension of wz's, and the
 default of every build and preset is upstream's `at-open`.
 
 ## 2. The feature
 
 | | Meaning | wz mechanism | A caller's part | How a gain is measured |
 |---|---|---|---|---|
-| link-activation | A program that registers its tasks before it knows it will run them dials no peer, binds no port and joins no group for a task it withdraws; one it runs connects on the task's thread, with what it declared meanwhile. | `link-activation` = `at-open` (upstream, the default) or `at-first-run`. The pico ABI's open makes such a session with its links held back (`Session::hold_links_to_first_run`); the program's first run of its armed task opens them on its thread before it reads (`Session::run_program_reader`), and `zp_start_read_task` opens them before it starts the library's task (`CoopDrive::open_held_links`). | A program states `at-first-run` where its reference activates links in the task. | Not a gain claim: the two values are two contracts of the open. What the session holds after each step is pinned by the tests. |
+| link-activation | A program whose open returns at once goes on while its session connects; one that registers its tasks before it knows it will run them dials no peer, binds no port and joins no group for a task it withdraws. What it declared meanwhile goes out as each link comes up. | `link-activation` = `at-open` (upstream, the default) or `at-first-run`. The pico ABI's open makes such a session with its links held back (`Prepared::hold_links_to_first_step`), and the first step made of it begins them in the reader's seat (`direct::Session::open_first`), by the one first turn every opening is (`begin_links`). | A program states `at-first-run` where its reference returns from its open before the connection. | Not a gain claim: the two values are two promises of the open, each compared with an open of the same promise. What the session holds after each step is pinned by the tests. |
 
-## 3. The open and the first run
+## 3. The open and the steps
 
-Under `at-first-run`, for a session the library drives whose read task the open does not start:
+Under `at-first-run`, whoever drives the session:
 
 1. the open reads the config, makes the session and its tables, and returns `Z_OK` with no port
-   bound, no group joined and no endpoint dialled; what the program declares meanwhile is held by
-   the session's tables, as for a session declared into before its links (`zext_open`);
-2. the first run opens the links as the open would have, as far as the link is up, on the thread
-   that runs the task, and the run then reads the session; the links' first replays carry what was
-   declared;
-3. a refusal there closes the session: `zp_start_read_task` answers the code the open would have
-   answered, and `zext_session_task_run` answers `Z_ERR_SESSION_CLOSED`;
-4. a task withdrawn before it runs (`zext_session_task_cancel`) leaves the session with no link,
-   and its close has none to end.
+   bound, no group joined and no endpoint dialled, or refuses what it can judge without a link; what
+   the program declares meanwhile is held by the session's tables, as for a session declared into
+   before its links (`zext_open`);
+2. the first step binds the ports, joins the groups and begins the first dial, waiting for no
+   answer, and the steps after it complete the handshake as they complete a dial begun again after
+   a loss; the links' first replays carry what was declared. A step is a read of the library's read
+   task or of a task the program runs, `zext_session_step`, `zp_read` and `zp_spin_once`, and, for
+   the first alone, `zp_send_keep_alive` and `zp_send_join`; a put, a declaration and a get are none;
+3. links that do not come up close the session: a step answers `ZEXT_ERR_SESSION_CLOSED`, as does
+   `zext_session_task_run`, and `zext_session_get_state` answers the code `z_open` would have
+   answered (`open_failure`, with `session-state`). The start of the library's task does not wait for
+   them. The session reads `ZEXT_SESSION_STARTING` until what an open waits for came;
+4. a session never stepped, or a task withdrawn before it runs (`zext_session_task_cancel`), has no
+   link, and its close has none to end;
+5. the time the config gives its connection counts from the first step, so a program that steps late
+   is not refused for the time it did not run.
 
-A session whose read task starts with its open, one the application drives (it runs no task) and
-a build without `multi-thread` (whose session reads from its open) open their links at the open
-under either value. The start of the library's task opens nothing while a task of the program's is
-armed: that task's run does.
+A port told to be tried again until its time is over (`listen/timeout_ms`) is tried again inside the
+first step, as an open tries it. A session `zext_open` leaves prepared hands its links on to its first
+step at its start. What each call answers before the session is open and after it failed is the table
+of `docs/size/steps/open-engine-driven.md`, section 5.
 
 ## 4. Costs
 
-One flag in the engine's state (`links_held`), in a build with threads; no table, row or
-allocation.
+No byte, table, row or allocation: the byte that says what a session's links wait for
+(`links_held`) holds the opening too. A build whose domain leaves `at-first-run` out holds none of the
+steps' opening.
 
 ## 5. Tests
 
 - `wz-capi-pico` `files::session_task_door::link_activation` (features `object-pool`,
-  `session-step`, `config-drive`, `config-policy`; the last test also `unstable-api`): a task
-  withdrawn before its first run leaves the session with no link (control `at-open`); the first run
-  opens the links and carries a subscriber declared before it; the start of the library's task
-  opens them; links that do not come up at the first run close the session, the start answering
-  what the open answers (control `at-open`).
+  `session-step`, `config-drive`, `config-policy`; the ones that read why an opening failed also
+  `session-state` and `unstable-api`): a task withdrawn before its first run leaves the session with
+  no link (control `at-open`); the first run opens the links and carries a subscriber declared before
+  it; the library's task opens them, whether the open or the program starts it; links that do not
+  come up close the session and say why (control `at-open`).
+- `wz-capi-coop` `tests::returning_open`: a session never stepped sends nothing; its first step
+  begins its links and no other call does; the time of the connection counts from the first step; what
+  each call answers before the session is open; what a failed opening leaves.

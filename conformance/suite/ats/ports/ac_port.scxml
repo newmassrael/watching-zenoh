@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester's end of the adapter control port of a test link
+  (docs/design/conformance-adapter-control.md): what it asks of the link that no message on it says,
+  and what it hears of it. Nothing of it leaves the test system.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-port-type" name="ac_port">
+  <sce:import kind="event-schema" src="../../ac/ac_split_next_write.scxml" as="AcSplitNextWrite"/>
+  <sce:import kind="event-schema" src="../../ac/ac_link_closed.scxml" as="AcLinkClosed"/>
+  <sce:message type="AcSplitNextWrite" direction="out"/>
+  <sce:message type="AcLinkClosed" direction="in"/>
+</scxml>

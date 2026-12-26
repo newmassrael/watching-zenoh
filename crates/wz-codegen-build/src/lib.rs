@@ -27,12 +27,17 @@
 //! The strip transforms are byte-identical to the per-build-script logic
 //! they replace, so regenerated emits are unchanged.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+mod codec_set;
 mod data;
 mod fixture;
+mod legs;
 mod network;
 mod oracle_store;
 mod pico_oracle;
@@ -41,11 +46,13 @@ mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
+pub use codec_set::CodecBuild;
 pub use data::{data, data_dir, data_in, DataKind};
 pub use fixture::{
     ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,
     FIXTURES_PROGRAM,
 };
+pub use legs::{run_legs, Leg, LegOut};
 pub use network::{enter_network, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM, NET_FIXTURE_ENV};
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that
@@ -119,6 +126,25 @@ fn lexical(path: &Path) -> PathBuf {
 /// The checkout this crate was compiled from (`crates/wz-codegen-build/../..`).
 pub fn checkout_root() -> PathBuf {
     lexical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+/// The checkout `here` is in, at any depth: what a program that serves every checkout works on.
+pub fn checkout_above(here: &Path) -> Option<PathBuf> {
+    here.ancestors()
+        .find(|at| at.join("xtask/Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// The checkout that holds `sce_workspace` as its `vendor/sce`, which a program of the xtask is not
+/// compiled from: one build of it serves every checkout. A workspace that lies elsewhere is judged by
+/// the checkout this crate was compiled from.
+fn checkout_of(sce_workspace: &Path) -> PathBuf {
+    let workspace = lexical(sce_workspace);
+    if workspace.is_absolute() && workspace.ends_with("vendor/sce") {
+        lexical(&workspace.join("../.."))
+    } else {
+        checkout_root()
+    }
 }
 
 /// [`artifact_dir`] with its inputs explicit: `root` is the variable's value
@@ -245,10 +271,14 @@ impl SceCodegenBuild {
 }
 
 /// The build in the checkout: where `scripts/build-sce.sh`'s cargo puts it, at
-/// the place [`artifact_dir`] gives the workspace's products.
+/// the place [`artifact_dir_in`] gives the products of the checkout's workspace.
 fn checkout_build(sce_workspace: &Path) -> SceCodegenBuild {
-    let release = artifact_dir(sce_workspace).join("target/release");
-    SceCodegenBuild::in_dir(&release)
+    let artifacts = artifact_dir_in(
+        std::env::var_os(ARTIFACT_ROOT_ENV).as_deref(),
+        &checkout_of(sce_workspace),
+        sce_workspace,
+    );
+    SceCodegenBuild::in_dir(&artifacts.join("target/release"))
 }
 
 /// Which `sce-codegen` a consumer of `sce_workspace` runs, with the store and
@@ -271,11 +301,11 @@ pub fn sce_codegen_build_in(
 }
 
 /// [`sce_codegen_build_in`] for this process's oracle store and the checkout
-/// this crate was compiled from: the build every consumer here runs.
+/// that holds `sce_workspace`: the build every consumer here runs.
 pub fn sce_codegen_build(sce_workspace: &Path) -> SceCodegenBuild {
     sce_codegen_build_in(
         oracle_store_root().as_deref(),
-        &checkout_root(),
+        &checkout_of(sce_workspace),
         sce_workspace,
     )
 }
@@ -906,7 +936,32 @@ fn write(path: &Path, contents: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_stripped, read, type_arg_flags, Codegen};
+    use super::{checkout_above, checkout_of, checkout_root, copy_stripped, read, type_arg_flags};
+    use super::{Codegen, Path};
+
+    // Red when a program laid in another copy than the one that built it works on the copy it was
+    // built in, or on the outer of two checkouts, one of which holds the other as a worktree.
+    #[test]
+    fn a_program_works_on_the_checkout_it_is_run_in() {
+        let outer = tempfile::tempdir().expect("outer");
+        let inner = outer.path().join("worktrees/one");
+        assert_eq!(checkout_above(&inner), None);
+        for at in [outer.path(), inner.as_path()] {
+            std::fs::create_dir_all(at.join("xtask")).expect("create xtask");
+            std::fs::create_dir_all(at.join("crates/a")).expect("create a crate");
+            std::fs::write(at.join("xtask/Cargo.toml"), "").expect("write a manifest");
+            assert_eq!(checkout_above(at).as_deref(), Some(at));
+            assert_eq!(checkout_above(&at.join("crates/a")).as_deref(), Some(at));
+        }
+    }
+
+    #[test]
+    fn a_workspace_is_judged_by_the_checkout_that_holds_it() {
+        let held = Path::new("/a/checkout/crates/one/../../vendor/sce");
+        assert_eq!(checkout_of(held), Path::new("/a/checkout"));
+        assert_eq!(checkout_of(Path::new("/elsewhere/sce")), checkout_root());
+        assert_eq!(checkout_of(Path::new("vendor/sce")), checkout_root());
+    }
 
     #[test]
     fn each_type_argument_binds_as_one_flag_in_the_order_given() {

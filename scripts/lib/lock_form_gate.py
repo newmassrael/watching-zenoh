@@ -274,6 +274,8 @@ def _run_of(where: str, words: list[str]) -> Run | None:
 class Build(NamedTuple):
     features: frozenset[str]
     cfgs: frozenset[str]
+    #: what the crate's dependencies state to its build script there
+    stated: tuple[tuple[str, str], ...] = ()
 
     @property
     def form(self) -> str | None:
@@ -326,20 +328,23 @@ class Crate:
             features = self.reader.sets(form).get(self.key)
             if features is None:
                 raise leg_forms.Unread(f"{run.where}: its features are not read")
+            stated: tuple[tuple[str, str], ...] = ()
             try:
+                stated = self.reader.stated(form, self.key)
                 cfgs = self.reader.script(form, self.key)[0]
             except leg_forms.Unread as err:
                 # No cfg of a lock is read from a dependency's statement.
                 self.unstated[run.where] = str(err)
                 cfgs = self._script(features, form.env)
-            self._builds[tokens] = Build(features, cfgs)
+            self._builds[tokens] = Build(features, cfgs, stated)
         return self._builds[tokens]
 
-    def _script(self, features: frozenset[str], env: tuple[str, ...] = ()) -> frozenset[str]:
+    def _script(self, features: frozenset[str], env: tuple[str, ...] = (),
+                stated: tuple[tuple[str, str], ...] = ()) -> frozenset[str]:
         package = self.reader.package(self.key)
         if package is None or not package.script:
             return frozenset()
-        return self.scripts.run(self.dir, package.build_deps, features, env, ())[0]
+        return self.scripts.run(self.dir, package.build_deps, features, env, stated)[0]
 
     def widest(self, form: str, without: frozenset[str] = frozenset()) -> Build:
         """Every feature a build of the form may name, together, but those left out."""
@@ -376,9 +381,11 @@ class Crate:
         if feature not in build.features:
             return []
         features = frozenset(f for f in build.features if f != feature and feature not in self.turns_on.get(f, ()))
-        # What the build script sets for the feature goes with it; its dependencies' statements stay.
-        on, off = self._script(build.features), self._script(features)
-        less = Build(features, (build.cfgs - (on - off)) | (off - on))
+        # What the build script sets for the feature goes with it; its dependencies' statements stay,
+        # and are given to both runs: a cfg set for the feature only where a dependency states a word
+        # would else be in neither, and its tests be read as standing without the feature.
+        on, off = (self._script(some, stated=build.stated) for some in (build.features, features))
+        less = Build(features, (build.cfgs - (on - off)) | (off - on), build.stated)
         return [t for t in tests if not self.holds(t, less)]
 
 
@@ -632,6 +639,24 @@ def selftest() -> None:
     assert covered(got)["joins"] == {ONE_THREAD}, lines(got)
     # One compiled only without another capability is lacked by a leg and not by the sources.
     assert got.cells["joins"][1][SEND_LOCK].lacks.startswith("a leg:"), lines(got)
+
+    # So is one under a cfg the script sets for the capability where a dependency states a word. Red
+    # where the script is asked what the capability brings without the words its dependencies state.
+    walks = {
+        "Cargo.toml": '[workspace]\nmembers = ["c", "e"]\n',
+        "Cargo.lock": ('version = 3\n\n[[package]]\nname = "c"\nversion = "0.1.0"\n\n'
+                       '[[package]]\nname = "e"\nversion = "0.1.0"\ndependencies = [\n "c",\n]\n'),
+        "c/Cargo.toml": '[package]\nname = "c"\nversion = "0.1.0"\nlinks = "c"\n',
+        "c/build.rs": 'fn main() {\n    println!("cargo:walks=1");\n}\n',
+        "c/src/lib.rs": "",
+        "e/Cargo.toml": FIXTURE["e/Cargo.toml"].replace("[features]", '[dependencies]\nc = { path = "../c" }\n\n[features]'),
+        "e/build.rs": FIXTURE["e/build.rs"].replace(
+            'if set("JOINS")', 'if set("JOINS") && std::env::var("DEP_C_WALKS").is_ok_and(|w| w == "1")'),
+    }
+    got = reading(["e|hook|-default,joins||"], files=walks)
+    assert covered(got)["joins"] == {ONE_THREAD} and not got.notes, lines(got)
+    got = reading(["e|hook|-default,joins||"], files={**walks, "c/build.rs": walks["c/build.rs"].replace("=1", "=0")})
+    assert covered(got)["joins"] == set(), lines(got)
 
     # A test target's required features bring its tests, where the leg runs the target.
     got = reading(["e|hook|-default,tls|--test=sealed|", "e|hook|-default,threads,listen,tls|tests::put::|"])

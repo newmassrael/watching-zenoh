@@ -64,6 +64,9 @@
 //! modules read a JSON document and keep its fields on the heap, and the piece
 //! writer builds each piece in a `Vec`.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The allocator is linked by the profile modules (`alloc`) and by the unit
 // tests, and by nothing else: a build without `alloc` that names a `Vec` is
 // refused here, by the compiler.

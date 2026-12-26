@@ -2709,6 +2709,7 @@ fn selftest_failures() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change;
 
     #[test]
     fn fact_owner_gate_is_wired_and_named_by_its_module() {
@@ -3306,5 +3307,124 @@ mod tests {
         assert_eq!(file_module("wz-x", "crates/wz-x/src/a/b.rs"), "wz-x::a::b");
         assert!(within("wz-x::a::b", "wz-x::a"));
         assert!(!within("wz-x::ab", "wz-x::a"));
+    }
+
+    #[test]
+    fn change_refuses_rows_kept_where_the_register_gives_no_fact() {
+        let (fx, first) = change::repository();
+        let lib = "mod places;\npub struct Door {\n    open: bool,\n    waiting: Vec<Call>,\n}\n";
+        let second = fx.commit(&[("crates/wz-capi-demo/src/lib.rs", Some(lib))], &[]);
+        let report = change::judged(GATE, &fx, &second, &[&first]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let said = change::untimed(&report.stderr);
+        assert_eq!(
+            said[0],
+            "change: fact_owner_gate: FAIL -- 1 finding(s) no parent of this change has"
+        );
+        assert!(
+            said[1].contains("crates/wz-capi-demo/src/lib.rs:4: ")
+                && said[1].contains("Door.waiting keeps rows (Vec)"),
+            "{said:?}"
+        );
+        // Red when the holder the parent has is laid on an edit that only moves its line.
+        let third = fx.commit(
+            &[(
+                "crates/wz-capi-demo/src/lib.rs",
+                Some(&format!("//! Doors.\n{lib}")),
+            )],
+            &[],
+        );
+        assert_eq!(change::judged(GATE, &fx, &third, &[&second]).code, 0);
+    }
+
+    #[test]
+    fn change_clears_what_only_the_screen_of_the_owners_finds() {
+        let (fx, first) = change::repository();
+        let lib = "mod places;\n#[cfg(test)]\nmod tests;\ntype Seen = u8;\n";
+        let second = fx.commit(
+            &[
+                ("crates/wz-capi-demo/src/lib.rs", Some(lib)),
+                (
+                    "crates/wz-capi-demo/src/tests.rs",
+                    Some("struct Case {\n    rows: Vec<Call>,\n}\n"),
+                ),
+            ],
+            &[],
+        );
+        // Red when a file is judged without what the rest of its crate says of it: that it is a
+        // test's, or what its alias is.
+        assert_eq!(change::judged(GATE, &fx, &second, &[&first]).code, 0);
+        let third = fx.commit(
+            &[(
+                "crates/wz-capi-demo/src/door.rs",
+                Some("pub struct Door {\n    last: [Seen; 2],\n}\n"),
+            )],
+            &[],
+        );
+        assert_eq!(change::judged(GATE, &fx, &third, &[&second]).code, 0);
+        // Red when the rows a moved register no longer owns are not looked for once it is wrong.
+        let moved = change::REGISTERED.replace(
+            "\"paid\": []",
+            "\"paid\": [\"wz-capi-demo::places::Places.rows\"]",
+        );
+        let fourth = fx.commit(
+            &[(
+                change::REGISTER,
+                Some(&moved.replace("wz-capi-demo::places\"", "wz-capi-demo::gone\"")),
+            )],
+            &[],
+        );
+        let report = change::judged(GATE, &fx, &fourth, &[&third]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        assert!(
+            report
+                .stderr
+                .contains("wz-capi-demo::places::Places.rows keeps rows"),
+            "{}",
+            report.stderr
+        );
+    }
+
+    #[test]
+    fn change_lists_what_each_form_of_the_tree_links() {
+        let (fx, _) = change::repository();
+        let lock = change::lock_file(&fx);
+        let form = |feature: &str| {
+            format!(
+                "[[form]]\nname = \"demo\"\npackage = \"wz-capi-demo\"\nfeatures = [\"{feature}\"]\n"
+            )
+        };
+        let before = fx.commit(
+            &[
+                ("Cargo.lock", Some(&lock)),
+                (change::FORMS, Some(&form("std"))),
+            ],
+            &[],
+        );
+        // A register that owns the places no more: the screen finds their rows, so the whole
+        // grade runs, its entity stage too, over the tree object the commit carries.
+        let moved = change::REGISTERED.replace("wz-capi-demo::places\"", "wz-capi-demo::gone\"");
+        let after = fx.commit(&[(change::REGISTER, Some(&moved))], &[]);
+        let report = change::judged(GATE, &fx, &after, &[&before]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        // Red when the forms of a tree object are refused for want of a work tree.
+        assert!(!report.stderr.contains("cannot judge"), "{}", report.stderr);
+        assert!(
+            report
+                .stderr
+                .contains("wz-capi-demo::places::Places.rows keeps rows"),
+            "{}",
+            report.stderr
+        );
+        // Red when what cargo lists of the tree's form is not read: a feature its package lacks.
+        let broken = fx.commit(&[(change::FORMS, Some(&form("gone")))], &[]);
+        let report = change::judged(GATE, &fx, &broken, &[&before]);
+        assert!(
+            report
+                .stderr
+                .contains("  - form demo: cargo tree cannot list what it links: "),
+            "{}",
+            report.stderr
+        );
     }
 }

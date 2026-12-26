@@ -136,6 +136,9 @@
 //!
 //! Written from the three vendor documents above; no code was copied.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 mod an1760;
 mod config;
 mod identity;

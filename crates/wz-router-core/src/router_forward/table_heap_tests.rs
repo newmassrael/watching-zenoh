@@ -18,10 +18,6 @@ use crate::test_heap::kept_by;
 /// largest shows what one more costs.
 const COUNTS: [u64; 4] = [1, 8, 64, 512];
 
-/// The most blocks a client face takes beside the first of its region, over seats that were made for
-/// the faces before it: the routes of its aliases.
-const FACE_BLOCKS: i64 = 1;
-
 /// The number of the client whose tables are read, and of the client that publishes to it.
 const DECLARING: FaceId = FaceId(0);
 const PUBLISHING: FaceId = FaceId(1);
@@ -153,7 +149,7 @@ fn the_bytes_of_each_record_of_the_tables() {
         ("MeshHat", size_of::<MeshHat<TestLocks>>()),
         ("BrokerHat", size_of::<BrokerHat<TestLocks>>()),
         ("LinkstateNetwork", size_of::<LinkstateNetwork>()),
-        ("RouterFaceState", size_of::<RouterFaceState<TestLocks>>()),
+        ("RouterFaceState", size_of::<RouterFaceState>()),
         (
             "FaceRuntime",
             size_of::<face_runtime::FaceRuntime<TestFace, TestLocks>>(),
@@ -174,7 +170,7 @@ fn the_bytes_of_each_record_of_the_tables() {
 /// [`COUNTS`], and for a route its memo keeps. The CONTROL is a Put on a key whose route is kept,
 /// which keeps nothing more: what a declaration or a first Put keeps is the tables', and not the
 /// frame's or the link's. Turned red by a table that takes a block for a message it already
-/// holds the route of, by a mark of a face in a block of its own, or by a declaration that takes
+/// holds the route of, by a first face the router was made with no room for, or by a declaration that takes
 /// a block beside its key's text.
 #[test]
 fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
@@ -185,11 +181,10 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         let (actions, _sink) = client(zid(0xC0 + n));
         let ((), kept) = kept_by(|| node.register(FaceId(u64::from(n)), &actions));
         println!("client face {n}: {} blocks, {} bytes", kept.0, kept.1);
-        assert!(kept.0 > 0, "a face is held in blocks of its own");
-        assert!(
-            n == 0 || kept.0 <= FACE_BLOCKS,
-            "face {n} takes {} blocks: its row and its seat were made before it",
-            kept.0
+        assert_eq!(
+            kept,
+            (0, 0),
+            "face {n}: its row, its seat and its region's place were made with the router"
         );
     }
 

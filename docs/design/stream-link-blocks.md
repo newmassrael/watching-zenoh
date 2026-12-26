@@ -108,7 +108,7 @@ differently:
 |---|---|---|---|
 | nostd (`pico-client-coop-nostd`) | no `os-host`, so no `host-pages` | 0 | 0 |
 | api (`pico-api-coop-nostd`) | no `os-host` | 0 | 0 |
-| pdef (`pico-default`) | `tables-on-use`: the links take the allocator's buffers as they open already (`HeapBuffers`) | 0 | 0 |
+| pdef (`pico-default`) | when this was read its links took the allocator's buffers as they opened, the form `docs/size/steps/tables-at-open.md` retired | 0 | 0 |
 | an MCU (static blocks) | no `host-pages`; the arena is a static block | 0 | 0 |
 
 An MCU keeps the static arena by design and not by a switch: its RAM is known when the image links,

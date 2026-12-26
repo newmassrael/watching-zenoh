@@ -38,7 +38,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::id_order::{halve, order_of};
+use crate::id_order::{halve, IdOrder};
 use crate::policy::{SessionPolicy, SnapshotField};
 
 /// What holds one value of a policy or a limit. Each scope lies inside the one before it, except
@@ -477,9 +477,10 @@ pub trait PolicyValue: Copy + Eq + 'static {
     const ALL: &'static [Self];
     /// Each value of [`Self::ALL`] as the declaration, the Kconfig and the environment spell it.
     const IDS: &'static [&'static str];
-    /// [`Self::POLICY`] and then each of [`Self::IDS`] after a NUL: the one text a row of the
-    /// table keeps the policy's names in ([`PolicyEntry::of`], which refuses a build where it
-    /// is not those), so the row holds one pointer where it would hold one for each value.
+    /// [`Self::POLICY`] and then each of [`Self::IDS`] after a byte of its length: the one text a
+    /// row of the table keeps the policy's names in ([`PolicyEntry::of`], which refuses a build
+    /// where it is not those), so the row holds one pointer where it would hold one for each value,
+    /// and a reader passes a name without reading it.
     const NAMES: &'static str;
     /// The values the build allows a later stage to select.
     const DOMAIN: Domain<Self>;
@@ -659,9 +660,9 @@ pub trait PolicyField: PolicyValue {
 /// of the table keeps its names in ([`PolicyValue::NAMES`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ValueNames {
-    /// The policy's names: its id, then each value's after a NUL.
+    /// The policy's names: its id, then each value's after a byte of its length.
     names: &'static str,
-    /// Where the NUL before the first value lies in `names`: the length of the policy's id.
+    /// Where the length of the first value lies in `names`: the length of the policy's id.
     from: u8,
     /// How many values the policy has.
     len: u8,
@@ -690,22 +691,7 @@ impl ValueNames {
     // One body for every reader of a value by its place, rather than the walk copied into each.
     #[inline(never)]
     pub fn get(&self, place: usize) -> Option<&'static str> {
-        let mut rest = self.names.as_bytes().get(usize::from(self.from)..)?;
-        let mut skip = place;
-        while let [0, after @ ..] = rest {
-            let len = after
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(after.len());
-            if skip == 0 {
-                // The cut is between NULs, each a byte of its own: at a character's boundary.
-                let start = self.names.len().checked_sub(after.len())?;
-                return self.names.get(start..start.checked_add(len)?);
-            }
-            skip = skip.saturating_sub(1);
-            rest = after.get(len..)?;
-        }
-        None
+        self.iter().nth(place)
     }
 
     /// Whether the policy has a value whose id is `id`.
@@ -713,21 +699,28 @@ impl ValueNames {
         self.place_of(id).is_some()
     }
 
-    /// The place in the declaration's order of the value whose id is `id`: the one search of a
-    /// policy's values by an id, in a constant too. It compares each id as it reads it, so no byte
-    /// is read to find where an id ends and again to compare it.
+    /// The place in the declaration's order of the value whose id is `id`
+    /// ([`Self::place_of_bytes`]).
+    pub const fn place_of(&self, id: &str) -> Option<usize> {
+        self.place_of_bytes(id.as_bytes())
+    }
+
+    /// The place in the declaration's order of the value whose id's bytes are `id`: the one search
+    /// of a policy's values by an id, in a constant too. It reads the bytes of the ids as long as `id`
+    /// alone. A reader of bytes no one checked asks it as they are: those that are no UTF-8 are no
+    /// id.
     // One body for every reader at run time, rather than the walk copied into each.
     #[inline(never)]
-    pub const fn place_of(&self, id: &str) -> Option<usize> {
+    pub const fn place_of_bytes(&self, id: &[u8]) -> Option<usize> {
         let Some((_, mut rest)) = self.names.as_bytes().split_at_checked(self.from as usize) else {
             return None;
         };
         let mut place = 0usize;
-        while let [0, after @ ..] = rest {
-            if let Some([] | [0, ..]) = strip_name(after, id.as_bytes()) {
+        while let Some((name, tail)) = next_name(rest) {
+            if is_name(name, id) {
                 return Some(place);
             }
-            rest = past_name(after);
+            rest = tail;
             place = place.saturating_add(1);
         }
         None
@@ -752,7 +745,7 @@ impl fmt::Debug for ValueNames {
 /// The ids of [`ValueNames`], in the declaration's order.
 #[derive(Clone, Debug)]
 pub struct ValueNameIter {
-    /// The text from the NUL before the next id.
+    /// The text from the length of the next id.
     rest: &'static str,
     /// How many ids are left.
     left: u8,
@@ -763,26 +756,38 @@ impl Iterator for ValueNameIter {
 
     fn next(&mut self) -> Option<&'static str> {
         self.left = self.left.checked_sub(1)?;
-        let after = self.rest.get(1..)?;
-        let end = after
-            .as_bytes()
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(after.len());
-        // A NUL is one byte of its own, so each cut is at a character's boundary.
-        let (id, rest) = (after.get(..end)?, after.get(end..)?);
+        let (len, _) = self.rest.as_bytes().split_first()?;
+        let (id, rest) = self.rest.get(1..)?.split_at_checked(usize::from(*len))?;
         self.rest = rest;
         Some(id)
     }
 }
 
-/// `text` past `name` where it starts with it; `None` where it does not or `name` holds a NUL.
+/// The first byte a policy's id is spelt in, past every length a value's id has: the byte after a
+/// policy's id in its names is one or the other, so it says whether the id ended there.
+const ID_BYTES_FROM: u8 = b'-';
+
+/// The first id of `names`, the ids of a policy's values as [`PolicyValue::NAMES`] keeps them,
+/// and the text past it; `None` past the last.
+const fn next_name(names: &[u8]) -> Option<(&[u8], &[u8])> {
+    let [len, after @ ..] = names else {
+        return None;
+    };
+    after.split_at_checked(*len as usize)
+}
+
+/// Whether `name` is `id`, none of either read where they are not as long.
+const fn is_name(name: &[u8], id: &[u8]) -> bool {
+    name.len() == id.len() && strip_name(name, id).is_some()
+}
+
+/// `text` past `name` where it starts with it.
 const fn strip_name<'t>(text: &'t [u8], name: &[u8]) -> Option<&'t [u8]> {
     let (mut text, mut name) = (text, name);
     loop {
         match (text, name) {
             (_, []) => return Some(text),
-            ([byte, text_rest @ ..], [want, name_rest @ ..]) if *byte == *want && *want != 0 => {
+            ([byte, text_rest @ ..], [want, name_rest @ ..]) if *byte == *want => {
                 text = text_rest;
                 name = name_rest;
             }
@@ -791,31 +796,28 @@ const fn strip_name<'t>(text: &'t [u8], name: &[u8]) -> Option<&'t [u8]> {
     }
 }
 
-/// `text` from its first NUL, or empty where it holds none.
-const fn past_name(text: &[u8]) -> &[u8] {
-    let mut rest = text;
-    while let [byte, tail @ ..] = rest {
-        if *byte == 0 {
-            break;
-        }
-        rest = tail;
-    }
-    rest
-}
-
-/// Whether `names` is `policy` and then each of `ids` after a NUL ([`PolicyValue::NAMES`]).
+/// Whether `names` is `policy` and then each of `ids` after a byte of its length
+/// ([`PolicyValue::NAMES`]), no byte of `policy` one a length may be and no length past those
+/// ([`ID_BYTES_FROM`]).
 const fn names_are(names: &str, policy: &str, ids: &[&str]) -> bool {
     let Some(mut rest) = strip_name(names.as_bytes(), policy.as_bytes()) else {
         return false;
     };
+    let mut spelt = policy.as_bytes();
+    while let [byte, tail @ ..] = spelt {
+        if *byte < ID_BYTES_FROM {
+            return false;
+        }
+        spelt = tail;
+    }
     let mut ids = ids;
     while let [id, tail @ ..] = ids {
-        let [0, after @ ..] = rest else {
+        if id.len() >= ID_BYTES_FROM as usize {
             return false;
-        };
-        rest = match strip_name(after, id.as_bytes()) {
-            Some(rest) => rest,
-            None => return false,
+        }
+        rest = match next_name(rest) {
+            Some((name, rest)) if is_name(name, id.as_bytes()) => rest,
+            _ => return false,
         };
         ids = tail;
     }
@@ -826,14 +828,15 @@ const fn names_are(names: &str, policy: &str, ids: &[&str]) -> bool {
 /// value whose id is `value` where its id is `policy`, and `None` where its id is another.
 pub(crate) const fn names_value(names: &str, policy: &str, value: &str) -> Option<bool> {
     let mut rest = match strip_name(names.as_bytes(), policy.as_bytes()) {
-        Some(rest @ ([] | [0, ..])) => rest,
+        Some(rest @ []) => rest,
+        Some(rest @ [len, ..]) if *len < ID_BYTES_FROM => rest,
         _ => return None,
     };
-    while let [0, after @ ..] = rest {
-        if let Some([] | [0, ..]) = strip_name(after, value.as_bytes()) {
+    while let Some((name, tail)) = next_name(rest) {
+        if is_name(name, value.as_bytes()) {
             return Some(true);
         }
-        rest = past_name(after);
+        rest = tail;
     }
     Some(false)
 }
@@ -915,7 +918,7 @@ impl FieldAt {
         }
     }
 
-    /// The policy's id and each value's after a NUL ([`PolicyValue::NAMES`]).
+    /// The policy's id and each value's after a byte of its length ([`PolicyValue::NAMES`]).
     const fn names(self) -> &'static str {
         match self {
             Self::Snapshot(field) => field.names(),
@@ -1018,17 +1021,19 @@ impl HeldAt {
     }
 
     /// The byte the value at `place` is held as.
-    fn byte_of(self, place: usize) -> u8 {
+    const fn byte_of(self, place: usize) -> u8 {
         if self.codes == 0 {
             return place as u8;
         }
-        let shift = (place as u32).saturating_mul(2);
-        self.codes.checked_shr(shift).unwrap_or(0) & 0b11
+        match self.codes.checked_shr((place as u32).saturating_mul(2)) {
+            Some(codes) => codes & 0b11,
+            None => 0,
+        }
     }
 
     /// Writes the value at `place` of the policy's values into its field of `policy`: nothing
     /// where the field holds no byte. The caller found `place` inside the build's domain.
-    fn write(self, policy: &mut SessionPolicy, place: usize) {
+    const fn write(self, policy: &mut SessionPolicy, place: usize) {
         if self.at == Self::NOT_HELD {
             return;
         }
@@ -1041,7 +1046,7 @@ impl HeldAt {
         unsafe {
             core::ptr::from_mut(policy)
                 .cast::<u8>()
-                .add(usize::from(self.at))
+                .add(self.at as usize)
                 .write(byte);
         }
     }
@@ -1136,8 +1141,8 @@ impl PolicyEntry {
         }
     }
 
-    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
+    /// The places of `table`'s rows in the order of their ids.
+    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> IdOrder<N> {
         let mut ids: [&[u8]; N] = [&[]; N];
         let mut room: &mut [&[u8]] = &mut ids;
         let mut rest: &[Self] = table;
@@ -1146,23 +1151,16 @@ impl PolicyEntry {
             room = after;
             rest = tail;
         }
-        order_of(&ids)
+        IdOrder::of(&ids)
     }
 
-    /// The place in `table` of the policy whose id is `id`, found by the `order`
-    /// [`Self::order_by_id`] made of it: the one search of a table by an id at run time. An id's
-    /// bytes are read only where the length its row holds is the one asked for.
+    /// The place in `table` of the policy whose id's bytes are `id`, among `alike`, the places of
+    /// the rows whose id is as long ([`IdOrder::of_length`]): the one search of a table by an id at
+    /// run time.
     // One body for every reader, rather than the walk copied into each.
     #[inline(never)]
-    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
-        halve(order, |place| {
-            let entry = table.get(place)?;
-            Some(
-                usize::from(entry.id_len)
-                    .cmp(&id.len())
-                    .then_with(|| entry.id_bytes().cmp(id.as_bytes())),
-            )
-        })
+    pub(crate) fn place_by(alike: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
+        halve(alike, |place| Some(table.get(place)?.id_bytes().cmp(id)))
     }
 
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
@@ -1218,6 +1216,24 @@ impl PolicyEntry {
         }
     }
 
+    /// [`Self::select_place`] in a constant: `policy` as it was where the build leaves the value out.
+    pub(crate) const fn write_place(&self, policy: &mut SessionPolicy, place: usize) {
+        if !self.allows(place) {
+            return;
+        }
+        match self.field {
+            FieldAt::Snapshot(field) => field.held_at().write(policy, place),
+            // A constant calls no reader a test hands.
+            #[cfg(test)]
+            FieldAt::Fixture { .. } => {}
+        }
+    }
+
+    /// The value `held` holds of the policy, in `policy` too.
+    pub(crate) fn carry(&self, held: &SessionPolicy, policy: &mut SessionPolicy) {
+        self.field.select(policy, self.field.held(held));
+    }
+
     /// Selects the value at `place` of the policy's values in `policy`, through the field's
     /// `select_*`: false, and `policy` as it was, where the policy has no value there or the
     /// build's domain leaves it out. A reader that holds the place reads none of the names.
@@ -1231,6 +1247,29 @@ impl PolicyEntry {
         self.values()
             .get(self.field.held(policy))
             .unwrap_or_default()
+    }
+}
+
+impl SessionPolicy {
+    /// The id of a policy whose value keeps the session from becoming a node, the first of them:
+    /// one the node's router does otherwise than the value says, which a session that became one
+    /// would state and not run. `None` for a session whose every value the router does, or leaves
+    /// to the session (`on_node` of the policy's declaration, `deploy/wz-config.toml`).
+    pub fn kept_from_node(&self) -> Option<&'static str> {
+        if let Some(uncarried) = crate::policy::OFF_NODE_UNCARRIED.first() {
+            return Some(uncarried);
+        }
+        crate::policy::POLICIES
+            .iter()
+            .zip(crate::policy::RUNS_ON_NODE.iter())
+            .find(|(entry, runs)| {
+                // Under the count of values, which a byte holds.
+                match 1u32.checked_shl(entry.field.held(self) as u32) {
+                    Some(value) => *runs & value == 0,
+                    None => true,
+                }
+            })
+            .map(|(entry, _)| entry.id())
     }
 }
 
@@ -1269,6 +1308,45 @@ pub(crate) fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
 mod tests {
     use super::*;
 
+    /// A session becomes a node only with the values its router does: each value of each policy,
+    /// selected alone over one that does become a node, keeps it from it exactly where the
+    /// declaration leaves the value out, and is named. A build that leaves out the answer to a
+    /// peer's Interest has no session that becomes one. Turned red by
+    /// `SessionPolicy::kept_from_node` that reads another policy's value, or passes over a
+    /// policy the build has no row of.
+    #[test]
+    fn a_value_the_router_does_not_do_keeps_a_session_from_a_node() {
+        use crate::policy::{InterestAnswer, OFF_NODE_UNCARRIED, POLICIES, RUNS_ON_NODE};
+        let mut node = SessionPolicy::defaults();
+        if node.select_interest_answer(InterestAnswer::On).is_err() {
+            assert_eq!(node.kept_from_node(), Some("interest-answer"));
+            return;
+        }
+        assert_eq!(OFF_NODE_UNCARRIED, [""; 0]);
+        assert_eq!(
+            node.kept_from_node(),
+            None,
+            "CONTROL: zenoh-pico's own else"
+        );
+        let mut kept = 0usize;
+        for (entry, runs) in POLICIES.iter().zip(RUNS_ON_NODE) {
+            for place in (0..entry.value_count()).filter(|&place| entry.allows(place)) {
+                let mut policy = node;
+                assert!(entry.select_place(&mut policy, place));
+                let runs_here = runs & (1 << place) != 0;
+                assert_eq!(
+                    policy.kept_from_node(),
+                    (!runs_here).then(|| entry.id()),
+                    "{} at {}",
+                    entry.id(),
+                    entry.value_in(&policy)
+                );
+                kept += usize::from(!runs_here);
+            }
+        }
+        assert_ne!(kept, 0, "a value keeps one");
+    }
+
     /// A three-value policy whose build leaves the middle value out.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Mode {
@@ -1281,7 +1359,7 @@ mod tests {
         const POLICY: &'static str = "test-mode";
         const ALL: &'static [Self] = &[Self::Low, Self::Mid, Self::High];
         const IDS: &'static [&'static str] = &["low", "mid", "high"];
-        const NAMES: &'static str = "test-mode\0low\0mid\0high";
+        const NAMES: &'static str = "test-mode\x03low\x03mid\x04high";
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, false, true]);
         const DEFAULT: Self = Self::Low;
         const SCOPE: Scope = Scope::Session;
@@ -1306,7 +1384,7 @@ mod tests {
         const POLICY: &'static str = "test-pinned";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
-        const NAMES: &'static str = "test-pinned\0off\0on";
+        const NAMES: &'static str = "test-pinned\x03off\x02on";
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
         const DEFAULT: Self = Self::On;
         const SCOPE: Scope = Scope::Link;
@@ -1612,32 +1690,62 @@ mod tests {
         assert_eq!(Mode::BOUNDARY, None);
     }
 
-    /// The names a value type states are its id and then its values, each after a NUL, and
-    /// nothing else: a value missing, one more, another id, or an id that holds a NUL is refused.
+    /// The names a value type states are its id and then its values, each after a byte of its
+    /// length, and nothing else: a value missing, one more, another id, a length that is not the
+    /// value's, a policy's id spelt in a byte a length may be and a value longer than a length may
+    /// say are refused.
     #[test]
     fn a_policys_names_are_its_id_and_then_its_values() {
         assert!(names_are(Mode::NAMES, Mode::POLICY, Mode::IDS));
         assert!(names_are(Pinned::NAMES, Pinned::POLICY, Pinned::IDS));
-        assert!(names_are("p\0a\0b", "p", &["a", "b"]));
-        assert!(!names_are("p\0a", "p", &["a", "b"]));
-        assert!(!names_are("p\0a\0b\0c", "p", &["a", "b"]));
-        assert!(!names_are("q\0a\0b", "p", &["a", "b"]));
-        assert!(!names_are("p\0a\0b", "p", &["a\0b"]));
-        assert!(!names_are("pa\0b", "p", &["b"]));
+        assert!(names_are("p\x01a\x02bc", "p", &["a", "bc"]));
+        assert!(!names_are("p\x01a", "p", &["a", "b"]));
+        assert!(!names_are("p\x01a\x01b\x01c", "p", &["a", "b"]));
+        assert!(!names_are("q\x01a\x01b", "p", &["a", "b"]));
+        assert!(!names_are("p\x02a\x01b", "p", &["a", "b"]));
+        assert!(!names_are("p\x01a\x05b", "p", &["a", "b"]));
+        assert!(!names_are("p\0a\0b", "p", &["a", "b"]));
+        assert!(!names_are("pa\x01b", "p", &["b"]));
+        assert!(!names_are("p\x01\x01b", "p\x01", &["b"]));
+        let longest = "v".repeat(usize::from(ID_BYTES_FROM) - 1);
+        assert!(names_are(&std::format!("p,{longest}"), "p", &[&longest]));
+        let past = "v".repeat(usize::from(ID_BYTES_FROM));
+        assert!(!names_are(&std::format!("p-{past}"), "p", &[&past]));
+    }
+
+    /// An id is found among those as long as it alone, at its place, and read back by it: one that
+    /// starts another, one another starts, none and one that is no text are no value's.
+    #[test]
+    fn a_value_is_found_by_an_id_of_its_length_and_read_back_by_its_place() {
+        let names = ValueNames {
+            names: "p\x02on\x03off\x03one",
+            from: 1,
+            len: 3,
+        };
+        for (place, id) in ["on", "off", "one"].into_iter().enumerate() {
+            assert_eq!(names.place_of(id), Some(place), "{id}");
+            assert_eq!(names.get(place), Some(id));
+        }
+        for id in ["", "o", "of", "ona", "offs", "two"] {
+            assert_eq!(names.place_of(id), None, "{id}");
+        }
+        assert_eq!(names.place_of_bytes(&[0xff, 0xfe]), None);
+        assert_eq!(names.get(3), None);
+        assert!(names.iter().eq(["on", "off", "one"]));
     }
 
     /// A statement for a build that has its policy is read against these names: a value of the
     /// policy named is found, another is not, and names of another policy say nothing of it.
     #[test]
     fn a_when_built_value_is_read_from_the_policys_names_alone() {
-        assert_eq!(names_value("p\0a\0bc", "p", "a"), Some(true));
-        assert_eq!(names_value("p\0a\0bc", "p", "bc"), Some(true));
-        assert_eq!(names_value("p\0a\0bc", "p", "b"), Some(false));
-        assert_eq!(names_value("p\0a\0bc", "p", "c"), Some(false));
-        assert_eq!(names_value("p\0a\0bc", "p", "a\0bc"), Some(false));
-        assert_eq!(names_value("p\0a", "pa", "a"), None);
-        assert_eq!(names_value("pa\0b", "p", "b"), None);
-        assert_eq!(names_value("q\0a", "p", "a"), None);
+        assert_eq!(names_value("p\x01a\x02bc", "p", "a"), Some(true));
+        assert_eq!(names_value("p\x01a\x02bc", "p", "bc"), Some(true));
+        assert_eq!(names_value("p\x01a\x02bc", "p", "b"), Some(false));
+        assert_eq!(names_value("p\x01a\x02bc", "p", "c"), Some(false));
+        assert_eq!(names_value("p\x01a\x02bc", "p", "a\x02bc"), Some(false));
+        assert_eq!(names_value("p\x01a", "pa", "a"), None);
+        assert_eq!(names_value("pa\x01b", "p", "b"), None);
+        assert_eq!(names_value("q\x01a", "p", "a"), None);
         assert_eq!(
             names_value(Pinned::NAMES, Pinned::POLICY, Pinned::IDS[0]),
             Some(true)
@@ -1654,7 +1762,11 @@ mod tests {
             let FieldAt::Snapshot(field) = entry.field else {
                 panic!("the row at {place} is not a field of the snapshot");
             };
-            assert_eq!(field.names().split('\0').next(), Some(entry.id()));
+            assert!(
+                names_value(field.names(), entry.id(), "").is_some(),
+                "{}",
+                entry.id()
+            );
             let named = rows
                 .iter()
                 .filter(|row| matches!(row.field, FieldAt::Snapshot(other) if other == field))
@@ -1662,11 +1774,11 @@ mod tests {
             assert_eq!(named, 1, "{}", entry.id());
         }
         let fixture = FieldAt::Fixture {
-            names: "test-fixture\0off\0on",
+            names: "test-fixture\x03off\x02on",
             select: |_, index| index == 1,
             held: |_| 1,
         };
-        assert_eq!(fixture.names(), "test-fixture\0off\0on");
+        assert_eq!(fixture.names(), "test-fixture\x03off\x02on");
         let mut policy = SessionPolicy::defaults();
         assert!(fixture.select(&mut policy, 1) && !fixture.select(&mut policy, 0));
         assert_eq!(fixture.held(&policy), 1);
@@ -1697,7 +1809,8 @@ mod tests {
     fn every_row_reads_its_names_back_by_place_and_by_id() {
         let table = &crate::policy::POLICIES;
         let order = PolicyEntry::order_by_id(table);
-        let place_in = |id: &str| PolicyEntry::place_by(&order, table, id);
+        let place_in =
+            |id: &str| PolicyEntry::place_by(order.of_length(id.len()), table, id.as_bytes());
         assert_eq!(place_in(""), None);
         for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());
@@ -1759,7 +1872,7 @@ mod tests {
             const POLICY: &'static str = "test-coded";
             const ALL: &'static [Self] = &[Self::Wide, Self::Narrow, Self::Mid, Self::Widest];
             const IDS: &'static [&'static str] = &["wide", "narrow", "mid", "widest"];
-            const NAMES: &'static str = "test-coded\0wide\0narrow\0mid\0widest";
+            const NAMES: &'static str = "test-coded\x04wide\x06narrow\x03mid\x06widest";
             const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true, true, true]);
             const DEFAULT: Self = Self::Wide;
             const SCOPE: Scope = Scope::Session;

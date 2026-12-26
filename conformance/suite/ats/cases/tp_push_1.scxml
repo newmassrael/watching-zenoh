@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-PUSH-1 (purposes/network.toml): the Push of a put carries the key expression the put names and
+  its payload.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_push_1"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_push_1_configuration.scxml"
+              as="Configuration"/>
+</scxml>

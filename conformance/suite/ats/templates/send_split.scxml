@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The next batch sent on the link leaves as two writes: its first `first_octets` octets, counted
+  from the first of its length, and the rest `gap_us` microseconds later.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_split"
+       sce:type="record:AcSplitNextWrite">
+  <sce:import kind="event-schema" src="../../ac/ac_split_next_write.scxml" as="AcSplitNextWrite"/>
+  <datamodel>
+    <data id="first_octets" sce:type="uint16" sce:direction="in"/>
+    <data id="gap_us" sce:type="uint32" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:specific field="first_octets" param="first_octets"/>
+    <sce:specific field="gap_us" param="gap_us"/>
+  </sce:record-match>
+</scxml>

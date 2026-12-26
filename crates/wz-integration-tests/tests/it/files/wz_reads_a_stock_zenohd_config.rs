@@ -2942,10 +2942,7 @@ fn dial_the_demo(
 /// The multicast group the beacon shape pins every run to.
 ///
 /// The ADDRESS is this leg's own choice and the node is TOLD it
-/// (`--multicast-locator`), so nothing here is a claim about what the demo
-/// defaults to; 224.0.0.225 is the address wz's router names as its own default
-/// (`runner.rs`), kept so the leg reads the shape a deployment produces rather
-/// than one nothing else uses. The PORT is ephemeral — see
+/// (`--multicast-locator`), as a router joins no group it is not told. The PORT is ephemeral — see
 /// [`beacon_reading_from_a_config`], where it comes from the observer's own
 /// bind, so two runs on one host never share a group socket.
 const BEACON_GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(224, 0, 0, 225);

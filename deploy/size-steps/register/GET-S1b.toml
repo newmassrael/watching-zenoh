@@ -1,11 +1,12 @@
 title = "a declared key in a port form every ABI lends, its wire form made in the engine's hold"
 design = "docs/size/steps/get.md"
 section = "10.2.2"
-status = "not-started"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
 # Step of GET after GET-S1: the door's E lines (the key's wire form, 13 Ir, and what reads the
 # ABI's declared key to form it, 19 with the key's text and the handle) leave the entry; the
 # engine reads the declared key once, in its hold, where it reads it again now (sent_wire).
+reason = "never built: a query costs fewer instructions than zenoh-pico's on main 705ac2c67ac (one thread 26,780 against 38,893, two 28,542 against 43,155), and the 19 it moves from the door to the engine take back no losing cell (get.md 10.11)"
 deletes = ["wire_key_of at each get door", "the door's WireKey beside the engine's sent_wire"]

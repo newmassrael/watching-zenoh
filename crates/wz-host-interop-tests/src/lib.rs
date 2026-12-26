@@ -7,3 +7,6 @@
 //! target, and the tests are in `tests/`. The harness they use is
 //! `wz_integration_tests::common`, deliberately not copied here. See `Cargo.toml`
 //! for why the tests live in a crate of their own.
+
+#[cfg(test)]
+use wz_test_panics as _;

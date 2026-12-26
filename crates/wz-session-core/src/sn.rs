@@ -463,6 +463,12 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         }
     }
 
+    /// The ring the counts are read on: the one its sender stated last.
+    #[inline(always)]
+    pub fn ring(&self) -> Sn {
+        self.ring
+    }
+
     /// Read the counts on the ring of `ring` from now on; the counts are kept.
     #[inline(always)]
     pub fn on_ring(&mut self, ring: Sn) {
@@ -1748,21 +1754,26 @@ mod tests {
     }
 
     /// Two judges of one channel at once, each walking the same sequence numbers in order, admit
-    /// each number once between them: the one that moves the baseline first takes it, and the
-    /// other judges again against what it moved and finds it stale. Turned red by an admission
-    /// that writes over a baseline moved since it was read.
-    #[cfg(target_has_atomic = "64")]
-    #[test]
-    fn two_judges_of_one_channel_admit_each_number_once() {
+    /// each number once between them, in every schedule and every store each step may read that the
+    /// model checker searches: the one that moves the baseline first takes it, and the other
+    /// judges again against what it moved and finds it stale. Turned red by an admission that
+    /// writes over a baseline moved since it was read.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
         use crate::qos::Priority;
-        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-        const LAST: Sn = 2_000;
-        let words = RxConduitWords::<AtomicU64>::new(mask_from_res(0x02));
-        let admitted = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    for sn in 1..=LAST {
+        use std::sync::atomic::AtomicUsize;
+        use wz_host_sync::atomic::AtomicU64;
+        use wz_host_sync::model::{check, scope};
+
+        #[test]
+        fn two_judges_of_one_channel_admit_each_number_once() {
+            const LAST: Sn = 3;
+            check(|| {
+                let words = RxConduitWords::<AtomicU64>::new(mask_from_res(0x02));
+                let admitted = [const { AtomicUsize::new(0) }; LAST as usize];
+                let judge = || {
+                    for (sn, admitted) in (1..=LAST).zip(&admitted) {
                         match words.admit_judged(Priority::DEFAULT, true, sn) {
                             RxAdmit::Stale => {}
                             RxAdmit::Accept => {
@@ -1773,23 +1784,27 @@ mod tests {
                             }
                         }
                     }
+                };
+                scope(|threads| {
+                    threads.spawn(judge);
+                    judge();
                 });
-            }
-        });
-        assert_eq!(
-            admitted.load(Ordering::Relaxed),
-            usize::try_from(LAST).expect("a small count"),
-            "each number once"
-        );
-        assert_eq!(
-            words.admit_judged(Priority::DEFAULT, true, LAST),
-            RxAdmit::Stale,
-            "the baseline is the last number"
-        );
-        assert_eq!(
-            words.admit_judged(Priority::DEFAULT, true, LAST + 1),
-            RxAdmit::Accept
-        );
+                assert_eq!(
+                    admitted.map(AtomicUsize::into_inner),
+                    [1; LAST as usize],
+                    "each number once"
+                );
+                assert_eq!(
+                    words.admit_judged(Priority::DEFAULT, true, LAST),
+                    RxAdmit::Stale,
+                    "the baseline is the last number"
+                );
+                assert_eq!(
+                    words.admit_judged(Priority::DEFAULT, true, LAST + 1),
+                    RxAdmit::Accept
+                );
+            });
+        }
     }
 
     /// Under QoS each priority judges against its own baseline: a gap on one

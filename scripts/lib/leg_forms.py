@@ -30,7 +30,10 @@ and of the `mod` items its file is reached by. A change asks for the condition o
   under now, and one a predicate was taken off for the reverse. A removed line stands under nothing
   that holds, so it asks for all it stood under. The lines are paired by their text without
   attributes, so an indented line, or one with its attribute on it, is the same place;
-* every use, in its package, of an item or an import taken out of some forms so, in those forms;
+* every use, in its package, of an item or an import taken out of some forms so, in those forms; where the import is a
+  trait's, every call of one of its functions, since a call through a trait names it nowhere (`of_traits`);
+* every place that writes out a struct the change gives a field, in its own package or a dependent's: it no longer compiles as it
+  stands, so it is taken for a line the change touches (`grown`, `written_out`);
 * every use of an item whose interface it changes or removes: the signature of a function, a
   constant, a static, a type alias or a module, and the whole of a struct, an enum, a union, a trait
   or a macro, the attributes on it among them. A use is read by name, where the item can be named:
@@ -71,8 +74,12 @@ answers a condition of another package than its own only outside that package's 
 beside its library, which no dependent compiles.
 
 The plain build of each changed package and its configurations of Layer C1bf are always taken, since what
-two features do to each other's types is no cfg's to say; then the forms of the features the change switches, those of
-the places taken out of some forms or put into others and of the sides left off, then those of the rest: each time the form that answers the most
+two features do to each other's types is no cfg's to say. Nor is what a change does to a dependent that names
+none of it: a type that gains a destructor ends each const fn that returns one, where a feature of each package is
+on. So the configurations of the dependents that hold most of the pairs of such features are always taken too
+(`widest`), and the one with the most features of the changed packages is asked for ahead of them, as is that of a
+changed package that depends on another. Before any of these come
+the fewest forms that hold every line the change touches; after them the forms of the features the change switches, those of the places taken out of some forms or put into others and of the sides left off, then those of the rest: each time the form that answers the most
 conditions still open, the fewest tokens among equals, until none answers one.
 
 ## What is said and not decided
@@ -82,8 +89,10 @@ conditions still open, the fewest tokens among equals, until none answers one.
   form, or it needs more than rustc. One with build dependencies is compiled without them, with the cfg
   `SCRIPT_ALONE` on, under whose absence it holds what needs them (a file they write for the build):
   never a cfg, or a word to a dependent, which would then be missed. The selftest holds every script of
-  this tree that states a cfg to that. One that states neither is not compiled: it says nothing of a form.
-  Every form that may answer an UNKNOWN is asked for, after the others (WIDE).
+  this tree that states a cfg to that, and to an answer in each configuration Layer C1bf builds it in. One that states
+  neither is not compiled: it says nothing of a form.
+  Every form that may answer an UNKNOWN is asked for, ahead of all but those of the lines (WIDE): what is
+  not known is the last thing to leave past a cut.
 * UNPLACED: a changed source no target's modules load.
 * BOARD: a package that is only a board's image: a `staticlib` alone, whose target in
   `deploy/crate_layers.toml` is not the host's. Its build takes the target and the values its board
@@ -98,18 +107,20 @@ compiles is the compiler's to say.
 
 ## Ranked, and cut where the queue's tip is judged
 
-The forms are printed in one order across every workspace the change reaches (`ranked`): the forms of the features it
+The forms are printed in one order across every workspace the change reaches: the pico library as it ships on each
+platform (`SHIPPED`), wherever the change reaches it, for what breaks at another width is on no line; those that hold the lines it touches,
+as few as hold them all, so that each such line is compiled before the cut; those that may hold what is UNKNOWN; and
+then (`ranked`) the widest of the changed packages' dependents; the forms of the features it
 switches; those of the places whose predicates the change moved and of the sides left off, both by how many conditions
 each was the first to answer, most first; what is always taken of each changed package; then the others, by the
-same count. The features, the moved places and the sides come first because their author built the form he wrote them
+same count. The features, the moved places and the sides come before the plain builds because their author built the form he wrote them
 for, and because the plain builds of a landing of many packages reach a cut alone. `--first N` prints
 the forms up to the cut, with the name of each form past it, and `--after N` those past it; `--units`
 prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
 `shape_runner.py` (the runner of `[checks.preflight]`).
 
-No form is compiled on a landing's way. The postsubmit tier (`postsubmit_forms.py`) compiles every form a
-landing asked for after it, with every other form of main, and charges one that does not compile to the
-landing it starts failing at. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
+No form is compiled on a landing's way. Every form a landing asked for is compiled after it, with every other
+form of main (`postsubmit_forms.py`), which names the landings since one that does not compile last did. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
 beside the queue (`queue_forms.py`, `judged_span`), and a red there is told and holds nothing. Both are compile
 checks, not a run of a lane.
 
@@ -145,16 +156,16 @@ import re
 import subprocess
 import sys
 import tempfile
-import types
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator, Mapping, NamedTuple
+from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
 import platform_surface_matrix as surface  # noqa: E402 -- the reader of cfg attributes and modules
 import row_table  # noqa: E402 -- the table of legs
+from first_error import first_error  # noqa: E402
 import shape_runner  # noqa: E402 -- the runner of a form's unit, and how it says a first error
 from git_tree import Entry, Fixture, GitError, GitTree, MemoryTree, git  # noqa: E402 -- the trees of commits
 
@@ -178,6 +189,25 @@ FORM_MEM_GB = 1.6
 #: How many forms of the queue's tip are compiled while its items wait; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
+#: The library a C program is given, the program that checks it as it ships, and the platforms it ships on, by their rows
+#: of deploy/wz-config.toml. No line of a change says that one of them breaks: a layout a 32-bit target alone lays out was
+#: refused by its own assertion in every build of that width, and by none of the forms of this host (2026-12-25). So
+#: they are asked for ahead of all, whatever line the change moves, wherever it reaches the library.
+SHIPPED_LIBRARY = "wz-capi-pico-lib"
+SHIPPED_PROGRAM = "scripts/lib/pico_windows_package.py"
+SHIPPED = ("linux-x86-glibc", "windows-x86-msvc", "linux-x86_64-glibc", "windows-x86_64-msvc")
+#: The package behind the library a C program compiled against zenoh-pico's own build of its header is linked to, the
+#: build of it that is so (`scripts/lib/wz-builds.sh`), and the row of `row_table.LANE_FORMS_DERIVED` that says its
+#: features. No row of the legs' table names that set, so no form did: two imports that every build but one with the
+#: publishers' settings leaves unused stood on main for four hours (2026-12-25), until a lane that links it was run.
+REFERENCE_PACKAGE = "wz-capi-pico"
+REFERENCE_BUILD = "pico_build_coop_reference"
+REFERENCE_ROW = ("pico-header-arms", "reference")
+#: What part of what the dependents of a changed package build together its widest forms are taken to hold, and no more:
+#: a pair of a feature of a dependent and one of the package is held by the forms that turn both on. Of the 71 dependents
+#: of the session core at 74feb83c2f1 six of the 98 forms hold 93 in 100, the one with most of its features 27, and the
+#: next hold a hundredth each.
+WIDE_SHARE = 0.9
 #: The packages that read a value `west build` hands an image, and which: what builds one of them in a configuration of
 #: Layer C1bf is given the lane's stand-in (`ZEPHYR_BUILD_VALUES` of no_allocator_link_gate.py). The selftest holds the list.
 VALUE_READERS = {"freertos-sys": ("WZ_FREERTOS_CONFIG",), "wz-runtime-zephyr": ("WZ_TICKS_PER_SEC",)}
@@ -187,6 +217,8 @@ LAYERS = "deploy/crate_layers.toml"
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
+#: That of a `plain` form's.
+COMPILE_UNIT = "compile"
 #: The most bytes the units take as arguments before they are packed, and in one argument. Linux refuses a command whose
 #: arguments and environment pass 2 MB (ARG_MAX), half of which is left to the environment and the programs bx hands them
 #: on to, and one argument of 128 KB (MAX_ARG_STRLEN). On 2026-12-25 a landing asked for 210 forms, 3.0 MB of units, and
@@ -241,6 +273,10 @@ class Form:
     #: of a configuration of Layer C1bf (`planned_forms`): its label there, and its targets and features as cargo's words
     label: str = ""
     words: tuple[str, ...] = ()
+    #: the words of the program that makes the build, where cargo's words are its to say (`shipped_forms`)
+    run: tuple[str, ...] = ()
+    #: the package's library and programs alone, by its default features or, of a `label`, by `words` (`land_compiles.py`)
+    plain: bool = False
 
     @property
     def default(self) -> bool:
@@ -257,6 +293,8 @@ class Form:
     def cargo(self) -> list[str]:
         """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
+        if self.plain:
+            return [self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
         if self.words:
             return ([self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
                     + (["--", "-D", "warnings"] if self.lint else []))
@@ -268,10 +306,12 @@ class Form:
     @property
     def tests(self) -> bool:
         """Whether it builds the package's tests and the targets beside its library."""
-        return not self.words or "--all-targets" in self.words
+        return not self.plain and (not self.words or "--all-targets" in self.words)
 
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
+        if self.plain:
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -280,12 +320,17 @@ class Form:
         return "clippy" if self.lint else "check"
 
     def command(self) -> str:
+        if self.run:
+            return f"bx -- {' '.join(self.run)}"
         env = f"env {' '.join(self.env)} " if self.env else ""
         return f"bx -- {env}cargo {' '.join(self.cargo())}"
 
     def unit_id(self) -> str:
         """The form's name as a unit of `LAND_SET` and as a row of deploy/red-lanes.json: its
-        package and the CRC of its command, so two forms of one package never share it."""
+        package and the CRC of its command, so two forms of one package never share it. A `plain` one is of another set
+        and named there by its package, and by its label where it has one."""
+        if self.plain:
+            return f"{COMPILE_UNIT}:{self.package}" + (f".{self.label}" if self.label else "")
         return f"{FORM_UNIT}:{self.package}.{zlib.crc32(self.command().encode()):08x}"
 
 
@@ -446,6 +491,8 @@ ATTRIBUTE = re.compile(r"#!?\s*\[")
 #: An import, its visibility and what it names; and the names a list of them binds.
 IMPORT = re.compile(r"^[ \t]*(pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.M)
 BOUND = re.compile(r"(\w+)\s*(?=[,}]|$)")
+#: The name of a trait.
+TRAIT = re.compile(r"\btrait\s+(\w+)")
 #: How many different atoms of a condition are tried in every combination; one of more is asked as it is.
 ATOMS = 12
 
@@ -460,6 +507,59 @@ def imports(src: surface.SourceFile) -> list[Defined]:
         last = first + src.masked.count("\n", m.start(2), m.end())
         out += [Defined(name, False, reach, first, last) for name in BOUND.findall(m.group(2))
                 if name not in ("_", "self", "super", "crate")]
+    return out
+
+
+def of_traits(sources: Sources, dirs: Iterable[str], uses: set[Use]) -> set[Use]:
+    """The items of the traits the imports `uses` name, looked for where each import is seen: what is called through a trait names
+    it nowhere, and stops compiling where the import is taken away. A trait is read in the first of `dirs` that has it."""
+    out: set[Use] = set()
+    names = {u.name for u in uses}
+    for d in dirs:
+        for name in sorted(names & set(sources.traits(d))):
+            path = sources.traits(d)[name]
+            masked = sources.source(path).masked
+            for m in TRAIT.finditer(masked):
+                block = BLOCK.match(masked, m.start()) if m.group(1) == name else None
+                if block:
+                    body = masked[block.end():surface._close_bracket(masked, block.end() - 1)]
+                    held = {n for kind, n in DEFINES.findall(body) if kind == "fn" and n not in NO_NAME}
+                    out |= {Use(n, True, u.prefix, u.dependents) for u in uses if u.name == name for n in held}
+                    names.discard(name)
+            for read in filter(None, (sources, sources.like)):
+                read.drop(path)
+    return out
+
+
+def written_out(masked: str, name: str) -> Iterator[int]:
+    """Where a struct is written out field by field in a source: with no `..` that gives the fields it does not say."""
+    for m in re.finditer(rf"\b{re.escape(name)}(?=\s*\{{)", masked):
+        head = masked[:m.start()].rstrip()
+        body = masked[masked.index("{", m.end()):surface._close_bracket(masked, masked.index("{", m.end()))]
+        if not re.search(r"(?:\b(?:struct|impl|for|trait|enum|union|mod|dyn)|->)$", head[-10:]) and not re.search(r"\.\.\s*(?:\w|\}|<)", body):
+            yield m.start()
+
+
+def grown(before: surface.SourceFile, after: surface.SourceFile, change: Change) -> set[str]:
+    """The structs of a source that others may name and that the change gave a field: every place that writes one out has to say it."""
+    was = {item.name: item for item in definitions(before) if item.reach}
+
+    def fields(src: surface.SourceFile, item: Defined) -> dict[str, int]:
+        """The fields of a struct with braces, each with its line."""
+        at = src.masked.find("{", item.at)
+        end = src.masked.find(";", item.at)
+        if at < 0 or 0 <= end < at:
+            return {}
+        body = src.masked[at + 1:surface._close_bracket(src.masked, at)]
+        first = src.masked.count("\n", 0, at + 1) + 1
+        return {m.group(2): first + body.count("\n", 0, m.start(2)) for m in FIELD.finditer(body)}
+
+    out: set[str] = set()
+    for item in definitions(after):
+        if item.name in was and item.reach and re.search(r"\bstruct\s+$", after.masked[:item.at][-40:]):
+            held = fields(before, was[item.name])
+            if held and any(name not in held and line in change.new for name, line in fields(after, item).items()):
+                out.add(item.name)
     return out
 
 
@@ -597,6 +697,7 @@ class Sources:
         self.tree = tree
         self._read: dict[str, surface.SourceFile] = {}
         self._words: dict[str, Words] = {}
+        self._traits: dict[str, dict[str, str]] = {}
         #: the sources of a tree that shares files with this one, read there once for both
         self.like = like
 
@@ -634,6 +735,13 @@ class Sources:
         self._read.pop(path, None)
         self._words.pop(path, None)
 
+    def traits(self, d: str) -> dict[str, str]:
+        """The traits the package in d says, each with its source."""
+        if d not in self._traits:
+            self._traits[d] = {m.group(1): p for p in self.tree.under(d) if p.endswith(".rs")
+                               for m in TRAIT.finditer(self.tree.text(p) or "")}
+        return self._traits[d]
+
     def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
         under) of every source a target of the package in d loads."""
@@ -668,23 +776,30 @@ def spoken(src: surface.SourceFile, lines: frozenset[int]) -> set[str]:
 
 def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touched: dict[str, frozenset[int]],
                shifts: dict[str, Moved], lost: dict[str, dict[tuple, set[Use]]],
-               before: Sources | None = None, changed: Mapping[str, Change] | None = None
-               ) -> tuple[dict[Condition, str], set[str], set[Condition]]:
+               before: Sources | None = None, changed: Mapping[str, Change] | None = None,
+               wider: Iterable[Use] = ()) -> tuple[dict[Condition, str], set[str], set[Condition], set[Condition]]:
     """{condition: the first place that asks for it} of the touched lines and of the uses looked for
-    in the packages of dirs, the touched sources a target of theirs loads, and the conditions the places
-    whose predicates moved alone ask for: shifts by source, and by package the uses of what was taken
+    in the packages of dirs, the touched sources a target of theirs loads, the conditions the places
+    whose predicates moved alone ask for, and those the touched lines stand under: shifts by source, and by package the uses of what was taken
     out of the forms of a predicate (`Moved.lost`), or that a side of them left off asks for (`one_sided`,
-    `Words.inside`) of what the sources of `before` became by `changed`."""
+    `Words.inside`) of what the sources of `before` became by `changed`. A place that writes out one of the structs `wider`
+    (`grown`) is taken for a line the change touches, since it no longer compiles as it stands."""
     out: dict[Condition, str] = {}
     late: dict[Condition, str] = {}
     reached: set[str] = set()
+    lines: set[Condition] = set()
 
     def names(path: str) -> Names:
         return Names(u for u in uses if u.dependents or path.startswith(u.prefix))
 
+    def written(path: str, text: str) -> set[int]:
+        return {at for u in wider if (u.dependents or path.startswith(u.prefix)) and u.name in text for at in written_out(text, u.name)}
+
     def holds(path: str) -> bool:
-        return path in touched or (path.endswith(".rs")
-                                   and any(True for _ in names(path).places(tree.text(path) or "")))
+        if path in touched or not path.endswith(".rs"):
+            return path in touched
+        text = tree.text(path) or ""
+        return any(True for _ in names(path).places(text)) or bool(written(path, text))
 
     for d in sorted(dirs):
         gone = {lack: found for lack, found in lost.get(d, {}).items() if found}
@@ -741,6 +856,7 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
             src = sources.source(path)
             starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
             spots = set(names(path).places(src.masked))
+            led = written(path, src.masked)
             if path in touched:
                 reached.add(path)
                 gates = {s.line: s.span[0] for s in src.sites}
@@ -750,12 +866,14 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
                     end = starts[n] - 1 if n < len(starts) else len(src.masked)
                     code = src.masked[starts[n - 1]:end]
                     if code.strip():
-                        spots.add(starts[n - 1] + len(code) - len(code.lstrip()))
+                        led.add(starts[n - 1] + len(code) - len(code.lstrip()))
                     if n in gates:
-                        spots.add(gates[n])
-            for pos in sorted(spots):
-                trees = frozenset((*ctx, *surface.context_at(src.sites, pos)))
-                out.setdefault(Condition(d, beside, trees), f"{path}:{bisect.bisect_right(starts, pos)}")
+                        led.add(gates[n])
+            for pos in sorted(spots | led):
+                asks_here = Condition(d, beside, frozenset((*ctx, *surface.context_at(src.sites, pos))))
+                out.setdefault(asks_here, f"{path}:{bisect.bisect_right(starts, pos)}")
+                if pos in led:
+                    lines.add(asks_here)
             shift = shifts.get(path, Moved())
             for held, into in ((shift.gone, out), (shift.asks, late)):
                 for asks, line in held.items():
@@ -768,7 +886,7 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
                         late.setdefault(Condition(d, beside, trees), f"{path}:{bisect.bisect_right(starts, pos)}")
         sources.forget(d)
     apart = set(late) - set(out)
-    return {**late, **out}, reached, apart
+    return {**late, **out}, reached, apart, lines
 
 
 # -- the features a change switches -----------------------------------------------------------------------
@@ -1156,6 +1274,31 @@ def word_of(links: str) -> str:
 INCLUDED = re.compile(r'\binclude!\(\s*"([^"]+)"\s*\)')
 
 
+class Programs(NamedTuple):
+    """Build scripts compiled, each a file of `at` named by all it was compiled from, and what each said, by that name
+    and what it was given."""
+    at: Path
+    said: dict[tuple, tuple[int, str, str]]
+
+
+#: Those of `asked_once`, None outside it.
+_PROGRAMS: Programs | None = None
+
+
+@contextlib.contextmanager
+def asked_once() -> Iterator[Programs]:
+    """A scope in which a build script of one content is compiled once and run once for what it is given, whatever tree
+    it is of: a selftest asks the same few of some hundred trees."""
+    global _PROGRAMS
+    before = _PROGRAMS
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as at:
+        _PROGRAMS = Programs(Path(at), {})
+        try:
+            yield _PROGRAMS
+        finally:
+            _PROGRAMS = before
+
+
 @dataclass
 class Scripts:
     """The build scripts of one tree, each compiled once and run once for what it is given."""
@@ -1164,9 +1307,11 @@ class Scripts:
     work: Path
     target: frozenset[str]
     host: str
-    #: Of each script its program and its package's directory, or None for one that says nothing of a form
-    _built: dict[str, tuple[Path, Path] | None | Unread] = field(default_factory=dict)
+    #: Of each script its program, its package's directory and the name of what it was compiled from, or None for one that
+    #: says nothing of a form
+    _built: dict[str, tuple[Path, Path, str] | None | Unread] = field(default_factory=dict)
     _words: dict[str, frozenset[str]] = field(default_factory=dict)
+    _sets: dict[str, bool] = field(default_factory=dict)
     _ran: dict[tuple, tuple[frozenset[str], dict[str, str]] | Unread] = field(default_factory=dict)
 
     def files(self, d: str) -> list[tuple[surface.SourceFile, tuple]]:
@@ -1180,7 +1325,17 @@ class Scripts:
                                        for m in re.findall(r"\bDEP_\w*", re.sub(r"(?m)^\s*//.*$", "", src.text)))
         return any(m.startswith(word) or word.startswith(m) for m in self._words[d])
 
-    def build(self, d: str, build_deps: bool) -> tuple[Path, Path] | None:
+    def sets_cfg(self, d: str) -> bool:
+        """Whether a script may set a cfg. One whose text prints none sets none, whether or not it can be run here."""
+        if d not in self._sets:
+            texts = [src.text for src, _ in self.files(d)]
+            beside = {posixpath.normpath(posixpath.join(posixpath.dirname(str(src.path)), name))
+                      for src, _ in self.files(d) for name in INCLUDED.findall(src.text)}
+            texts += [self.sources.source(path).text for path in sorted(beside) if self.sources.has(path)]
+            self._sets[d] = any("rustc-cfg" in text for text in texts)
+        return self._sets[d]
+
+    def build(self, d: str, build_deps: bool) -> tuple[Path, Path, str] | None:
         if d not in self._built:
             try:
                 self._built[d] = self._build(d, build_deps)
@@ -1191,7 +1346,7 @@ class Scripts:
             raise got
         return got
 
-    def _build(self, d: str, build_deps: bool) -> tuple[Path, Path] | None:
+    def _build(self, d: str, build_deps: bool) -> tuple[Path, Path, str] | None:
         root = f"{d}/build.rs"
         files = self.files(d)
         for src, ctx in files if build_deps else ():
@@ -1202,19 +1357,23 @@ class Scripts:
             return None
         apart = ["--cfg", SCRIPT_ALONE] if build_deps else []
         home = self.work / str(len(self._built))
+        # Its package's manifest too, which a script may read for what it states.
+        texts = {f"{d}/Cargo.toml": self.sources.tree.text(f"{d}/Cargo.toml") or ""}
         for src, _ctx in files:
-            place = home / str(src.path)
-            place.parent.mkdir(parents=True, exist_ok=True)
-            place.write_text(src.text, encoding="utf-8")
+            texts[str(src.path)] = src.text
             for name in INCLUDED.findall(src.text):
                 path = posixpath.normpath(posixpath.join(posixpath.dirname(str(src.path)), name))
                 if self.sources.has(path):
-                    (home / path).parent.mkdir(parents=True, exist_ok=True)
-                    (home / path).write_text(self.sources.source(path).text, encoding="utf-8")
-        # Its package's manifest, which a script may read for what it states.
-        (home / d / "Cargo.toml").write_text(self.sources.tree.text(f"{d}/Cargo.toml") or "", encoding="utf-8")
+                    texts[path] = self.sources.source(path).text
+        for path, text in texts.items():
+            (home / path).parent.mkdir(parents=True, exist_ok=True)
+            (home / path).write_text(text, encoding="utf-8")
         program = home / "build-script"
         (home / "out").mkdir(parents=True, exist_ok=True)
+        of = hashlib.sha256(json.dumps([root, apart, texts], sort_keys=True).encode("utf-8", "surrogateescape")).hexdigest()
+        if _PROGRAMS is not None and (_PROGRAMS.at / of).exists():
+            os.link(_PROGRAMS.at / of, program)
+            return program, home / d, of
         try:
             done = subprocess.run(["rustc", "--edition", "2021", "--cap-lints", "allow", "--crate-name",
                                    "build_script_build", *apart, "-o", str(program), str(home / root)],
@@ -1224,7 +1383,9 @@ class Scripts:
         if done.returncode:
             said = next((x for x in done.stderr.splitlines() if x.startswith("error")), "rustc failed")
             raise Unread(f"rustc alone does not build it{', without its build dependencies' if build_deps else ''}: {said}")
-        return program, home / d
+        if _PROGRAMS is not None:
+            os.link(program, _PROGRAMS.at / of)
+        return program, home / d, of
 
     def run(self, d: str, build_deps: bool, features: frozenset[str], env: tuple[str, ...],
             stated: tuple[tuple[str, str], ...]) -> tuple[frozenset[str], dict[str, str]]:
@@ -1246,7 +1407,7 @@ class Scripts:
         built = self.build(d, build_deps)
         if built is None:
             return frozenset(), {}
-        program, home = built
+        program, home, of = built
         given = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
         given.update({"CARGO_MANIFEST_DIR": str(home), "OUT_DIR": str(program.parent / "out"), "PROFILE": "debug",
                       "TARGET": self.host, "HOST": self.host, "CARGO_PKG_VERSION": "0.0.0", "CARGO_PKG_NAME": home.name})
@@ -1259,14 +1420,21 @@ class Scripts:
                       if "/" not in f and ":" not in f})
         given.update(stated)
         given.update(tuple(w.split("=", 1)) for w in env)  # type: ignore[arg-type]
-        done = subprocess.run([str(program)], cwd=home, env=given, capture_output=True, text=True, check=False)
-        if done.returncode:
-            said = next((x for x in done.stderr.splitlines() if x.strip() and not x.startswith("thread ")),
-                        f"exit {done.returncode}")
+        # Where it stands is no part of what it was given: what it finds there is what it was compiled from.
+        key = (of, *sorted((k, v) for k, v in given.items() if k not in ("CARGO_MANIFEST_DIR", "OUT_DIR")))
+        if _PROGRAMS is not None and key in _PROGRAMS.said:
+            status, out, err = _PROGRAMS.said[key]
+        else:
+            done = subprocess.run([str(program)], cwd=home, env=given, capture_output=True, text=True, check=False)
+            status, out, err = done.returncode, done.stdout, done.stderr
+            if _PROGRAMS is not None:
+                _PROGRAMS.said[key] = status, out, err
+        if status:
+            said = next((x for x in err.splitlines() if x.strip() and not x.startswith("thread ")), f"exit {status}")
             raise Unread(f"it refused the form: {said.strip()[:160]}")
         cfgs: set[str] = set()
         says: dict[str, str] = {}
-        for line in done.stdout.splitlines():
+        for line in out.splitlines():
             m = re.match(r"cargo::?(?:metadata=)?([A-Za-z0-9_-]+)=(.*)$", line)
             if m and m.group(1) == "rustc-cfg":
                 cfgs.add(m.group(2).strip())
@@ -1282,16 +1450,23 @@ class Package(NamedTuple):
     build_deps: bool
     model: lane_graph.FeatureModel | None
 
+    def own(self, features: frozenset[str]) -> frozenset[str]:
+        """Those of the names a build may turn on (`lane_graph._features_on`) that are features of the package, which are
+        the ones cargo tells its script: the manifest's, and one an optional dependency implies. An item `a/b` names the
+        dependency `a`, which is no feature where it is always there."""
+        if self.model is None:
+            return features
+        named = {item[4:] for items in self.model.features.values() for item in items if item.startswith("dep:")}
+        implied = {d.name for d in self.model.deps if d.optional} - named
+        return frozenset(f for f in features if f in self.model.features or f in implied)
+
     def needs(self, features: frozenset[str]) -> frozenset[str]:
         """The packages of the normal dependencies a build with these features turns on, whose
         statements cargo hands its build script: an optional one is none where only another package
         of the build asks for it, and an item of it with a `?` turns nothing on."""
         if self.model is None:
             return frozenset()
-        named = {item[4:] for items in self.model.features.values() for item in items if item.startswith("dep:")}
-        implied = {d.name for d in self.model.deps if d.optional} - named
-        on = lane_graph._enabled(self.model, {f for f in features if f in self.model.features or f in implied},
-                                 False, False)
+        on = lane_graph._enabled(self.model, set(self.own(features)), False, False)
         return frozenset(d.package for d in self.model.deps if d.kind == "normal" and (on is None or d.name in on))
 
 
@@ -1330,9 +1505,18 @@ class Reader:
     def script(self, form: Form, key: str) -> tuple[frozenset[str], dict[str, str]]:
         """What the build script of a package says in a form; Unread where it cannot be asked."""
         p = self.package(key)
-        features = self.sets(form).get(key)
         if p is None or not p.script:
             return frozenset(), {}
+        stated = self.stated(form, key)
+        return self.scripts.run(p.d, p.build_deps, p.own(self.sets(form)[key] or frozenset()), form.env, stated)
+
+    def stated(self, form: Form, key: str) -> tuple[tuple[str, str], ...]:
+        """What the packages a package depends on state to its build script in a form; Unread where one
+        it reads cannot be asked."""
+        p = self.package(key)
+        features = self.sets(form).get(key)
+        if p is None or not p.script:
+            return ()
         if features is None:
             raise Unread("its features are not read")
         stated: dict[str, str] = {}
@@ -1347,7 +1531,7 @@ class Reader:
             except Unread as err:
                 if self.scripts.reads_word(p.d, word_of(q.links)):
                     raise Unread(f"a statement of {q.d} is not read: {err}") from err
-        return self.scripts.run(p.d, p.build_deps, features, form.env, tuple(sorted(stated.items())))
+        return tuple(sorted(stated.items()))
 
     def answers(self, form: Form, key: str, asked: Iterable[Condition]) -> tuple[set[Condition], set[Condition]]:
         """The conditions of the package key a form answers, and those it leaves unknown."""
@@ -1356,8 +1540,10 @@ class Reader:
             return set(), set()
         features = sets[key]
         own = key == form.key
+        p = self.package(key)
         try:
-            cfgs: frozenset[str] | None = self.script(form, key)[0]
+            cfgs: frozenset[str] | None = self.script(form, key)[0] \
+                if p is not None and p.script and self.scripts.sets_cfg(p.d) else frozenset()
         except Unread as err:
             cfgs = None
             self.unread.setdefault(self.ws.packages[key].dirs[0], str(err))
@@ -1403,17 +1589,17 @@ def bits(some: Iterable[Condition], at: Mapping[Condition, int]) -> int:
     return int.from_bytes(row, "little")
 
 
-def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], *parts: int) -> list[tuple[Form, int]]:
+def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], *parts: int, rest: bool = True) -> list[tuple[Form, int]]:
     """The forms taken, of conditions as `bits` says them, each with the conditions it was the first to answer: first whatever they
-    answer, then for each of parts the one that answers the most of it still open until none answers one, then the one
-    that answers the most still open; the most of all still open, then the fewest tokens, among equals."""
+    answer, then for each of parts the one that answers the most of it still open until none answers one, then, for the
+    `rest`, the one that answers the most still open; the most of all still open, then the fewest tokens, among equals."""
     left = asked
     taken: list[tuple[Form, int]] = []
     for form in first:
         got = answers.get(form, 0) & left
         left &= ~got
         taken.append((form, got.bit_count()))
-    for part in (*parts, asked):
+    for part in (*parts, asked) if rest else parts:
         while left & part:
             best = min(answers, key=lambda f: (-(answers[f] & left & part).bit_count(), -(answers[f] & left).bit_count(),
                                                len(f.tokens), f.package, f.tokens), default=None)
@@ -1422,6 +1608,63 @@ def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], *parts: i
             taken.append((best, (answers[best] & left).bit_count()))
             left &= ~answers[best]
     return taken
+
+
+def widest(tree, ws: lane_graph.Workspace, keys: set[str], some: Iterable[Form], taken: Iterable[Form],
+           models: dict, most: int = sys.maxsize) -> list[Form]:
+    """Of the forms `some`, those that build the dependents of the packages `keys` with most of the features either
+    has: first the one that turns on the most features of `keys`, then each time the one that holds the most pairs of a
+    feature of a dependent and one of `keys` that none before it, nor one of `taken`, holds, up to `WIDE_SHARE` of all, and no more than `most`.
+    What a change does to a type (a destructor, a trait it is no longer of) breaks a dependent that names none of what
+    changed, and only where the features of both are on: no condition of the change says which."""
+    above = {p: sorted(lane_graph.reverse_closure(ws, {p}) - {p}) for p in sorted(keys)}
+    met = set(above).union(*above.values())
+    seen: dict[str, dict[str, int]] = {}
+
+    def on(features: frozenset[str] | None, key: str) -> int:
+        """The features of a package as bits, the lowest its being built; that alone where they are not read."""
+        at, row = seen.setdefault(key, {}), 1
+        for feature in sorted(features or ()):
+            row |= 1 << at.setdefault(feature, len(at) + 1)
+        return row
+
+    rows = {}
+    for form in dict.fromkeys((*some, *taken)):
+        sets = lane_graph.feature_sets(tree, ws, {form.key: form.ask()}, models)
+        rows[form] = {k: on(sets[k], k) for k in sorted(met & set(sets))}
+
+    def pairs(row: dict[str, int]) -> int:
+        """The pairs a form holds, as bits."""
+        out = at = 0
+        for p, up in above.items():
+            wide = len(seen.get(p, ())) + 1
+            for k in up:
+                if p in row and k in row:
+                    block = 0
+                    for n in range(row[k].bit_length()):
+                        if row[k] >> n & 1:
+                            block |= row[p] << n * wide
+                    out |= block << at
+                at += wide * (len(seen.get(k, ())) + 1)
+        return out
+
+    held = {form: pairs(row) for form, row in rows.items()}
+    left = functools.reduce(operator.or_, held.values(), 0)
+    left &= ~functools.reduce(operator.or_, (held[form] for form in taken), 0)
+    pairs_in_all = left.bit_count()
+    out: list[Form] = []
+
+    def gain(form: Form) -> tuple:
+        features = 0 if out else sum(rows[form][p].bit_count() for p in above if p in rows[form])
+        return -features, -(held[form] & left).bit_count(), len(form.tokens), form.package, form.tokens
+
+    while len(out) < most and left.bit_count() > (1 - WIDE_SHARE) * pairs_in_all:
+        best = min((form for form in dict.fromkeys(some) if held[form] & left), key=gain, default=None)
+        if best is None:
+            break
+        out.append(best)
+        left &= ~held[best]
+    return out
 
 
 def ranked(taken: list[tuple[Form, int]], first: set[Form], *early: set[Form]) -> list[tuple[Form, int]]:
@@ -1452,12 +1695,31 @@ class Report:
     tried: int
     #: a changed package no form of the host compiles, by its directory, and the target of its image
     boards: dict[str, str] = field(default_factory=dict)
-    #: how many of the forms, the first by rank, were taken for a feature the change switches, and how many of those
-    #: after them for a place whose predicates moved
+    #: how many of the forms, the first by rank, are those taken for the lines the change touches, and how many right after
+    #: them those that may hold what is UNKNOWN
+    led: int = 0
+    wide: int = 0
+    #: how many stand before all of those: the builds the library ships in, where the change reaches it
+    shipped: int = 0
+    #: how many of the forms after those are the widest of the changed packages' dependents, two a workspace at most: of all,
+    #: and of those that did not change
+    #: (`widest`), and how many such there are in all
+    ahead: int = 0
+    above: int = 0
+    #: how many after them were taken for a feature the change switches, and how many of those after these for a place
+    #: whose predicates moved
     switched: int = 0
     apart: int = 0
-    #: how many are asked for because a script behind them is not read, and answer nothing known
-    wide: int = 0
+
+    def tiers(self) -> list[tuple[int, str, str]]:
+        """The parts the order starts with: how many forms, what they were taken for, and what is said of one the cut leaves
+        out."""
+        return [(self.shipped, "the library as it ships on each platform", "the library as it ships"),
+                (self.led, "for the lines it touches", "for a line it touches"),
+                (self.wide, "for what is UNKNOWN", "which may hold what is UNKNOWN"),
+                (self.ahead, f"the widest of the {self.above} its dependents are built in", "the widest of its dependents"),
+                (self.switched, "for the features it switches", "for a feature it switches"),
+                (self.apart, "for the places that moved and the sides left off", "for a place that moved or a side left off")]
 
     def part(self, first: int | None = None, after: int | None = None) -> list[tuple[int, Form, int]]:
         """The forms up to the cut `first`, or past the cut `after` (neither: every form), each with
@@ -1473,24 +1735,22 @@ class Report:
         shown = self.part(first, after)
         out = [f"# {len(self.asked)} condition(s) of the change, {len(self.names)} name(s) it redefines; "
                f"{len(self.forms)} of {self.tried} form(s)"
-               + (f", the first {self.switched} for the features it switches" if self.switched else "")
-               + (f", the {'next' if self.switched else 'first'} {self.apart} for the places that moved and the sides left off"
-                  if self.apart else "")
+               + "".join(f", the {'next' if n else 'first'} {count} {what}"
+                         for n, (count, what, _) in enumerate(t for t in self.tiers() if t[0]))
                + (f", ranks {shown[0][0]} to {shown[-1][0]} shown" if shown and len(shown) < len(self.forms)
                   else ", none past the cut" if not shown and self.forms else "")]
         for rank, form, count in shown:
             out += [f"# {rank}. {held_by(form)}: {count} condition(s)", form.command()]
         if first is not None:
-            out += [f"# CUT {rank}. {form.unit_id()}"
-                    + (", for a feature it switches" if rank <= self.switched
-                       else ", for a place that moved or a side left off" if rank <= self.switched + self.apart else "")
-                    + f": {form.command()}" for rank, form, _ in self.part(after=first)]
+            whose = [f", {said}" for count, _, said in self.tiers() for _ in range(count)]
+            out += [f"# CUT {rank}. {form.unit_id()}{''.join(whose[rank - 1:rank])}: {form.command()}"
+                    for rank, form, _ in self.part(after=first)]
         for asked, place, unknown in self.open:
             said = " and ".join(sorted(map(surface.render, asked.trees))) or "no predicate"
             out.append(f"# {'UNKNOWN' if unknown else 'NO FORM'} {place}: {said}")
         out += [f"# UNREAD {d}/build.rs: {why}" for d, why in sorted(self.unread.items())]
         if self.wide:
-            out.append(f"# WIDE {self.wide} form(s) are asked for since each may answer what is UNKNOWN")
+            out.append(f"# WIDE {self.wide} form(s) are asked for ahead of the rest since each may answer what is UNKNOWN")
         out += [f"# UNPLACED {p}: no target's modules load it" for p in self.unplaced]
         out += [f"# BOARD {d}: an image of {target} alone, which its board's build compiles"
                 for d, target in sorted(self.boards.items())]
@@ -1499,6 +1759,8 @@ class Report:
 
 def held_by(form: Form) -> str:
     """What a form stands for: the legs that build it, the configuration of Layer C1bf, or the plain build."""
+    if form.run:
+        return f"the shipped library on {form.run[-1]}"
     if form.label:
         return f"Layer C1bf's {form.package} {form.label}"
     if not form.legs:
@@ -1555,12 +1817,20 @@ def _listing(d: str) -> str:
 
 class Reads(NamedTuple):
     """What a form's compile reads of a tree, by path: what a file holds, a submodule's commit, the names
-    in a directory, and the names below one that is only looked at."""
+    in a directory, and the names below one that is only looked at. `lock` is the lock's entries of what it builds, and
+    `budget` the rows of the table of the tools' memory that hold its runner.
+
+    `beside` are files its run is given and `beside_dirs` directories whose names it is, of which its verdict is not: they are in its
+    patterns and in no key (`reads`)."""
 
     files: set[str]
     links: set[str]
     listed: set[str]
     looked: set[str]
+    lock: tuple[str, ...] = ()
+    budget: str = ""
+    beside: frozenset[str] = frozenset()
+    beside_dirs: frozenset[str] = frozenset()
 
 
 def reads(form: Form, tree: GitTree) -> Reads:
@@ -1569,37 +1839,58 @@ def reads(form: Form, tree: GitTree) -> Reads:
     the same build by (`build_record`), what cargo touches of the packages it loads
     (`lane_graph.loaded`), and the runner's own files. A file cargo only looks at is given by its
     name: a copy shows it empty and of one time, so what it holds cannot reach the verdict, and an open
-    of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made."""
+    of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made.
+
+    Of that listing it is given what its compile opens alone (`lane_digest.unopened`): the module of a feature it leaves
+    off is not there, nor a script a test names, so one left out by mistake is an error of the compile that names it.
+
+    Four things its run needs do not decide its verdict, and its key holds none (`Reads.beside`): the manifest of a package it does not
+    build, which cargo reads to learn the workspace, and which each form of that package is judged by; the lock's entries of
+    the others; the memory of the other tools, where its runner's own may have stopped it; and the names beside the runner,
+    where Python looks for what it imports. One change of any of them moved every form."""
+    if form.run:
+        raise Unread("its program reads the whole tree")
     import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
     import preflight_shapes  # noqa: PLC0415
     import tool_memory  # noqa: PLC0415
 
     call = lane_digest.Call(form.verb, (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
                             form.features, form.default)
+    if form.plain:
+        asked = form.ask()
+        call = call._replace(targets=asked.targets, dev=asked.dev)
     try:
         # The toolchain of the machine is bx's to key, by the unit's platform.
         record = lane_digest.build_record(tree.root, tree.commit, call, argv=[], runner=preflight_shapes.RUNNER,
                                           env_reader=lambda _channel: {})
         space = lane_digest.context(tree.root, tree.commit).spaces[form.root]
+        unopened = lane_digest.unopened(tree.root, tree.commit, call)
     except (lane_digest.DigestError, lane_graph.GraphError, KeyError) as err:
         raise Unread(f"its build is not read: {err}") from err
     if record["opaque"]:
         raise Unread("; ".join(record["opaque"]))
     # The record's lock entries of this workspace name the packages the form builds.
     mine = f"{form.root}: "
-    built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
-    files, looked, listed, links = lane_graph.loaded(tree, space, built)
-    files |= {row[0] for row in record["inputs"]["files"]}
+    mine_lock = record["inputs"]["lock"]
+    built = [e[len(mine):] for e in mine_lock if e.startswith(mine)]
+    loaded, looked, listed, links = lane_graph.loaded(tree, space, built)
+    files = {row[0] for row in record["inputs"]["files"]} - unopened
+    lock = posixpath.join(form.root, "Cargo.lock")
+    beside = {p for p in loaded - files if p == lock or posixpath.basename(p) == "Cargo.toml"}
+    files = (files | loaded) - beside - {lock}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
-    files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py",
-                          f"{place}/{tool_memory.TABLE}") if p in tree.entries}
-    return Reads(files, links | {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place}, looked)
+    files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py") if p in tree.entries}
+    table = f"{place}/{tool_memory.TABLE}"
+    beside |= {table} & (tree.entries.keys() - files)
+    return Reads(files, links | {row[0] for row in record["inputs"]["gitlinks"]}, listed, looked, tuple(sorted(mine_lock)),
+                 lane_digest._tool_rows(tree, (preflight_shapes.RUNNER,)), frozenset(beside), frozenset({place} - listed))
 
 
 def inputs(form: Form, tree: GitTree) -> list[str]:
     """What the form's unit reads of `tree` (`reads`) as bx's input patterns."""
-    return patterns(tree.entries, *reads(form, tree))
+    read = reads(form, tree)
+    return patterns(tree.entries, read.files | read.beside, read.links, read.listed | read.beside_dirs, read.looked)
 
 
 def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
@@ -1611,6 +1902,8 @@ def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
     | the command | the package, its features, whether its defaults are on, and its `env` words |
     | files | the mode and bytes of each source of the packages the form builds, of what their code names outside them (an `include!`, a generated source), of each `build.rs` and of what lies in the directory of a package that has one, of every local manifest up to the root, of `Cargo.lock`, of the toolchain pin and cargo's configuration, and of the runner |
     | links | the commit of each submodule a built package lies in |
+    | lock | the lock's entry of each package the form builds |
+    | budget | the rows of the tools' memory table that hold the program that runs the form |
     | listed | the names in each directory a build script's package is listed from, and in the runner's |
     | looked | every name below each directory whose files are asked for their time or their being there |
 
@@ -1626,6 +1919,8 @@ def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
     rows = [["command", command],
             ["files", sorted([p, e.mode, e.oid] for p, e in held.items() if e is not None and p in read.files)],
             ["links", sorted([p, e.oid] for p, e in held.items() if e is not None and p in read.links)],
+            ["lock", list(read.lock)],
+            ["budget", read.budget],
             ["listed", [[d, below(d, False)] for d in sorted(read.listed)]],
             ["looked", [[d, below(d, True)] for d in sorted(read.looked)]]]
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -1643,13 +1938,6 @@ def read_key(form: Form, tree: GitTree) -> str:
 def tree_key(form: Form, tree: GitTree) -> str:
     """The key of a verdict of the form that is of every file of `tree`."""
     return hashlib.sha256(f"{form.command()}\0{tree.tree}".encode()).hexdigest()
-
-
-def judged_key(form: Form, key: str, row: dict, tree: GitTree) -> str:
-    """The key the verdict of a results line is of: `key`, the form's own, or the whole tree's where bx says
-    something of the verdict. It says so of one its unit gave over the whole tree, having read what its inputs do
-    not name (bx RFC 0020, 5.2), and of no ordinary pass; any other word is held against the key as well."""
-    return tree_key(form, tree) if row.get("note") else key
 
 
 def form_mem_gb(env: Mapping[str, str]) -> float | None:
@@ -1677,6 +1965,9 @@ def unit(form: Form, tree: GitTree) -> dict:
     bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
 
+    if form.run:
+        # Its program reads the profile, the declaration and the build of every platform, so it is keyed by the whole tree.
+        return {"name": form.unit_id(), "argv": list(form.run)}
     argv = [*preflight_shapes.RUN, "--slot", form.package, "--cwd", "."]
     for word in form.env:
         argv += ["--env", word]
@@ -1693,7 +1984,9 @@ def unit(form: Form, tree: GitTree) -> dict:
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def rustc(*args: str) -> str:
+    """What the compiler says of itself, asked once a process."""
     try:
         done = subprocess.run(["rustc", *args], capture_output=True, text=True, check=False)
     except OSError as err:
@@ -1782,18 +2075,33 @@ def planned_forms(tree, spaces, root: str, keys: Iterable[str], lint: bool) -> d
     return out
 
 
+def reference_tokens(tree) -> tuple[str, ...]:
+    """The features of `REFERENCE_PACKAGE` in the build a C program of zenoh-pico's own header is linked to, as a form
+    holds them; none in a tree that has no such table. The row names them as the library's package does, through its
+    dependency."""
+    text = tree.text(row_table.LANE_FORMS_DERIVED)
+    if text is None:
+        return ()
+    return ("-default", *(name.split("/", 1)[1] for name in row_table.form(row_table.parse(text), *REFERENCE_ROW).split(",")))
+
+
 def forms_of(tree, spaces, root: str, keys: Iterable[str], listed, lint: bool
              ) -> tuple[dict[str, Form], dict[str, list[Form]], list[Form]]:
     """The plain build of each package of `keys` in the workspace `root`, its configurations of Layer C1bf
-    (`planned_forms`), and all its forms: those and one for each feature set its legs name; `lint` says whether a lane
-    lints that workspace."""
+    (`planned_forms`), and all its forms: those and one for each feature set its legs name, and the reference build
+    (`reference_tokens`) of the package that has one; `lint` says whether a lane lints that workspace."""
     packages, keys = spaces[root].packages, set(keys)
     plain = {k: Form(root, k, packages[k].name, (), (), lint) for k in sorted(keys)}
     legs_of: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    # Once a package: the legs name each of a few many times, and to find one reads every package of every lock.
+    of_package = {name: [k for r, k in lane_graph.resolve(spaces, name) if r == root and k in keys]
+                  for name in {leg.package for leg in listed if leg.tokens}}
     for leg in listed:
-        for r, k in lane_graph.resolve(spaces, leg.package):
-            if r == root and k in keys and leg.tokens:
-                legs_of.setdefault((k, leg.tokens), []).append(leg.name)
+        for k in of_package[leg.package] if leg.tokens else ():
+            legs_of.setdefault((k, leg.tokens), []).append(leg.name)
+    for k in sorted(keys):
+        if packages[k].name == REFERENCE_PACKAGE and (tokens := reference_tokens(tree)):
+            legs_of.setdefault((k, tokens), []).append(REFERENCE_BUILD)
     largest = planned_forms(tree, spaces, root, keys, lint)
     return plain, largest, [*plain.values(), *itertools.chain(*largest.values()),
                             *(Form(root, k, packages[k].name, tokens, tuple(legs), lint)
@@ -1812,7 +2120,19 @@ def every_form(tree) -> list[Form]:
         keys = {k for k, p in space.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
         for form in forms_of(tree, spaces, root, keys, listed, root in lints)[2]:
             out.setdefault(form.unit_id(), form)
+        for form in shipped_forms(tree, root, space):
+            out.setdefault(form.unit_id(), form)
     return list(out.values())
+
+
+def shipped_forms(tree, root: str, space: lane_graph.Workspace) -> list[Form]:
+    """The library as each platform it ships on is given it (`SHIPPED`), where the workspace has it and the tree's own
+    program checks it so. That program resolves the release profile and composes the build as the packager does, so neither
+    is said here."""
+    if "--type-check-shipped" not in (tree.text(SHIPPED_PROGRAM) or ""):
+        return []
+    return [Form(root, key, SHIPPED_LIBRARY, (), lint=False, run=("python3", SHIPPED_PROGRAM, "--type-check-shipped", platform))
+            for key in space.find(SHIPPED_LIBRARY) if space.packages[key].member for platform in SHIPPED]
 
 
 def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
@@ -1827,6 +2147,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     lost: dict[str, dict[tuple, set[Use]]] = {}
     at: dict[str, set[str]] = {}
     beyond_root: dict[str, set[str]] = {}
+    wider: set[Use] = set()
     named: dict[str, dict[str, dict[str, set[str]]]] = {}
     for root, ws in spaces.items() if base is not None else ():
         for key, p in ws.packages.items():
@@ -1854,8 +2175,15 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             home = spaces[root].packages[key].dirs[0]
             if before is not None and before.has(path):
                 uses |= uses_of(before.source(path), path, home, change.old)
+                if path in tip.entries:
+                    reach = {item.name: item.reach for item in definitions(sources.source(path))}
+                    wider |= {Use(name, False, f"{home}/" if home else "", reach[name] == "pub")
+                              for name in grown(before.source(path), sources.source(path), change)}
                 for lack, lines in shift.lost.items():
                     found = uses_of(before.source(path), path, home, frozenset(lines), imports)
+                    below = lane_graph.closure(spaces[root], {key}) - {key}
+                    found |= of_traits(before, (home, *(spaces[root].packages[k].dirs[0] for k in sorted(below)
+                                                        if spaces[root].packages[k].member)), found)
                     lost.setdefault(home, {}).setdefault(lack, set()).update(found)
                     # A dependent cannot name the feature that took the item away: it is asked as it stands.
                     uses |= {u for u in found if u.dependents}
@@ -1869,6 +2197,12 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
     firsts: set[Form] = set()
+    first_above: set[Form] = set()
+    shipped: list[Form] = []
+    # The forms that hold the lines the change touches, each with how many conditions of them it answers, and those that may
+    # hold what no form was seen to, first the fewest that may hold all of it.
+    led: list[tuple[Form, int]] = []
+    doubting: list[Form] = []
     # The forms taken for a feature the change switches, and those for a place that moved or a side left off.
     early: tuple[set[Form], set[Form]] = set(), set()
     if not at:
@@ -1882,7 +2216,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         lints = linted(tip, spaces)
         # A package of another workspace that builds a changed one by its path is asked for its uses of what
         # the change took or moved, and for nothing else: no line of its own changed.
-        if any(u.dependents for u in uses):
+        if any(u.dependents for u in (*uses, *wider)):
             for root in beyond_root:
                 at.setdefault(root, set())
         for root, keys in sorted(at.items()):
@@ -1892,7 +2226,9 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             keys = keys - set(boards)
             local = {k: ws.packages[k].dirs[0] for k in lane_graph.reverse_closure(ws, keys | beyond_root.get(root, set()))
                      if ws.packages[k].member and len(ws.packages[k].dirs) == 1 and ws.packages[k].dirs[0] not in images}
-            asked, got, apart = conditions(tip, sources, local.values(), uses, touched, shifts, lost, before, changed)
+            if any(ws.packages[k].name == SHIPPED_LIBRARY for k in local):
+                shipped += shipped_forms(tip, root, ws)
+            asked, got, apart, lines = conditions(tip, sources, local.values(), uses, touched, shifts, lost, before, changed, wider)
             reached |= got
             reader = Reader(tip, ws, scripts)
             turned = switches(reader, local, named.get(root, {}))
@@ -1930,26 +2266,49 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                 tried += beyond
             always = [form for k in sorted(keys) for form in (plain[k], *largest.get(k, ()))]
             firsts |= set(always)
-            taken = cover(every_one, answers, always, *asked_early)
+            # The lines first, with the fewest forms that hold them all, and before the cut: a landing's one call that no
+            # longer compiled stood in the 58th of 63 forms, taken for it alone, and the cut left it unsaid for six hours.
+            touched_at = bits(lines, place)
+            mine = [form for form, _ in cover(every_one, answers, (), touched_at, rest=False)]
+            led += [(form, (answers[form] & touched_at).bit_count()) for form in mine]
+            taken = cover(every_one, answers, dict.fromkeys((*mine, *always)), *asked_early)
             for form, _ in taken:
                 for n, part in enumerate(asked_early):
                     if answers.get(form, 0) & part:
                         early[n].add(form)
                         asked_early[n] = part & ~answers[form]
-            # What no form answers and one may: every one that may is asked for, last. A word in the output alone was
-            # read by nobody for eight days (2026-12-17 to 2026-12-25).
+            # What no form answers and one may: every one that may is asked for, ahead of all but the lines. A word in the
+            # output alone was read by nobody for eight days (2026-12-17 to 2026-12-25).
             open_at, chosen = bits(left, place), {form for form, _ in taken}
-            wide = [(form, 0) for form in tried if doubts.get(form, 0) & open_at and form not in chosen]
-            report.wide += len(wide)
-            report.forms += taken + wide
+            may = {form: held_open for form in tried if (held_open := doubts.get(form, 0) & open_at)}
+            doubting += dict.fromkeys((*(form for form, _ in cover(open_at, may, ())), *may))
+            wide = [(form, 0) for form in may if form not in chosen]
+            # A dependent compiles the library of a package, and no other target of it.
+            opened = {k for k in keys if any(p == f"{d}/Cargo.toml" or p.startswith(f"{d}/src/") for d in ws.packages[k].dirs
+                                             for p in changed)}
+            above = widest(tip, ws, opened, [f for k, some in largest.items() if k not in opened for f in some], always,
+                           reader._models) if opened else []
+            # A changed package may be a dependent of another, and its own build with the most of both on is where the two meet.
+            meets = widest(tip, ws, opened, [f for some in largest.values() for f in some], (), reader._models, 1) if opened else []
+            first_above.update((*meets, *above[:1]))
+            chosen |= {form for form, _ in wide}
+            report.forms += taken + wide + [(form, 0) for form in above if form not in chosen]
+            report.above += len({*meets, *above})
             doubted = functools.reduce(operator.or_, doubts.values(), 0)
             report.open += [(c, asked[c], bool(doubted >> place[c] & 1)) for c in sorted(left, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached
                              and not any(p.startswith(f"{d}/") for d in report.boards))
-    report.forms = ranked(report.forms, firsts, *early)
-    report.switched, report.apart = len(early[0]), len(early[1] - early[0])
+    counts = dict(report.forms)
+    front = list(dict.fromkeys((*(form for form, _ in sorted(led, key=lambda t: -t[1])), *doubting)))
+    report.led, report.wide, report.shipped = len(led), len(front) - len(led), len(shipped)
+    report.forms = [(form, 0) for form in shipped] + [(form, counts[form]) for form in front] \
+        + ranked([t for t in report.forms if t[0] not in set(front)], firsts, first_above, *early)
+    before_them = set(front)
+    report.ahead = len(first_above - before_them)
+    before_them |= first_above
+    report.switched, report.apart = len(early[0] - before_them), len(early[1] - early[0] - before_them)
     return report
 
 
@@ -2099,10 +2458,6 @@ class Ran(NamedTuple):
     logs: dict[str, str]
 
 
-#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it.
-FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
-
-
 def unit_words(units: list[dict]) -> list[str]:
     """The arguments that hand `units` to the set's plan (`plan_units`): a JSON object each, or where those
     would not fit a command line (`WORDS_MAX`) all of them packed, in words the kernel takes (`WORD_MAX`). Few are
@@ -2114,8 +2469,8 @@ def unit_words(units: list[dict]) -> list[str]:
     return [packed[n:n + WORD_MAX] for n in range(0, len(packed), WORD_MAX)]
 
 
-def plan_units(words: list[str]) -> list[dict]:
-    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), as
+def plan_units(words: list[str], prefix: str = FORM_UNIT) -> list[dict]:
+    """The units, each `<prefix>:<name>`, given to a set's plan as its arguments (`nondefault_legs.py form-units`), as
     `unit_words` writes them. The plan runs confined (bx RFC 0066), so what it plans is
     handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
     if words and words[0].startswith(PACKED):
@@ -2127,19 +2482,9 @@ def plan_units(words: list[str]) -> list[dict]:
         told = [json.loads(word) for word in words]
     for got in told:
         if not (isinstance(got, dict) and isinstance(got.get("name"), str)
-                and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
+                and str(got["name"]).startswith(f"{prefix}:") and isinstance(got.get("argv"), list)):
             raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
     return told
-
-
-def first_error(log: str) -> str:
-    """The compiler's first error of a unit's output and the place it names, or "" when it has none."""
-    m = FIRST_ERROR.search(log)
-    if not m:
-        return ""
-    after = log[m.end():].lstrip("\n").splitlines()
-    place = after[0].strip() if after and after[0].strip().startswith("-->") else ""
-    return m.group(1).strip() + (f" {place}" if place else "")
 
 
 def log_of(name: str, logs: dict[str, str]) -> str:
@@ -2163,27 +2508,58 @@ def error_of(name: str, ran: Ran) -> str:
     return last[-1] if last else first_error(log_of(name, ran.logs)) or first_error("\n".join(said))
 
 
-def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
-    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet."""
+def rows_of(text: str) -> list[dict]:
+    """The units' lines of a results file, which bx writes one a unit as it ends."""
+    out = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("name"), str):
+            out.append(row)
+    return out
+
+
+#: How often the results of a run are read while it goes.
+HEAR_SECS = 2.0
+
+
+def bx_run(root: Path, tip: str, units: list[dict], heard: Callable[[dict], None] = lambda _row: None) -> Ran:
+    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet; `heard` is told of each as it ends,
+    once: a run of thirty forms goes on for an hour after the first of them failed."""
     with tempfile.TemporaryDirectory(prefix="wz-land-forms-") as work:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
         argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
                 "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
                 *unit_words(units)]
         try:
-            status = subprocess.run(argv, cwd=root, check=False,
-                                    env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
+            run = subprocess.Popen(argv, cwd=root, env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)})
         except OSError as err:
             print(f"land-forms: bx did not start: {err}", file=sys.stderr)
             return Ran(2, {}, {})
         rows: dict[str, dict] = {}
-        for line in (results.read_text(encoding="utf-8").splitlines() if results.is_file() else []):
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict) and isinstance(row.get("name"), str):
-                rows[row["name"]] = row
+        read = 0
+        with run:
+            status = None
+            while status is None:
+                try:
+                    status = run.wait(HEAR_SECS)
+                except subprocess.TimeoutExpired:
+                    pass
+                if not results.is_file():
+                    continue
+                with open(results, "rb") as said:
+                    said.seek(read)
+                    more = said.read()
+                if status is None:
+                    more = more[:more.rfind(b"\n") + 1]
+                read += len(more)
+                for row in rows_of(more.decode("utf-8", errors="replace")):
+                    new = row["name"] not in rows
+                    rows[row["name"]] = row
+                    if new:
+                        heard(row)
         logs = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in kept.rglob("*.log")} \
             if kept.is_dir() else {}
     return Ran(status, rows, logs)
@@ -2218,10 +2594,11 @@ class Judged(NamedTuple):
     unmeasured: list[Form] = []
 
 
-def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
+def judged_span(root: Path, span: str, first: int, run=bx_run, fails: Callable[[Form, str], None] = lambda _form, _error: None
+                ) -> Judged:
     """The first `first` forms of `span` (`<where it starts>..<the commit judged>`) compiled at the commit judged;
-    each that fails is said with its rank, its command and the compiler's first error. `queue_forms.py` asks whose
-    a red one is."""
+    each that fails is said with its rank, its command and the compiler's first error, and to `fails` as it ends.
+    `queue_forms.py` asks whose a red one is."""
     try:
         tip, base, changed = of_range(root, span)
         report = forms(tip, base, changed, tip.text(row_table.LEGS_TABLE) or "")
@@ -2234,11 +2611,16 @@ def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
         print(f"land-forms: {line}")
     if later:
         print(f"land-forms: {later} form(s) past the first {first} compile after the landing "
-              "(postsubmit_forms.py); a red there is charged to the landing it starts failing at")
+              "(postsubmit_forms.py); a red there names the items landed since it last passed")
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
         return Judged(0)
-    ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen])
+
+    def heard(row: dict) -> None:
+        for _, form, error in failed(chosen, Ran(1, {row["name"]: row}, {})):
+            fails(form, error)
+
+    ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen], heard)
     broke = failed(chosen, ran)
     red = {form.unit_id() for _, form, _ in broke}
     unmeasured = [form for _, form, _ in chosen
@@ -2301,10 +2683,83 @@ FIXTURE = {
 }
 
 
+def widest_cases() -> None:
+    # What a change does to a type is seen by no condition of it, only by a build of what depends on the package, in the
+    # features of both: on 2026-12-25 a type gained a destructor, and a const fn of a dependent that returned one stopped
+    # compiling where a feature of each was on.
+    above = MemoryTree({**FIXTURE, "w/app/Cargo.toml": FIXTURE["w/app/Cargo.toml"] + '\n[features]\nlog = []\nold = ["engine/group", "engine/spare", "engine/lone"]\nteam = ["engine/team"]\n'})
+    space = lane_graph.workspaces(above)["w"]
+    key_of = {p.name: k for k, p in space.packages.items()}
+    engine, on_app = Form("w", key_of["engine"], "engine", ("group", "team")), {
+        named: Form("w", key_of["app"], "app", tuple(named)) for named in (("log", "team"), ("log",), ("old",), ("team",))}
+
+    def over(taken_first: list[Form], *some: tuple[str, ...]) -> list[tuple[str, ...]]:
+        return [form.tokens for form in widest(above, space, {key_of["core"]}, [on_app[x] for x in some], taken_first, {})]
+
+    # Red if the form with the changed package's features is not first, if one that holds nothing more is asked for, or if
+    # one whose pairs no other holds is not.
+    assert over([], *on_app) == [("log", "team"), ("old",)], over([], *on_app)
+    assert over([on_app[("log", "team")]], ("log",), ("team",)) == [], "what is compiled anyway is asked for again"
+    # A package nothing depends on has no dependent to break. Red if its own forms are taken for one's.
+    assert widest(above, space, {key_of["app"]}, [engine], [], {}) == []
+
+
+def broken_unseen_cases(asked: Callable[[dict, dict], Report], legs: str) -> None:
+    """The shapes of two landings that broke forms their authors had not built, on 2026-12-26: one that nothing asked for, and
+    one that stood in the eightieth place."""
+    lib, group, app = "w/engine/src/lib.rs", "w/engine/src/group.rs", "w/app/tests/it.rs"
+
+    def moved(was: dict[str, str], now: dict[str, str]) -> dict[str, Change]:
+        """The lines two sets of sources differ in, read as those of a diff."""
+        out = {}
+        for path in now:
+            old, new = was[path].split("\n"), now[path].split("\n")
+            ops = [op for op in difflib.SequenceMatcher(None, old, new, False).get_opcodes() if op[0] != "equal"]
+            out[path] = Change(frozenset(n + 1 for _, a, b, _, _ in ops for n in range(a, b)),
+                               frozenset(n + 1 for _, _, _, c, d in ops for n in range(c, d)))
+        return out
+
+    def over(was: dict[str, str], now: dict[str, str]) -> Report:
+        stood = {**FIXTURE, **was}
+        return forms(MemoryTree({**stood, **now}), MemoryTree(stood), moved(was, now), legs)
+
+    # An import of a trait is taken out of the build of one cfg, and what is called through it there names the trait nowhere.
+    # Red if the form of the call is not asked for, or if a trait that is imported still asks for one.
+    acts = ("pub(super) trait Acts {\n    fn place_of(&self) -> bool;\n}\n\nimpl Acts for u8 {\n    fn place_of(&self) -> bool {\n        true\n    }\n}\n")
+    calls = '\n#[cfg(all(feature = "team", feature = "group"))]\nfn called() {\n    let _ = 1u8.place_of();\n}\n'
+    was = {lib: FIXTURE[lib] + '#[cfg(feature = "group")]\nuse group::Acts;\n' + calls, group: FIXTURE[group] + acts}
+    now = {lib: was[lib].replace('#[cfg(feature = "group")]\nuse', '#[cfg(all(feature = "group", not(owners)))]\nuse')}
+    report = over(was, now)
+    at_call = [c for c, place in report.asked.items() if place.startswith(f"{lib}:") and any("team" in repr(t) for t in c.trees)]
+    assert at_call and ("group", "team") in [form.tokens for form, _ in report.forms], report.lines()
+
+    # A struct others write out gains a field: each place that does is one the change breaks, whoever's it is. Red if a test
+    # of a dependent that writes it out is asked for behind what else the change moved, or if one that takes the rest from
+    # another value, or that a struct without the new field has, is taken for one.
+    conf = "\npub struct Conf {\n    pub at: u8,\n}\n"
+    grown_now = conf.replace("    pub at: u8,\n", "    pub at: u8,\n    pub south: u8,\n")
+    writes = '#[cfg(feature = "deep")]\n#[test]\nfn it() {\n    let _ = engine::Conf { at: 1 };\n}\n'
+    on_app = {"w/app/Cargo.toml": FIXTURE["w/app/Cargo.toml"] + "\n[features]\ndeep = []\n"}
+    for body, led in ((writes, True), (writes.replace("at: 1 ", "at: 1, ..it() "), False)):
+        stood = {**FIXTURE, **on_app, lib: FIXTURE[lib] + conf, app: body}
+        report = forms(MemoryTree({**stood, lib: FIXTURE[lib] + grown_now}), MemoryTree(stood),
+                       moved({lib: stood[lib]}, {lib: FIXTURE[lib] + grown_now}), row_table.legs_text([*LEGS_OF_FIXTURE, "app|hook|deep||"]))
+        front = [(form.package, form.tokens) for form, _ in report.forms[:report.led]]
+        assert (("app", ("deep",)) in front) == led, (led, report.lines())
+    src = surface.source("pub struct A {\n    pub a: u8,\n}\npub struct B(u8);\nstruct C {\n    c: u8,\n}\n", PurePosixPath("a.rs"))
+    then = surface.source("pub struct A {\n    pub b: u8,\n    pub a: u8,\n}\npub struct B(u8);\nstruct C {\n    c: u8, d: u8,\n}\n", PurePosixPath("a.rs"))
+    assert grown(src, then, Change(frozenset(), frozenset({2}))) == {"A"} and not grown(src, src, Change(frozenset(), frozenset({2})))
+    assert list(written_out("impl A { fn x() -> A { A { a: 1 } } }", "A")) == [23]
+
+
+#: The legs of the package of `FIXTURE`.
+LEGS_OF_FIXTURE = ("engine|hook|group|group::|", "engine|hook|team|reader::|", "engine|hook|group,team|host::|", "engine|hook|spare||",
+                   "engine|hook|@env:ENGINE_LOCKS=off,team||", "engine|hook|-default,lone||", "tool|hook|x||")
+
+
+@asked_once()
 def selftest() -> None:
-    legs = row_table.legs_text(["engine|hook|group|group::|", "engine|hook|team|reader::|",
-                                "engine|hook|group,team|host::|", "engine|hook|spare||",
-                                "engine|hook|@env:ENGINE_LOCKS=off,team||", "engine|hook|-default,lone||", "tool|hook|x||"])
+    legs = row_table.legs_text(LEGS_OF_FIXTURE)
     before = MemoryTree(FIXTURE)
     group, reader = "w/engine/src/group.rs", "w/engine/src/reader.rs"
 
@@ -2332,6 +2787,8 @@ def selftest() -> None:
         assert asked(two, {path: more for path in two}).asked and held and set(held) == {(0, 0)}, held
     finally:
         globals()["conditions"] = ask_all
+
+    broken_unseen_cases(asked, legs)
 
     # A diff is read as the lines of each side, and as the neighbours of a removal.
     read = changes("diff --git a/a.rs b/a.rs\nindex 1..2\n--- a/a.rs\n+++ b/a.rs\n@@ -4,2 +3,0 @@ fn x\n-a\n-b\n"
@@ -2367,13 +2824,13 @@ def selftest() -> None:
         and all(place.startswith(f"{group}:") for place in report.asked.values()), report.lines()
     report = asked({group: text.replace("    true\n", "    false\n")},
                    {group: Change(frozenset({at + 1}), frozenset({at + 1}))})
-    assert not report.names and taken(report) == [("engine", ()), ("engine", ("group",))], report.lines()
+    assert not report.names and taken(report) == [("engine", ("group",)), ("engine", ())], report.lines()
 
     # A public function is named in the packages that depend on it, where it is called.
     report = asked({reader: FIXTURE[reader].replace("pub fn read() {}", "pub fn read() -> u8 { 0 }")},
                    {reader: Change(frozenset({1}), frozenset({1}))})
     assert {c.package for c in report.asked} == {"w/engine", "w/app"} \
-        and taken(report) == [("engine", ()), ("app", ())], report.lines()
+        and taken(report) == [("app", ()), ("engine", ())], report.lines()
 
     # So is it in a package of another workspace that builds this one by its path, in its tests too; one that takes
     # nothing of what changed is asked for nothing. Red if the uses stop at the workspace's edge, if a package beyond it is
@@ -2445,9 +2902,11 @@ def selftest() -> None:
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
     ours = GitTree(Path(__file__).resolve().parents[2], "HEAD")
-    # Red if a script of this tree says its lint in a way the reader does not follow.
-    lints = linted(ours, lane_graph.workspaces(ours))
-    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
+    # Red if a script of this tree says its lint in a way the reader does not follow: it then answers every workspace,
+    # and with them one put beside this tree's that no script can name.
+    none = {"none/Cargo.toml": homes["a"].replace("pa", "of-no-lane"), "none/Cargo.lock": lock.format("of-no-lane")}
+    lints = linted(ours, {**lane_graph.workspaces(ours), **lane_graph.workspaces(MemoryTree(none))})
+    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "none" not in lints, lints
     # Red if a build script of this tree that states a cfg, or a word another reads, is one no form can be asked of. The
     # session core's was, from 2026-12-17 to 2026-12-25: 196 conditions of one landing were UNKNOWN, and it broke a form
     # no one compiled.
@@ -2467,6 +2926,21 @@ def selftest() -> None:
                 except Unread as err:
                     refused.append(f"{d}/build.rs: {err}")
     assert asked_of > 5 and not refused, (asked_of, refused)
+    # Red if one that sets a cfg refuses the plain build of its package, or a configuration Layer C1bf builds: the access
+    # point's was told of a feature no manifest has, and answered no form that asked a dependency's.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+        spaces, asked_of = lane_graph.workspaces(ours), 0
+        scripts = Scripts(ours, Sources(ours), Path(work), frozenset(rustc("--print", "cfg").split("\n")) - {""}, "host")
+        readers = {root: Reader(ours, space, scripts) for root, space in spaces.items()}
+        for form in every_form(ours):
+            d = spaces[form.root].packages[form.key].dirs[0]
+            if f"{d}/build.rs" in ours.entries and not form.run and (form.label or not form.tokens) and scripts.sets_cfg(d):
+                asked_of += 1
+                try:
+                    readers[form.root].script(form, form.key)
+                except Unread as err:
+                    refused.append(f"{d}/build.rs in {held_by(form)}: {err}")
+    assert asked_of > 20 and not refused, (asked_of, refused)
     # Red if a package comes to read a stand-in, or stops: its configurations are then built without it, or beside one.
     from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: PLC0415
     quoted = re.compile(rf'(?m)^(?!\s*//).*"({"|".join(name for name, _ in ZEPHYR_BUILD_VALUES)})"')
@@ -2503,10 +2977,16 @@ def selftest() -> None:
     root_legs = row_table.legs_text(["engine|hook|group||"])
     report = forms(grown, rooted, {at_reader: Change(frozenset(), frozenset({both, test_line + 1}))}, root_legs)
     first = [(f.package, f.label or f.tokens) for f, _ in report.forms][:4]
-    assert first == [("engine", ()), ("engine", "most"), ("engine", "image"), ("engine", "library")], report.lines()
+    assert first == [("engine", "image"), ("engine", ()), ("engine", "most"), ("engine", "library")], report.lines()
     # `both` compiles in the image alone, and its test in none that is asked: the image builds no test.
     assert [place for _, place, _ in report.open] == [f"{at_reader}:{test_line + 1}"], report.lines()
     assert any("Layer C1bf's engine image" in x for x in report.lines()), report.lines()
+    # A package that changed and is built over another that did meets it in its own build with the most of both on, which is
+    # asked for ahead. Red if it waits behind the places that moved, as that of a dependent nobody changed does not.
+    note = Change(frozenset({3}), frozenset({3}))
+    report = forms(rooted, rooted, {"core/src/lib.rs": Change(frozenset({1}), frozenset({1})), at_reader: note}, root_legs)
+    ahead = [(f.package, f.label) for f, _ in report.forms[report.led + report.wide:][:report.ahead]]
+    assert ahead == [("engine", "most")] and report.above == 1, report.lines()
     holed = MemoryTree({**at_root, "engine/Cargo.toml": at_root["engine/Cargo.toml"].replace('["lone"]', '["lone", "group"]')
                         .replace('["std"]', '["std", "group"]')})
     assert largest_of(holed)[("engine", "all")] == "--all-targets --all-features -- -D warnings"
@@ -2520,6 +3000,22 @@ def selftest() -> None:
                 for tokens in ((), ("team",), ("@env:ENGINE_LOCKS=off", "team"))}
     assert said == {(): frozenset(), ("team",): frozenset({"owners"}),
                     ("@env:ENGINE_LOCKS=off", "team"): frozenset()}, said
+    # Of another tree with the same scripts nothing is compiled or run again; a feature runs both again, and a text of the
+    # one script compiles and runs that one. Red if a script is told by less than it was compiled from and given.
+    def told_once(tree: MemoryTree, tokens: tuple[str, ...]) -> frozenset[str]:
+        with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+            space = lane_graph.workspaces(tree)["w"]
+            key = space.find("engine")[0]
+            reading = Reader(tree, space, Scripts(tree, Sources(tree), Path(work), frozenset({"unix"}), "host"))
+            return reading.script(Form("w", key, "engine", tokens), key)[0]
+
+    other = MemoryTree({**FIXTURE, "w/engine/src/said.rs": FIXTURE["w/engine/src/said.rs"].replace("is_some", "is_none")})
+    counted = []
+    with asked_once() as programs:
+        for tree, tokens in ((before, ("team",)), (MemoryTree({**FIXTURE, "w/x.txt": ""}), ("team",)), (before, ()), (other, ("team",))):
+            counted.append((told_once(tree, tokens), len(list(programs.at.iterdir())), len(programs.said)))
+    owned = frozenset({"owners"})
+    assert counted == [(owned, 2, 2), (owned, 2, 2), (frozenset(), 2, 4), (frozenset(), 3, 5)], counted
     # An optional dependency another package of the build asks for states nothing to this one's
     # script, though a `?` item of this one's names it.
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
@@ -2582,20 +3078,20 @@ def selftest() -> None:
     assert taken(report) == [("engine", ()), bare] and not report.open, report.lines()
     # The line of the attribute itself stands under nothing.
     assert trees_of(report) == {frozenset(), frozenset({std}), frozenset({free})}, report.lines()
-    assert (report.switched, report.apart) == (2, 0) and ", the first 2 for the features it switches" in report.lines()[0], report.lines()
-    # A form taken for another line stands behind those of the feature, though it leaves the feature out too.
-    # Red if every form that answers a feature's side ranks with the one taken for it.
+    assert (report.led, report.switched, report.apart) == (1, 1, 0) \
+        and report.lines()[0].endswith(", the first 1 for the lines it touches, the next 1 for the features it switches"), report.lines()
+    # A form that holds a line and leaves the feature out too is the feature's as well. Red if the side is asked for again.
     two = row_table.legs_text(["engine|hook|-default,spare||", "engine|hook|-default,lone||"])
     more = "".join(f'\n#[cfg(feature = "{name}")]\nfn {name}() {{}}\n' for name in ("lone", "spare"))
     report = step_of(use + reads, under + use + reads + more, Change(frozenset(), frozenset({1, 7, 10})), None, two)
-    assert report.switched == 2 and len(report.forms) == 3 and taken(report)[0] == ("engine", ()), report.lines()
+    assert (report.led, report.switched) == (3, 0) and len(report.forms) == 3, report.lines()
     # A cfg taken away asks for its feature while another place names it still.
     report = step_of(under + "fn a() {}\n" + under + "fn b() {}\n", under + "fn b() {}\n", Change(frozenset({1, 2}), frozenset()))
-    assert report.switched == 2 and bare in taken(report), report.lines()
+    assert (report.led, report.switched) == (0, 2) and bare in taken(report), report.lines()
     # A predicate taken off puts the line into the forms that did not hold it.
     report = step_of(under + use + reads, use + reads, Change(frozenset({1}), frozenset(), frozenset({0, 1})))
     assert taken(report) == [bare, ("engine", ())] and frozenset({free}) in trees_of(report), report.lines()
-    assert report.apart == 1 and ", the first 1 for the places that moved and the sides left off" in report.lines()[0], report.lines()
+    assert (report.led, report.apart) == (1, 0), report.lines()
     # One changed for another asks for both sides, and the side no leg builds is said.
     spare = ("kv", "feature", "spare")
     report = step_of(under + use, under.replace("std", "spare") + use, Change(frozenset({1}), frozenset({1})))
@@ -2626,13 +3122,13 @@ def selftest() -> None:
 
     gate = ("engine", ("gate",))
     assert pairs(report) == [f'{OF_ANOTHER} = "core 0.1.0/waits" and not(feature = "asks")'], pairs(report)
-    assert gate in taken(report)[:report.switched] and not report.open, report.lines()
+    assert gate in taken(report)[:report.led + report.switched] and not report.open, report.lines()
     # The same with the manifest as it stood: the cfgs the change wrote name both sides.
     report = forms(MemoryTree(now), MemoryTree({**was, manifest: now[manifest]}), both, doors)
-    assert gate in taken(report)[:report.switched], report.lines()
+    assert gate in taken(report)[:report.led + report.switched], report.lines()
     # The dependency's item stood already, and the change turned it on by the user's own feature.
     report = forms(MemoryTree(now), MemoryTree({**was, core_lib: now[core_lib]}), {reader: both[reader]}, doors)
-    assert pairs(report) and gate in taken(report)[:report.switched], report.lines()
+    assert pairs(report) and gate in taken(report)[:report.led + report.switched], report.lines()
     # One side written alone, a line that turned the dependency's on before, and a feature no source names, ask for no
     # such form.
     for what, before_it, after_it, moved in (
@@ -2807,6 +3303,102 @@ def selftest() -> None:
         assert left_open == [(f"{tool}:2", True)] and "states a cfg" in unread_as["w/tool"], (word, unread_as)
     assert not STATES.search('"cargo:rerun-if-changed=a" "cargo:rustc-env=A=1" "cargo::rustc-check-cfg=cfg(a)" "cargo:warning=a"')
 
+    # One that sets no cfg leaves none unknown, though it cannot be asked: what it states is another script's to miss.
+    left_open, unread_as, _ = of_script('fn main() {\n    println!("cargo:include=x");\n    cc::Build::new();\n}\n')
+    assert (left_open, unread_as) == ([(f"{tool}:2", False)], {}), (left_open, unread_as)
+    # A script is told the features cargo tells it: those of the manifest, and one an optional dependency implies. An item
+    # that names a dependency names no feature. Red if it is told of more: this one refuses a form then, as cargo's own
+    # users do, and every cfg it sets goes unknown.
+    strict = ('fn main() {\n    println!("cargo:rustc-check-cfg=cfg(made)");\n    for (name, _) in std::env::vars() {\n'
+              '        if let Some(f) = name.strip_prefix("CARGO_FEATURE_") {\n            assert!(["X", "APP"].contains(&f), "{name}");\n'
+              '            if f == "APP" {\n                println!("cargo:rustc-cfg=made");\n            }\n        }\n    }\n}\n')
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+        told = MemoryTree({**FIXTURE, "w/tool/build.rs": strict, "w/tool/Cargo.toml": (
+            '[package]\nname = "tool"\nversion = "0.1.0"\n\n[dependencies]\nengine = { path = "../engine" }\n'
+            'app = { path = "../app", optional = true }\n\n[features]\nx = ["engine/team", "app/none"]\n'),
+            "w/Cargo.lock": FIXTURE["w/Cargo.lock"] + 'dependencies = [\n "app",\n "engine",\n]\n'})
+        space = lane_graph.workspaces(told)["w"]
+        key = space.find("tool")[0]
+        reading = Reader(told, space, Scripts(told, Sources(told), Path(work), frozenset({"unix"}), "host"))
+        x_on = Form("w", key, "tool", ("x",))
+        assert {"x", "engine", "app"} <= (reading.sets(x_on)[key] or set()), reading.sets(x_on)
+        assert (reading.script(Form("w", key, "tool", ()), key)[0], reading.script(x_on, key)[0]) == (frozenset(), {"made"})
+
+    # What a landing broke and nobody was told of for six hours: a changed call stood under a feature and a cfg a build
+    # script sets, in a form taken for that line alone, and more forms than the cut were taken for the sides of the cfgs
+    # beside it. Here a function under as many cfgs changes with a line one leg of the two compiles, and another under a
+    # cfg whose script cannot be asked. Red if a changed line some form holds is in none up to the cut, or if a form that
+    # may hold one stands past it.
+    names = [f"n{n}" for n in range(LAND_FIRST + 6)]
+    many_cfgs = "pub fn many() {\n    let _ = 1;\n" + "".join(f'    #[cfg(feature = "{n}")]\n    let _ = 2;\n' for n in names) + "}\n"
+    wide_lib = "w/engine/src/lib.rs"
+    stood = {**FIXTURE, "w/engine/Cargo.toml": FIXTURE["w/engine/Cargo.toml"] + "".join(f"{n} = []\n" for n in names),
+             wide_lib: FIXTURE[wide_lib] + many_cfgs}
+    turned_to = {**stood, wide_lib: stood[wide_lib].replace("pub fn many() {\n    let _ = 1;", "pub fn many() {\n    let _ = 3;"),
+                 reader: FIXTURE[reader].replace("Pump.read_to_bound();", "Pump.read_to_bound(); // now"),
+                 tool: FIXTURE[tool].replace("pub fn made() {}", "pub fn made() { }")}
+    moved = {path: Change(frozenset({at}), frozenset({at})) for path, at in (
+        (wide_lib, stood[wide_lib].split("\n").index("pub fn many() {") + 1), (tool, 2),
+        (reader, FIXTURE[reader].split("\n").index("        super::group::Pump.read_to_bound();") + 1))}
+    crowd_legs = row_table.legs_text([*(f"engine|hook|{n}||" for n in names), "engine|hook|group,team||", "tool|hook|x||"])
+    report = forms(MemoryTree(turned_to), MemoryTree(stood), moved, crowd_legs)
+    assert len(report.forms) > LAND_FIRST + 2 and report.apart > LAND_FIRST, report.lines()
+    cut_here = {(form.package, form.tokens) for _, form, _ in report.part(first=LAND_FIRST)}
+    assert {("engine", ("group", "team")), ("tool", ("x",))} <= cut_here, report.lines(first=LAND_FIRST)
+    # The same of each line, asked of the forms and not of the order.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
+        now_tree = MemoryTree(turned_to)
+        space = lane_graph.workspaces(now_tree)["w"]
+        reading = Reader(now_tree, space, Scripts(now_tree, Sources(now_tree), Path(work), frozenset({"unix"}), "host"))
+        up_to = [form for _, form, _ in report.part(first=LAND_FIRST)]
+        for name, trees in (("engine", ()), ("engine", (("id", "owners"), ("kv", "feature", "group"))), ("tool", (("id", "made"),))):
+            line_at = Condition(f"w/{name}", False, frozenset(trees))
+            answers = [reading.answers(form, space.find(name)[0], [line_at]) for form in up_to]
+            assert line_at in report.asked and any(line_at in part for got_of in answers for part in got_of), (line_at, report.lines())
+
+    # The library as it ships is asked for on every platform, ahead of all, by a change that reaches it on whatever line:
+    # a layout that breaks at one width is on no line of the change. Red if a platform is left out, if a line's own forms
+    # push one past the cut, or if a change that does not reach the library asks for it.
+    ships = {**turned_to, "w/ship/Cargo.toml": f'[package]\nname = "{SHIPPED_LIBRARY}"\nversion = "0.1.0"\n\n[dependencies]\nengine = {{ path = "../engine" }}\n',
+             "w/ship/src/lib.rs": "pub fn it() {\n    engine::read();\n}\n", SHIPPED_PROGRAM: "# --type-check-shipped\n",
+             "w/Cargo.toml": FIXTURE["w/Cargo.toml"].replace('"tool"', '"tool", "ship"'),
+             "w/Cargo.lock": FIXTURE["w/Cargo.lock"] + f'\n[[package]]\nname = "{SHIPPED_LIBRARY}"\nversion = "0.1.0"\ndependencies = [\n "engine",\n]\n'}
+    of_engine = {wide_lib: moved[wide_lib]}
+    report = forms(MemoryTree(ships), MemoryTree({**ships, wide_lib: stood[wide_lib]}), of_engine, crowd_legs)
+    at_front = [form.run[-1:] for form, _ in report.forms[:len(SHIPPED) + 1]]
+    assert at_front == [*((p,) for p in SHIPPED), ()] and report.shipped == len(SHIPPED) and len(report.forms) > LAND_FIRST, report.lines()
+    assert f"bx -- python3 {SHIPPED_PROGRAM} --type-check-shipped {SHIPPED[0]}" in report.lines(first=LAND_FIRST), report.lines()
+    assert {f.run for f in every_form(MemoryTree({**ships, row_table.LEGS_TABLE: crowd_legs})) if f.run} == {f.run for f, _ in report.forms if f.run}
+    of_tool = forms(MemoryTree(ships), MemoryTree({**ships, tool: stood[tool]}), {tool: moved[tool]}, crowd_legs)
+    assert of_tool.forms and not of_tool.shipped and not any(form.run for form, _ in of_tool.forms), of_tool.lines()
+    # The build a C program of zenoh-pico's own header links is a form of its package. Red if it is left out of every
+    # form, or held to other features than its row says.
+    arms = '# arms\n\n"forms pico-header-arms" = "the arms"\n"forms pico-header-arms reference" = "abi/std,abi/team"\n'
+    arm = {path.replace("w/engine/", "w/pico/"): text for path, text in FIXTURE.items() if path.startswith("w/engine/")}
+    arm["w/pico/Cargo.toml"] = arm["w/pico/Cargo.toml"].replace('name = "engine"', f'name = "{REFERENCE_PACKAGE}"')
+    arm = {**FIXTURE, **arm, row_table.LEGS_TABLE: legs, "w/Cargo.toml": FIXTURE["w/Cargo.toml"].replace('"tool"', '"tool", "pico"'),
+           "w/Cargo.lock": FIXTURE["w/Cargo.lock"] + f'\n[[package]]\nname = "{REFERENCE_PACKAGE}"\nversion = "0.1.0"\n'}
+    of_arm = [f for f in every_form(MemoryTree({**arm, row_table.LANE_FORMS_DERIVED: arms})) if REFERENCE_BUILD in f.legs]
+    assert [(f.package, f.tokens) for f in of_arm] == [(REFERENCE_PACKAGE, ("-default", "std", "team"))], of_arm
+    assert held_by(of_arm[0]) == f"leg {REFERENCE_BUILD}", held_by(of_arm[0])
+    assert not [f for f in every_form(MemoryTree(arm)) if REFERENCE_BUILD in f.legs]
+    # Red if this tree's table, its package or its build is no longer the one named here.
+    of_arm = [f for f in every_form(ours) if REFERENCE_BUILD in f.legs]
+    assert len(of_arm) == 1 and "multi-thread" in of_arm[0].features and f"{REFERENCE_BUILD}()" in (ours.text("scripts/lib/wz-builds.sh") or ""), of_arm
+    # A tree whose program cannot check it so has no such form to fail.
+    assert not shipped_forms(MemoryTree({**ships, SHIPPED_PROGRAM: ""}), "w", lane_graph.workspaces(MemoryTree(ships))["w"])
+    # Red if this tree has no such build, one is of no platform of the declaration, or its target is not installed with the
+    # pinned toolchain: a unit then ends with no compile at all.
+    here = shipped_forms(ours, "", lane_graph.workspaces(ours)[""])
+    rows = {p["id"]: p["triple"] for p in lane_graph.read_toml(ours.text("deploy/wz-config.toml") or "")["platform"]}
+    pinned = lane_graph.read_toml(ours.text("rust-toolchain.toml") or "")["toolchain"]["targets"]
+    host_triple = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
+    assert [f.run[-1] for f in here] == list(SHIPPED) and {rows[p] for p in SHIPPED} <= {*pinned, host_triple}, (here, rows)
+    with Fixture() as repo:
+        repo.commit({"a": ""})
+        assert unit(here[0], GitTree(repo.root, "HEAD")) == {"name": here[0].unit_id(), "argv": list(here[0].run)}
+        assert read_key(here[0], GitTree(repo.root, "HEAD")) == tree_key(here[0], GitTree(repo.root, "HEAD"))
+
     # A source no module loads is named.
     stray = "w/engine/src/stray.rs"
     report = forms(MemoryTree({**FIXTURE, stray: "fn x() {}\n"}), before, {stray: Change(frozenset(), frozenset({1}))}, legs)
@@ -2887,9 +3479,11 @@ def selftest() -> None:
                  "  --> w/engine/src/reader.rs:9:31\n")
 
         def run_of(exits: dict[str, int], status: int):
-            def run(_root: Path, commit: str, units_: list[dict]) -> Ran:
+            def run(_root: Path, commit: str, units_: list[dict], heard=lambda _row: None) -> Ran:
                 assert commit == tip and units_, (commit, units_)
                 names = [u["name"] for u in units_]
+                for n in names:
+                    heard({"name": n, "exit": exits.get(n, 0), "tail": error.splitlines()})
                 return Ran(status, {n: {"name": n, "exit": exits.get(n, 0)} for n in names},
                            {f"host-{n.replace(':', '_')}.log": f"FAIL\n{error}" for n in names if exits.get(n, 0)})
             return run
@@ -2904,6 +3498,12 @@ def selftest() -> None:
         assert status == 1 and f"command: {pair.command()}" in text and pair.unit_id() in text \
             and "first error: error[E0599]: no method named `read_to_bound` found for struct `Pump` in the " \
                 "current scope --> w/engine/src/reader.rs:9:31" in text, text
+        # Red if a form that failed is said only when the last of its run ended, or one that passed is.
+        said_early: list[tuple[str, str]] = []
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            judged_span(repo.root, f"{later}..{tip}", LAND_FIRST, run_of({pair.unit_id(): 1}, 1),
+                        lambda form, why: said_early.append((form.unit_id(), why)))
+        assert [n for n, _ in said_early] == [pair.unit_id()] and said_early[0][1].startswith("error[E0599]"), said_early
         assert judged(run_of({}, 0))[0] == 0
         assert judged(run_of({pair.unit_id(): 3}, 2))[0] == 2
         assert judged(run_of({}, 2))[0] == 2
@@ -2915,6 +3515,29 @@ def selftest() -> None:
         assert status == 0 and "past the first 1 compile after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):
             assert judged_span(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)).status == 0
+
+    # A run tells of a unit while the next still goes: the program here ends its second one only once the first was heard.
+    with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work, contextlib.redirect_stderr(io.StringIO()):
+        fake = Path(work, "bx")
+        fake.write_text('#!/bin/sh\nwhile [ "$1" != --results ]; do shift; done\n'
+                        'printf \'%s\\n%s\' \'{"name": "one", "exit": 1}\' \'{"name": "tw\' >"$2"\nn=0\n'
+                        f'until [ -e "{work}/heard" ]; do n=$((n + 1)); [ $n -lt 600 ] || exit 9; sleep 0.1; done\n'
+                        'printf \'%s\\n%s\\n\' \'o", "exit": 0}\' \'{"end": {"exit": 1}}\' >>"$2"\nexit 1\n', encoding="utf-8")
+        fake.chmod(0o755)
+        told_of: list[str] = []
+
+        def hears(row: dict) -> None:
+            told_of.append(row["name"])
+            Path(work, "heard").touch()
+
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{work}{os.pathsep}{path}"
+        try:
+            got = bx_run(Path(work), "c", [{"name": "x"}], hears)
+        finally:
+            os.environ["PATH"] = path
+        # Red if a unit is told of only at the end, twice, or by half a line.
+        assert (got.status, told_of, {n: r["exit"] for n, r in got.results.items()}) == (1, ["one", "two"], {"one": 1, "two": 0}), (got, told_of)
 
     # More units than a command line takes reach the plan, by a program the kernel starts with the words. Red if they are
     # handed over as they are, if one is lost, or if few are packed, which a plan of an older commit cannot read.
@@ -2953,6 +3576,12 @@ def selftest() -> None:
     one = Condition("w", False, frozenset({("id", "one")}))
     at = {c: n for n, c in enumerate([*many, one])}
     assert cover(bits(at, at), {x1: bits(many, at), x2: bits({one}, at)}, [], bits({one}, at)) == [(x2, 1), (x1, 3)]
+    widest_cases()
+    front = Report(ranked([(p1, 0), (x1, 4), (x2, 1), (y1, 0)], {p1}, {y1}, {x2}), {}, set(), [], {}, [], 9, ahead=1, above=2, apart=1)
+    assert [f for f, _ in front.forms] == [y1, x2, p1, x1] and "the first 1 the widest of the 2 its dependents" in front.lines()[0] \
+        and "the next 1 for the places that moved" in front.lines()[0], front.lines()
+    assert [x.split(": ")[0].split(", ")[-1] for x in front.lines(first=0) if x.startswith("# CUT ")][:2] \
+        == ["the widest of its dependents", "for a place that moved or a side left off"], front.lines(first=0)
     cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
     assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
     # A cut holds whatever stands past it, and names the forms of moved places it leaves out. Red if
@@ -3058,15 +3687,37 @@ def selftest() -> None:
         assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "w/tool/src/lib.rs": "pub fn m() {}\n",
                       "docs/x.md": "y"}) == first
         words = {"w/app/src/lib.rs": 'pub const W: &str = include_str!("../../../docs/x.md");\n'}
+        other = FIXTURE["w/Cargo.lock"] + '\n[[package]]\nname = "apart"\nversion = "0.1.0"\nsource = "registry+https://x"\nchecksum = "1"\n'
+        budgets = '[tool."shape_runner.py"]\nmem_mb = 1\nwhere = "local"\n'
+        first = keyed({"scripts/lib/tool_budgets.toml": budgets})
+        # Each is given to the run, which needs it, and is in no key, since no verdict is of it. Red if the patterns lose one, or if
+        # one change of a manifest, of the lock or of the scripts moves every form again.
+        for what, moved in (
+                ("the manifest of a member it does not build", {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}),
+                ("the lock's entry of a package it does not build", {"w/Cargo.lock": other}),
+                ("the memory of another tool", {"scripts/lib/tool_budgets.toml": budgets + '\n[tool."z.py"]\nmem_mb = 1\nwhere = "local"\n'}),
+                ("the name of another script", {"scripts/lib/another.py": ""})):
+            after = keyed(moved)
+            assert after != first and after["key"] == first["key"], f"{what}: {after == first}, {after['key'] == first['key']}"
+            first = after
+        # The compile opens neither a module of a feature the form leaves off nor a file a test only names. Red if one moves the form,
+        # or if the form that turns the feature on does not hold it.
+        held, named = "w/engine/src/group.rs", {"w/app/tests/t.rs": 'const S: &str = "../../scripts/lib/another.py";\n'}
+        group = Form("w", "", "engine", ("group",))
+        first, with_group = keyed(named), keyed({}, group)
+        unopened = keyed({held: FIXTURE[held] + "\n", "scripts/lib/another.py": "pass\n"})
+        assert unopened == first, sorted(set(unopened.items()) ^ set(first.items()))
+        assert keyed({}, group)["key"] != with_group["key"]
         # Each line is an input the key must hold. Red if one is left out of the patterns or of the key.
         for what, moved in (
                 ("a dependency's source", {"w/core/src/more.rs": "pub fn n() {}\n"}),
                 ("a new source", {"w/engine/src/new.rs": ""}),
                 ("its own source", {"w/app/src/lib.rs": ""}),
-                ("the manifest of a member it does not build", {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}),
+                ("the manifest of a package it builds", {"w/core/Cargo.toml": FIXTURE["w/core/Cargo.toml"] + "\n"}),
                 ("the names of a member's targets", {"w/tool/tests/u.rs": ""}),
-                ("the lock file", {"w/Cargo.lock": FIXTURE["w/Cargo.lock"] + "\n"}),
+                ("the lock's entry of a package it builds", {"w/Cargo.lock": other.replace('name = "core"\nversion = "0.1.0"', 'name = "core"\nversion = "0.1.1"')}),
                 ("the runner", {"scripts/lib/shape_runner.py": "pass\n"}),
+                ("the runner's memory", {"scripts/lib/tool_budgets.toml": budgets.replace("= 1", "= 2")}),
                 ("the toolchain pin", {"rust-toolchain.toml": "\n"}),
                 ("cargo's configuration", {".cargo/config.toml": "[env]\nA = '1'\n"}),
                 ("a build script", {"w/core/build.rs": FIXTURE["w/core/build.rs"] + "\n"}),
@@ -3084,10 +3735,11 @@ def selftest() -> None:
         # the script has run: the names from the root down, the whole package and the repository's
         # submodule list. Red if `lane_graph.loaded` leaves one out, or reads a package with a build
         # script the form does not build (tool, given one here) whole. The form's own package (app) is
-        # whole by its sources already.
+        # whole by its sources already, and of engine the module of a feature left off is only looked at.
         repo.commit({".gitmodules": "", "w/tool/build.rs": "fn main() {}\n"})
         scripted = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
-        assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/**", ".gitmodules"} <= set(scripted), scripted
+        assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/src/lib.rs", f"{LOOK}w/engine/**/", ".gitmodules"} <= set(scripted), scripted
+        assert held not in scripted, scripted
         assert "w/tool/**" not in scripted, scripted
         # Red if what cargo only looks at is given as names alone: the copy would refuse the look.
         assert f"{LOOK}w/tool/**/" in scripted, scripted
@@ -3098,12 +3750,6 @@ def selftest() -> None:
                      "far/Cargo.toml": '[package]\nname = "far"\n', "far/src/lib.rs": ""}, {"sub": "1" * 40})
         beside = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
         assert {"far/Cargo.toml", "sub/**"} <= set(beside) and "far/**" not in beside, beside
-
-    # A verdict bx says something of is of the whole tree: red if it is kept by what the form was declared to read.
-    whole = types.SimpleNamespace(tree="t")
-    said_whole = {"exit": 0, "note": "it read w/tool/Cargo.toml, which its inputs do not name"}
-    assert judged_key(locked, "k", {"exit": 0, "note": ""}, whole) == judged_key(locked, "k", {"exit": 0}, whole) == "k"
-    assert judged_key(locked, "k", said_whole, whole) == tree_key(locked, whole) != "k"
 
     # The legs of the packages that use a changed one: the body of a module under a feature changed, and no name or cfg.
     held_at, core_at = "w/core/src/held.rs", "w/core/src/lib.rs"

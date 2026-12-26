@@ -39,6 +39,9 @@
 // bindgen / clang-emit side, not on the consumer.
 #![allow(clippy::all)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// R311y608 — when a CMake build directory must be discarded rather than
 /// reused, shared with `build.rs` (which `include!`s the same file).
 ///

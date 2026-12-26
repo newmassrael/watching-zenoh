@@ -14,25 +14,15 @@
 //! Every test of `files/` opens with its program's permit (`programs::admit`), which holds the
 //! tests running at once to the share of the process pools the harness reserved for them.
 
+use wz_test_panics as _;
+
 mod files;
 mod programs;
 
-// The helper the link files of `files/` run a sample through. A file that named it by `#[path]`
-// would load it again in a build that holds two of them, which rustc refuses ("file is loaded as
-// a module multiple times"), so it is loaded here once and the files `use` it.
-#[cfg(all(
-    feature = "peer",
-    any(
-        all(feature = "transport-link-serial", target_os = "linux"),
-        all(feature = "transport-link-unixpipe", target_os = "linux"),
-        feature = "transport-link-ws"
-    )
-))]
-#[path = "../link_roundtrip/mod.rs"]
-mod link_roundtrip;
-
 // The program's references to its transports, which the files that play a program over the
-// transport doors call through; loaded here once, as `link_roundtrip` is.
+// transport doors call through. A file that named it by `#[path]` would load it again in a build
+// that holds two of them, which rustc refuses ("file is loaded as a module multiple times"), so it
+// is loaded here once and the files `use` it.
 #[cfg(all(
     feature = "app-transport",
     feature = "peer",
@@ -87,6 +77,11 @@ mod world;
 ))]
 #[path = "../support/still_program.rs"]
 mod still_program;
+
+// The search, the waits and the lent handles of the files whose subject is the order of threads.
+#[cfg(all(feature = "model", feature = "multi-thread"))]
+#[path = "../support/model_runs.rs"]
+mod model_runs;
 
 // The streams of that world, over the program's transport.
 #[cfg(all(

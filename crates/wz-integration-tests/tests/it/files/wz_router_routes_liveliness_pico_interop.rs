@@ -74,6 +74,8 @@ use wz_integration_tests::common::{
     wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
 };
 
+use super::router_events::{until_a_later_token, until_alive};
+
 /// The literal the holder declares, and the exact string every assertion below
 /// requires. The subscriber's filter is a WILDCARD, so a line naming THIS token
 /// is a real intersect against a real declaration and never an echo of the ask.
@@ -83,10 +85,9 @@ const SUB_FILTER: &str = "group1/**";
 /// How long a positive arm waits for its line.
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long the negative twin waits before concluding nothing came. Anchored to
-/// the positive bound rather than picked: the twin must not pass merely by being
-/// asked sooner than its sibling was.
-const NO_SAMPLE_WINDOW: Duration = Duration::from_secs(8);
+/// A token declared once the subscription stands: a subscriber hears of it with or without
+/// `history`, and of what the router replayed before it.
+const LATER_TOKEN: &str = "group1/later-token";
 
 /// Spawn `wz-ap-demo --router` on an ephemeral port and read the bound port back
 /// out of its own banner.
@@ -291,7 +292,7 @@ fn wz_router_replays_a_pre_existing_pico_token_to_a_history_subscriber() {
 fn wz_router_without_history_replays_nothing() {
     let captured = run_history_arm(false);
     assert!(
-        !captured.contains("New alive token"),
+        !captured.contains(&format!("New alive token ('{PICO_TOKEN}')")),
         "history=false is FUTURE-ONLY, yet a token declared BEFORE the subscriber \
          arrived anyway. Either `-h` no longer gates the CURRENT bit, or the \
          sibling's green is not evidence of the dump at all.\n\
@@ -306,16 +307,21 @@ fn run_history_arm(history: bool) -> String {
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
     let (mut holder, mut holder_reader) = spawn_pico_token(&endpoint);
+    // The banner is the holder's own; the declaration still has to reach the router.
+    until_alive(&endpoint, PICO_TOKEN, &mut [&mut router, &mut holder]);
     let (mut sub, mut sub_reader) = spawn_pico_subscriber(&endpoint, history);
 
     let expected = format!("New alive token ('{PICO_TOKEN}')");
     let outcome = if history {
         wait_for_substring(&mut sub_reader, &expected, SAMPLE_TIMEOUT)
     } else {
-        // The twin cannot "wait for nothing": it sleeps its bound, then reads
-        // whatever landed. Anything present is a real replay and a real failure.
-        std::thread::sleep(NO_SAMPLE_WINDOW);
-        Ok(String::new())
+        Ok(until_a_later_token(
+            &endpoint,
+            LATER_TOKEN,
+            &mut sub,
+            &mut sub_reader,
+            &format!("New alive token ('{LATER_TOKEN}')"),
+        ))
     };
 
     let mut sub_captured = read_captured(&mut sub_reader);

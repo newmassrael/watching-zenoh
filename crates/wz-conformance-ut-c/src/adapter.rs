@@ -74,6 +74,7 @@ pub struct WzutSessionOpen {
     pub mode: u8,
     pub connect_to: *const c_char,
     pub listen_on: *const c_char,
+    pub max_message_size: i64,
 }
 
 /// `wzut_publisher_declare`.
@@ -84,6 +85,7 @@ pub struct WzutPublisherDeclare {
     pub congestion: i8,
     pub express: i8,
     pub reliability: i8,
+    pub advanced: i8,
 }
 
 /// `wzut_publisher_put`.
@@ -91,6 +93,14 @@ pub struct WzutPublisherDeclare {
 pub struct WzutPublisherPut {
     pub payload: WzutBytes,
     pub encoding: *const c_char,
+    pub attachment: WzutBytes,
+    pub timestamp_time: u64,
+    pub timestamp_id: WzutBytes,
+}
+
+/// `wzut_publisher_delete`.
+#[repr(C)]
+pub struct WzutPublisherDelete {
     pub attachment: WzutBytes,
     pub timestamp_time: u64,
     pub timestamp_id: WzutBytes,
@@ -128,6 +138,8 @@ pub struct WzutQueryReply {
     pub keyexpr: *const c_char,
     pub payload: WzutBytes,
     pub is_error: i8,
+    pub sample_kind: i8,
+    pub attachment: WzutBytes,
 }
 
 /// `wzut_get`.
@@ -178,6 +190,9 @@ pub struct WzutAdapter {
     pub session_close: Option<End>,
     pub session_zid:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *mut u8, *mut usize, Detail) -> c_int>,
+    pub timestamp_new: Option<
+        unsafe extern "C" fn(Ctx, *mut c_void, *mut u64, *mut u8, *mut usize, Detail) -> c_int,
+    >,
     pub keyexpr_declare:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const c_char, Out, Detail) -> c_int>,
     pub keyexpr_undeclare: Option<End>,
@@ -188,7 +203,7 @@ pub struct WzutAdapter {
     pub publisher_put:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherPut, Detail) -> c_int>,
     pub publisher_delete:
-        Option<unsafe extern "C" fn(Ctx, *mut c_void, WzutBytes, Detail) -> c_int>,
+        Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutPublisherDelete, Detail) -> c_int>,
     pub session_put:
         Option<unsafe extern "C" fn(Ctx, *mut c_void, *const WzutSessionPut, Detail) -> c_int>,
     pub session_delete:
@@ -405,6 +420,26 @@ fn c_optional_bytes<const N: usize>(value: &Option<SceBytes<N, Heap>>) -> WzutBy
     )
 }
 
+/// An optional number as the header has one, -1 when absent; `what` names it in a refusal.
+fn c_number(value: Option<u64>, what: &str) -> Result<i64, Failure> {
+    value.map_or(Ok(-1), |number| {
+        i64::try_from(number).map_err(|_| {
+            Failure::with_detail(TmpResult::InvalidArgument, &format!("{what}: past i64"))
+        })
+    })
+}
+
+/// The `len` bytes of a node's id a program wrote into `id`.
+fn written_id(id: &[u8; 16], len: usize) -> Result<Bytes, Failure> {
+    let id = id.get(..len).ok_or_else(|| {
+        Failure::with_detail(
+            TmpResult::Failed,
+            "the adapter wrote a zenoh id past 16 bytes",
+        )
+    })?;
+    Bytes::from_slice(id).map_err(|_| Failure::new(TmpResult::ResourcesExhausted))
+}
+
 fn c_flag(value: Option<bool>) -> i8 {
     value.map_or(-1, i8::from)
 }
@@ -462,6 +497,7 @@ impl Adapter for CAdapter {
             mode: request.session_mode as u8,
             connect_to: pointer_of(&connect_to),
             listen_on: pointer_of(&listen_on),
+            max_message_size: c_number(request.max_message_size, "max-message-size")?,
         };
         let (context, observer) = (self.functions.context, self.observer_pointer());
         Self::make(kind::SESSION, |out, detail| {
@@ -485,13 +521,29 @@ impl Adapter for CAdapter {
         answered(|detail| unsafe {
             zid(context, session.pointer, id.as_mut_ptr(), &mut len, detail)
         })?;
-        let id = id.get(..len).ok_or_else(|| {
-            Failure::with_detail(
-                TmpResult::Failed,
-                "the adapter wrote a zenoh id past 16 bytes",
+        written_id(&id, len)
+    }
+
+    fn timestamp_new(&mut self, session: &mut CEntity) -> Result<(u64, Bytes), Failure> {
+        let Some(make) = self.functions.timestamp_new else {
+            return Err(Failure::unsupported());
+        };
+        let mut time = 0u64;
+        let mut id = [0u8; 16];
+        let mut len = 0usize;
+        let context = self.functions.context;
+        // SAFETY: the program's function, with a time, 16 bytes and their count to write.
+        answered(|detail| unsafe {
+            make(
+                context,
+                session.pointer,
+                &mut time,
+                id.as_mut_ptr(),
+                &mut len,
+                detail,
             )
         })?;
-        Bytes::from_slice(id).map_err(|_| Failure::new(TmpResult::ResourcesExhausted))
+        Ok((time, written_id(&id, len)?))
     }
 
     fn keyexpr_declare(
@@ -531,6 +583,7 @@ impl Adapter for CAdapter {
             congestion: c_code(request.congestion.map(|c| c as u8)),
             express: c_flag(request.express),
             reliability: c_code(request.reliability.map(|r| r as u8)),
+            advanced: c_flag(request.advanced),
         };
         let context = self.functions.context;
         Self::make(kind::PUBLISHER, |out, detail| {
@@ -572,10 +625,14 @@ impl Adapter for CAdapter {
         let Some(delete) = self.functions.publisher_delete else {
             return Err(Failure::unsupported());
         };
-        let attachment = c_optional_bytes(&request.attachment);
+        let delete_request = WzutPublisherDelete {
+            attachment: c_optional_bytes(&request.attachment),
+            timestamp_time: request.timestamp_time.unwrap_or_default(),
+            timestamp_id: c_optional_bytes(&request.timestamp_id),
+        };
         let context = self.functions.context;
         // SAFETY: the program's function; every pointer lives for the call.
-        answered(|detail| unsafe { delete(context, publisher.pointer, attachment, detail) })
+        answered(|detail| unsafe { delete(context, publisher.pointer, &delete_request, detail) })
     }
 
     fn session_put(
@@ -701,6 +758,8 @@ impl Adapter for CAdapter {
             keyexpr: pointer_of(&keyexpr),
             payload: c_bytes(&request.payload),
             is_error: c_flag(request.is_error),
+            sample_kind: c_code(request.sample_kind.map(|kind| kind as u8)),
+            attachment: c_optional_bytes(&request.attachment),
         };
         let context = self.functions.context;
         // SAFETY: the program's function; every pointer lives for the call.
@@ -721,16 +780,11 @@ impl Adapter for CAdapter {
             return Err(Failure::unsupported());
         };
         let selector = c_text(request.selector.as_str())?;
-        let query_timeout_ms = request.query_timeout.map_or(Ok(-1), |ms| {
-            i64::try_from(ms).map_err(|_| {
-                Failure::with_detail(TmpResult::InvalidArgument, "a query timeout past i64")
-            })
-        })?;
         let get_request = WzutGet {
             selector: selector.as_ptr(),
             target: c_code(request.target.map(|t| t as u8)),
             consolidation: c_code(request.consolidation.map(|c| c as u8)),
-            query_timeout_ms,
+            query_timeout_ms: c_number(request.query_timeout, "query-timeout")?,
             payload: c_optional_bytes(&request.payload),
         };
         let (context, observer) = (self.functions.context, self.observer_pointer());
@@ -987,7 +1041,7 @@ pub unsafe fn identity_of(
 mod tests {
     use super::*;
     use wz_conformance_ut::executor::{Executor, Lower, Upper, TMP_VERSION};
-    use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
+    use wz_conformance_ut::tmp::tmp_lower_pdu::TmpLowerPdu;
     use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
     use wz_conformance_ut::tmp::tmp_msg_confirm::TmpMsgConfirmPayload;
     use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
@@ -995,8 +1049,9 @@ mod tests {
     use wz_conformance_ut::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
     use wz_conformance_ut::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
     use wz_conformance_ut::tmp::tmp_req_session_zid::TmpReqSessionZidPayload;
+    use wz_conformance_ut::tmp::tmp_req_timestamp_new::TmpReqTimestampNewPayload;
     use wz_conformance_ut::tmp::tmp_request::TmpRequest;
-    use wz_conformance_ut::tmp::tmp_upper_message::TmpUpperMessage;
+    use wz_conformance_ut::tmp::tmp_upper_pdu::TmpUpperPdu;
 
     #[derive(Default)]
     struct Record {
@@ -1047,8 +1102,9 @@ mod tests {
             "?"
         };
         record(context).calls.push(format!(
-            "open {} {handle} {connect} {listen} {}",
+            "open {} {handle} {connect} {listen} {} {}",
             request.mode,
+            request.max_message_size,
             !observer.is_null()
         ));
         // SAFETY: the library's place for the entity.
@@ -1105,6 +1161,7 @@ mod tests {
             session_open: Some(open),
             session_close: Some(close),
             session_zid: Some(zid),
+            timestamp_new: None,
             keyexpr_declare: None,
             keyexpr_undeclare: None,
             publisher_declare: None,
@@ -1136,19 +1193,19 @@ mod tests {
         let adapter =
             CAdapter::new(functions, identity(), Arc::new(Observer::new(4))).expect("an adapter");
         let mut executor = Executor::new(adapter);
-        let hello = TmpLowerMessage::Hello(TmpMsgHelloPayload {
+        let hello = TmpLowerPdu::Hello(TmpMsgHelloPayload {
             tmp_version: TMP_VERSION,
             suite: text("zenoh"),
         });
         assert!(matches!(
             executor.receive(&hello),
-            TmpUpperMessage::HelloReply(_)
+            TmpUpperPdu::HelloReply(_)
         ));
         executor
     }
 
     fn command(number: u64, request: TmpRequest<Heap>) -> Lower {
-        TmpLowerMessage::Command(TmpMsgCommandPayload {
+        TmpLowerPdu::Command(TmpMsgCommandPayload {
             sequence_number: number,
             request,
         })
@@ -1159,12 +1216,13 @@ mod tests {
             session_mode: TmpReqSessionOpenSessionMode::Peer,
             connect_to: Some(text("tcp/127.0.0.1:7447")),
             listen_on: None,
+            max_message_size: None,
         })
     }
 
     fn confirm(upper: Upper) -> TmpMsgConfirmPayload<Heap> {
         match upper {
-            TmpUpperMessage::Confirm(confirm) => confirm,
+            TmpUpperPdu::Confirm(confirm) => confirm,
             other => panic!("not a confirm: {other:?}"),
         }
     }
@@ -1187,13 +1245,36 @@ mod tests {
         let mut executor = executor(functions(context));
         let opened = confirm(executor.receive(&command(1, open_request())));
         assert_eq!((opened.result, opened.handle), (TmpResult::Ok, Some(1)));
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 2 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 2 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
         let record = unsafe { Box::from_raw(context) };
-        assert_eq!(record.calls, ["open 1 1 tcp/127.0.0.1:7447 - true"]);
+        assert_eq!(record.calls, ["open 1 1 tcp/127.0.0.1:7447 - -1 true"]);
         assert_eq!(record.released, [(kind::SESSION, 0x1001)]);
+    }
+
+    #[test]
+    fn the_largest_message_is_the_programs_and_one_past_the_header_never_reaches_it() {
+        let context = Box::into_raw(Box::<Record>::default());
+        let mut executor = executor(functions(context));
+        let mut open_with = |number, most| {
+            let TmpRequest::SESSIONOPEN(mut asked) = open_request() else {
+                unreachable!("an open");
+            };
+            asked.max_message_size = Some(most);
+            confirm(executor.receive(&command(number, TmpRequest::SESSIONOPEN(asked))))
+        };
+        assert_eq!(open_with(1, 2000).result, TmpResult::Ok);
+        let refused = open_with(2, u64::MAX);
+        assert_eq!(
+            (refused.result, detail(&refused)),
+            (TmpResult::InvalidArgument, "max-message-size: past i64")
+        );
+        drop(executor);
+        // SAFETY: made by `Box::into_raw` above, and no function is called after.
+        let record = unsafe { Box::from_raw(context) };
+        assert_eq!(record.calls, ["open 1 1 tcp/127.0.0.1:7447 - 2000 true"]);
     }
 
     #[test]
@@ -1266,7 +1347,7 @@ mod tests {
         let refused = confirm(executor.receive(&command(2, close)));
         assert_eq!(refused.result, TmpResult::Unsupported);
         // The session is still the executor's: a reset takes it back.
-        let reset = TmpLowerMessage::Reset(TmpMsgResetPayload { sequence_number: 3 });
+        let reset = TmpLowerPdu::Reset(TmpMsgResetPayload { sequence_number: 3 });
         assert_eq!(confirm(executor.receive(&reset)).result, TmpResult::Ok);
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
@@ -1286,6 +1367,53 @@ mod tests {
         drop(executor);
         // SAFETY: made by `Box::into_raw` above, and no function is called after.
         drop(unsafe { Box::from_raw(context.cast::<Record>()) });
+    }
+
+    unsafe extern "C" fn stamp(
+        context: Ctx,
+        _session: *mut c_void,
+        time: *mut u64,
+        id: *mut u8,
+        len: *mut usize,
+        _detail: Detail,
+    ) -> c_int {
+        // SAFETY: a time, 16 bytes and their count to write, the header's.
+        unsafe {
+            *time = 7;
+            id.copy_from_nonoverlapping([4u8, 5].as_ptr(), 2);
+            *len = if record(context).takes { 17 } else { 2 };
+        }
+        0
+    }
+
+    #[test]
+    fn a_made_timestamp_is_the_confirms_and_an_id_past_16_bytes_is_a_failure() {
+        let context = Box::into_raw(Box::<Record>::default());
+        let mut functions = functions(context);
+        functions.timestamp_new = Some(stamp);
+        let mut executor = executor(functions);
+        confirm(executor.receive(&command(1, open_request())));
+        let make = TmpRequest::TIMESTAMPNEW(TmpReqTimestampNewPayload { session: 1 });
+        let made = confirm(executor.receive(&command(2, make.clone())));
+        let id = made.timestamp_id.as_ref().map(|id| id.as_slice());
+        assert_eq!(
+            (made.result, made.timestamp_time, id),
+            (TmpResult::Ok, Some(7), Some(&[4u8, 5][..]))
+        );
+        // SAFETY: no function runs while the record is written.
+        unsafe { (*context).takes = true };
+        let past = confirm(executor.receive(&command(3, make)));
+        assert_eq!(
+            (past.result, past.timestamp_time, detail(&past)),
+            (
+                TmpResult::Failed,
+                None,
+                "the adapter wrote a zenoh id past 16 bytes"
+            )
+        );
+        drop(executor);
+        // SAFETY: made by `Box::into_raw` above, and no function is called after.
+        drop(unsafe { Box::from_raw(context) });
     }
 
     fn bytes(value: &[u8]) -> WzutBytes {

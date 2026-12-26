@@ -129,8 +129,18 @@ from typing import TypeVar
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from derived_merge import landing_derived  # noqa: E402
-from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, links_beside, repo_env, scratch_objects  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from git_tree import (  # noqa: E402
+    FIXTURE_COMMIT_ENV,
+    Fixture,
+    GitError,
+    common_dir_of,
+    git,
+    links_beside,
+    repo_env,
+    scratch_objects,
+    top_of,
+)
+from decl_toml import read_decl_toml  # noqa: E402
 
 T = TypeVar("T")
 
@@ -277,7 +287,7 @@ def land_merges(bx_text: str) -> LandMerges:
 
 def _checkout_declares(root: Path, read: Callable[[str], T]) -> T:
     """What `read` reads of bx.toml of `root`'s checkout, of an empty text where it has none."""
-    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
+    top = top_of(root)
     try:
         text = (top / BX_TOML).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -318,8 +328,8 @@ def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dic
     (`.merge_file_XXXXXX`): a re-merge killed while a driver runs leaves them in the scope's
     directory, which goes with the scope, and never in the checkout, whose HEAD, index and files
     are not touched. The objects it writes go to the scope's directory (scratch_objects)."""
-    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
-    common = _out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    top = top_of(root)
+    common = str(common_dir_of(root))
     with scratch_objects(root), tempfile.TemporaryDirectory(prefix="wz-remerge-") as scratch:
         gitdir, tree = Path(scratch, "git"), Path(scratch, "tree")
         gitdir.mkdir()
@@ -662,7 +672,7 @@ def rule_of(root: Path, land: LandMerges, derived: frozenset[str]) -> str:
     """The digest of what a merge is held to: this program and the git reads under it, the drivers
     declared, their programs in `root`'s checkout and the files not compared."""
     digest = hashlib.sha256(repr((sorted(land.items()), sorted(derived))).encode("utf-8"))
-    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
+    top = top_of(root)
     programs = sorted({top / p for _, driver in land.values() for p in DRIVER_PROGRAM.findall(driver)})
     for source in (Path(__file__).resolve(), Path(__file__).resolve().with_name("git_tree.py"), *programs):
         digest.update(source.read_bytes() if source.is_file() else b"")
@@ -736,7 +746,7 @@ def run_merges(root: Path, listed: Callable[[], list[str]], named: str, clock: C
         land = checkout_land_merges(root)
         derived = _checkout_declares(root, landing_derived)
         found = listed()
-        store = Path(_out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), KEPT_MERGES)
+        store = common_dir_of(root) / KEPT_MERGES
         rule = rule_of(root, land, derived)
         before = held_before(store, rule).intersection(found)
         for merge in found:

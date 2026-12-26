@@ -553,9 +553,11 @@ def _file_pattern(name: str) -> re.Pattern[str]:
 def core_names(text: str, own: Iterable[str] = ()) -> list[str]:
     """The core's names `text` holds (`CORE_NAME_RULES`), each rule's matches in order, a match
     inside one of the package's own words `own` apart."""
+    found = [match for rule in CORE_NAME_RULES for match in rule.finditer(text)]
+    if not found:
+        return []
     spans = _own_spans(text, own)
-    return [match.group() for rule in CORE_NAME_RULES for match in rule.finditer(text)
-            if not _inside(match.span(), spans)]
+    return [match.group() for match in found if not _inside(match.span(), spans)]
 
 
 def token_runs(data: bytes) -> list[str]:
@@ -779,9 +781,11 @@ def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, conte
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
         return out
-    units = (data.decode("utf-8").splitlines() if is_text(data)
-             else token_runs(outside_aes_tables(outside_code(data))))
-    found = [(name, unit) for unit in units for name in core_names(unit, own)]
+    if is_text(data):
+        found = _core_names_of_text(data, own)
+    else:
+        found = tuple((name, unit) for unit in token_runs(outside_aes_tables(outside_code(data)))
+                      for name in core_names(unit, own))
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
         out.append(f"{what}: {CORE_NAME_KIND}: {len(found) - SHOWN} more")
@@ -832,6 +836,24 @@ def verification_words(text: str) -> list[tuple[int, str, str]]:
     return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
 
 
+#: How many readings `_words_of` keeps: more than the texts one package holds, which its two arms and
+#: its namings mostly share.
+WORD_READINGS_KEPT = 512
+
+
+@functools.lru_cache(maxsize=WORD_READINGS_KEPT)
+def _words_of(words: Callable[[str], list[tuple[int, str, str]]], text: str) -> tuple[tuple[int, str, str], ...]:
+    """`words` of `text`, read once for every stage that holds the text."""
+    return tuple(words(text))
+
+
+@functools.lru_cache(maxsize=WORD_READINGS_KEPT)
+def _core_names_of_text(data: bytes, own: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """Each name of the core a line of the text `data` holds (`core_names`), with the line, read once for every
+    stage that holds the text."""
+    return tuple((name, line) for line in data.decode("utf-8").splitlines() for name in core_names(line, own))
+
+
 def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, upstream: tuple[str, ...],
                                words: Callable[[str], list[tuple[int, str, str]]], kind: str) -> list[str]:
     """`words` of a text file, or of every text file under a directory (`is_text`), read with each
@@ -851,7 +873,7 @@ def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, up
     if not is_text(data):
         return []
     return [f"{name}:{line}: {kind}: {word!r}, {why}"
-            for line, word, why in words(data.decode("utf-8").replace("_", " "))]
+            for line, word, why in _words_of(words, data.decode("utf-8").replace("_", " "))]
 
 
 def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
@@ -887,7 +909,7 @@ def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = No
     if not is_text(data):
         return []
     return [f"{name}:{line}: {DESIGN_WORD_KIND}: {word!r}, {why}"
-            for line, word, why in design_words(data.decode("utf-8"))]
+            for line, word, why in _words_of(design_words, data.decode("utf-8"))]
 
 
 def text_run_findings(run: str, absent: Iterable[str] = ()) -> list[tuple[str, str]]:
@@ -1160,6 +1182,14 @@ def selftest() -> int:
                "and a file that is no text are not read",
                found == ["examples/a.c:2: a word of the core's verification: 'hosted runs', the core's "
                          "continuous integration and its runs; say what the library does"])
+        read = _words_of.cache_info().misses
+        (tree / "b").mkdir()
+        (tree / "b" / "a.c").write_bytes((tree / "examples" / "a.c").read_bytes())
+        again = verification_word_path_findings(tree / "b", tree / "b")
+        expect("a text two stages hold is read once, and each stage's finding names its own file",
+               again == [found[0].removeprefix("examples/")] and _words_of.cache_info().misses == read
+               and implementation_word_path_findings(tree / "b", tree / "b") == []
+               and _words_of.cache_info().misses == read + 1)
 
     def one(data: bytes, kind: str) -> bool:
         found = findings(data, rule, "f")
@@ -1427,6 +1457,12 @@ def selftest() -> int:
     found = core_name_findings(b"/* fine */\r\n/* what wz adds */\n", "include/a.h")
     expect("a text's line holding the core's name is a finding that quotes it",
            found == [f"include/a.h: {CORE_NAME_KIND}: 'wz' in '/* what wz adds */'"])
+    line = b"the wz_capi_pico library of wz\n"
+    # Red when a text read once is taken at that reading for a package of other words, or under its first name.
+    expect("a text read again is judged by the words and the name it is read with",
+           [core_name_findings(line, name, own) for name, own in (("a", ()), ("a", ("wz_capi_pico",)), ("b", ()))]
+           == [[f"{at}: {CORE_NAME_KIND}: 'wz' in 'the wz_capi_pico library of wz'"] * times
+               for at, times in (("a", 2), ("a", 1), ("b", 2))])
     expect("a file's name holding the core's name is a finding, and its content is read too",
            core_name_findings(b"x\n", "include/wz_ext.h")
            == [f"include/wz_ext.h: {CORE_NAME_KIND} in the file's name: 'wz'"]

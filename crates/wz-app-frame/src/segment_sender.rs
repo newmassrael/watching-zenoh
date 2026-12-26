@@ -74,6 +74,7 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ffi::CStr;
 
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
@@ -141,6 +142,28 @@ pub enum Refusal {
         /// The largest value it holds.
         max: u64,
     },
+}
+
+impl Refusal {
+    /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
+    /// door tells it and takes no memory for it.
+    pub fn sentence(&self) -> &'static CStr {
+        match self {
+            Self::Profile(_) => c"the text is not a segment profile",
+            Self::Values(_) => c"the values do not state the fields the caller owns, exactly",
+            Self::EmptyMessage => c"the message is empty: no piece can carry it",
+            Self::PastTotalMax { .. } => c"the message is longer than the profile's total_max",
+            Self::ZeroChunk => c"the chunk size is zero",
+            Self::ChunkNotSegment { .. } => {
+                c"the profile's offsets count segments of another size than the chunk"
+            }
+            Self::AreaShort { .. } => c"the area is shorter than the largest piece",
+            Self::DoesNotFit { .. } => c"a value of the message does not fit its header field",
+            Self::Spent { .. } => {
+                c"the transfer field has sent its largest value, and this sender does not restart"
+            }
+        }
+    }
 }
 
 wz_session_core::nested_pieces!(Refusal);

@@ -19,8 +19,8 @@
 //! transport handshake (unlike TCP/UDP, which connect and immediately
 //! carry zenoh INIT bytes). So the pipeline is two-phase:
 //!
-//! 1. **Link handshake** — [`dial_serial`] (Initiator) / [`accept_serial`]
-//!    (Responder) open the tty and drive [`drive_serial_handshake`] to
+//! 1. **Link handshake** — [`dial_serial`] (Initiator) and the
+//!    listener's accept (Responder) open the tty and drive [`drive_serial_handshake`] to
 //!    Connected over the WHOLE stream (INIT / INIT|ACK exchange). The
 //!    handshake reader consumes byte-by-byte and stops exactly at the
 //!    handshake frame's `0x00` EOP, so no zenoh data byte is over-read
@@ -604,13 +604,13 @@ impl SerialPort {
 /// typed `Unsupported` rather than a misleading "no such file".
 ///
 /// The dial side's open: it ends in the full buffer clear. The ACCEPT seam needs
-/// the two halves of [`accept_serial`] separately (R311y805):
+/// the open and the handshake separately (R311y805):
 /// `BoundListener::Serial::accept_raw` opens the tty (cheap, local, unblocked) and
 /// flushes it, and DEFERS the peer-controlled handshake to
 /// `AcceptedLink::handshake`, exactly as the tls/quic acceptors defer their crypto
 /// off the accept path. It opens through `open_tty` and not through this function,
 /// because this one's clear would discard an `INIT` already on the wire (open-debt
-/// 795). A caller that wants both halves in one call uses [`accept_serial`].
+/// 795).
 pub fn open_serial_device(endpoint: &SerialEndpoint) -> io::Result<SerialStream> {
     let stream = open_tty(endpoint)?;
     // R2727 — a freshly opened tty carries whatever the kernel buffered for the
@@ -776,7 +776,7 @@ pub async fn dial_serial(endpoint: &SerialEndpoint) -> io::Result<SerialStream> 
 /// the locator carries one. Upstream's default is 50 ms.
 ///
 /// ⚠ DIAL ONLY, matching upstream: its ACCEPT path takes no `tout` and instead
-/// retries `accept()` behind a throttle, which is what [`accept_serial`] does.
+/// retries `accept()` behind a throttle, as the listener here waits for the peer.
 /// A listener that timed out would be refusing a peer that has not spoken YET,
 /// which is the normal state of a listener.
 pub async fn drive_serial_handshake_within<S>(
@@ -802,17 +802,6 @@ where
             ),
         )),
     }
-}
-
-/// Open a serial endpoint as the link Responder: open the tty and drive the
-/// handshake (await INIT, reply INIT|ACK) to Connected. The point-to-point
-/// peer of [`dial_serial`] — pico's listen side has no responder (the
-/// remote zenoh router serves it), so this models the wz<->wz dual.
-pub async fn accept_serial(endpoint: &SerialEndpoint) -> io::Result<SerialStream> {
-    let mut stream = open_tty(endpoint)?;
-    let early_init = flush_for_accept(&mut stream)?;
-    drive_serial_handshake_from(&mut stream, SerialRole::Responder, early_init).await?;
-    Ok(stream)
 }
 
 /// Drive the serial-link handshake over an already-open transport to
@@ -913,7 +902,7 @@ where
 /// join handle.
 ///
 /// The stream MUST already be past its link handshake (via [`dial_serial`]
-/// / [`accept_serial`] / [`drive_serial_handshake`]) — this wires only the
+/// / [`drive_serial_handshake`]) — this wires only the
 /// steady-state data path. Uses [`tokio::io::split`] (not owned halves;
 /// `SerialStream` has none) so the read half and the writer task hold
 /// `BiLock`-guarded references to the one tty fd. The handle is awaited at

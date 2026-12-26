@@ -22,9 +22,7 @@ use wz_session_core::session_memory::MemoryTotal;
 use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
-use crate::arena::{
-    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion,
-};
+use crate::arena::{ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
 use crate::{EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
@@ -133,11 +131,12 @@ static GUARDED: Guarded = Guarded;
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
     let config = || sim.config().under(limits);
-    let region =
-        ArenaRegion::of(config().shape(), limits).expect("the client's limits lay a region out");
-    let region: &'static ShapeRegion = Box::leak(Box::new(
-        IpEngine::open_region(region, HeldPlaces::NONE).expect("the engine's places lay out"),
-    ));
+    let regions = IpEngine::open_regions(limits, [Ok(config().shape())], HeldPlaces::NONE);
+    assert_eq!(
+        regions.refused(),
+        None,
+        "the client's limits lay a region out"
+    );
     let engine = IpEngine::open_made_in(
         sim.ip_links(SESSION_HOST),
         sim.clock(),
@@ -148,7 +147,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         OpenStorage {
             memory: &GUARDED,
             plan: PlanFrom::Regions {
-                regions: region,
+                regions: Box::leak(Box::new(regions)),
                 at: 0,
             },
         },

@@ -33,6 +33,13 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
+// A turn of a side's wait for the hold, which in the model checker's search gives way to the side
+// that has it.
+#[cfg(not(feature = "model"))]
+use core::hint::spin_loop;
+#[cfg(feature = "model")]
+use wz_host_sync::spin_loop;
+
 use crate::byte_cells::CellFlag;
 use crate::caps::LINK_TX_BATCHES;
 use crate::link::SESSION_TX_SLOTS;
@@ -255,7 +262,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     fn take_hold(&self) {
         while !self.held.take() {
-            core::hint::spin_loop();
+            spin_loop();
         }
     }
 
@@ -1307,47 +1314,76 @@ mod tests {
         assert!(ring.is_empty() && !ring.holds_reservation());
     }
 
-    /// One writer and one reader on two threads pass every record, in order, through a ring far
-    /// shorter than what passes. Turned red by a reader that reads bytes the writer still writes.
-    #[cfg(target_has_atomic = "8")]
-    #[test]
-    fn a_writer_and_a_reader_on_two_threads_pass_every_record_in_order() {
-        use core::sync::atomic::AtomicBool;
-        let mut bytes = [0u8; 64];
-        let ring = TxRing::<AtomicBool>::over(&mut bytes);
-        let records: u32 = 2_000;
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                for n in 0..records {
-                    let payload = n.to_le_bytes();
-                    loop {
-                        if let Some(mut held) = ring.reserve(payload.len()) {
-                            ring.bytes_mut(&mut held).copy_from_slice(&payload);
-                            ring.commit(held, payload.len());
-                            break;
-                        }
-                        std::thread::yield_now();
+    /// The writer and the reader on threads of their own, in every schedule and every store each
+    /// step may read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize as Seen, Ordering};
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::{check, scope, switch_point};
+
+        /// Take up to three bytes of the first record, read twice while they are the reader's.
+        fn take_part(ring: &TxRing<'_, AtomicBool>, wire: &mut Vec<u8>) -> usize {
+            ring.take_record_part(|rest| {
+                let part = &rest[..rest.len().min(3)];
+                let first = part.to_vec();
+                switch_point();
+                assert_eq!(part, first, "the writer reaches none of what is taken");
+                wire.extend_from_slice(part);
+                part.len()
+            })
+            .expect("a record in the ring")
+        }
+
+        /// One writer and one reader pass every record, in order, through a ring shorter than what
+        /// passes. The CONTROLs are that a reservation was refused for want of room in some
+        /// schedule, and that every record found room the reader made in another. Turned red by a
+        /// reader that reads bytes the writer still writes.
+        #[test]
+        fn a_writer_and_a_reader_on_two_threads_pass_every_record_in_order() {
+            const RECORDS: u32 = 3;
+            let runs = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&runs);
+            check(move || {
+                let mut bytes = [0u8; 8];
+                let ring = TxRing::<AtomicBool>::over(&mut bytes);
+                let mut wire = Vec::new();
+                let written = scope(|threads| {
+                    let writer = threads.spawn(|| {
+                        (0..RECORDS)
+                            .take_while(|n| {
+                                let payload = n.to_le_bytes();
+                                let Some(mut held) = ring.reserve(payload.len()) else {
+                                    return false;
+                                };
+                                ring.bytes_mut(&mut held).copy_from_slice(&payload);
+                                assert_eq!(ring.commit(held, payload.len()), payload.len());
+                                true
+                            })
+                            .count()
+                    });
+                    for _ in 0..2 {
+                        take_part(&ring, &mut wire);
                     }
+                    writer.join()
+                });
+                while !ring.is_empty() {
+                    take_part(&ring, &mut wire);
                 }
+                let sent: Vec<u8> = (0..RECORDS)
+                    .take(written)
+                    .flat_map(u32::to_le_bytes)
+                    .collect();
+                assert_eq!(wire, sent, "every record written, in order");
+                counted[usize::from(written == RECORDS as usize)].fetch_add(1, Ordering::Relaxed);
             });
-            let mut next = 0u32;
-            let mut wire = Vec::new();
-            while next < records {
-                ring.take_record_part(|rest| {
-                    let n = rest.len().min(3);
-                    wire.extend_from_slice(&rest[..n]);
-                    n
-                })
-                .expect("a record in the ring");
-                while wire.len() >= 4 {
-                    let word: [u8; 4] = wire[..4].try_into().expect("four bytes");
-                    assert_eq!(u32::from_le_bytes(word), next);
-                    wire.drain(..4);
-                    next += 1;
-                }
-            }
-        });
-        assert!(ring.is_empty());
+            assert!(
+                runs.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: {runs:?}"
+            );
+        }
     }
 
     /// A reservation starts where its bytes lie, and a reservation of another ring starts nowhere
@@ -1365,5 +1401,57 @@ mod tests {
         assert_eq!(ring.start(&reserved), at, "behind the first record");
         assert!(other.start(&reserved).is_null());
         ring.abort(reserved);
+    }
+}
+
+/// The writer and the reader on two threads, read by the interpreter alone (the `miri` lane), which
+/// runs its threads one at a time by a seeded order and tells a byte one side reads while the other
+/// writes it with nothing between them: a fact of the memory the model checker, which sees the
+/// atomics and not the bytes, cannot see. Clippy compiles it too, so it is kept.
+#[cfg(all(test, not(wz_ring_of_batches), target_has_atomic = "8"))]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    extern crate std;
+
+    use core::sync::atomic::AtomicBool;
+
+    use super::TxRing;
+
+    /// Turned red by a side that reaches a record's bytes outside its turn of them.
+    #[test]
+    fn a_writer_and_a_reader_on_two_threads_race_on_no_byte() {
+        const RECORDS: u32 = 24;
+        let mut bytes = [0u8; 16];
+        let ring = TxRing::<AtomicBool>::over(&mut bytes);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 0..RECORDS {
+                    let payload = n.to_le_bytes();
+                    let mut held = loop {
+                        match ring.reserve(payload.len()) {
+                            Some(held) => break held,
+                            None => std::thread::yield_now(),
+                        }
+                    };
+                    ring.bytes_mut(&mut held).copy_from_slice(&payload);
+                    ring.commit(held, payload.len());
+                }
+            });
+            for n in 0..RECORDS {
+                let mut taken = 0;
+                while taken == 0 {
+                    taken = ring
+                        .take_record_part(|rest| {
+                            if !rest.is_empty() {
+                                assert_eq!(rest, n.to_le_bytes());
+                            }
+                            rest.len()
+                        })
+                        .expect("a record in the ring");
+                    std::thread::yield_now();
+                }
+            }
+        });
+        assert!(ring.is_empty());
     }
 }

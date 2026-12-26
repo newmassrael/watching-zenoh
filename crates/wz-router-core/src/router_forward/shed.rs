@@ -15,7 +15,8 @@
 //! registry is not the forwarder's face table: that is the loop's, behind an `Rc`, and a router
 //! that is short of CPU is exactly the one whose loop is not running when it is needed. The
 //! registry holds the one thing shedding needs of a session, the handle that asks it to close,
-//! behind a lock, so that a thread of the control runtime can shed without the loop.
+//! behind a lock, so that a thread of the control runtime can shed without the loop. A router has
+//! one from when it is first asked for it: one whose sessions nothing sheds keeps none.
 //!
 //! The close is the one a send that could not wait would have made (`UNRESPONSIVE`, the reason
 //! upstream closes a transport it cannot serve), so a peer that finds itself closed this way knows
@@ -55,6 +56,15 @@ impl<F: FaceIo, L: RouterEngine> Default for ShedRegistry<F, L> {
 }
 
 impl<F: FaceIo, L: RouterEngine> ShedRegistry<F, L> {
+    /// The registry of a router that holds `sessions` as it is first asked for.
+    pub(crate) fn of(sessions: impl Iterator<Item = (FaceId, F)>) -> Self {
+        let registry = Self::default();
+        for (id, actions) in sessions {
+            registry.add(id, actions);
+        }
+        registry
+    }
+
     /// `f` on the registry's map. The family's lock is not poisoned by a panic in a holder: a
     /// panic while it was held left a map of handles, which is still a map of handles.
     fn with<R>(&self, f: impl FnOnce(&mut BTreeMap<FaceId, Held<F>>) -> R) -> R {
@@ -77,22 +87,6 @@ impl<F: FaceIo, L: RouterEngine> ShedRegistry<F, L> {
     /// A session the router no longer holds.
     pub(crate) fn remove(&self, id: FaceId) {
         self.with(|held| held.remove(&id));
-    }
-
-    /// Ask the session `id` to close because a second link to its node has come up and is the
-    /// one to keep ([`SessionLinkActions::close_for_replacement`]). `true` when the router
-    /// holds the session and it was asked; the session leaves when its drive loop gets to the
-    /// close. The handle is taken under the lock and used outside it, so the close, which writes,
-    /// never holds the registry.
-    pub(crate) fn close_replaced(&self, id: FaceId) -> bool {
-        let actions = self.with(|held| held.get(&id).map(|held| held.actions.clone()));
-        match actions {
-            Some(actions) => {
-                actions.close_for_replacement();
-                true
-            }
-            None => false,
-        }
     }
 
     /// The sessions held that have not been ordered closed: the ones the router is keeping.

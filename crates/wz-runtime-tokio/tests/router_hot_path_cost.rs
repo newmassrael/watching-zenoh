@@ -37,6 +37,8 @@
 //! Every case asserts that the frames it counts are the frames it sent, so a router that routed
 //! nothing cannot read as a cheap one.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

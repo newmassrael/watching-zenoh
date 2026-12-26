@@ -137,7 +137,7 @@ cells, and the gate records that (section 5).
 | program | listens on a `tcp/` locator over the program's own transport | dials it over the same |
 
 The program transport is the wz door through which a program gives a session its own network stack
-(`zext_transport_*`, declared in `crates/wz-capi-core/include/zext.h`). In the probe it is an
+(`zext_transport_*`, declared in `crates/wz-capi-port/include/zext.h`). In the probe it is an
 AF_UNIX stream in the abstract namespace, one reading thread per link, and a send that never blocks
 (it answers would-block and reports the link writable when the socket has room again). zenoh-pico has
 no such door, so arm P's program cells are recorded as not applicable, with that reason, and arm X's
@@ -408,8 +408,10 @@ same seconds, so that what the session does by the clock (its keep-alives, its l
 runs whose difference is the cell; an operation that starts a slot or more late stretches its run and breaks
 that. `opprofile` reports such a run and keeps its figure, `opcount` runs it again and takes no late run
 (NOT-MEASURED after `PICO_CMP_OPPROF_TRIES`). The windows, the get's relay and the declarations are judged by
-events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
-and the session's clock work fills; that is what the tolerance below leaves room for.
+events already, and so is how far the session's own read task came: an open is closed once that task waits, and
+the declarations `declare-recv` is told reach it in one write while it does (`pico-compare.sh`, THE READER AT
+REST). What is left to the clock is the time before each run's instant, which a busy machine lengthens and the
+session's clock work fills; that is what the tolerance below leaves room for.
 
 With `PICO_CMP_TRANSPORT=multicast` the pair joins a group, and the operations are the put, the get and
 `declare-recv`: what a member pays for one query it answers and for one declaration it is told with its
@@ -529,7 +531,10 @@ time, so how often it waited is how long its process lived and how the host sche
 thirds of the tolerance: one arm's 200-get run had waited 300 times and the other's 274. So the figure held is the
 instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
 files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
-the others, and each row's `waits`, how many an operation made, is read and judged by nothing. Read again so, the
+the others, and each row's `waits`, how many an operation made, is read and judged by nothing. The functions the
+figure is made of, by their own instructions, are left beside it (`functions.tsv`), an open is cut in its call, its close and what the read
+task did beside them (`parts.tsv`), and what is judged after a landing
+prints the largest moves of a cell that rose. Read again so, the
 files of that pair and of a third run of the same source on another machine are
 
 | cell | line, B and W, and the other machine | outside the waits | apart |
@@ -882,7 +887,9 @@ refused against the other width's table, since every kernel entry of a 32-bit pr
 
 **A run.** On Linux, in a checkout of the commit the package was built from: `windows-plan` derives arm P's
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
-from the tree in any of them. Arm W is zenoh-pico's preset, as on Linux, so the package is the
+from the tree in any of them. Each package's DLL is laid out by the plan of its own build, as arm W is on Linux
+(docs/design/rss-parity.md section 7.7): `--build` is given it (`--plan`), and a run on the fleet takes the two that
+`bx --command pico-windows-plans` made of the same tree. Arm W is zenoh-pico's preset, as on Linux, so the package is the
 `package-windows-preset` artifact of that commit's Platform run (`pico_windows_package.py --build OUT --preset
 zenoh-pico --arch x64`: x64, the single library without `std`, the library's one form,
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`
@@ -987,9 +994,8 @@ newest landing against the last reading, board by board, and writes what a landi
 `deploy/perf_landings.json`. It holds no landing and refuses none.
 
 **A board** is one measurement (`BOARDS` in the module; `perf_landings.py --boards` lists them): its bx command,
-what its run leaves, and the files that are its instrument. `pico-ir` reads the counts of section 3.1, arm W's
-instructions per operation and role, with arm P's apart, and each one's net (the op role less the paced loop, the
-peer role's own net); `pico-linux` measures each landing beside main before it in one run (arm B, the build
+what its run leaves, and the files that are its instrument. `pico-ir`, the counts of section 3.1, is judged after each
+landing by itself (below); `pico-linux` measures each landing beside main before it in one run (arm B, the build
 before, from the check set `perf-pair`), the step read as W over B, in a measured lane's run (section 3) whose
 undecided cells have no rows.
 `mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
@@ -1005,6 +1011,14 @@ measured lane's cells, from the perf.json it brought back. A run that measured a
 names one; the Windows runner does not run it) also has W over X as rows of their own, each named by the digest
 of the library it measured and by no name of it, so a row is compared only with a run against the same library;
 their target, W over X below 1, is the table of W over X outside the repository.
+
+**The counts, after each landing.** bx runs the check set `postsubmit-counts` of `bx.toml` once a landing is on main, so
+none waits for it. `perf_landings.py --count-plan` asks for nothing where the library is made from the same files as at the
+last landing that passed; else for one pair (`pico-compare.sh opcount-pair`), the library of that landing beside main's,
+both built and counted in one run, its trials side by side (`PICO_CMP_OPPROF_TRIALS`). A cell that rose past the
+tolerance of section 3.1 is red, with the landing it came in by, found by halving the ones between, and it stays red until
+the figure is back or its row of `deploy/opcount_ratchet.json` is raised with a reason and an owner. Beside the cells
+the unit says how many lines the library is written in at both landings.
 
 **What is worse.** A count is worse past the tolerance of section 3.1, and only counts of one instrument (the
 tools `record.txt` names) are compared. A cost ratio is worse only when its interval lies wholly above the
@@ -1032,14 +1046,12 @@ part out with the reason.
 after the build machine's slot is gone. A run made by hand is kept the same way:
 
 ```sh
-bx --command pico-opcount            # prints its full log's path
-python3 scripts/lib/perf_landings.py --keep pico-ir <commit> <full log>
+bx --command mcu-speed               # prints its full log's path
+python3 scripts/lib/perf_landings.py --keep mcu <commit> <full log>
 ```
 
-**Running it.** `perf_landings.py` says what it would write; `--write` writes the register for a session to commit;
-`--land` lands it as an item. The sheriff is that run on a timer: `deploy/perf-sheriff/install.sh --clone DIR` installs
-a systemd user timer on a machine with a clone of its own, whose reading (`run.sh`) moves the clone onto
-origin/main and runs `--land`, the next an hour after it ended. A commit is measured in a worktree of
+**Running it.** `perf_landings.py` says what it would write; `--write` writes the register for a session to commit.
+A commit is measured in a worktree of
 its own (`bx-wt new perf-base`, or `$WZ_PERF_BASE_WT`), and the sampled boards on `$WZ_PERF_HOST` (the Windows
 boards on `$WZ_PERF_WINDOWS_HOST`) with `$BX_HOST_REASON`; with neither, bx places a run on any measurement
 machine of its platform. A Windows board's run is told the tree by `WZ_BUILD_SOURCE`, as above.

@@ -8,8 +8,7 @@
 //! `open_ack.timeout`, 2s each) once `connect_and_open_session`'s tick pump
 //! advances past the deadline. These tests pin the FSM half of that wiring
 //! deterministically — by injecting the timeout *events* directly (no real
-//! clock), the same way `session_fsm_lease_deadline.rs` ends a lease. The real wall-clock end-to-end path is covered by the
-//! opt-in `#[ignore]` test in `connect_and_open_session.rs`.
+//! clock), the same way `session_fsm_lease_deadline.rs` ends a lease.
 //!
 //! The third test is the regression guard for the R311fa correctness fix:
 //! SCE does not auto-cancel a delayed `<send>` when its arming state is

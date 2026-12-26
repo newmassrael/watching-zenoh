@@ -58,7 +58,9 @@ impl ReplyOut for Rec {
                 .map(|e| (e.packed_id, e.schema.map(|schema| schema.to_vec()))),
             parts.attachment.map(|attachment| attachment.to_vec()),
         ));
-        let source = parts.source_info.map(|si| (si.zid.to_vec(), si.eid, si.sn));
+        let source = parts
+            .source_info
+            .map(|si| (si.zid().to_vec(), si.eid(), si.sn()));
         let time = parts
             .timestamp
             .expect("the cache always stamps a timestamp")
@@ -811,6 +813,26 @@ fn answered(store: &CacheStore, params: Option<&'static [u8]>) -> Vec<u32> {
     sns(&replies)
 }
 
+/// A cache stated with no depth keeps its newest sample alone, as upstream's does, and each put comes
+/// back from it: the ring is emptied by one before each push, never until it is under its depth.
+/// Turned red by a depth of 0 that grows without a bound, or that keeps nothing.
+#[test]
+fn a_cache_of_no_depth_keeps_its_newest_sample_alone() {
+    let store = CacheStore::new(CacheConfig {
+        max_samples: 0,
+        ..CacheConfig::default()
+    });
+    assert_eq!(
+        answered(&store, None),
+        Vec::<u32>::new(),
+        "CONTROL: nothing put"
+    );
+    for sn in 0..3 {
+        keep_plain(&store, sn);
+        assert_eq!(answered(&store, None), [sn], "after the put of {sn}");
+    }
+}
+
 /// The sequence numbers of `replies`, in the order they were sent.
 fn sns(replies: &Rec) -> Vec<u32> {
     replies
@@ -829,7 +851,7 @@ struct Span {
 
 /// The block a queue takes, and the one [`plain_body`]'s sample does under its test stamps.
 const QUEUE: usize = wz_heap::tlsf::LEAST_BLOCK;
-const PLAIN: usize = 80;
+const PLAIN: usize = records::tests::block_of(1 + 8);
 
 impl Span {
     /// An arena whose blocks are `blocks` bytes.

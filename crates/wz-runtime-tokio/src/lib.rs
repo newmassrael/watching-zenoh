@@ -18,6 +18,9 @@
 //! and is composed via `session_glue::install_session_actions` for
 //! every native dispatch from `<script>...</script>` action bodies.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // R311cb — TCP/UDP imports are wire-up-gated. cfg-off elides the
 // tokio::net dependency at the driver-construction site (the tokio
 // dep stays unconditional because session_glue.rs uses tokio::time +
@@ -534,8 +537,7 @@ pub use wz_session_core::locality;
 /// R311pk — the locator parse seam (`parse_any_locator` + the `AnyLocator`
 /// sum type its scheme-dispatch produces). Re-exported so a facade consumer
 /// (wz-ap-demo's `establish_link`) can turn a `--connect ws/...` argument
-/// into the typed locator that `session_open::dial_locator` dials — the
-/// same parse path `ws_e2e.rs` exercises in-process. Ungated (the locator
+/// into the typed locator that `session_open::dial_locator` dials. Ungated (the locator
 /// leaves parse-always regardless of which transport BACKEND is compiled),
 /// so naming it never depends on a `transport-link-*` feature.
 pub use wz_session_core::locator;
@@ -2015,7 +2017,7 @@ pub mod datagram_pacing;
 
 // R311nv — host tty backend for the SERIAL link (the 2nd layer of the
 // R311nt 2-layer split; the transport-agnostic framing/handshake logic is
-// `wz_session_core::serial_link`). `dial_serial`/`accept_serial` open the
+// `wz_session_core::serial_link`). `dial_serial` and a listener's accept open the
 // tty (`tokio_serial`) + drive the link handshake; `wire_serial_stream`
 // splits the connected stream into the read/write-driver + writer-task
 // triple the session FSM consumes, COBS-framing each payload via the R311ns
@@ -2590,14 +2592,10 @@ pub use wz_router_core::linkstate_interest;
 // (docs/design/router-on-coop-engine.md, step R2), over this engine's locks.
 #[cfg(feature = "routing-peer")]
 pub mod route_cache {
-    //! The router core's route memo ([`wz_router_core::route_cache`]) over this engine's locks
-    //! ([`PlainLocks`](crate::sync::PlainLocks)), at the path it had in this crate.
+    //! What the router core's route memo is read from ([`wz_router_core::route_cache`]), at the
+    //! path it had in this crate.
 
     pub use wz_router_core::route_cache::RouteInputs;
-
-    /// The route memo of a version of the router's tables, its locks this engine's.
-    pub type RouteCache<T, S = wz_routing_graph::Zid> =
-        wz_router_core::route_cache::RouteCache<T, S, crate::sync::PlainLocks>;
 }
 
 // FUTURE-mode subscriber-interest store (R311y146) —
@@ -4878,10 +4876,8 @@ impl McastSocketConfig<'_> {
     ///
     /// R311y833 — gated on `transport-link-udp` as well as this impl's own
     /// `any(scouting-active, transport-multicast)`, because its callers are `UdpDriver`'s binds
-    /// and `UdpDriver`'s whole impl block carries the udp gate. The union
-    /// `wz-runtime-tokio-multicast-tests` forces — multicast ON, `transport-link-udp` OFF under
-    /// `--no-default-features` — would leave this method compiled and uncalled, which Layer C1cf
-    /// reads as dead code.
+    /// and `UdpDriver`'s whole impl block carries the udp gate. A build with the group and no
+    /// UDP link would leave this method compiled and uncalled.
     #[cfg(feature = "transport-link-udp")]
     fn neutral(&self) -> wz_host_net::multicast::SocketConfig<'_> {
         wz_host_net::multicast::SocketConfig {

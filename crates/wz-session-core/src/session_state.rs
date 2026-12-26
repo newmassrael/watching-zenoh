@@ -225,19 +225,19 @@ impl LocalRequests {
     }
 }
 
-/// The count of the faces' writes, and the count the session's matching listeners were last read
-/// at: a verdict read then holds until the count moves, and a step that finds it moved reads them
-/// again. The count moves each time a face's peer tables are handed out to a write that may change
+/// The count of the faces' writes, and whether a matching listener is owed a telling: the hold that
+/// judges the write filters again as the count moved finds the listeners' statuses that moved with
+/// them. The count moves each time a face's peer tables are handed out to a write that may change
 /// what its peer declared, and each time a face comes or goes; a Push and the drains after a run of
-/// them write no declaration and move it not, so a stream of samples owes the step no bookkeeping.
+/// them write no declaration and move it not, so a stream of samples has no filter judged.
 #[derive(Debug, Default)]
 pub struct MatchingRead {
     written: RisingCount,
-    at: Cell<u64>,
+    owed: Cell<bool>,
 }
 
-// No write counted and the listeners read at none, its default.
-crate::zero_empty!(MatchingRead { written, at });
+// No write counted and no listener owed, its default.
+crate::zero_empty!(MatchingRead { written, owed });
 
 impl MatchingRead {
     /// A face's peer tables may be written from here on, or a face came or went.
@@ -251,15 +251,19 @@ impl MatchingRead {
         self.written.get()
     }
 
-    /// Whether the faces were written since the listeners were last read, `written` being the
-    /// count of their writes now.
-    pub fn moved(&self, written: u64) -> bool {
-        self.at.get() != written
+    /// A matching listener's status moved: a telling is owed until it is taken.
+    pub fn owe(&self) {
+        self.owed.set(true);
     }
 
-    /// The listeners were read at `written` writes of the faces.
-    pub fn read_at(&self, written: u64) {
-        self.at.set(written);
+    /// Whether a telling is owed.
+    pub fn owed(&self) -> bool {
+        self.owed.get()
+    }
+
+    /// Whether a telling is owed, taken by the caller, who makes it once the hold is let go of.
+    pub fn take_owed(&self) -> bool {
+        self.owed.replace(false)
     }
 }
 
@@ -267,7 +271,7 @@ impl MatchingRead {
 mod tests {
     use super::*;
     use crate::bounded::{Arena, ARENA_ALIGN};
-    use crate::built_tables::Built;
+    use crate::built_tables::{Built, OfBuild};
     use crate::key_arena::KeySpace;
     use crate::limits::SessionLimits;
     use crate::session_tables::Absent;
@@ -275,8 +279,8 @@ mod tests {
     use core::cell::RefCell;
     use core::ptr::NonNull;
 
-    /// The matching read an open leaves as its zeroed image holds it reads no write and has not
-    /// moved since its listeners were read at none. Turned red by a read whose empty value is not
+    /// The matching read an open leaves as its zeroed image holds it reads no write and owes no
+    /// listener. Turned red by a read whose empty value is not
     /// all zero bytes.
     #[test]
     fn a_zeroed_matching_read_reads_no_write() {
@@ -285,7 +289,7 @@ mod tests {
         let made = MatchingRead::default();
         assert_eq!(zeroed.written(), made.written());
         assert_eq!(zeroed.written(), 0);
-        assert!(!zeroed.moved(0));
+        assert!(!zeroed.owed());
     }
 
     /// Rows that hold no callback, of no optional kind.
@@ -302,7 +306,7 @@ mod tests {
         type LivelinessPresence = Absent;
         type FilterPresence = Absent;
         type GetPresence = Absent;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
         type Published<Row> = crate::session_tables::Unpublished;
     }
@@ -321,20 +325,9 @@ mod tests {
         type LivelinessPresence = Absent;
         type FilterPresence = Absent;
         type GetPresence = crate::session_tables::Present;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         type Published<Row> = crate::session_tables::Unpublished;
-    }
-
-    /// Tables a test's state is opened with: of no rows, of the build's policy.
-    trait BuiltApp {
-        fn built() -> Self;
-    }
-
-    impl<F: RowCallbacks> BuiltApp for SessionTables<F, Built> {
-        fn built() -> Self {
-            crate::built_tables::of_build::<F>()
-        }
     }
 
     /// The parts of an engine whose application's half is its tables alone, of rows that hold
@@ -472,12 +465,12 @@ mod tests {
             LocalRequests = LocalRequests,
             Holds = (),
         >,
-        P::App: BuiltApp,
+        P::App: OfBuild,
         P::Watchers: Default,
     {
         SessionState {
             engine: (),
-            app: <P::App as BuiltApp>::built(),
+            app: <P::App as OfBuild>::of_build(),
             departed: (),
             faces: (),
             watchers: Default::default(),
@@ -659,39 +652,29 @@ mod tests {
         assert_eq!((last.take(), last.take()), (RequestId::MAX, 0));
     }
 
-    /// The listeners read at no write yet are current until the faces are written, and current
-    /// again once read at the new count.
+    /// The count of the faces' writes moves once for each write and only then. Turned red by a write
+    /// that moves the count by other than one.
     #[test]
-    fn the_matching_listeners_are_read_again_once_the_faces_moved() {
-        let read = MatchingRead::default();
-        assert!(!read.moved(0), "nothing was written since the open");
-        assert!(read.moved(1));
-        read.read_at(1);
-        assert!(!read.moved(1));
-        assert!(read.moved(2));
-    }
-
-    /// The count of the faces' writes moves once for each write and only then, and the listeners
-    /// read at it are current until it moves again. Turned red by a write that moves the count by
-    /// other than one, or a read that does not hold the count it was handed.
-    #[test]
-    fn the_faces_writes_are_counted_where_the_listeners_read_them() {
+    fn the_faces_writes_are_counted_once_each() {
         let read = MatchingRead::default();
         assert_eq!(read.written(), 0, "CONTROL: nothing written since the open");
         read.wrote();
         read.wrote();
         assert_eq!(read.written(), 2);
-        assert!(read.moved(read.written()));
-        read.read_at(read.written());
-        assert!(
-            !read.moved(read.written()),
-            "current once read at the count"
-        );
-        read.wrote();
-        assert!(
-            read.moved(read.written()),
-            "and moved again by the next write"
-        );
+        assert!(!read.owed(), "a write alone owes no listener");
+    }
+
+    /// A telling owed stands until it is taken, and is taken once however often it was owed. Turned
+    /// red by a take that leaves it owed, or a read of it that takes it.
+    #[test]
+    fn a_telling_owed_is_taken_once() {
+        let read = MatchingRead::default();
+        assert!(!read.take_owed(), "CONTROL: nothing owed since the open");
+        read.owe();
+        read.owe();
+        assert!(read.owed() && read.owed(), "a read leaves it");
+        assert!(read.take_owed());
+        assert!(!read.owed() && !read.take_owed());
     }
 
     /// Locks of one thread, which is all a test needs.

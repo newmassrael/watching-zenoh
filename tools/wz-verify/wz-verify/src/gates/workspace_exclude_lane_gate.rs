@@ -118,6 +118,8 @@ fn run_ci_of(corpus: &Corpus) -> Result<Option<String>, String> {
 
 /// `cargo tree <args>` of the workspace; empty when what it inverts is not in the selection.
 fn tree_of(corpus: &Corpus, args: &[&str]) -> Result<String, String> {
+    // Locked, so an answer is one the machine keeps while no manifest moves.
+    let args = &[&["--locked"][..], args].concat();
     let run = corpus.cargo_tree("", args).map_err(|e| e.to_string())?;
     if run.code == Some(0) {
         return Ok(run.stdout.clone());
@@ -234,7 +236,7 @@ fn run(inputs: &Inputs, report: &mut Report) -> Result<u8, String> {
     report.out(
         "  workspace-exclude-lane: NOT covered here -- that the isolated lane runs the SAME \
          tests `--workspace` would have. This checks the crate is tested somewhere, not that \
-         the set matches; comparing sets needs a build (nondefault-tests-gate.sh --census is \
+         the set matches; comparing sets needs a build (nondefault-tests-census.sh --census is \
          that shape)",
     );
     for (name, body) in &defs.funcs {

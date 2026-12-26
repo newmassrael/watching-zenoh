@@ -572,6 +572,16 @@ pub enum FirstAfterGap {
 }
 
 impl FirstAfterGap {
+    /// Whether a First past a gap starts its message, decided when the build is compiled where its
+    /// `fragment-first-after-gap` admits no `drop`, so that value's code is not linked there.
+    pub(crate) fn restarts(self) -> bool {
+        use crate::policy::FragmentFirstAfterGap;
+        use crate::policy_binding::PolicyValue;
+        const DROPS: bool =
+            FragmentFirstAfterGap::DOMAIN.contains_index(FragmentFirstAfterGap::Drop as usize);
+        !DROPS || self == Self::Restart
+    }
+
     /// The value a session's `fragment-first-after-gap` policy
     /// ([`crate::policy::SessionPolicy::fragment_first_after_gap`]) names.
     pub const fn of_policy(policy: crate::policy::FragmentFirstAfterGap) -> Self {
@@ -1365,6 +1375,15 @@ where
         self.start_finds_no_room(frag, plan.census)
     }
 
+    /// The bytes staged of the message the fragment `plan` was read for goes on with, none where it
+    /// begins one. Gated as its reader, the unicast receive (`drive`), is.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    pub(crate) fn staged(&self, plan: &IngestPlan) -> &[u8] {
+        let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
+        slot.and_then(|slot| slot.open.as_ref())
+            .map_or(&[], |open| self.staging.bytes(&open.chain))
+    }
+
     /// Whether `frag`, of the slots `census` read, would open a chain now that finds no room: no
     /// chain of its channel is open, it begins one (where the session uses fragment markers, it
     /// carries the start marker), the peer is under its quota, and either the staging has no
@@ -1696,8 +1715,7 @@ where
             // Under `FirstAfterGap::Drop` the SN is judged before the marker, so a First that
             // does not follow the chain's last is left to the judge of a continuation, which ends
             // the chain for the gap and the fragment with it.
-            if self.config.first_after_gap == FirstAfterGap::Drop && !self.follows(idx, frag, ring)
-            {
+            if !self.config.first_after_gap.restarts() && !self.follows(idx, frag, ring) {
                 return Ok(census);
             }
             self.evict_duplicate_first(idx);
@@ -2745,65 +2763,70 @@ mod tests {
             .expect("the arena is laid out for the table")
     }
 
-    /// A staging of the atomic hold keeps each chain's buffer for a reader on another thread, which
-    /// gives it back by dropping it while the staging claims buffers for the next chains: a buffer
-    /// its reader still holds is never claimed, and the reader reads what was staged. Turned red by
-    /// a claim that takes a cell its flag marks held, or a drop that frees the cell before the
-    /// reader is done with it.
-    #[test]
-    fn an_atomic_staging_never_claims_a_buffer_its_reader_on_another_thread_holds() {
+    /// A staging beside the reader of the chains it kept, in every schedule and every store each
+    /// step may read that the model checker searches.
+    #[cfg(feature = "model")]
+    mod schedules {
+        use super::*;
         use crate::byte_cells::KeptBytes;
         use crate::chain_staging::{ChainStaging, LentStaging};
-        use core::sync::atomic::AtomicBool;
-        use std::collections::BTreeSet;
-        use std::sync::{mpsc, Mutex};
+        use std::sync::atomic::AtomicUsize as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicBool;
+        use wz_host_sync::model::{check, scope, switch_point};
 
-        const CHAINS: u64 = 20_000;
-        let cells = lent_cells_of::<AtomicBool>(8, 2);
-        let mut staging = LentStaging::<4, 64, AtomicBool>::over(&cells, 2);
-        let held = Mutex::new(BTreeSet::new());
-        std::thread::scope(|scope| {
-            let (kept, read) = mpsc::sync_channel::<(KeptBytes<AtomicBool>, [u8; 8])>(4);
-            let held = &held;
-            scope.spawn(move || {
-                for (bytes, stamp) in read {
-                    assert_eq!(
-                        bytes.as_slice(),
-                        &stamp[..],
-                        "the reader reads what was staged"
-                    );
-                    let at = bytes.as_slice().as_ptr() as usize;
-                    assert!(
-                        held.lock().expect("held").remove(&at),
-                        "a buffer it was sent"
-                    );
-                    drop(bytes);
-                }
+        type Staging = LentStaging<4, 64, AtomicBool>;
+
+        /// A chain of `stamp`, kept: `None` where no buffer is free.
+        fn staged(staging: &mut Staging, stamp: u64) -> Option<KeptBytes<AtomicBool>> {
+            let mut chain = staging.acquire()?;
+            staging
+                .append(&mut chain, &stamp.to_le_bytes())
+                .expect("a chain of the buffer's length");
+            let Ok(bytes) = staging.keep(chain) else {
+                panic!("the chain's buffer is kept")
+            };
+            assert_eq!(bytes.as_slice(), &stamp.to_le_bytes(), "what was staged");
+            Some(bytes)
+        }
+
+        /// A staging of the atomic hold keeps each chain's buffer for a reader on another thread,
+        /// which gives it back by dropping it while the staging claims buffers for the next chains:
+        /// a buffer its reader still holds is never claimed, so the reader reads what was staged for
+        /// as long as it holds it. The CONTROLs are that a chain beside the reader was refused a
+        /// buffer in some schedule and took one given back in another. Turned red by a claim that
+        /// takes a cell its flag marks held, or a drop that frees the cell before the reader is
+        /// done with it.
+        #[test]
+        fn a_staging_never_claims_a_buffer_its_reader_on_another_thread_holds() {
+            let claims = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&claims);
+            check(move || {
+                let cells = lent_cells_of::<AtomicBool>(8, 2);
+                let mut staging = Staging::over(&cells, 2);
+                let first =
+                    [0, 1].map(|stamp| staged(&mut staging, stamp).expect("both buffers are free"));
+                scope(|threads| {
+                    threads.spawn(move || {
+                        for (bytes, stamp) in first.into_iter().zip(0u64..) {
+                            assert_eq!(bytes.as_slice(), &stamp.to_le_bytes(), "as staged");
+                            switch_point();
+                            assert_eq!(bytes.as_slice(), &stamp.to_le_bytes(), "while it is held");
+                            drop(bytes);
+                        }
+                    });
+                    for stamp in 2..4 {
+                        let kept = staged(&mut staging, stamp).is_some();
+                        counted[usize::from(kept)].fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+                assert_eq!(cells.in_use(), 0, "every buffer given back");
             });
-            let mut chain_no = 0u64;
-            while chain_no < CHAINS {
-                let Some(mut chain) = staging.acquire() else {
-                    std::thread::yield_now();
-                    continue;
-                };
-                let stamp = chain_no.to_le_bytes();
-                staging
-                    .append(&mut chain, &stamp)
-                    .expect("a chain of the buffer's length");
-                let Ok(bytes) = staging.keep(chain) else {
-                    panic!("the chain's buffer is kept")
-                };
-                let at = bytes.as_slice().as_ptr() as usize;
-                assert!(
-                    held.lock().expect("held").insert(at),
-                    "a buffer claimed while its reader holds it"
-                );
-                kept.send((bytes, stamp)).expect("the reader takes it");
-                chain_no += 1;
-            }
-        });
-        assert_eq!(cells.in_use(), 0, "every buffer given back");
-        assert!(held.lock().expect("held").is_empty());
+            assert!(
+                claims.iter().all(|seen| seen.load(Ordering::Relaxed) > 0),
+                "CONTROL: {claims:?}"
+            );
+        }
     }
 
     /// A Router over chains staged in lent buffers ends a chain at the buffer's length, the
@@ -4909,6 +4932,10 @@ mod chain_boundary_marker_tests {
     fn a_first_after_a_gap_is_dropped_or_restarts_as_the_policy_says() {
         use crate::reassembly_dispatch::FirstAfterGap;
         for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            // A build whose policy admits no `drop` has none of its code.
+            if policy == FirstAfterGap::Drop && policy.restarts() {
+                continue;
+            }
             let mut d: ReassemblyDispatcher<4, 256> = ReassemblyDispatcher::new(
                 ReassemblyConfig::new(2, 5_000)
                     .with_fragmentation_markers(true)

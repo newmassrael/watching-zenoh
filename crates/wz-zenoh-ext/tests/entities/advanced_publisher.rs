@@ -20,6 +20,9 @@
 //! An advanced publisher of this crate against a second session: what its cache answers a get with,
 //! the token that says it is there, and the declarations it refuses.
 
+#[cfg(feature = "link-history-gate")]
+use std::time::Duration;
+
 use wz_host_test_support::seeds::each_seed;
 use zenoh::{
     query::{ConsolidationMode, ReplyKeyExpr},
@@ -164,6 +167,53 @@ fn a_timestamp_set_on_a_put_is_the_one_it_arrives_and_is_kept_with() {
     });
 }
 
+/// An advanced publisher is declared to stamp, so on a session whose `entity-timestamp-opt-in` is
+/// `on` its put and its delete go out with the publisher's time and a time given to a put goes out
+/// as given. The CONTROL is a plain publisher of the same session, whose put that states a time is
+/// refused and reaches nobody. Turned red by an advanced publisher whose plain one is declared as
+/// any other.
+#[test]
+fn an_advanced_publisher_stamps_where_a_plain_ones_time_is_refused() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = world.two_peers([
+            r#"timestamping: { enabled: true },
+               zext: { policies: { "entity-timestamp-opt-in": "on" } }"#,
+            "timestamping: { enabled: false }",
+        ]);
+        let key = "zext/opted";
+        let subscriber = reader.declare_subscriber(key).wait().expect("subscribe");
+        world.turns_to_rest();
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default().max_samples(3))
+            .wait()
+            .expect("a cache on a node that stamps is declared");
+        let id = TimestampId::try_from(&[0x07u8][..]).expect("an id");
+        let given = Timestamp::new(NTP64(42 << 32), id);
+        publisher.put("own").wait().expect("put");
+        publisher.put("given").timestamp(given).wait().expect("put");
+        publisher.delete().wait().expect("delete");
+        let plain = writer.declare_publisher(key).wait().expect("declare");
+        let refused = plain
+            .put("refused")
+            .timestamp(given)
+            .wait()
+            .expect_err("a publisher that is not declared to stamp");
+        assert!(
+            refused.to_string().contains("entity-timestamp-opt-in"),
+            "{refused}"
+        );
+        let arrived = handed(&world, &subscriber);
+        assert_eq!(texts(&arrived), ["own", "given", ""]);
+        assert_eq!(arrived[1].timestamp(), Some(&given));
+        for sample in [&arrived[0], &arrived[2]] {
+            let stamp = sample.timestamp().expect("the publisher's stamp");
+            assert_eq!(stamp.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+        }
+    });
+}
+
 /// A timestamp set on a delete's builder is the one the cache keeps the delete with, and one that
 /// sets none is kept with the publisher's stamp. Turned red by a cache told of no given stamp.
 #[test]
@@ -254,6 +304,75 @@ fn the_now_of_a_time_range_is_the_time_the_samples_are_stamped_by() {
     });
 }
 
+/// A link that comes up after a gated publisher's declaration takes none of its puts until the cache
+/// answered a query that came over it, which opens that link's gate alone, or until the publisher's
+/// wait passed. The CONTROL is the link that stood at the declaration, which takes every put. Turned
+/// red by a gate the builder does not hand the engine, or an engine built without it (the first put
+/// reaches the links that came up later), by an answer that opens no gate or every gate, or by a
+/// wait nothing reads.
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn a_link_that_comes_up_later_takes_no_put_until_the_history_was_asked_or_the_wait_passed() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, before] = pair(&world);
+        let key = "zext/gate";
+        let wait = Duration::from_secs(600);
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default().max_samples(4))
+            .link_history(wait)
+            .wait()
+            .expect("the cooperative engine keeps the gate");
+        let later = |what| {
+            world.opened(
+                &format!(
+                    r#"{{ mode: "peer", connect: {{ endpoints: ["{}"] }} }}"#,
+                    World::locator(0)
+                ),
+                what,
+            )
+        };
+        let [asking, waiting] = [
+            later("a peer opens later"),
+            later("another peer opens later"),
+        ];
+        let [at_before, at_asking, at_waiting] = [&before, &asking, &waiting]
+            .map(|node| node.declare_subscriber(key).wait().expect("subscribe"));
+        world.turns_to_rest();
+        let up_by = world.wall_time().as_secs();
+        assert_eq!(world.streams().0, 3, "CONTROL: three links are up");
+        let arrived =
+            || [&at_before, &at_asking, &at_waiting].map(|samples| texts(&handed(&world, samples)));
+
+        publisher.put("one").wait().expect("put");
+        assert_eq!(arrived(), [vec!["one"], vec![], vec![]], "seed {seed:#x}");
+
+        assert_eq!(texts(&cached(&world, &asking, key)), ["one"]);
+        publisher.put("two").wait().expect("put");
+        assert_eq!(
+            arrived(),
+            [vec!["two"], vec!["two"], vec![]],
+            "seed {seed:#x}: the asking link's gate alone opened"
+        );
+
+        let opens = up_by + u32::try_from(wait.as_secs()).expect("seconds") + 1;
+        assert!(
+            world.wall_time().as_secs() < opens - 60,
+            "CONTROL: the wait was not over"
+        );
+        while world.wall_time().as_secs() < opens {
+            world.turns_to_rest();
+        }
+        publisher.put("three").wait().expect("put");
+        assert_eq!(
+            arrived(),
+            [vec!["three"], vec!["three"], vec!["three"]],
+            "seed {seed:#x}: the wait opened the last"
+        );
+    });
+}
+
 /// A cache that sequences by timestamps is refused a node without a clock, in upstream's words. The
 /// CONTROL is the numbered cache, which needs none.
 #[test]
@@ -303,5 +422,47 @@ fn a_cache_of_no_sample_and_a_closed_session_are_refused() {
             .advanced()
             .wait()
             .is_err());
+    });
+}
+
+/// An advanced publisher's matching status follows the subscribers of its key on another node: none
+/// before one is declared, one while it stands, none again once it is undeclared. Turned red by a
+/// status that answers from the publisher's own declarations, or one read once.
+#[test]
+fn an_advanced_publishers_matching_follows_the_subscribers_of_its_key() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = pair(&world);
+        let key = "zext/publisher/matching";
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default())
+            .wait()
+            .expect("an advanced publisher is declared");
+        let matching = || {
+            world.turns_to_rest();
+            publisher
+                .matching_status()
+                .wait()
+                .expect("the publisher's matching status")
+                .matching()
+        };
+        assert!(!matching(), "CONTROL: no subscriber yet");
+        let other = reader
+            .declare_subscriber("zext/publisher/other")
+            .wait()
+            .expect("a subscriber of another key is declared");
+        assert!(!matching(), "CONTROL: a subscriber of another key");
+        let subscriber = reader
+            .declare_subscriber(key)
+            .wait()
+            .expect("a subscriber is declared");
+        assert!(matching());
+        subscriber
+            .undeclare()
+            .wait()
+            .expect("the subscriber is undeclared");
+        assert!(!matching(), "undeclared");
+        drop(other);
     });
 }

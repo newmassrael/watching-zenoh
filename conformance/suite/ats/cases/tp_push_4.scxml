@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-PUSH-4 (purposes/network.toml): a Put and a Del of an advanced publisher carry the timestamp
+  the user gave them.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_push_4"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_push_4_configuration.scxml"
+              as="Configuration"/>
+</scxml>

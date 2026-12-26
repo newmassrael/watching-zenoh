@@ -20,6 +20,8 @@
 
 #![cfg(feature = "tls-mbedtls")]
 
+use wz_test_panics as _;
+
 #[path = "../../wz-tls-mbedtls/tests/common/mod.rs"]
 mod common;
 

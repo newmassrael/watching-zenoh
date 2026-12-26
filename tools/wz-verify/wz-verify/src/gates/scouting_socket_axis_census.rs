@@ -44,7 +44,8 @@ pub const READS: Reads = Reads {
 };
 
 const LIB: &str = "crates/wz-runtime-tokio/src/lib.rs";
-const ANCHOR_ROOTS: [&str; 3] = [
+const ANCHOR_ROOTS: [&str; 4] = [
+    "crates/wz-runtime-posix/src",
     "crates/wz-runtime-tokio/src",
     "crates/wz-runtime-tokio/tests",
     "crates/wz-integration-tests/tests",
@@ -118,20 +119,20 @@ const VERDICTS: &[Verdict] = &[
     Verdict {
         axis: "bind",
         kind: Kind::NotE2e,
-        anchor: "the_commons_socket_keys_reach_the_multicast_sockets",
+        anchor: "a_link_sender_leaves_by_the_address_it_binds",
         why: "R2792: NOT MOVABLE ON THE SCOUTING PLANE. Every scouting construction passes `None` by judgement (`ScoutSocketArgs::as_socket_config`, `scouting_fanout`), because upstream's scouting sockets belong to the orchestrator and read no link locator; `bind` arrives only on the data-plane multicast socket, from `--multicast-locator`. There its witness reads the bound local address back from the kernel on ONE socket -- proof the bind happened, not an exchange between two ends, so no end-to-end claim is made.",
     },
     Verdict {
         axis: "dscp",
         kind: Kind::NotE2e,
-        anchor: "the_commons_socket_keys_reach_the_multicast_sockets",
-        why: "R2792: NOT MOVABLE ON THE SCOUTING PLANE, for the reason `bind` gives. On the data-plane multicast sockets its witness reads `IP_TOS` back from the kernel on BOTH constructors, asked and unasked -- proof the mark is set, but no datagram carrying it is observed on the wire, which is what a one-ended verdict would need (compare `ttl`'s IP_RECVTTL reader).",
+        anchor: "a_link_marks_what_it_sends_with_the_class_it_states",
+        why: "R2792: NOT MOVABLE ON THE SCOUTING PLANE, for the reason `bind` gives. On a data-plane link's two sockets its witness reads `IP_TOS` back from the kernel, asked and unasked -- proof the mark is set on the sender and on it alone, but no datagram carrying it is observed on the wire, which is what a one-ended verdict would need (compare `ttl`'s IP_RECVTTL reader).",
     },
     Verdict {
         axis: "link_requires_iface",
         kind: Kind::NotE2e,
-        anchor: "a_link_with_no_interface_is_refused_or_opened_as_the_snapshot_says",
-        why: "NOT MOVABLE ON THE SCOUTING PLANE: a scouting socket is not a link, so its fan-out builds the config with `false`, upstream's behaviour, whatever the snapshot says. On the data-plane link its witness opens a link with no interface under each value the build allows and sees it refused or opened -- a decision on ONE node, not an exchange between two ends, so no end-to-end claim is made.",
+        anchor: "a_links_refusals_come_before_either_socket",
+        why: "NOT MOVABLE ON THE SCOUTING PLANE: a scouting socket is not a link, so its fan-out builds the config with `false`, upstream's behaviour, whatever the snapshot says. On the data-plane link its witness sees a link with no interface refused where the config asks for one, before either of its sockets is made -- a decision on ONE node, not an exchange between two ends, so no end-to-end claim is made.",
     },
 ];
 
@@ -199,7 +200,7 @@ fn read_strict(corpus: &Corpus, path: &str) -> Result<Option<String>, String> {
 /// Every `fn` name declared anywhere an anchor may live.
 fn anchors_present(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
     let mut names = BTreeSet::new();
-    for path in corpus.entries().keys() {
+    for (path, _) in corpus.entries_in(&ANCHOR_ROOTS.map(|root| format!("{root}/**/*.rs"))) {
         let under = ANCHOR_ROOTS
             .iter()
             .any(|root| path.starts_with(&format!("{root}/")));

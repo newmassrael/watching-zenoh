@@ -39,10 +39,6 @@ pub trait TableGrowth {
     /// The rows of the members by a key, kept so a member is found without a scan.
     type Index<K: Hash + Eq>: RowIndex<K, Keys = Self::IndexKeys>;
 
-    /// The rows up to the table's bound `N`: laid out with the table ([`InlineRows`]), or taken
-    /// as a member first reaches them (`OnUseTable`).
-    type Fixed<T, const N: usize>: FixedRows<T>;
-
     /// The keys of the members' index, drawn from `entropy`, the session's one source, once for
     /// the table: nothing is drawn for a table that keeps no index, so a session whose tables do
     /// not grow draws what it drew before.
@@ -62,7 +58,6 @@ impl TableGrowth for FixedTable {
     type Rows<T> = [T; 0];
     type IndexKeys = NoKeys;
     type Index<K: Hash + Eq> = NoIndex<K>;
-    type Fixed<T, const N: usize> = InlineRows<T, N>;
 
     #[inline]
     fn draw_index_keys<E: EntropySource + ?Sized>(
@@ -87,84 +82,12 @@ impl TableGrowth for GrowingTable {
     type Rows<T> = alloc::vec::Vec<T>;
     type IndexKeys = crate::table_hasher::TableHasher;
     type Index<K: Hash + Eq> = crate::table_hasher::TableMap<K, usize>;
-    type Fixed<T, const N: usize> = InlineRows<T, N>;
 
     fn draw_index_keys<E: EntropySource + ?Sized>(
         entropy: &mut E,
     ) -> Result<Self::IndexKeys, EntropyUnavailable> {
         crate::table_hasher::TableHasher::draw(entropy)
     }
-}
-
-/// A table whose rows up to its bound are taken from the allocator as a member first reaches
-/// them, in the pages a slot map of the on-use policy keeps its rows in
-/// ([`PagedRows`](crate::on_use::PagedRows)), and past the bound grown as `G` grows: a group
-/// holds the rows of the members it has, not of the most it admits. A page is never moved, so a
-/// row keeps its place, and its index, while the table stands, as the rows laid out with the
-/// table do.
-#[cfg(feature = "alloc")]
-pub struct OnUseTable<G = FixedTable>(PhantomData<G>);
-
-#[cfg(feature = "alloc")]
-impl<G: TableGrowth> TableGrowth for OnUseTable<G> {
-    const GROWS: bool = G::GROWS;
-    type Rows<T> = G::Rows<T>;
-    type IndexKeys = G::IndexKeys;
-    type Index<K: Hash + Eq> = G::Index<K>;
-    type Fixed<T, const N: usize> = crate::on_use::PagedRows<T, N>;
-
-    #[inline]
-    fn draw_index_keys<E: EntropySource + ?Sized>(
-        entropy: &mut E,
-    ) -> Result<Self::IndexKeys, EntropyUnavailable> {
-        G::draw_index_keys(entropy)
-    }
-}
-
-/// The rows a table holds up to its bound ([`TableGrowth::Fixed`]), row `i` at index `i`, made
-/// in index order and never removed: a row keeps its index while the table stands.
-pub trait FixedRows<T>: Sized {
-    /// Whether the rows are made one by one as they are first reached ([`Self::make_with`]),
-    /// rather than all with the table: a constant, so a table whose rows are laid out with it
-    /// compiles no walk that makes them.
-    const ON_USE: bool;
-
-    /// Write the rows in `place`: every row of the bound, each written in its own cell by
-    /// `init`, where they are laid out with the table; none, `init` not called, where they are
-    /// made on use.
-    ///
-    /// # Safety
-    ///
-    /// `init` writes a whole `T` into the cell it is given.
-    unsafe fn init_in(place: &mut MaybeUninit<Self>, init: impl FnMut(&mut MaybeUninit<T>));
-
-    /// How many rows are made: rows `0` to it, less one.
-    fn made(&self) -> usize;
-
-    /// Row `at`, or `None` where it is not made.
-    fn get(&self, at: usize) -> Option<&T>;
-
-    /// Row `at` to change, or `None` where it is not made.
-    fn get_mut(&mut self, at: usize) -> Option<&mut T>;
-
-    /// The rows made, in index order.
-    fn iter<'r>(&'r self) -> impl Iterator<Item = &'r T>
-    where
-        T: 'r;
-
-    /// The rows made, in index order, to change.
-    fn iter_mut<'r>(&'r mut self) -> impl Iterator<Item = &'r mut T>
-    where
-        T: 'r;
-
-    /// Make the row after the last one made, written in its place by `init`, and return its
-    /// index; `None`, without calling `init`, past the bound or where the allocator refuses
-    /// the memory of its page.
-    ///
-    /// # Safety
-    ///
-    /// `init` writes a whole `T` into the cell it is given.
-    unsafe fn make_with(&mut self, init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize>;
 }
 
 /// Every row of a table's bound `N`, laid out inline with the table and made with it.
@@ -192,10 +115,16 @@ impl<T, const N: usize> Drop for InlineRows<T, N> {
 
 // Every walk reads the rows with their count read as data (`rows_of`), so it is one body whatever
 // the table's `N`, where the array's own is compiled to it.
-impl<T, const N: usize> FixedRows<T> for InlineRows<T, N> {
-    const ON_USE: bool = false;
-
-    unsafe fn init_in(place: &mut MaybeUninit<Self>, mut init: impl FnMut(&mut MaybeUninit<T>)) {
+impl<T, const N: usize> InlineRows<T, N> {
+    /// Write the rows in `place`, each in its own cell by `init`, in index order.
+    ///
+    /// # Safety
+    ///
+    /// `init` writes a whole `T` into the cell it is given.
+    pub unsafe fn init_in(
+        place: &mut MaybeUninit<Self>,
+        mut init: impl FnMut(&mut MaybeUninit<T>),
+    ) {
         let rows = place.as_mut_ptr().cast::<MaybeUninit<T>>();
         // SAFETY: `place` is storage for `N` rows side by side, the array's, each written by
         // `init`, the caller's contract; with all written the rows are whole.
@@ -206,42 +135,30 @@ impl<T, const N: usize> FixedRows<T> for InlineRows<T, N> {
         }
     }
 
-    #[inline]
-    fn made(&self) -> usize {
-        room::<N>()
-    }
-
     // A row by its index is read off the array, its bound a constant: one compare, where the walks
     // read the bound as data.
+    /// Row `at`, or `None` past the last.
     #[inline]
-    fn get(&self, at: usize) -> Option<&T> {
+    pub fn get(&self, at: usize) -> Option<&T> {
         self.0.get(at)
     }
 
+    /// Row `at` to change, or `None` past the last.
     #[inline]
-    fn get_mut(&mut self, at: usize) -> Option<&mut T> {
+    pub fn get_mut(&mut self, at: usize) -> Option<&mut T> {
         self.0.get_mut(at)
     }
 
+    /// The rows, in index order.
     #[inline]
-    fn iter<'r>(&'r self) -> impl Iterator<Item = &'r T>
-    where
-        T: 'r,
-    {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
         rows_of(&self.0).iter()
     }
 
+    /// The rows, in index order, to change.
     #[inline]
-    fn iter_mut<'r>(&'r mut self) -> impl Iterator<Item = &'r mut T>
-    where
-        T: 'r,
-    {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         rows_of_mut(&mut self.0).iter_mut()
-    }
-
-    #[inline]
-    unsafe fn make_with(&mut self, _init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize> {
-        None
     }
 }
 
@@ -474,8 +391,7 @@ mod tests {
         }
     }
 
-    /// A table that keeps no index draws nothing for it, laid out with the table or on use, even
-    /// of a source that gives nothing, so a session whose tables do not grow draws its zid, its
+    /// A table that keeps no index draws nothing for it, even of a source that gives nothing, so a session whose tables do not grow draws its zid, its
     /// keys and its nonces in the order it drew them before; a table that grows draws its two
     /// words once, and a source that gives nothing makes it none. Turned red by a fixed table's
     /// draw that asks the source anything (the session's later draws then move).
@@ -483,14 +399,11 @@ mod tests {
     fn only_a_table_that_grows_draws_the_keys_of_its_index() {
         let mut source = Counting::default();
         FixedTable::draw_index_keys(&mut source).expect("nothing to draw");
-        OnUseTable::<FixedTable>::draw_index_keys(&mut source).expect("nothing to draw");
         assert_eq!(source.asked, 0, "a table that keeps no index asks nothing");
         assert!(FixedTable::draw_index_keys(&mut Dry).is_ok());
 
         GrowingTable::draw_index_keys(&mut source).expect("the source gives");
         assert_eq!(source.asked, 16, "two words for the index");
-        OnUseTable::<GrowingTable>::draw_index_keys(&mut source).expect("the source gives");
-        assert_eq!(source.asked, 32);
         assert!(GrowingTable::draw_index_keys(&mut Dry).is_err());
     }
 

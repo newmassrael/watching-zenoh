@@ -30,7 +30,7 @@ impl Sent {
             options.kind,
             payload.len(),
             options.timestamp.map(|timestamp| timestamp.time),
-            options.source_info.map(|source| source.sn),
+            options.source_info.map(|source| source.sn()),
         ));
         Ok(payload.len())
     }
@@ -642,7 +642,7 @@ struct Numbers(Vec<Option<u32>>);
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 impl ReplyOut for Numbers {
     fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.0.push(parts.source_info.map(|source| source.sn));
+        self.0.push(parts.source_info.map(|source| source.sn()));
         Ok(())
     }
     fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), ReplyError> {
@@ -775,7 +775,7 @@ impl SampleKeep for KeptStamps {
         self.0
             .lock()
             .unwrap()
-            .push((timestamp.time, source_info.map(|source| source.sn)));
+            .push((timestamp.time, source_info.map(|source| source.sn())));
     }
 }
 

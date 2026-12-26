@@ -11,7 +11,9 @@
 use core::ptr::NonNull;
 
 use crate::last_timestamp::SessionTime;
+#[cfg(feature = "publisher-settings")]
 use crate::session::EngineHold;
+#[cfg(feature = "publisher-settings")]
 use crate::session_places::PicoPlaces;
 
 /// What a session keeps for this ABI's entities; see the module doc.
@@ -24,8 +26,8 @@ pub(crate) struct SessionValue {
 }
 
 impl SessionValue {
-    /// A session's value with no time given yet: what its places make in its place
-    /// (`PicoPlaces::make_value`).
+    /// A session's value with no time given yet: what its places make in its place as the session's
+    /// open lends them (`crate::session_places`).
     pub(crate) const fn new() -> Self {
         Self {
             time: SessionTime::new(),
@@ -34,31 +36,22 @@ impl SessionValue {
         }
     }
 
-    /// The session's value, made and kept in its place in `engine`'s session for the session's
-    /// life. `None` when the session keeps no place for it, or keeps one already.
-    pub(crate) fn keep_in(engine: &EngineHold) -> Option<&Self> {
-        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::make_value)?;
-        // SAFETY: made in its place, which stands while the session's places do, so while the
-        // engine `engine` holds does.
-        Some(unsafe { at.as_ref() })
-    }
-
-    /// The value `engine`'s session keeps ([`Self::keep_in`]), borrowed while it is held.
+    /// The value `engine`'s session keeps, borrowed while it is held.
     #[cfg(feature = "publisher-settings")]
-    pub(crate) fn of(engine: &EngineHold) -> Option<&Self> {
-        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::value)?;
-        // SAFETY: the value the session's places keep (`keep_in`) stands while they do, so while
-        // the engine `engine` holds does.
-        Some(unsafe { at.as_ref() })
+    pub(crate) fn of(engine: &EngineHold) -> &Self {
+        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::value);
+        // SAFETY: the value the session's places keep stands while they do, so while the engine
+        // `engine` holds does.
+        unsafe { at.as_ref() }
     }
 
     /// The value the session whose write filter's row `held` lends keeps ([`Self::of`]), read
     /// under that hold, borrowed while the row is lent.
     #[cfg(wz_publisher_record)]
-    pub(crate) fn in_held<'a>(held: &crate::session::HeldFilter<'a>) -> Option<&'a Self> {
-        let at = held.places().value_at()?;
+    pub(crate) fn in_held<'a>(held: &crate::session::HeldFilter<'a>) -> &'a Self {
+        let at = held.places().value_at();
         // SAFETY: as in [`Self::of`]: the places stand while the engine whose hold lends them does.
-        Some(unsafe { at.as_ref() })
+        unsafe { at.as_ref() }
     }
 
     /// The lock the session's publishers' records are read and changed under, taken with no other
@@ -84,8 +77,13 @@ pub(crate) struct TimeHold(NonNull<SessionTime>);
 impl TimeHold {
     /// The times `value` keeps. What is made lies in the handle of the value's session, or in an
     /// entity of it, each of which reads it only while it holds the engine that keeps the value.
-    pub(crate) fn of(value: &SessionValue) -> Self {
-        Self(NonNull::from(&value.time))
+    ///
+    /// # Safety
+    /// `value` is the place of a session's value, whose memory stands while what holds the answer
+    /// does; the value is made there, with its session's tables, before the times are read.
+    pub(crate) unsafe fn of(value: NonNull<SessionValue>) -> Self {
+        // SAFETY: the caller's: the field lies in the place, which is not null.
+        Self(unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*value.as_ptr()).time)) })
     }
 }
 

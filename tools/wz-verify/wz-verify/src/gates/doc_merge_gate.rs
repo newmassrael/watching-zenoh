@@ -361,7 +361,7 @@ fn graded(rel: &str) -> bool {
 /// Every graded file of the tree, path to text.
 fn population(corpus: &Corpus) -> Result<BTreeMap<String, &str>, String> {
     let mut tree = BTreeMap::new();
-    for (rel, entry) in corpus.entries() {
+    for (rel, entry) in corpus.entries_in(&["crates/**/*.rs"]) {
         if !entry.is_blob() || !rel.starts_with("crates/") || !graded(rel) {
             continue;
         }

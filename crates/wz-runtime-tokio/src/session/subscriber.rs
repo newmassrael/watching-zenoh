@@ -33,8 +33,6 @@ pub struct SubscribeOptions {
     /// Whether the callback sees the timestamp of a sample, when the declaration says: see
     /// [`Self::with_expose_timestamp`].
     expose_timestamp: Option<bool>,
-    /// What a full delivery lane does, when the declaration says: see [`Self::with_overload`].
-    overload: Option<wz_session_core::policy::SubscriberOverload>,
     /// The links the entity is limited to: see [`Self::with_links`].
     links: wz_session_core::link_restriction::RowLinks,
 }
@@ -94,9 +92,8 @@ impl SubscribeOptions {
     }
 
     /// Hand the subscriber's `UndeclareSubscriber` `key` to name beside its id
-    /// as the session's `retraction-naming` gives it: not at all under `none`
-    /// (beside an empty key, as zenoh's session writes it), `key` under
-    /// `declared`, the whole key under `whole`.
+    /// as the session's `retraction-naming` gives it: not at all under `none`,
+    /// `key` under `declared`.
     ///
     /// Off by default because zenoh's session retracts by id alone; zenoh-pico
     /// attaches the key in every mode but client
@@ -137,36 +134,6 @@ impl SubscribeOptions {
     pub fn expose_timestamp_by(&self, policy: &wz_session_core::policy::SessionPolicy) -> bool {
         self.expose_timestamp
             .unwrap_or_else(|| wz_session_core::timestamp_visibility::exposed_by(policy))
-    }
-
-    /// What the delivery lane of an OFFLOADED subscriber does when it is full: `block` makes the
-    /// session wait for room, so no sample is lost and a slow callback slows the session; `reject`
-    /// refuses the sample, so the session is never held and the sample is lost and counted;
-    /// `keep-latest` admits it and takes out the newest samples already queued until it fits, so
-    /// the session is never held and the newest sample is the one that is kept. Only
-    /// [`Session::declare_subscriber_offloaded`] reads it: a plain subscriber's callback runs inline
-    /// and has no lane.
-    ///
-    /// What a declaration that does not say gets is the `subscriber-overload` policy of the
-    /// session it is declared on ([`Self::overload_by`]), which is `block`, upstream's behaviour,
-    /// unless the session's snapshot states `reject` or `keep-latest`.
-    pub fn with_overload(mut self, overload: wz_session_core::policy::SubscriberOverload) -> Self {
-        self.overload = Some(overload);
-        self
-    }
-
-    /// What the declaration says a full lane does, or `None` when it leaves it to the session.
-    pub fn overload(&self) -> Option<wz_session_core::policy::SubscriberOverload> {
-        self.overload
-    }
-
-    /// What a full lane does, on a session whose snapshot is `policy`.
-    pub fn overload_by(
-        &self,
-        policy: &wz_session_core::policy::SessionPolicy,
-    ) -> wz_session_core::policy::SubscriberOverload {
-        self.overload
-            .unwrap_or_else(|| policy.subscriber_overload())
     }
 }
 

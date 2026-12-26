@@ -268,6 +268,14 @@ never as wz PARTIAL. The row is held both ways, as the decode differential holds
 disagreements (`scripts/run-ci.sh:20250-20256`): a pico-defect row whose cell stops diverging is
 red (zenoh-pico fixed it at a pin move, and wz is now the one that differs or the row is stale).
 
+Where a session's policy decides the behaviour, the row ends with `switched by`, the policy and the
+value that keeps the promise. The policy then defaults to that value, keeps zenoh-pico's own in
+`[policy.original_default]` and names the row in `defect` (`deploy/wz-config.toml`), so a program
+that wants zenoh-pico's behaviour states it and one that states nothing never runs the defect. A
+policy with no such row defaults to zenoh-pico's own value, and each departure from it is refused:
+the default without a `defect` by `wz_config.py`, the row and the policy that do not name each other
+by this gate's `--check`.
+
 A behaviour wz has on purpose is a policy that is off by default
 (`docs/design/behaviour-capabilities-as-policies.md`, section 1: upstream's behaviour by default,
 wz's own when the session's policy asks). Its cells are run with the policy at its default (records
@@ -288,7 +296,8 @@ the landing queue's text merge is enough and no merge driver is declared for the
   4.3); `pico-defect` followed by zenoh-pico's place in the anchor form the tree cites it by (the
   path under `vendor/zenoh-pico` in backticks, `@`, a text of that file in backticks), `against` and
   the promise it breaks in the same form (under `vendor/zenoh-pico/include` or `vendor/zenoh-pico/docs`,
-  or a path of zenoh-c or of zenoh), and `by <path>::<test>` (4.5);
+  or a path of zenoh-c or of zenoh), and `by <path>::<test>`, with ``switched by `<policy>` =
+  `<value>` `` after it where a policy decides the behaviour (4.5);
   `exempt <reason>`. The test's file must exist and name both the test and the function.
 - `deploy/capi-pico-differential/not-compared.toml`: one row a function or a value of an option (3.4)
   not yet compared, `"<name>" = "not compared"`.
@@ -315,6 +324,8 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
   not in the header or document it names. The text of a promise of zenoh-c or of zenoh is looked up in
   the pinned checkout by the gate that resolves every such citation of the tree
   (`scripts/wz-verify.sh upstream_citation_anchor_gate`, Layer Z), and this one holds its form;
+- a `pico-defect` row is switched by a policy that is not declared, that defaults to another value than
+  the row's or that does not name the row, or a policy's `defect` names no such row (4.5);
 - a value of an option has a row in neither table, as for a function (3.4);
 - a comment of a source under `crates` names a cell (`cell` and the row's key in backticks) no row has.
 
@@ -558,10 +569,11 @@ child that did not end by itself. A cell whose row exempts it is not run.
 
 The makers are the families' and grow by family: text, bytes, unsigned and signed values, ids and
 out values, every owned type's gravestone, moved-from and dropped states, and the live, empty and
-one-byte values of strings, slices and payloads. A reply error's live states are unmade and say so,
-as is a length past its buffer (`LENGTH_OF`, the first of the roles of 3.2): neither library owns
-that memory, so such a cell is an exemption row, never a comparison. The class of options with a
-member out of its range puts every member of an enum's type past its enum, read from the headers with
+one-byte values of strings, slices and payloads. What only a session hands a program (a sample, a
+reply and its error, a link, a transport, their events) the session of the cell's world makes, a
+scouted hello a responder on the loopback. A length past its buffer is unmade and says so
+(`LENGTH_OF`, the first of the roles of 3.2): neither library owns that memory, so such a cell is an
+exemption row, never a comparison. The class of options with a member out of its range puts every member of an enum's type past its enum, read from the headers with
 the preprocessor condition each stands under; a struct with none has that class unmade.
 
 A session, and what one declares, are made in the cell's own world until step 6 brings the
@@ -614,6 +626,32 @@ under a key of no text; it answers the declarations of an events listener on a c
 internal `Z_SYNC_GROUP_CLOSED`, 6, which a program that tests for a negative code reads as success; a
 session's own put and delete, and its list of links, work on after `z_close`; and several refusals
 leave a moved value with a program told not to use it again.
+
+The 103 functions that answer by a callback came next: the closures of eleven kinds, the lists of
+links, transports and nodes, the matching and miss listeners, and the constructors that keep a
+deleter. What they moved in wz: a string made of the caller's buffer runs its deleter when the call
+is refused, as a payload and a slice did (4.3, a moved value is consumed on every path); the lists of
+a value that holds no session answer `Z_EINVAL`, where a null loan and it had been answered by one
+code; and a miss listener of a subscriber whose session closed is refused with zenoh-pico's own
+`Z_ERR_CANCELLED`. The context of a closure is not a moved value until the closure is made, so a
+constructor refused for want of a place leaves it with the program. What stays apart is zenoh-pico's:
+its two lists of nodes go by the session's own role, not the node's; the lists go on after
+`z_close`; it calls a closure that holds no function; a miss listener of no subscriber leaves the
+closure moved to it; and its check of a payload or a string of no bytes it made says there is none,
+after it answered that the making succeeded. zenoh-c's check answers the same, against its own text of
+a check and of a creation, so there wz keeps to the text and is apart from both libraries.
+
+The 77 functions that answer a state came next, with the five of an error reply: what a sample, a
+query, a reply, a Hello, a link, a transport and an entity say of themselves. What they moved in wz:
+a publisher and a querier keep their key past `z_close` and match nothing there, and every entity of
+a closed session has the null id; a query of no parameters answers the null view; a string array of
+no strings is the null array, which its check answers false of, as zenoh-pico's and zenoh-c's are,
+where wz had made it a handle; a matching status or a cancel asked of a value that holds nothing is
+`Z_EINVAL`, where a null loan and it had been answered by one code; and a payload or a slice of a
+length no object has is refused, where a payload had answered another length. What stays apart is
+zenoh-pico's: it lends a reply's sample or error whichever the reply holds, calls a reply no
+queryable made one answered with an OK, sends a reply on the key of no text to a query that takes
+any, and says an error reply of no byte it copied is not valid.
 
 ## 10. What each part would have caught, and what it still would not
 

@@ -196,7 +196,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let group = reading.group;
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
-    let scouting = if reading.open.connect.is_empty() && reading.open.listen.is_none() {
+    let scouting = if reading.open.dials == 0 && reading.open.listen.is_none() {
         Scouting::OnlyWay
     } else {
         Scouting::Off
@@ -390,27 +390,6 @@ mod tests {
         );
     }
 
-    /// A config whose policies the build refuses is refused with the open's code and reason. Only
-    /// a build with the policy doors holds a statement to refuse.
-    #[cfg(feature = "config-policy")]
-    #[test]
-    fn a_config_whose_policies_the_open_refuses_is_refused() {
-        use crate::config_policy::{Against, PolicyStatements};
-        let refused = match PolicyStatements::against_the_resolution() {
-            Against::Refused(refused) => refused,
-            // A build whose every value the resolution admits refuses no statement to the open.
-            Against::Admitted(admitted) => {
-                assert!(crate::session::resolve_policy(&admitted).is_ok());
-                return;
-            }
-        };
-        let mut cfg = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447")]);
-        cfg.policies = refused;
-        let (code, reason) = requirement_of(&cfg).unwrap_err();
-        assert_eq!(code, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(reason.contains("policy"), "{reason}");
-    }
-
     #[test]
     fn no_locator_is_a_scout_or_the_open_refusal() {
         let got = requirement_of(&config(&[]));
@@ -585,7 +564,7 @@ mod tests {
         let joining = |endpoint: &str| {
             let mut cfg = config(&[(Z_CONFIG_CONNECT_KEY, endpoint)]);
             cfg.policies
-                .state_policy("connect-joins-group", "on")
+                .state_policy(b"connect-joins-group", b"on")
                 .expect("a build with the capability allows the policy on");
             requirement_of(&cfg)
         };

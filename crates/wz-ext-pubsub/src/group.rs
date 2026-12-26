@@ -45,3 +45,29 @@ pub fn event_publish_options(priority: Priority, locality: Locality) -> PublishO
     let _ = priority;
     opts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group's events carry the priority it states only where that departs from the default: a
+    /// group of the default publishes a put's own options, with no extension a default publisher
+    /// does not send, and every group publishes to the locality it is handed. Turned red by a
+    /// default written out, a stated priority dropped, or a locality left at the put's.
+    #[test]
+    fn an_events_options_carry_the_priority_only_where_it_departs_from_the_default() {
+        let plain = PublishOptions::put();
+        let default = event_publish_options(Priority::DEFAULT, Locality::Any);
+        assert_eq!(default.allowed_destination, Locality::Any);
+        assert_eq!(default.reliability, plain.reliability);
+        let stated = event_publish_options(Priority::InteractiveHigh, Locality::Remote);
+        assert_eq!(stated.allowed_destination, Locality::Remote);
+        #[cfg(feature = "pubsub-qos")]
+        {
+            assert!(plain.qos.is_none(), "CONTROL: a put states no qos");
+            assert!(default.qos.is_none(), "the default is not written out");
+            let qos = stated.qos.expect("a stated priority is carried");
+            assert_eq!(qos.priority(), Priority::InteractiveHigh);
+        }
+    }
+}

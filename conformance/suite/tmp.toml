@@ -33,6 +33,9 @@
 # The rules:
 #   * the lower tester opens with `hello`, and the upper tester answers with `hello-reply`;
 #     until a `hello-reply` that refuses nothing, no other message is sent;
+#   * a codec skips a field it does not know, so an upper tester of an older version would answer
+#     `ok` to a request without having done what its new parameter asks: `version` goes up with
+#     any change to what a message carries, one more optional parameter of a primitive included;
 #   * every `command`, `reset` and `run-procedure` carries a sequence number: 1 for the first
 #     after the `hello-reply`, then one more than the last, a `reset` taking a number as a
 #     command does and the numbering going on after it;
@@ -44,8 +47,10 @@
 #     result `sequence` and not done;
 #   * handles are the upper tester's: it gives one in the confirm of a request that makes an
 #     entity, and the lower tester names the entity by it; a wire identifier is never a handle;
-#     a handle is a number from 1, and no number is given twice after a `hello`, a `reset`
-#     included;
+#     the first entity after a `hello` has the handle 1 and each one after it the next number,
+#     a query received being one of them, so that the lower tester knows the handle a confirm
+#     carries and no number is given twice, a `reset` included; a request that makes no entity
+#     takes no number;
 #   * an `indication` carries the instant the upper tester observed it, by its own monotonic clock
 #     in nanoseconds; the upper tester counts nothing, the executor does;
 #   * `reset` returns every session and every entity of the implementation and leaves it idle;
@@ -58,7 +63,7 @@
 
 format = "wz-conformance-tmp"
 format_version = 2
-version = 3
+version = 5
 encoding = "cbor"
 stream_length_prefix = "u32-be"
 
@@ -109,6 +114,8 @@ fields = [
     { name = "handle", type = "uint", optional = true },
     { name = "detail", type = "text", optional = true },
     { name = "answer", type = "bytes", optional = true },
+    { name = "timestamp-time", type = "uint", optional = true },
+    { name = "timestamp-id", type = "bytes", optional = true },
 ]
 
 [[message]]

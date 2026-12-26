@@ -718,6 +718,10 @@ impl Told {
 /// The byte C's zid is four of.
 const C_ZID: u8 = 0xc3;
 
+/// The zid byte of A, the face M holds before C's.
+#[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
+const A_ZID: u8 = 0xb2;
+
 /// Where `bytes` first stand in `written`.
 fn first_of(written: &[u8], bytes: &[u8]) -> Option<usize> {
     written.windows(bytes.len()).position(|at| at == bytes)
@@ -859,13 +863,13 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
         let _c = told.joined(&sim);
         sim.turns_until("M to hold C", || told.m.faces_up() == 2);
         assert_eq!(
-            told.m.held_behind_a_decided_write(),
+            told.m.held_behind_a_write_of_all_owed(),
             Some(1),
             "seed {seed:#x}: A's link alone"
         );
         super::sim::room_again(told.a_end);
         assert_eq!(
-            told.m.held_behind_a_decided_write(),
+            told.m.held_behind_a_write_of_all_owed(),
             Some(0),
             "seed {seed:#x}: the list went"
         );
@@ -1027,6 +1031,52 @@ fn a_put_the_reader_makes_goes_behind_the_list_it_writes() {
     });
 }
 
+/// A put M's own reader makes that finds A's link held behind a list another thread writes before the
+/// reader looks for it goes out behind that list: the link has the room the put was held back from,
+/// though no list is left to write. Turned red by a send of the reader refused where it wrote no
+/// list itself (`Session::passes_until_room`): A never hears the answer.
+#[cfg(all(wz_send_waits, not(wz_told_at_once)))]
+#[test]
+fn a_put_the_reader_makes_goes_behind_the_list_another_thread_writes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        let session = crate::EngineHold::downgrade(told.m.holder());
+        let a_end = told.a_end;
+        told.m
+            .declare_entity_on_wire(
+                "demo/gossip/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let m = session.upgrade().expect("the session reading the sample");
+                        super::sim::room_again(a_end);
+                        let writer = session;
+                        m.takes.found_no_room.set(Box::new(move || {
+                            let m = writer.upgrade().expect("the session reading the sample");
+                            put(&m, b"beside");
+                        }));
+                        put(&m, b"answered");
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        put(&told._a, b"up");
+        sim.turns_to_rest();
+        let heard = told.heard.lock().clone();
+        let at = |text: &[u8]| heard.iter().position(|one| one == text);
+        let beside = at(b"beside").expect("CONTROL: the list was written before the answer looked");
+        let answered = at(b"answered").expect("A hears the answer");
+        assert!(beside < answered, "seed {seed:#x}: {heard:?}");
+    });
+}
+
 /// A router made while a face is owed a list holds back no send of the router's behind it: the
 /// session's gossip speaks no more, so the list it owed A is no one's to write. Turned red by a
 /// list left owed as the router is made (`Replays::quiet_replays`), or by a link left held for one
@@ -1070,7 +1120,7 @@ mod searches {
         let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
         let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
         let m_at = m_at.parse().expect("an address");
-        let a = dialling(sim, 3, 0xb2, m_at);
+        let a = dialling(sim, 3, A_ZID, m_at);
         sim.turns_until("M to hold A", || m.faces_up() == 1);
         sim.turns_to_rest();
         sim.record_writes_from(host(2));
@@ -1083,11 +1133,13 @@ mod searches {
     }
 
     /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
-    /// before it. The put sleeps until C answered M's first message, the last M waits for, so the
+    /// before it: on A's own link, and before any byte of the put went to C, whose node may pass it
+    /// on to A at once. The put sleeps until C answered M's first message, the last M waits for, so the
     /// schedules searched are those in which M takes C's face up and tells A. The CONTROL is that
     /// among the schedules the put reached C and that it missed it.
     /// Turned red by a face up before the lists its coming up makes are its neighbours' debts
-    /// (`Session::gossip_owes_faces` left to a later hold of the session).
+    /// (`Session::gossip_owes_faces` left to a later hold of the session), and by a look that tells
+    /// C all it is owed and leaves A's list to A's next turn (`Session::tell_older_lists`).
     #[test]
     fn a_put_that_meets_a_new_face_stands_behind_the_list_that_names_it() {
         let seen: Arc<[AtomicUsize; 2]> = Arc::default();
@@ -1128,6 +1180,18 @@ mod searches {
                 !reached_c || list < data,
                 "the put at byte {data} overtook the list at {list}"
             );
+            let writes = sim.recorded_in_order();
+            let wrote = |stream: usize, bytes: &[u8]| {
+                writes
+                    .iter()
+                    .position(|(to, written)| *to == stream && first_of(written, bytes).is_some())
+            };
+            let (told_a, sent_c) = (wrote(0, &[C_ZID; 4]), wrote(1, b"beside"));
+            assert_told_oldest_first(&writes);
+            assert!(
+                sent_c.is_none_or(|sent| told_a.is_some_and(|told| told < sent)),
+                "the put went to C by write {sent_c:?}, A was told of C by write {told_a:?}"
+            );
         });
         for (at, reached) in ["missed C", "reached C"].iter().enumerate() {
             assert!(
@@ -1135,5 +1199,66 @@ mod searches {
                 "CONTROL: a schedule's put {reached}"
             );
         }
+    }
+
+    /// Of M's writes, A's list goes before C's own, which opens C's face to every send: a send of
+    /// any thread that finds C open finds A told of C.
+    fn assert_told_oldest_first(writes: &[(usize, Vec<u8>)]) {
+        let told = |stream: usize, of: u8| {
+            writes
+                .iter()
+                .position(|(to, bytes)| *to == stream && first_of(bytes, &[of; 4]).is_some())
+        };
+        let a = told(0, C_ZID).expect("A is told of C");
+        let c = told(1, A_ZID).expect("C is told of A");
+        assert!(a < c, "C's list was write {c}, A's was write {a}");
+    }
+
+    /// A declaration writes the faces what they are owed before its own message, their lists too,
+    /// and wherever it meets C's face C is told no list before A is. The CONTROL is that a schedule
+    /// decided the declaration with C's face up and its list still owed. Turned red by a plan's
+    /// decision that writes the list of a face whose place is free while another send holds an
+    /// older face's (`Session::write_told_decided`).
+    #[cfg(wz_plans)]
+    #[test]
+    fn a_declaration_that_meets_a_new_face_tells_no_list_before_the_older_faces() {
+        let met = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&met);
+        every_schedule(move |sim| {
+            let (m, _a, m_at) = m_and_a(sim);
+            let m: &IpEngine = &m;
+            let answered = Arc::new(Parker::new());
+            let mut since_m_spoke = 0;
+            sim.beside_stream_writes({
+                let answered = Arc::clone(&answered);
+                move || {
+                    if !recorded_beside().is_empty() {
+                        since_m_spoke += 1;
+                    }
+                    if since_m_spoke == 2 {
+                        answered.unpark();
+                    }
+                }
+            });
+            let counted = &counted;
+            let (_c, _heard) = scope(|threads| {
+                let declaring = threads.spawn(move || {
+                    answered.park();
+                    if m.lists_owed() == 2 {
+                        counted.fetch_add(1, Ordering::Relaxed);
+                    }
+                    hearing(m)
+                });
+                let c = dialling(sim, 4, C_ZID, m_at);
+                sim.turns_until("M to hold C beside the declaration", || m.faces_up() == 2);
+                (c, declaring.join())
+            });
+            sim.turns_to_rest();
+            assert_told_oldest_first(&sim.recorded_in_order());
+        });
+        assert!(
+            met.load(Ordering::Relaxed) > 0,
+            "CONTROL: a schedule declares while both lists are owed"
+        );
     }
 }

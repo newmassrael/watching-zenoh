@@ -24,7 +24,7 @@ use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
 use crate::link::BoxedLinkDriver;
-use crate::link::SessionRuntime;
+use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
@@ -115,8 +115,8 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`). A build
 /// without `lease-expiry-close` has no Close to write and raises `quiet` always.
-fn failing_event(
-    params: &crate::session_init_params::SessionInitParams,
+fn failing_event<P: core::borrow::Borrow<crate::policy::SessionPolicy>, M>(
+    params: &crate::session_init_params::SessionInitParams<P, M>,
     writable: bool,
     quiet: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) -> crate::session_fsm_unicast::SessionFsmUnicastEvent {
@@ -914,10 +914,31 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
     if judge_refused(actions.params.policy.handshake_stray_message()) == Verdict::Reject {
+        note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;
     }
     DriverLoopOutcome::HandshakeStrayIgnored
+}
+
+/// Tell the session its handshake ended on an answer this end refused, where `outcome` names one
+/// the reason of its Close does not say apart: an InitAck past the sizes offered, and a message out
+/// of its step. Told before the machine is handed the end, whose own cause then finds it told; any
+/// other outcome tells nothing here.
+#[cfg(feature = "codec-frame")]
+fn note_refused<R: SessionRuntime, T: TimeSource>(
+    outcome: &DriverLoopOutcome,
+    actions: &SessionLinkActions<R, T>,
+) {
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::transport_refusal::HandshakeLoss;
+    let how = match outcome {
+        #[cfg(feature = "codec-init-body")]
+        DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
+        _ => return,
+    };
+    actions.note_end(LinkCause::new(LinkCauseKind::Other, 0), how);
 }
 
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
@@ -960,6 +981,7 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     };
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
+    note_refused(&outcome, actions);
     Some((outcome, decided, unit.len()))
 }
 
@@ -1250,9 +1272,9 @@ impl DatagramReader {
     }
 
     /// Whether the dispatch of the datagram last lent, `len` bytes long, stopped at its end, where
-    /// its last record is a Query left for the host
+    /// its last record is one left for the host
     /// ([`EventSink::ask_place`](crate::driver_loop::EventSink::ask_place)): the stop is then let
-    /// go of, for a link whose datagram lies unwritten until that Query is handed and need not lend
+    /// go of, for a link whose datagram lies unwritten until that record is handed and need not lend
     /// it again. Never of a batch inflated into a buffer of the reader's own, which the reader keeps
     /// for as long as the stop stands, nor with no allocator.
     #[inline]
@@ -1402,17 +1424,6 @@ pub fn dispatch_datagram<
         on_event,
     )
 }
-
-/// The frame a datagram lies in, where its link hands it up as shareable storage
-/// (`rx-shared-bytes`): the walk carries it to every record it lends
-/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
-/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
-/// bytes and for a batch inflated into a buffer of its own.
-#[cfg(feature = "rx-shared-bytes")]
-pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
-/// The frame a datagram lies in: nothing, in a build that shares no frame.
-#[cfg(not(feature = "rx-shared-bytes"))]
-pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// A datagram a link lends the receive: its bytes, the frame they lie in ([`UnitFrame`]), and
 /// whether the link keeps it where it lies.
@@ -1925,6 +1936,17 @@ where
         reliable, sn, more, ..
     } = head;
     if leaves_last_fragment(step.may_stop, more, on_event) {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
+    if crate::caps::REJOINS_PAST_A_STORE
+        && leaves_long_request(
+            step.may_stop,
+            more,
+            rejoin.staged(reliable),
+            unit.len().saturating_sub(payload_at),
+            on_event,
+        )
+    {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     let follows = match admit_fragment(read_for, engine, &head, step.received_ms, on_event) {
@@ -2639,6 +2661,36 @@ fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop && !more && on_event.leaves_request()
 }
 
+/// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
+/// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
+/// other message is asked of, so the read of a peer's answers goes on past one, and a build that
+/// reads no Request leaves none.
+#[cfg(feature = "reassembly")]
+fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    staged: &[u8],
+    last: usize,
+    on_event: &mut F,
+) -> bool {
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    {
+        /// The bits of a network message's first byte that name it.
+        const ID: u8 = 0x1f;
+        may_stop
+            && !more
+            && staged
+                .first()
+                .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
+            && on_event.leaves_long_request(staged.len().saturating_add(last))
+    }
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+    {
+        let _ = (may_stop, more, staged, last, on_event);
+        false
+    }
+}
+
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
 /// slot from where it lies ([`dispatch_datagram_reassembling`]).
 // Cold and out of line: a datagram's unit is a Frame on the traffic's path, and inlined the stage
@@ -2734,6 +2786,17 @@ where
             &mut crate::face_read::walk::Around(on_event),
         );
         return (DatagramPath::FragmentClosed, unit.len(), false);
+    }
+    if crate::caps::REJOINS_PAST_A_STORE
+        && leaves_long_request(
+            may_stop,
+            more,
+            reasm.staged(&plan),
+            fragment.payload.len(),
+            on_event,
+        )
+    {
+        return (DatagramPath::FragmentInPlace, 0, true);
     }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
@@ -3628,7 +3691,8 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
     // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
     #[cfg(feature = "session-reconnect")]
     let _ = actions.send_owed_retractions();
-    // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
+    // The KeepAlive the tick owes, or one owed since its link had no room, which is tried at each
+    // turn and not woken for.
     if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) == Some(Ok(())) {
         crate::lease::KeepAliveCheckOutcome::Emitted
     } else {
@@ -3637,11 +3701,12 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
-/// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
-/// for a driver that read the deadlines to know whether to wake. The KeepAlive alone is sent under
-/// `sink`'s hold ([`crate::driver_loop::EventSink::sends`]), which a tick the line spoke in does
-/// not ask for, and which it waits for a bounded while in the hold's line: one that finds it held
-/// past that is owed, as one its link had no room for.
+/// found ([`keepalive_deadlines`]), for a driver that read the deadlines to know whether to wake: a
+/// tick that ended with the line silent owes a KeepAlive, which its caller sends in the same turn
+/// (`SessionLinkActions::send_owed_keep_alive`, the one send of a KeepAlive the timers make), and
+/// one the line spoke in owes none. `Emitted` for a KeepAlive of the companion's alone, whose line
+/// is told apart and which is sent here under `sink`'s hold
+/// ([`crate::driver_loop::EventSink::sends`]).
 #[cfg(feature = "transport-keepalive")]
 pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -3653,55 +3718,39 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     if !actions.link.tx.transport_available.is_open() || deadlines.earliest().is_none() {
         return K::Inactive;
     }
-    let mut emitted = false;
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
     let tick_ended = deadlines
         .link
         .is_some_and(|due_ms| take_keepalive_due(actions, &deadlines, due_ms, now_ms));
     if tick_ended {
-        let mut refused = None;
-        let silent = actions
-            .link
-            .tx
-            .transmitted
-            .end_tick(|| refused = actions.send_keep_alive(sink).err());
-        // A KeepAlive its link had no room for, or found held, stays owed to a later turn
-        // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
-        // sent owes none.
         crate::runtime_cell::FlagCell::store(
             &actions.link.tx.keep_alive_owed,
-            silent
-                && matches!(
-                    refused,
-                    Some(
-                        crate::send_wire_error::SendWireError::NoRoom
-                            | crate::send_wire_error::SendWireError::HeldConduit
-                    )
-                ),
+            !actions.link.tx.transmitted.take(),
             core::sync::atomic::Ordering::Relaxed,
         );
-        emitted = silent && refused.is_none();
     }
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if deadlines.companion.is_some_and(|due_ms| now_ms >= due_ms) {
         // Tried, as the link's own is: a companion's that found the link held is due still.
+        let mut emitted = false;
         sink.sends(
             false,
             crate::thin_call::Step::new(&mut || {
-                emitted |= actions
+                emitted = actions
                     .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
                     .is_ok();
             }),
         );
+        if emitted {
+            return K::Emitted;
+        }
     }
-    if emitted {
-        K::Emitted
-    } else {
-        K::WithinInterval
-    }
+    #[cfg(not(feature = "link-wire-reports"))]
+    let _ = sink;
+    K::WithinInterval
 }
 
 /// Whether the session paces its keep-alives after the link's last send (`keep-alive-pace`), which
@@ -3800,8 +3849,8 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     sink.sends(
         true,
         crate::thin_call::Step::new(&mut || {
-            if let Some((cause, peer_close)) = end_cause_of(event) {
-                engine.policy().actions().note_end(cause, peer_close);
+            if let Some((cause, how)) = end_cause_of(event) {
+                engine.policy().actions().note_end(cause, how);
             }
             let before = engine.get_current_state();
             engine.process_event(event);
@@ -3825,21 +3874,25 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the peer's Close, and a message this side refused,
-/// which it closes the link for; and whether it is the peer's Close, which the session's record
-/// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// which it closes the link for; and how a handshake it ends ended, which tells the peer's Close
+/// apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
-) -> Option<(crate::link::LinkCause, bool)> {
+) -> Option<(
+    crate::link::LinkCause,
+    crate::transport_refusal::HandshakeLoss,
+)> {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let (kind, peer_close) = match event {
-        E::PeerClose => (LinkCauseKind::ClosedByPeer, true),
-        E::FramingError => (LinkCauseKind::Other, false),
+    use crate::transport_refusal::HandshakeLoss;
+    let (kind, how) = match event {
+        E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
+        E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         _ => return None,
     };
-    Some((LinkCause::new(kind, 0), peer_close))
+    Some((LinkCause::new(kind, 0), how))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -4110,21 +4163,17 @@ mod mandatory_extension_seam_tests {
         );
     }
 
-    /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
-    /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
-    /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
-    /// both, by zenoh-pico's rules and by the build's. Turned red by a seam that judges a Reply's
-    /// chain by the `M` bit alone, or by the build's rule and not the one it is handed, or by a
-    /// chain hook that asks the Reply's rule only beside C33's rules.
+    /// A batch whose Response carries a Reply with an extension that is not mandatory is admitted at
+    /// the seam as the same Reply without one is, and refused where the extension is mandatory, by
+    /// zenoh-pico's rules and by the build's. Turned red by a seam that refuses a Reply for an
+    /// entry of its own chain, or that does not judge that chain.
     #[cfg(all(feature = "alloc", feature = "codec-response"))]
     #[test]
-    fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
+    fn a_reply_carrying_an_extension_is_refused_for_a_mandatory_one_alone() {
         use crate::ext_admit::ChainRules;
-        use crate::policy::ReplyExtChain;
-        use crate::policy_binding::PolicyValue as _;
-        // A Response to request 1 on `k`, then its Reply: with the unit extension 0x0E, the last
+        // A Response to request 1 on `k`, then its Reply: with the unit extension `entry`, the last
         // of its chain, and without, each followed by a Put of one byte.
-        let with_ext = [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, 0x0E, 0x01, 0x01, 0xAA];
+        let with_ext = |entry: u8| [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, entry, 0x01, 0x01, 0xAA];
         let without = [0x3B, 0x01, 0x00, 0x01, b'k', 0x04, 0x01, 0x01, 0xAA];
         let admitted = |rules: ChainRules, bytes: &[u8]| {
             crate::network_message::admit_frame_payload_in(
@@ -4133,24 +4182,15 @@ mod mandatory_extension_seam_tests {
             )
             .map(|messages| messages.len())
         };
-        let mut judged = 0;
-        for base in [ChainRules::PICO, ChainRules::BUILD] {
-            for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-                if !ReplyExtChain::DOMAIN.contains(rule) {
-                    continue;
-                }
-                judged += 1;
-                let rules = base.reading_replies_by(rule);
-                let want = if rule == ReplyExtChain::Refuse {
-                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
-                } else {
-                    Ok(1)
-                };
-                assert_eq!(admitted(rules, &with_ext), want, "{base:?} {rule:?}");
-                assert_eq!(admitted(rules, &without), Ok(1), "{base:?} {rule:?}");
-            }
+        for rules in [ChainRules::PICO, ChainRules::BUILD] {
+            assert_eq!(admitted(rules, &with_ext(0x0E)), Ok(1), "{rules:?}");
+            assert_eq!(admitted(rules, &without), Ok(1), "{rules:?}");
+            assert_eq!(
+                admitted(rules, &with_ext(0x1F)),
+                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x1F }),
+                "{rules:?}"
+            );
         }
-        assert!(judged >= 1, "the build's domain holds a value");
     }
 
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
@@ -4206,7 +4246,7 @@ mod mandatory_extension_seam_tests {
                     has_ext: false,
                     may_stop: false,
                 },
-                super::UnitFrame::default(),
+                crate::link::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
                 &mut |_record: &crate::network_message::RecordClass<'_>| {},
                 #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4356,7 +4396,7 @@ mod walk_admission_tests {
             crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
-            super::UnitFrame::default(),
+            crate::link::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4499,7 +4539,7 @@ mod walk_frame_tests {
     }
 
     /// The records of `payload`, walked as lying in `frame`, into `host`.
-    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+    fn walk(payload: &[u8], frame: crate::link::UnitFrame<'_>, host: &mut Frames<'_>) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -4542,7 +4582,11 @@ mod walk_frame_tests {
             frame: &frame,
             carried: alloc::vec::Vec::new(),
         };
-        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        walk(
+            frame.as_slice(),
+            crate::link::UnitFrame::default(),
+            &mut control,
+        );
         assert_eq!(
             control.carried,
             [false, false],
@@ -4551,11 +4595,68 @@ mod walk_frame_tests {
     }
 }
 
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+mod long_request_tests {
+    use super::leaves_long_request;
+    use crate::driver_loop::{EventSink, IterationEvent};
+    use wz_codecs::wire_const::{N_MID_PUSH, N_MID_REQUEST};
+
+    /// A host that keeps no Request past `most` bytes, and notes the lengths it was asked of.
+    struct Keeps {
+        most: usize,
+        asked: std::vec::Vec<usize>,
+    }
+
+    impl EventSink for Keeps {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn leaves_long_request(&mut self, wire: usize) -> bool {
+            self.asked.push(wire);
+            wire > self.most
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// The host is asked of the last fragment of a Request in a unit its link keeps, whatever
+    /// flags its header has, and told the whole length; of no other message, no fragment before
+    /// the last, no chain that begins with it, and no unit the link does not keep. Turned red by a
+    /// Push asked of, which would stop the read at a peer's long put, or a length that leaves out
+    /// the last fragment.
+    #[test]
+    fn a_host_is_asked_of_a_requests_last_fragment_alone() {
+        let mut host = Keeps {
+            most: 4,
+            asked: std::vec::Vec::new(),
+        };
+        let request = [N_MID_REQUEST | 0xe0, 1, 2];
+        assert!(leaves_long_request(true, false, &request, 2, &mut host));
+        assert!(!leaves_long_request(true, false, &request, 1, &mut host));
+        assert_eq!(host.asked, [5, 4]);
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_PUSH, 1, 2][..]),
+            (true, true, &request),
+            (true, false, &[]),
+            (false, false, &request),
+        ] {
+            assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.asked, [5, 4], "none of them asked of");
+    }
+}
+
 #[cfg(test)]
 mod end_cause_tests {
     use super::end_cause_of;
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    use crate::transport_refusal::HandshakeLoss;
 
     /// The peer's Close ends the link as the peer's close, marked as its Close, and a message this
     /// side refused as another failure; an event that ends nothing of its own tells no cause, a
@@ -4565,11 +4666,17 @@ mod end_cause_tests {
     fn an_event_that_ends_the_link_names_its_cause() {
         assert_eq!(
             end_cause_of(E::PeerClose),
-            Some((LinkCause::new(LinkCauseKind::ClosedByPeer, 0), true))
+            Some((
+                LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+                HandshakeLoss::ClosedByPeer
+            ))
         );
         assert_eq!(
             end_cause_of(E::FramingError),
-            Some((LinkCause::new(LinkCauseKind::Other, 0), false))
+            Some((
+                LinkCause::new(LinkCauseKind::Other, 0),
+                HandshakeLoss::LinkLost
+            ))
         );
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);

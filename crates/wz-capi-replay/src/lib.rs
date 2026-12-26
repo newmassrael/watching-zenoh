@@ -45,6 +45,9 @@
 //! corruption. [`wz_replay_abi_version`] moves whenever a symbol, a constant or
 //! the memory rule above changes.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // No `c_char`, and its absence is a PROPERTY rather than an omission: no
 // string crosses this boundary, which is why this library has no free
 // function. See the memory rule above.

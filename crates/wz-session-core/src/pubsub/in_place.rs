@@ -46,8 +46,8 @@ use crate::reliability::Reliability;
 use crate::sample::QosLevel;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt, KeyexprOut,
-    KeyexprPastBound, KeyexprRow, ViewedParts,
+    planned_row_of, resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt,
+    KeyexprOut, KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
 /// Why a Push read in place is delivered through its owned projection instead.
@@ -83,133 +83,15 @@ impl Fallback {
 /// the lent form does not represent, which its owned projection delivers.
 pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 
-/// What the read of one link keeps of its peer's naming for the Pushes it lends with nothing of
-/// the session held ([`KeptNaming::lend`]): the key of the one id its peer declared that the
-/// link's last such Push named, and the zid the self-echo rule compares, each copied out of the
-/// peer's side by a lend made with the side held (`TableViewMut::lend_in_place_kept`). The
-/// peer's aliases are written only by its link's own records, which the read that keeps this
-/// reads in their order, so a copy holds until that read reads a record that is no Push, which
-/// makes it forget the copy ([`Self::forget`]).
-pub struct KeptNaming {
-    /// Whether anything was kept since the read last forgot it.
-    kept: bool,
-    /// The id `key` is the peer's key of, `0` for none.
-    id: crate::wire_id::ExprId,
-    key: KeyexprRow,
-    own_zid: super::OwnZid,
-}
-
-/// Why a Push is not lent over a [`KeptNaming`]: its key names what the copy does not hold, or
-/// its body is one the lent form does not represent, so it is read with the peer's side held.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotKept;
-
-impl Default for KeptNaming {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl KeptNaming {
-    /// Nothing kept.
-    pub const fn new() -> Self {
-        Self {
-            kept: false,
-            id: 0,
-            key: KeyexprRow::new_static(),
-            own_zid: super::OwnZid::NONE,
-        }
-    }
-
-    /// Forget what was kept: the peer's naming may have changed since.
-    pub fn forget(&mut self) {
-        self.kept = false;
-        self.id = 0;
-    }
-
-    /// The sample of the Push `record` lends, read over the frame and what this keeps of the
-    /// peer's naming: what the lend with the peer's side held answers for the frame's own
-    /// literal and for the id this kept, `None` for what it drops. [`NotKept`] for every other form of key (a suffix, another id, our own space's,
-    /// a member's of a group), for a body the lent form does not represent, and for any Push
-    /// while nothing is kept.
-    pub fn lend<'r, 'a: 'r>(
-        &'r self,
-        record: &InPlaceRecord<'a, '_>,
-    ) -> Result<Option<SampleRef<'r>>, NotKept> {
-        if !self.kept {
-            return Err(NotKept);
-        }
-        let Some(push) = record.push_read() else {
-            return Ok(None);
-        };
-        let origin = PushOrigin {
-            reliability: Reliability::from_reliable_bool(record.reliable()),
-            sender: record.sender(),
-            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
-            qos: record.effective_qos(),
-        };
-        if origin.sender != 0 {
-            return Err(NotKept);
-        }
-        // A fallback is counted by the lend with the side held, which reads the Push again.
-        let Some(body) = lent_body_of(push).map_err(|_| NotKept)? else {
-            return Ok(None);
-        };
-        let parts = ViewedParts::of(&push.keyexpr().body);
-        let keyexpr: &'r str = if parts.id == 0 {
-            match parts.suffix {
-                Some(text) => text,
-                // The empty keyexpr, dropped as the lend with the side held drops it.
-                None => return Ok(None),
-            }
-        } else if parts.senders && parts.suffix.is_none() && parts.id == self.id {
-            self.key.as_str()
-        } else {
-            return Err(NotKept);
-        };
-        let lent = sample_of(body, keyexpr, None, origin, push, self.own_zid.held());
-        #[cfg(feature = "rx-shared-bytes")]
-        let lent = placed(record, lent);
-        lent
-    }
-
-    /// Keep what the lend of `record` with the peer's side held read of the side's naming,
-    /// `own_zid` among it, where it lent `lent`: the zid, and of a Push that named its key by an
-    /// id its peer declared, that id and the key. A lend that handed nothing keeps nothing.
-    fn keep(
-        &mut self,
-        own_zid: super::OwnZid,
-        record: &InPlaceRecord<'_, '_>,
-        lent: &LentPush<'_>,
-    ) {
-        let (Ok(Some(sample)), Some(push)) = (lent, record.push_read()) else {
-            return;
-        };
-        if record.sender() != 0 {
-            return;
-        }
-        self.own_zid = own_zid;
-        self.kept = true;
-        let parts = ViewedParts::of(&push.keyexpr().body);
-        if parts.senders && parts.id != 0 && parts.suffix.is_none() {
-            self.key.clear();
-            self.id = if self.key.push_str(sample.keyexpr).is_ok() {
-                parts.id
-            } else {
-                0
-            };
-        }
-    }
-}
-
 /// The body of `push` as a lent sample delivers it ([`PublicationBody::lent`]), `Ok(None)` for a
 /// body the owned path drops too (an unknown body tag, or a kind this build does not deliver), and
 /// the fallback for a Put whose payload is sliced.
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
-fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
-    match push.body().lent() {
-        Ok(body) => Ok(body),
+fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
+    let mut body = LentBody::plain(&[], None);
+    match push.body().lent(&mut body) {
+        Ok(said) => Ok(said.then_some(body)),
         #[cfg(feature = "pubsub-put")]
         Err(()) => Err(Fallback::Sliced),
         // Only a Put is sliced, and a Push of this build reads none.
@@ -221,7 +103,7 @@ fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f
 /// [`lent_body`], and the fallback for a Push that carries a timestamp stack, which the
 /// delivering node adds to: what every lend of a Push reads before its key. The Push's own chain
 /// is not walked: what is read of it the view kept as its read decoded it.
-fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
     let body = lent_body(push)?;
     #[cfg(feature = "pubsub-ts-stack")]
     if body.is_some() && push.ts_stack() {
@@ -245,7 +127,7 @@ fn placed<'s, 'a: 's, E>(
 /// back, `own` being its zid. It never refuses: its answer has the caller's own type, so the sample is written once, where it is read,
 /// and moved by no caller.
 fn sample_of<'s, E>(
-    body: LentBody<'s, '_>,
+    body: LentBody<'s>,
     keyexpr: &'s str,
     held: Option<&'s crate::key_arena::KeyRef>,
     origin: PushOrigin,
@@ -269,16 +151,13 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = crate::sample::source_info_of_entry(body.source_info);
+    let source_info = body.source_info;
     #[cfg(not(feature = "pubsub-source-info"))]
-    let source_info: Option<crate::sample::SourceRef<'s>> = {
-        let _ = body.source_info;
-        None
-    };
+    let source_info: Option<crate::sample::SourceRef<'s>> = None;
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.
     if let (Some(own), Some(info)) = (own, source_info) {
-        if !info.zid.is_empty() && crate::peer_target::names_node(own, info.zid) {
+        if crate::peer_target::names_node(own, info.zid()) {
             return Ok(None);
         }
     }
@@ -293,18 +172,8 @@ fn sample_of<'s, E>(
         payload_cell: None,
         qos,
         attachment: body.attachment,
-        encoding: body.encoding.map(|encoding| {
-            (
-                encoding.packed_id,
-                encoding
-                    .schema
-                    .as_option()
-                    .map(|schema| schema.into_inner().as_slice()),
-            )
-        }),
-        timestamp: body
-            .timestamp
-            .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
+        encoding: body.encoding(),
+        timestamp: body.timestamp().map(|ts| (ts.time, ts.zid)),
         source_info,
         // A message is read in place only off a link, so it was routed to this node.
         #[cfg(feature = "pubsub-ts-stack")]
@@ -326,13 +195,47 @@ fn sample_of<'s, E>(
         plain: false,
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: None,
-        ..SampleRef::new(keyexpr, body.payload, body.kind, reliability)
+        ..SampleRef::new(keyexpr, body.payload(), body.kind(), reliability)
     }))
+}
+
+impl<'v, Q: Storage> crate::table_view::TableView<'v, SubscriberPeer<Q>> {
+    /// The key the peer declared under the id `parts` name alone, where it lies in its row: for a reader
+    /// that kept which row that key reaches (`super::PlacedNames`), and asks for no plan of it.
+    #[cfg(any(feature = "shared-key-ids", feature = "static-key-ids"))]
+    pub fn declared_key(self, parts: &ViewedParts<'_>) -> Option<&'v str> {
+        let (table, keys) = self.parts();
+        let spaces = table.naming.spaces(keys).from_sender(0);
+        planned_row_of(parts, &spaces).map(|(key, _)| key)
+    }
 }
 
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
+    /// The key `parts` name on the peer's link, as [`Self::lend_in_place_apart`] reads a Push's, told to
+    /// `told` where it lies, with its delivery plan in `plan`: for a reader that knows the rest of the
+    /// Push by its bytes ([`super::RepeatedPush::renamed_by`]) and keeps the key itself. What `told`
+    /// answers; `None`, told nothing, for a key no delivery is made of, or one past the row it is composed
+    /// in, which the read of the whole Push drops or counts.
+    pub fn key_in_place<L: LocalSubscribers, R>(
+        &self,
+        subs: &L,
+        parts: &ViewedParts<'_>,
+        plan: &mut Option<crate::session_tables::Planned>,
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
+        let (table, keys) = self.shared().parts();
+        let spaces = table.naming.spaces(keys).from_sender(0);
+        if let Some((key, kept)) = planned_row_of(parts, &spaces) {
+            *plan = kept.and_then(|kept| subs.read_plan(key, kept));
+            return Some(told(key));
+        }
+        let mut row = KeyexprRow::new_static();
+        let key = SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, &mut row, plan);
+        key.ok().flatten().map(told)
+    }
+
     /// Lend a Push the in-place receive path read: the sample its subscribers are handed, over the
     /// frame, for a caller that hands it to the subscribers itself
     /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the sample is delivered to,
@@ -356,25 +259,6 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
         table.lend_in_place_apart(keys, subs, record, key, plan)
-    }
-
-    /// [`Self::lend_in_place_apart`], what the lend read of the peer's naming kept in `kept` for
-    /// the Pushes of the same link lent after it with nothing of the session held
-    /// ([`KeptNaming::lend`]).
-    pub fn lend_in_place_kept<'r, 'a: 'r, L: LocalSubscribers>(
-        self,
-        subs: &L,
-        record: &InPlaceRecord<'a, '_>,
-        key: &'r mut KeyexprRow,
-        plan: &mut Option<crate::session_tables::Planned>,
-        kept: &mut KeptNaming,
-    ) -> LentPush<'r> {
-        let (table, lent) = self.into_lent();
-        let keys = lent.keys();
-        let own_zid = table.naming.own_zid;
-        let lent = table.lend_in_place_apart(keys, subs, record, key, plan);
-        kept.keep(own_zid, record, &lent);
-        lent
     }
 
     /// The owned projection of the Push `record` lends, which the lent form does not represent
@@ -623,13 +507,30 @@ impl<Q: Storage> SubscriberPeer<Q> {
         sender: u64,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
-    ) -> Result<Option<(LentBody<'r, 'f>, &'r str)>, Fallback> {
+    ) -> Result<Option<(LentBody<'f>, &'r str)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
         let parts = ViewedParts::of(&push.keyexpr().body);
+        let keyexpr = Self::key_apart(naming, keys, subs, &parts, sender, key, plan)
+            .map_err(|KeyexprPastBound| Fallback::KeyexprPastBound)?;
+        Ok(keyexpr.map(|keyexpr| (body, keyexpr)))
+    }
+
+    /// The key of [`Self::read_apart`], which `parts` name: `None` where the delivery drops the Push,
+    /// as `Self::lend_sample` drops it.
+    #[inline(always)]
+    fn key_apart<'r, L: LocalSubscribers>(
+        naming: &PeerNaming<Q>,
+        keys: &Q::Keys,
+        subs: &L,
+        parts: &ViewedParts<'r>,
+        sender: u64,
+        key: &'r mut KeyexprRow,
+        plan: &mut Option<crate::session_tables::Planned>,
+    ) -> Result<Option<&'r str>, KeyexprPastBound> {
         let (keyexpr, planned): (&'r str, _) = match resolve_viewed_parts_planned(
-            &parts,
+            parts,
             naming.spaces(keys).from_sender(sender),
             subs.own_space().as_ref(),
             (&mut *key).into(),
@@ -639,12 +540,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 let key: &'r KeyexprRow = key;
                 (key.as_str(), plan)
             }
-            // Dropped, as `Self::lend_sample` drops it.
             Ok(None) => return Ok(None),
-            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
+            Err(past) => return Err(past),
         };
         *plan = planned.and_then(|plan| subs.read_plan(keyexpr, plan));
-        Ok(Some((body, keyexpr)))
+        Ok(Some(keyexpr))
     }
 
     /// The fallback: the owned projection of `push`, the Push `record` lends, delivered by the
@@ -812,21 +712,24 @@ mod tests {
     }
 
     /// The timestamp and the encoding `meta` lends.
-    fn hints() -> (TimestampHint, EncodingHint) {
+    fn hints() -> (TimestampHint, EncodingHint, SourceInfo) {
         (
             TimestampHint::new(0x0102_0304_0506_0708, &[0xa1, 0xa2, 0xa3]).unwrap(),
             EncodingHint {
                 packed_id: 0x0b,
                 schema: Some(b"schema/x".to_vec()),
             },
+            SourceInfo::new(&[0x51, 0x52, 0x53, 0x54], 9, 41),
         )
     }
 
-    fn meta((stamp, encoded): &(TimestampHint, EncodingHint)) -> crate::metadata::PushMetadata<'_> {
+    fn meta(
+        (stamp, encoded, source): &(TimestampHint, EncodingHint, SourceInfo),
+    ) -> crate::metadata::PushMetadata<'_> {
         crate::metadata::PushMetadata {
             timestamp: Some(stamp),
             encoding: Some(encoded.view()),
-            source_info: Some(SourceInfo::new(&[0x51, 0x52, 0x53, 0x54], 9, 41)),
+            source_info: Some(source),
             attachment: Some(&[1, 2, 3, 4, 5]),
             qos: Some(QosLevel::from_raw(0x05)),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1618,94 +1521,6 @@ mod tests {
         }
     }
 
-    /// A Push lent over what an earlier lend of the same link kept of its peer's naming
-    /// ([`KeptNaming`]) is the sample the lend with the side held hands: the frame's literal, and
-    /// the key of the id the earlier Push named. Every other form (a suffix, another id, our own
-    /// space's) is read with the side held, as is every Push before a lend kept anything and after
-    /// the read forgot it. Red on a kept lend that answers a key the side does not, or that answers
-    /// a form it was not handed.
-    #[test]
-    fn a_push_lent_over_the_kept_naming_is_the_one_the_side_lends() {
-        let literal =
-            wire_of(&crate::push_build::build_push_literal("demo/a", b"v").expect("build"));
-        let alias = wire_of(&crate::push_build::build_push_aliased(5, None, b"v").expect("build"));
-        let other = wire_of(&crate::push_build::build_push_aliased(6, None, b"v").expect("build"));
-        let suffixed =
-            wire_of(&crate::push_build::build_push_aliased(5, Some("/b"), b"v").expect("build"));
-        let own = own_space_wire();
-        let (mut registry, _) = recording("**");
-        for (id, key) in [(5, "demo/a"), (6, "demo/c")] {
-            let text = crate::id_map::key_text(key).expect("fits");
-            let _ = crate::id_map::IdMap::bind(
-                &mut registry.peer.naming.aliases_mut(&registry.keys),
-                id,
-                crate::id_map::AliasRow::new(text),
-            );
-        }
-        with_own_space(&mut registry);
-        let mut kept = KeptNaming::new();
-        let over_kept = |kept: &KeptNaming, wire: &[u8]| {
-            let push = view_of(wire);
-            let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Push(&push),
-                false,
-                7,
-                crate::qos::Priority::DEFAULT,
-            );
-            kept.lend(&record)
-                .map(|sample| sample.map(|sample| sample.keyexpr.to_string()))
-        };
-        let mut held = |kept: &mut KeptNaming, wire: &[u8]| {
-            let push = view_of(wire);
-            let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Push(&push),
-                false,
-                7,
-                crate::qos::Priority::DEFAULT,
-            );
-            let (table, side) = registry.split_mut();
-            let mut key = KeyexprRow::new_static();
-            match side.lend_in_place_kept(&*table, &record, &mut key, &mut None, kept) {
-                Ok(Some(sample)) => sample.keyexpr.to_string(),
-                _ => panic!("the lend with the side held lent nothing"),
-            }
-        };
-        for wire in [&literal, &alias] {
-            assert_eq!(
-                over_kept(&kept, wire),
-                Err(NotKept),
-                "lent before anything was kept"
-            );
-        }
-        assert_eq!(held(&mut kept, &alias), "demo/a");
-        assert_eq!(over_kept(&kept, &alias), Ok(Some("demo/a".to_string())));
-        assert_eq!(over_kept(&kept, &literal), Ok(Some("demo/a".to_string())));
-        for wire in [&other, &suffixed, &own] {
-            assert_eq!(
-                over_kept(&kept, wire),
-                Err(NotKept),
-                "a form the copy does not hold"
-            );
-        }
-        assert_eq!(held(&mut kept, &other), "demo/c");
-        assert_eq!(over_kept(&kept, &other), Ok(Some("demo/c".to_string())));
-        assert_eq!(over_kept(&kept, &alias), Err(NotKept), "the id kept before");
-        assert_eq!(held(&mut kept, &literal), "demo/a");
-        assert_eq!(
-            over_kept(&kept, &other),
-            Ok(Some("demo/c".to_string())),
-            "a literal forgot the id kept"
-        );
-        kept.forget();
-        for wire in [&literal, &other] {
-            assert_eq!(
-                over_kept(&kept, wire),
-                Err(NotKept),
-                "lent after the read forgot"
-            );
-        }
-    }
-
     /// Each change of a side's aliases is counted: a binding moves the count, and a read of the
     /// naming under the count before it does not hold.
     #[test]
@@ -1737,7 +1552,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         type Published<Row> = crate::session_tables::Unpublished;
     }

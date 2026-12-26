@@ -376,6 +376,22 @@ impl<
         )
     }
 
+    /// Hold the interest `id` the node's session asked `faces` for the tokens alive now before this
+    /// router was made, as a copy sent to each under that id (`FaceRouter::take_over_interest`).
+    pub(super) fn hold_asked(&self, id: u64, left: Duration, faces: &[FaceId]) {
+        let deadline = self.tick_at(self.deadline_after(left));
+        L::with(&self.broker.pending, |pending| {
+            for &face in faces {
+                let interest = CurrentInterest {
+                    src_face: super::LOCAL_FACE,
+                    src_interest_id: id,
+                    current_future: false,
+                };
+                pending.insert(face, id, interest, deadline);
+            }
+        });
+    }
+
     /// Whether the interests of `face` are brokered. A client's are. So are those of a face south
     /// of a node that is a client of its north: the node it is attached to tells it only what it
     /// asked for, and a south peer that asks the node has no other way to reach it. The node's own
@@ -756,12 +772,18 @@ impl<
     /// mesh face is an ordinary topology change, and a stale final for an entry the GC already
     /// abandoned must not disturb anything.
     pub(super) fn absorb_brokered_declare(&self, upstream: FaceId, declare: &DeclareOwned) -> bool {
-        if self.is_client_face(upstream) {
-            return false;
-        }
         let Some(up_id) = declare.interest_id.as_option().copied() else {
             return false;
         };
+        // The node asks no client of its own: one was asked by the node's session, before the
+        // router was made (`Self::hold_asked`), or answers nothing of this node's.
+        if self.is_client_face(upstream)
+            && L::with(&self.broker.pending, |pending| {
+                pending.lookup(upstream, up_id).is_none()
+            })
+        {
+            return false;
+        }
         if matches!(declare.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {
             if L::with(&self.broker.pending, |pending| {
                 pending.lookup(upstream, up_id).is_none()

@@ -66,8 +66,7 @@ use std::ffi::OsString;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, OnceLock};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -537,7 +536,7 @@ fn population(corpus: &Corpus) -> Result<Population, String> {
 fn tracked_sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let prefix = format!("{SCOPE}/");
     let mut out = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}**/*.py")]) {
         let path = file.path();
         if !path.starts_with(&prefix) || !path.ends_with(".py") {
             continue;
@@ -826,6 +825,10 @@ fn g(x: f64) -> String {
 }
 
 /// What a pipe of a run carries, read to its end on a thread of its own.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the thread reads a pipe of a program the run started, which the run recorded"
+)]
 fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -1269,35 +1272,21 @@ fn judge(
     // member's two runs are made one after the other by one worker, the members are shared out
     // over as many workers as the machine runs at once, and the results are read in path order.
     // One at a time, the gate's time was the sum of every selftest run twice.
-    let slots: Vec<OnceLock<Result<Judged, String>>> =
-        paths.iter().map(|_| OnceLock::new()).collect();
-    let workers = wz_corpus::jobs::jobs().min(paths.len().max(1));
-    let next = AtomicUsize::new(0);
+    let numbered: Vec<(usize, &String)> = paths.iter().enumerate().collect();
     let ended = told.ended;
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = paths.get(i) else {
-                    break;
-                };
-                let scratch = parent.path.join(i.to_string());
-                let result = std::fs::create_dir(&scratch)
-                    .map_err(|e| format!("{}: {e}", scratch.display()))
-                    .and_then(|()| run_twice(path, runner, guard, &scratch, resolve));
-                if let Ok(judged) = &result {
-                    ended(judged);
-                }
-                // Each index is taken by one worker, so its slot is set once.
-                let _ = slots[i].set(result);
-            });
+    let judged = wz_corpus::jobs::par_map(&numbered, |(i, path)| {
+        let scratch = parent.path.join(i.to_string());
+        let result = std::fs::create_dir(&scratch)
+            .map_err(|e| format!("{}: {e}", scratch.display()))
+            .and_then(|()| run_twice(path, runner, guard, &scratch, resolve));
+        if let Ok(judged) = &result {
+            ended(judged);
         }
+        result
     });
     let mut results = Vec::new();
-    for (path, slot) in paths.iter().zip(slots) {
-        let result = slot
-            .into_inner()
-            .unwrap_or_else(|| Err(format!("{path}: no worker ran it")))?;
+    for (path, result) in paths.iter().zip(judged) {
+        let result = result?;
         (told.ordered)(&result, tabled.contains(path));
         results.push(result);
     }

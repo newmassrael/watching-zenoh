@@ -15,7 +15,7 @@
   <sce:record-match>
     <sce:union-match field="pdu" variant="hello">
       <sce:record-match>
-        <sce:specific field="tmp_version" value="3"/>
+        <sce:specific field="tmp_version" value="5"/>
         <sce:specific field="suite" value="zenoh"/>
       </sce:record-match>
     </sce:union-match>

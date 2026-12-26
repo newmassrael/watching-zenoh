@@ -470,10 +470,10 @@
             "fragment-first-after-gap": {
               "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
               "enum": [
-                "drop",
-                "restart"
+                "restart",
+                "drop"
               ],
-              "default": "drop",
+              "default": "restart",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -557,9 +557,10 @@
               "enum": [
                 "stateless",
                 "fixed",
-                "unchecked"
+                "unchecked",
+                "drawn"
               ],
-              "default": "unchecked",
+              "default": "drawn",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -616,11 +617,12 @@
               "x-zext-wire": "visible"
             },
             "write-filter-scope": {
-              "description": "Where a publisher's or a querier's write filter sends a put, a delete or a get.",
+              "description": "Which links a put, a delete or a get is sent on, of those its entity may use.",
               "enum": [
                 "session",
                 "link",
-                "off"
+                "off",
+                "peer-told"
               ],
               "default": "session",
               "x-zext-scope": "session",
@@ -1089,18 +1091,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "reply-ext-chain": {
-              "description": "What a node does with a Reply whose own extension chain carries an extension.",
-              "enum": [
-                "refuse",
-                "read-past"
-              ],
-              "default": "refuse",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
             "tls-material-at-link": {
               "description": "When the certificate files of the tls/ and quic/ links are read.",
               "enum": [
@@ -1209,18 +1199,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "consolidation-numbering": {
-              "description": "How the Request of a get numbers the consolidation mode its asker states.",
-              "enum": [
-                "none-at-zero",
-                "auto-at-zero"
-              ],
-              "default": "none-at-zero",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "liveliness-interest-qos": {
               "description": "Whether the Interest of a liveliness subscriber carries the QoS extension.",
               "enum": [
@@ -1261,7 +1239,8 @@
               "description": "When a key the program declares goes on the wire.",
               "enum": [
                 "at-declare",
-                "at-first-entity"
+                "at-first-entity",
+                "at-first-match"
               ],
               "default": "at-declare",
               "x-zext-scope": "session",
@@ -1312,7 +1291,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1372,14 +1351,14 @@
                 "close-with-reason",
                 "fin"
               ],
-              "default": "fin",
+              "default": "close-with-reason",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
             "link-activation": {
-              "description": "When a session whose read task does not start with its open opens its links: its listeners, its groups and its dials.",
+              "description": "When a session opens its links: its listeners, its groups and its dials.",
               "enum": [
                 "at-open",
                 "at-first-run"
@@ -1639,10 +1618,10 @@
               "description": "How many queries a peer sent over one link the node remembers the key form of at once, so that its replies name the key as the query did, when the link names keys by the shared key ids.",
               "type": "integer",
               "minimum": 1,
-              "maximum": 4294967295,
+              "maximum": 1024,
               "default": 16,
               "x-zext-kind": "parameter",
-              "x-zext-storage": "quota",
+              "x-zext-storage": "both",
               "x-zext-scope": "link",
               "x-zext-binding-heap": "open",
               "x-zext-binding-fixed": "open",

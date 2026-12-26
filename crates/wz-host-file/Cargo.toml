@@ -26,5 +26,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # The host's own calls (`open`, `read`, `fstat`, `fsync`).
 libc = { version = "0.2", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

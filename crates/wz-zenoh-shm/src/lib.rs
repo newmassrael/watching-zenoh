@@ -21,6 +21,9 @@
 //!
 //! [Click here for Zenoh's documentation](https://docs.rs/zenoh/latest/zenoh)
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[macro_export]
 macro_rules! tested_module {
     ($module:ident) => {

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch a datagram holds, whatever it is.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="group_batch_any"
+       sce:type="record:Batch">
+  <sce:import kind="codec" src="../../codecs/wire/batch.scxml" as="Batch"/>
+  <sce:record-match>
+    <sce:any-value field="messages"/>
+  </sce:record-match>
+</scxml>

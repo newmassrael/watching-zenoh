@@ -5,7 +5,7 @@ are on their branch; section 5 says what each took and what is open. Sections 1 
 by, and section 2 says where the code took another way.
 Kind: a structural replacement, judged at its completion (section 6).
 Figures are **M** for a count of a run, **R** read from the source on `st-rx-door` 9e1b333940e, **E** estimated.
-The bodies the questions stand in (`turn_marked`, `row_turn`) and the taking of rare branches out of them are
+The bodies the questions stand in (`turn_marked` until `one-read-5b`, `row_turn`) and the taking of rare branches out of them are
 `rx-session.md`'s (rxs-O, rxs-U); this note owns the marks: who sets each, who clears it, and what a turn reads.
 
 ## 0. The cell
@@ -175,8 +175,13 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-7 | the walk asks its link what it holds once a take, and its end tells the answer (section 9.2, B) | `FaceRx::takes_on`, `ReadFacts::after_step` and the ask of the link where its facts are told | one ask of the link a turn | made |
 | ST-RX3-8 | the marked turn folds one instant a row, until when it rests, with 0 where it owes (section 9.2, C) | `SiteFacts::turned_to_rest`; the flag of what is left and the row's facts read apart from its dues in `turn_marked` | 4 lines **E** | made |
 | ST-RX3-9 | the arms no common turn takes are said cold, so they lie behind the bodies (section 9.3) | the arms between the turn's lines | not estimated: the count of the full lines is in 9.3 | made |
-| ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | not made here: `one-read-5b` makes one loop of the pump and the marked turn, which is this step |
-| ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | open |
+| ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | made by `one-read-5b`: the pump's loop is told which rows the marks name |
+| ST-RX3-11 | a declared token's key is composed in the room that hands it out (section 8.2) | the room of a key in the frame of `read_token_view` | 256 B of stack **E** | not made here: main has it, made by the step that reads a peer's declaration (`6eccb9562eb`) |
+| ST-RX3-12 | a tick that ended silent owes its KeepAlive, and the one send of a turn pays it (section 8.1) | the second send of a KeepAlive in `read_due`, and the second ask of a held link in one turn | the 80 of nostd | made |
+| ST-RX3-13 | a message on a key with a plan is walked by the rows the plan names (section 9.6) | the question put to every row of the table whether the plan names it | 1,396 instructions a message on two keys in turn with sixteen subscriptions **M** | made |
+| ST-RX3-14 | a key's facts are read where a row's answer asks for them (section 9.6) | the facts read as each message's fan and each query's pin is made, the depth of the key asked before the match, and the match of two keys handed both keys' facts | 143 instructions a message on a planned key and 179 on a new one a wildcard meets **M** at main | made |
+| ST-RX3-15 | a link knows a Push by the bytes of one it kept, whatever key it is on (section 9.7) | the four Pushes kept with threads and their search, the noting of a Push by its hand, the naming a read team kept beside it, and that team's own hand of a Push | 1,470 to 1,570 instructions a message on another key in one thread **E** | made |
+| ST-RX3-15b | the keys a peer's ids name are kept as they are told, sixteen a link with threads; in one thread a key and its row are told in one lookup of the peer's row (section 9.8) | the hold of the session for each message on another id than the last; the walk, its room and the second copy of the key for a key one row hears | a message on another id: 811 to 300 instructions with threads, 847 to 350 in one **E** | made |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | dropped: no lost cell is shown to move by it |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -224,7 +229,7 @@ some cells. Each growth is a debt here, with what it stands in for and the step 
 | `Session::pump` | +116 | the marks of the wait before it, kept and let go of | with one-read step 5, which writes the pump and the turn as one body |
 | `Session::assemble_unpublished` | +92 | the kept look's words, made with the session | stays: the words are the replacement's own. Counted against it |
 | `poll_on`, `Session::wait_rows` | +60, +53 | the entry a wait woke on, answered to its caller | with rxs-W |
-| `Session::step_due`, `step_owed`, `rows_due_us` | 0 | the turn's second reading of the words the look read, which the step after rxs-K owes | with one-read step 5 |
+| `Session::step_owed`, `rows_due_us` | 0 | the turn's second reading of the words the look read, which the step after rxs-K owes | with one-read step 5 |
 
 ST-RX3-1 to ST-RX3-3 take part of it back. At `9ed9ef4d6d0` against main `fa6266b094f` **M**: pdef -688, api -640,
 ship -768, nostd +80, RAM +0. The table is of `9e1b333940e` and is not counted anew by body. By the sums, pdef owes 624,
@@ -235,15 +240,22 @@ against main `4023e06d37b`, RAM +0 **M**. The other three images are not measure
 that landed before it: nostd +16, pdef +144, api +144, ship +64, RAM +0 against main `1c4cd2d0555` **M**. It is not of
 this replacement, and it is owed where `seat_wait` shrinks (`rx-session.md` 2.20).
 
-nostd's 80 has no step that repays it whole. It was laid to ST-RX3-5: the walk of that build asks the session itself whether
+nostd's 80 is repaid by ST-RX3-12, below. It was first laid to ST-RX3-5: the walk of that build asks the session itself whether
 a request stands, and it carries the re-arm and the hold of the due word that make the question needless elsewhere,
 `read_due` +83, `settle_blocking_expiry` +28 and `close` +16 **M**. Read again at `2fc1eb59808`, the question is three loads
 and a jump in `row_turn`, about 24 B **M**, and a read of the word in its place is as long **R**. The re-arm and the hold stay
 whatever the walk asks: the link's timers skip the reading of their deadlines by the word held (`read_due`) **R**.
 ST-RX3-7 does not repay it either: at `bf727e9b312` against main `7c6412f307f` **M** `row_turn` is 28 less and `walk_read` 17
 more, and the image is what it was. The body it asks, `LinkBody::holds_input`, 54 B, stays: the compiler lays the walk's one
-ask at the run's first turn and at its foot. So the 80 has no body named that pays it. The one left to look at is `pump`,
-1,257 B in that image, where `one-read-5b` makes one loop of two; that step has not said what it takes there.
+ask at the run's first turn and at its foot.
+
+What pays it is where the growth was, the timers' turn. `read_due` held two sends of a KeepAlive, each compiled into it: the
+tick's, and that of one owed since the link had no room. Now a silent tick owes its KeepAlive and the turn's one send pays what is
+owed. The debt is taken before the send, so of two threads that judge one tick one sends, and it is put back where the link has
+no room. A held link is asked for once a turn, where the tick's refusal was followed by the owed one's. With ST-RX3-13 in the same tip, at `fc954babfa7`
+against main `319120f0588` **M**: nostd -144, 106 of it in `read_due` and 41 in the pin, which reads a row's fence after its
+reach; api -128 and pdef -128, 132 of each in `read_due`; RAM +0 in the three. Without the step of the pin nostd was -112,
+32 past the debt.
 
 **The arms said cold owe 316.** At `fdb4c193ee4` against main `57d5640d7da` **M**: pdef +316, api +316, nostd +0, RAM +0. Three
 bodies left the ones that called them, and the callers did not shrink by as much (api image, bytes):
@@ -255,7 +267,7 @@ bodies left the ones that called them, and the callers did not shrink by as much
 | `ReadFacts::word` | 63 | `row_step` | | | |
 
 Each body has one caller, so none is shared: the growth is the price of the arms of ST-RX3-9. ST-RX3-7 takes 107 of it back
-from `row_step` and 48 from each of the two images **M**; 268 stays owed in pdef and in api. It is repaid where the marks that
+from `row_step` and 48 from each of the two images **M**; 268 stayed owed in pdef and in api, 140 of it after ST-RX3-12. It is repaid where the marks that
 do not pay are taken off `row_step`, or not at all.
 
 **The library of the forms that both products have.** The build of threads grew 31,397 B from `4b5e47a8740` to
@@ -264,7 +276,7 @@ do not pay are taken off `row_step`, or not at all.
 | body | before | now | what it stands in for | the old body |
 |---|---:|---:|---|---|
 | `row_step` | 0 | 4,035 | `row_turn`, 3,226, whose walk it holds: +809 for the debts served and left behind one test, and the facts told only where a mark says so | gone |
-| `turn_marked` | 0 | 1,637 | a turn over the rows the marks name | none went: `pump`'s own loop stands beside it, 1,619 to 2,086, until `one-read-5b` |
+| `turn_marked` | 0 | 1,637 | a turn over the rows the marks name | gone since `one-read-5b`: `pump`'s own loop, 2,086, passes the rows no mark names |
 | `StreamFlow::receive` | 2,984 | 4,462 | the copying way, with the way that reads where the socket holds its bytes beside it in one body: +1,478 | the copying way stays, a kernel's socket has no other; `rxs-R1` gives the other a body of its own |
 | `try_read_by` of a link in the program | 0 | 1,138 | `try_read`, 979 | gone |
 
@@ -318,7 +330,7 @@ frame:
 |---|---:|---|
 | the slot, the row and the key taken for the token (`word_at`, `take`, `take_span_slot`, `bind_place`) | 312 | stays |
 | `RemoteDeclPeer::bind` | 96 | stays |
-| `KindDecls::read_token_view` | 368 | 256 of it: the key is composed in the room `declare_token` keeps for it already. ST-RX3-11 |
+| `KindDecls::read_token_view` | 368 | 256 of it are gone since `6eccb9562eb`: the key is composed in the room `declare_token` keeps for it already **R**, not painted anew |
 | `lend_token` | 496 | stays |
 | `DirectSink::declare` | 208 | stays |
 | `declare_token` | 336 | stays: the room of the token's key, handed with the session let go of |
@@ -327,7 +339,7 @@ frame:
 | `OnUnit::new::call`, `receive`, `take_held` | 928 | `S2Q-15b` |
 | `walk_read`, `row_turn` | 256 | stays |
 
-`S2Q-15b`'s own count of what is left after it is 2,878 **E**, 38 over; with ST-RX3-11 it is 2,622 **E**. The other two peaks have
+`S2Q-15b`'s own count of what is left after it is 2,878 **E**, 38 over; with the token's key composed in its caller's room, as main does now, it is 2,622 **E**. The other two peaks have
 no table yet: they stand on the same five frames of the receive, and what is above those is not read.
 
 ### 8.3 Cells lost now that were not
@@ -562,3 +574,290 @@ and stops, the frames of the take return, and the reader hands it (`hand_left`).
 is the step of the one who holds `walk_read`. A Declare then stands on 96, a `walk_read` of about 240 once its message's room
 is the row's, and its own 480: about 816 **E**, 1,680 less. The five stay under a repeated Push alone, whose path is 2,600
 against 2,344 by that owner's count, and this note's steps on them are held to that path.
+
+### 9.6 A message that is no repeat of the one before it
+
+The read of a repeat remembers the key of one message in the build of one thread and of four with threads. A program that sends on
+more keys in turn pays the whole way for each message. Instructions of the receiving session for one put of 8 B, sixteen exact
+subscriptions, at main `d1ca3bd473b` and with threads from `d7609b62e75` **M**; the second number is the target's:
+
+| keys in turn | one thread, a read each | one thread, gathered | threads, a read each | threads, gathered |
+|---:|---:|---:|---:|---:|
+| 1 | 2,832, 4,306 | 395, 1,186 | 3,270, 3,727 | 420, 1,311 |
+| 2 | 6,104, 4,315 | 3,387, 1,190 | 3,409, 3,727 | 964, 1,311 |
+| 4 | 6,116, 4,320 | 3,398, 1,198 | 3,342, 3,739 | 948, 1,319 |
+| 5 | not measured | not measured | 7,030, 3,743 | 3,696, 1,323 |
+
+So remembering more keys is no answer: whatever the count, the key after it pays twice. The whole way itself has to cost less
+than the target's.
+
+**The rows the plan names, and no other (ST-RX3-13, made).** The key's plan already named the rows its message reaches, and the
+pin walked the whole table all the same, to ask of each row whether the plan names it: 84 instructions a row **M**, 1,260 of the
+6,104 with fifteen rows the key does not reach. The walk now goes to the next place the plan names. No plan, no change: a key
+named by its text is matched against every row. The tables' own delivery takes the same step. At `39031ca2ecd` against main
+`24aba89a32a` **M**:
+
+| case | before | after | target |
+|---|---:|---:|---:|
+| one thread, a read each, two keys | 6,052 | 4,656 | 4,315 |
+| the same, fourteen keys | 6,118 **E** | 4,722 | 4,360 |
+| one thread, gathered, two keys | 3,380 | 2,028 | 1,190 |
+| threads, a read each, five keys | 7,028 | 5,592 | 3,751 |
+| a new key, one wildcard subscription, threads or not | 5,827 | 5,846 | 5,830 |
+
+The last row was a loss made by this step: a walk with no plan asked at every row whether it had one. Since `34b35f5acf1` the step
+is taken where the plan is read and in the arm of a planned reach, so that walk asks nothing for it: 5,814 in one thread **M**,
+where the row's own numbers are 5,827 and 5,846.
+
+**The key's facts, where a row asks for them (ST-RX3-14, made).** The fan of every message read the facts of its key as it was
+made: 143 instructions on a planned key and 179 on a new one **M**, whether a row's answer needed them or not. A pattern that is
+the key's text, one that holds a wildcard, and a row a plan names answer without them. The fan now keeps the key as the table of
+the plain receive does (`AskedKey`), and a message, a query and the verdict of an own subscriber match by that one rule: the one
+that was handed both keys' facts is deleted. A key past the matcher's depth is no case of the fan's any more: the match answers
+for it. Each kind of walk in `PinReach::reaches` says who hears it and names its key, and the one match is asked after them, a
+token's by the rule of the rest. The images are 32, 80 and 128 smaller (nostd, pdef, api) **M**, RAM the same.
+
+**What a new key pays**, a key no plan holds, both builds **M**: the match of the two keys 451 (`keyexpr_walk`), 218
+(`chunk_relate`) and 214 (`relate`), the key's facts 179, and the check of its text 98. That case loses by 48 in one thread and by
+704 with threads.
+
+### 9.7 One Push known by its bytes, its key told apart (ST-RX3-15, made)
+
+Section 9.6's table says what a second key costs. The read knew a Push by its bytes only with its key among them, so a key it had
+not kept paid for a whole record: its read, its naming, the table's walk and the call begun and let go of. The read now keeps the
+bytes of one Push and the key beside them. A record that says all else the same names its key by its bytes; that key is read, its rows
+are found, and nothing else of the record is asked.
+
+| part of a message on another key | before | now |
+|---|---|---|
+| what the record is | the reader, the record's kind, its chains | the bytes kept, compared around the key |
+| what its key names | the peer's id, in the lend of the record | the same id, in a hold of its own; none for a key said whole, in a read team's build |
+| who hears it | the pin of the lend | the same pin, in the same hold as the key |
+| the call | one begun and let go of a message | the same, and one a run for the messages behind it on that key |
+
+The Push is learnt from its own bytes, whoever hears it: it was noted by the hand that found it had reached one row, and kept once the read
+told where it ended, so a key two subscriptions hear, or none, was never known. Now such a record is handed by the walk every sample is
+(`Session::call_pinned`), and so is each one a judge or the node's clock has a say in. A record of the link that is no Push may name
+the peer's keys anew: it forgets the key and leaves the bytes.
+
+A read team's build had a second way to the same end: a copy of the peer's naming a link, and a hand of a Push over it with nothing of the
+session held. It is deleted, and `read-team` names `push-runs`. What the one way costs beside it is said here:
+
+- a message on another id takes the session's lock once, where the copy of the last id's key was read with none; a key said whole takes none.
+  Two keys in turn, which the read had remembered with threads, took it for every message: section 9.8;
+- a session with an interceptor, a peer with a routing namespace that does not keep all, and a face of several links hand each Push under
+  the lock. So did a build that counts each record or shares its frames (`transport-stats`, `rx-shared-bytes`), whose repeats were not
+  walked: a Push on one key took the lock for each message there, where the copy had taken none. Section 9.8 walks them;
+- a build without the receive key plans matches a key told by its id against every row, as one said whole is, where four keys in turn
+  were remembered with threads: fifteen rows the key does not reach are 1,260 instructions a change of key at section 9.6's 84 a row
+  **M**. The library's package carries the plans, and no lost cell is read without them.
+
+The images at `2ba03481d6c` over main `26a1334d816` **M**: nostd +32, api -96, pdef -128, RAM the same. None of the three names
+`push-runs`. The 32 are owed at the replacement's end: the held hand of a Push is six instructions shorter there and 34 B longer.
+
+Instructions of a message, sixteen exact subscriptions, keys in turn past those the read remembered before; the second column is
+read at the step's tip by the measuring lane, and is not read yet:
+
+| form | before **M** | now **E** | target **M** |
+|---|---:|---:|---:|
+| one thread, a read each | 4,656 | 3,084 to 3,184 | 4,315 |
+| one thread, gathered | 2,028 | 1,036 to 1,166 | 1,190 |
+| threads, a read each | 5,600 | 3,554 to 3,684 | 3,755 |
+| threads, gathered | 2,467 | 1,060 to 1,190 | 1,335 |
+| threads, a new key said whole | 6,029 | 4,730 | 5,494 |
+
+### 9.8 The keys a peer's ids name, kept as they are told (ST-RX3-15b, made)
+
+Section 9.7's step was read at its tip with threads, and three cells won before it were lost: two keys in turn took the hold of the
+session for every message, and with it the whole naming. Of a message on another id, twenty link orders **M**:
+
+| part | before 9.7 | at 9.7 |
+|---|---:|---:|
+| finding what is known of the key | 99 | - |
+| beginning the call | 54 | - |
+| `name_repeat`, the hold, the naming, the plan and the pin | - | 524 |
+| what it calls: the id's row, the two copies of the key, the rows' walk, the lock's drop | - | 287 |
+| lines of the first cache over sixteen messages | 11.6 | 84.3, and 25.0 by which every other body is put out |
+
+The estimate of 9.7 counted 24 to 34 lines for the naming; the body is 46.4 and what it calls 37.9.
+
+The read of a link now keeps the names told last (`KeptNames`): an id, the place of its one row in the lists a read team reads, and the
+key's text. A message on an id kept is named by one look, renames the Push kept and begins its call in one read of the lists, with nothing
+of the session held; none of the bodies of the table's second half is called. They stand on what the row kept stands on and are forgotten with it.
+
+| one message on an id told before | instructions **E** |
+|---|---:|
+| the key read off the record, the rest compared | 70 |
+| the name found | 15 |
+| the Push renamed: two copies | 90 |
+| the lists read, the row, its call begun, the lists let go of | 75 |
+| the body's own | 30 |
+| together, in place of 811 | 280 to 320 |
+
+| cell, with threads | at 9.7 **M** | now **E** | target **M** |
+|---|---:|---:|---:|
+| gathered, two keys | 27,226 | 19,000 to 19,700 | 20,977 |
+| gathered, eight | 27,754 | 19,600 to 20,300 | 21,361 |
+| gathered, fourteen | 28,282 | 20,100 to 20,800 | 21,683 |
+| a read each, two keys | 4,096 | 3,570 to 3,620 | 3,735 |
+| lines, gathered | 301 to 321 | 210 to 225 | 227 to 277 |
+
+The names are of a build whose threads read the links side by side alone. In a build of one thread no one waits for the hold, so nothing is
+kept and no byte is added: the key is told of the peer's own row of its id for each message, and the call begun there. That row
+holds the key's text and the rows it reaches (the plan, `rx-key-plans`), so one lookup tells both, and where they are one row the
+walk with its room for calls is not made (`SessionTables::begin_alone`). The text is copied once, not twice, and the hold is let go
+of as one that changed nothing (`let_go_read`), which asks no due and no verdict.
+
+| one message on another id than the last, in one thread | at 9.7 **M** | now **E** |
+|---|---:|---:|
+| `name_repeat`, the walk's room and the calls' in it | 465 | 90 |
+| the id's row found (`find_lent_id`, `find_id`, `lent_raw_space`, `lend_ref`) | 89 | 76 |
+| the row by its place, and whether it hears | 148 | 68 |
+| the Push renamed | 80 | 60 |
+| the hold taken and let go of | 65 | 30 |
+| together | 847 | 320 to 370 |
+| lines of the first cache | 75 | 30 to 35 |
+
+| cell, one thread | at 9.7 **M** | now **E** | target **M** |
+|---|---:|---:|---:|
+| gathered, two keys | 24,846 | 16,900 to 17,700 | 19,040 |
+| gathered, eight | 25,374 | 17,400 to 18,200 | 19,424 |
+| gathered, fourteen | 25,902 | 17,900 to 18,700 | 19,808 |
+| a read each, two keys | 3,620.5 | 3,120 to 3,170 | 4,315 |
+| lines, gathered, two keys | 260 | 215 to 220 | 182 |
+| lines, a read each, two keys | 222 | 178 to 182 | 217 to 219 |
+
+It is not the 80 a name kept would cost, and the lines of the gathered cells are not won by it. What is left of them is
+not the naming's alone: the compares of a record's front (`memcmp`, `FrameRepeat::turned`, 7 lines, 101 instructions a message) and the
+turn behind the read (`turn_marked`, 15.5). A build with threads tells a key it has not kept by the same way, for its first message.
+
+A build that counts each record lent, or whose samples name the frame they lie in, now hands its repeats as every other does
+(`LentWalk::lends_repeats`), and the condition that kept it from them is deleted. A Push the host hands is counted by the walk behind it, off
+its own body, as one the walk lends is (`count_known`); the host is told the frame and names each payload as its range of it
+(`SampleRef::lie_in`), so a callback that keeps one takes a reference and copies nothing. The count is a second read of the record,
+with nothing of the session held, in such a build alone; the others are handed a type of no size for the frame.
+
+Read at `641851fe772` over main `6d048604573f`, instructions of a turn, twenty link orders **M**. The profile's peers share the ids of
+their keys; the comparison is with zenoh-pico's:
+
+| cell | threads, default | threads, profile | one thread, default | one thread, profile | against |
+|---|---:|---:|---:|---:|---:|
+| receive-gathered-keys-2 | 15,686 | 15,686 | 19,721 | - | 19,040 |
+| receive-gathered-keys-8 | 26,695 to 15,686 | 68,031 to 15,686 | 19,721 | 65,535 to 72,785 | 21,361 with threads, 19,424 in one |
+| receive-keys-8 | 3,921 to 3,232 | 6,505 to 3,232 | - | 6,019 to 6,474 | 3,755 with threads |
+| cells lost, of 71 | 16 to 0 | 16 to 0 | 8 to 6 | 16 to 16 | |
+
+With threads it is won by more than was estimated. In one thread it is not: the default's six cells miss by 297 to 681, of which
+`name_repeat` is 259 a message where 90 was estimated, and the compares of the fronts 71. In the profile the row of a shared id holds
+no plan, so each message matches its key against every row, and the split of `name_repeat` adds a second body to it. The next step is the
+names kept in one thread as well.
+
+The room of the names, by link:
+
+| bytes of a link's kept Pushes | |
+|---|---:|
+| before 9.7: four Pushes, each with its key | 504 |
+| at 9.7: one | 144 |
+| now: one, sixteen names of 6 B, 256 B of text | 504 |
+
+Sixteen and 256 follow from the widths: a name tells its text's place and length by a byte each, which is 256 places, and sixteen ids that follow
+each other take a place each by their low bits. Past either the key is told under the lock again, at 9.7's cost, and answered the same:
+
+- of ids that share their low four bits, the last alone is kept, so two of them in turn cost 811 a message;
+- the longest key a kept Push has room for is 86 B, of which two are kept; three or more so long in turn cost 811 a message, each, and
+  put out the shorter names their texts are written over, which are told again once;
+- a longer key is never kept, and its messages are read whole, as before.
+
+### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b, made)
+
+The two forms of one thread lose for two reasons, and neither is answered by a name kept for every id:
+
+- the default's six cells miss by 297 to 681 a turn of sixteen messages (section 9.8), 19 to 43 instructions a message;
+- the profile's forty miss because its ids are of the list a session is handed at its open (`shared-key-ids`), which no alias's row and
+  so no plan names: each message matches its key's text against each subscription (4,549 instructions a message **M**).
+
+17a. A record on another key was compared with the one before it four times: by the stretch it ends (`FrameRepeat::next`), by the front
+alone (`FrameRepeat::turned`, which read a record of another body's header on), by the run (`RepeatedPush::repeated_by`) and by the
+naming, whose compare of the extensions is of none in most. `turned` is deleted: a stretch ends where a record begins otherwise, and
+the run reads it as it reads the first of a frame, on the same call. The naming compares extensions only where there are some.
+
+| one message on another key, one thread | instructions **E** |
+|---|---:|
+| `turned`: the call, its compare | 45 to 55 |
+| the compare of no extension | 15 to 20 |
+| off each of the default's gathered turns, of 16 | 960 to 1,200 |
+
+What it costs: records of one key whose bodies' headers or encodings differ in turn enter a delivery each, where one was entered for the
+frame: about 80 to 150 instructions a message **E** in place of the 60 `turned` cost. Their first compare and their naming are not
+made, so such a message stands below one on another key, which is the dearer of the two and what the cells of the table measure. The
+cell to read it by is a gathered turn of one key whose puts and deletions take turns; none is among the 71.
+
+17b. For the ids of a list every node holds, the one a session is handed at its open and the build's own (`static-key-ids`), a link of
+one thread keeps no text and no id: the list's entry holds both and keeps its place for as long as the list is held. Sixteen places of an
+entry and of a row, 3 B each, name the key and its row in one look and one compare (`PlacedNames`). A name is learned in the hold
+that found its row, where a key told by the id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has
+its plan in the peer's alias's row, so none is kept of it, and a build of neither list keeps none.
+
+The names of 9.8 (`KeptNames`), which read any id, win these cells with threads. One thread does not take them as they are: they hold the
+texts, 360 B a link, and learn a declared id too, which its plan names already. Built so for a measurement (80d6e323d08), they gave the
+figures below, which are not those of the places.
+
+| the profile's cells, one thread | before **M** | names of any id **M** | target **M** |
+|---|---:|---:|---:|
+| a read each, instructions | 6,795 | 3,077 | 4,232 |
+| the same beside a wildcard | 5,104 | 3,077 | 4,444 |
+| gathered, instructions | 73,890 | 14,412 | 17,774 |
+| the same beside a wildcard | 46,838 | 14,412 | 21,140 |
+| gathered, L1 misses | 291 | 180 to 185 | 175.5, 176.9, 185.8, 197.8 |
+
+Whether a link keeps any name is read once a frame, off its sixteen places: a session with no list keeps none ever, and asked of each
+message it cost the default's gathered cells 557 instructions a turn of sixteen (**M**, 821b84416b7), two of which the default had won
+by 439. What is left to it is a test a message and one at each row told, about 70 a turn (**E**). A name learned in a frame is known
+from the next on.
+
+RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and is 160 (**M**): the names are 48, and the length of the
+kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
+less a list (**E**, another step's), and sessions opened with one list share it: it repays the first link alone, and nothing where the
+list lies in an arena of the build's own size. The query plane's address is to go from each link's records, 8 B. So 32 a link are owed
+that no step repays yet. The count of the rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+
+### 9.10 One thread: a declared id kept as a listed one is (ST-RX3-17c)
+
+A declared id's plan names its row, but reading it is the whole of `name_repeat`: the parts resolved, the peer's class and link read, the
+plan judged against the rows' count, the row asked whether it hears. 259 instructions a message **M** (section 9.8), of which a name that
+stands leaves the hold, one look for the text and the row by its place.
+
+So the place of a name says one more thing, in the high bit of its row's byte: that it is the declared id itself and not a place of a
+list. The text is still not kept: it is read off the peer's row of the id in the hold that begins the call (`declared_key`). A name is
+learned where the plan named one row and its call began, and stands on what the others stand on: a declaration, an undeclaration, any
+record that is no Push and any move of the rows forget it. The row's byte tells 127 places in place of 256; a row past them has
+no name kept and is read by its plan, as before. RAM: none.
+
+| the default's cells, one thread, a gathered turn of sixteen | at 17b **M** | here **E** | target **M** |
+|---|---:|---:|---:|
+| instructions | 18,488 | 16,500 | 19,040 to 19,808 |
+| L1 misses | 220 to 230 | 210 to 220 | 179 to 197 |
+
+It does not win the lines alone. The rest is of the bodies every received message passes, named in the register's row of the step.
+Read at `bf85ecadf2c`, one link order **M**: 16,005 instructions and 192.0 lines missed against 19,040 and 179.0 with two keys.
+
+### 9.11 One thread: one body reads a stretch, and one call hands it (ST-RX3-17d)
+
+A turn of sixteen steps on 272 lines and misses 70 of a hundred of them **M**, so a line less in what runs is most of a miss less. Two
+bodies of the hand-out were laid twice or apart for no reason of what they do.
+
+- A stretch's first Push was read by `RepeatedPush::first` and each behind it by `FrameRepeat::next`, each with the whole read of what a
+  repeat says of its own. Now the stretch writes its first sample too: `SampleCallback::hand_each` is given a sample that says the key,
+  and asks `next` before each call. What is written from the first record is its header and its encoding alone
+  (`RepeatedPush::reads`). A stretch cut before its first hands nothing, and the read of the whole Push goes on from there.
+- `OneThreadDeliveries::within` called what it runs from two places, inside a delivery and outside one, so the hand-out stood as a body of
+  its own. It has one call, told which of the two it is.
+
+A let-go owed as a stretch begins still has one Push to a delivery: such a stretch is handed by a cold body, with a side
+subscription's and a shared machine's, and cut after its first. RAM: none.
+
+| a gathered turn of sixteen, one thread | here **E** |
+|---|---:|
+| L1 misses, the read | -2 |
+| L1 misses, the hand-out | -2 |
+| instructions | 0 to +16: the count is asked of the first too |

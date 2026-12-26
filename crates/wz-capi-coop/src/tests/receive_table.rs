@@ -19,7 +19,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{EstablishmentFailure, HandshakeStrayMessage, SessionPolicy};
 use wz_session_core::query_sink::QueryRef;
-use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::{HandshakeLoss, LinkOpenError};
 
 use super::get::{ask, remote_get};
 use super::listen::{counting, host, init_ack_cookie, raw_dial, read_to_end, world_listener_under};
@@ -468,21 +468,33 @@ fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
     });
 }
 
-/// An open whose handshake this end ended for what the peer answered is over at once, with the
-/// reason: the same node would answer a second dial the same, so the open does not wait out its
-/// retry, as zenoh-pico's open tries no locator again that answered so
+/// An open whose handshake this end ended for what the peer answered is over at once, told which
+/// answer it refused: the same node would answer a second dial the same, so the open does not wait
+/// out its retry, as zenoh-pico's open tries no locator again that answered so
 /// (`vendor/zenoh-pico/src/transport/manager.c` @
 /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL is an endpoint no
 /// node listens at, which the same open dials until its retry is over. Turned red by a handshake
-/// this end closed that is dialled again.
+/// this end closed that is dialled again, or told by its Close's reason alone.
 #[test]
 fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
     each_seed(|seed| {
         let [(_, wider), _] = wider_init_acks();
-        for (name, answer) in [
-            ("a Put", Some(FRAME_PUSH.to_vec())),
-            ("a wider InitAck", Some(wider)),
-            ("CONTROL: nobody", None),
+        for (name, answer, end) in [
+            (
+                "a Put",
+                Some(FRAME_PUSH.to_vec()),
+                Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
+            ),
+            (
+                "a wider InitAck",
+                Some(wider),
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            ),
+            (
+                "CONTROL: nobody",
+                None,
+                Refusal::Link(LinkOpenError::Refused),
+            ),
         ] {
             let case = format!("seed {seed:#x} {name}");
             let sim = Sim::new(seed);
@@ -509,28 +521,18 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                 .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
                 .err();
             let took_us = sim.clock().now_us() - since;
-            let why = |why| {
+            assert_eq!(
+                refused,
                 Some(OpenError::Unreachable(EndpointRefusal::new(
                     EndpointAt::Dial(0),
-                    why,
-                )))
-            };
+                    end,
+                ))),
+                "{case}"
+            );
             let Some(peer) = peer else {
-                assert_eq!(
-                    refused,
-                    why(Refusal::Link(LinkOpenError::Refused)),
-                    "{case}"
-                );
                 assert!(took_us >= 10_000_000, "{case}: {took_us}");
                 continue;
             };
-            assert_eq!(
-                refused,
-                why(Refusal::HandshakeClosed(
-                    wz_session_core::close_reason::CloseReason::Invalid
-                )),
-                "{case}"
-            );
             assert_eq!(peer.state.borrow().dials, 1, "{case}: dialled once");
             assert!(
                 took_us < 1_000_000,
@@ -546,8 +548,8 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
 /// behind its batch is not handed over. The face is down with no time passed, the clock standing
 /// still, and the link's stream ends within the time its Close is given. The CONTROL is the session
 /// up before the batch, whose Put is handed over. Turned red by a send gate that stays open from
-/// the Close to the link's end (`SessionLinkActions::hand_close`), by a `Frame` read off a link that
-/// is closing, or by a face that stands until its link's end (`stands_of`).
+/// the Close to the link's end (`SessionLinkActions::close_here`), by a `Frame` read off a link
+/// that is closing, or by a face that stands until its link's end (`stands_of`).
 #[test]
 fn a_link_its_session_closed_sends_and_takes_nothing() {
     each_seed(|seed| {

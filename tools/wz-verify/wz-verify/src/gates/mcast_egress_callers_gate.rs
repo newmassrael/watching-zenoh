@@ -297,6 +297,12 @@ fn depth_delta(line: &str) -> i64 {
     body.matches('{').count() as i64 - body.matches('}').count() as i64
 }
 
+/// Bracket delta of a line of code, of `(` and `[` alone.
+fn bracket_delta(code: &str) -> i64 {
+    let count = |set: [char; 2]| code.matches(set).count() as i64;
+    count(['(', '[']) - count([')', ']'])
+}
+
 /// Where one site is: a call from a test or production, or the definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
@@ -310,6 +316,10 @@ enum Scope {
 /// Attributes are read from the text as written, since a `#[cfg]` names its feature in a string;
 /// a call, a definition and a brace from the code with its comments and literal bodies blanked.
 /// Lines are counted at `\n`, as rustc counts them, so the two readings stay on one line.
+///
+/// An attribute holds for its whole item, whose brace may open on a later line than the one below
+/// the attribute (`#[cfg(..)] let (a, b) =` and then `if let Some(x) = y {`): it is carried until
+/// that brace opens or the item ends, at a `;` or `,` outside every bracket the item opened.
 fn call_sites(rel: &str, text: &str) -> Vec<(usize, Scope, Vec<String>)> {
     let lines: Vec<&str> = text.split('\n').collect();
     let blanked = strip(text, Literals::Blank);
@@ -324,12 +334,28 @@ fn call_sites(rel: &str, text: &str) -> Vec<(usize, Scope, Vec<String>)> {
         .filter_map(|line| CFG.match_(line).map(|m| m.g(1).to_string()))
         .collect();
     let mut stack: Vec<(i64, Vec<String>, bool)> = Vec::new();
+    // The attributes of an item no brace of has opened yet, and the brackets it holds open.
+    let mut carried: Option<(Vec<String>, bool, i64)> = None;
     let mut depth: i64 = 0;
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let (own_cfgs, own_test) = attrs_above(&lines, i);
+        let (mut own_cfgs, mut own_test) = attrs_above(&lines, i);
         let delta = depth_delta(code[i]);
         let commented = COMMENT.match_(line).is_some();
+        if ATTR_OR_DOC.match_(line).is_none() {
+            let open = match carried.take() {
+                Some((cfgs, test, open)) if own_cfgs.is_empty() && !own_test => {
+                    (own_cfgs, own_test) = (cfgs, test);
+                    open
+                }
+                _ => 0,
+            };
+            let open = open + bracket_delta(code[i]);
+            let ends = open <= 0 && code[i].trim_end().ends_with([';', ',']);
+            if (!own_cfgs.is_empty() || own_test) && delta == 0 && !ends {
+                carried = Some((own_cfgs.clone(), own_test, open));
+            }
+        }
         if (!own_cfgs.is_empty() || own_test) && delta > 0 && !commented {
             stack.push((depth + delta, own_cfgs.clone(), own_test));
         }
@@ -376,8 +402,7 @@ fn audit(corpus: &Corpus) -> Result<Audit, String> {
     let packages = workspace_features(corpus)?;
 
     let mut paths: Vec<&str> = corpus
-        .files()
-        .iter()
+        .files_in(&["**/*.rs"])
         .map(|f| f.path())
         .filter(|p| p.ends_with(".rs"))
         .collect();
@@ -585,6 +610,30 @@ const CLASSIFY: &[(&str, &str, &str, Sites)] = &[
         "a closed sibling's cfg does not leak onto a later call",
         "crates/x/src/a.rs",
         "#[cfg(feature = \"router-multicast-faces\")]\nfn other() {\n    noop();\n}\n\n#[cfg(feature = \"transport-multicast\")]\nfn run() {\n    forwarder.attach_mcast_group(tx);\n}\n",
+        &[(Scope::Prod, true)],
+    ),
+    (
+        "a cfg of a statement whose brace opens on a later line is read",
+        "crates/x/src/a.rs",
+        "#[cfg(feature = \"transport-multicast\")]\nfn run() {\n    #[cfg(feature = \"router-multicast-faces\")]\n    let (a, b) =\n        if let Some(group) = asked {\n            fwd.attach_mcast_group(tx);\n            (1, 2)\n        } else {\n            (0, 0)\n        };\n}\n",
+        &[(Scope::Prod, false)],
+    ),
+    (
+        "a cfg of a function whose parameters take several lines is read",
+        "crates/x/src/a.rs",
+        "#[cfg(feature = \"transport-multicast\")]\nmod m {\n    #[cfg(feature = \"router-multicast-faces\")]\n    fn run(\n        a: u8,\n        b: u8,\n    ) {\n        fwd.attach_mcast_group(tx);\n    }\n}\n",
+        &[(Scope::Prod, false)],
+    ),
+    (
+        "a cfg of a statement of several lines ends with it",
+        "crates/x/src/a.rs",
+        "#[cfg(feature = \"transport-multicast\")]\nfn run() {\n    #[cfg(feature = \"router-multicast-faces\")]\n    let a = other(\n        1,\n    );\n    fwd.attach_mcast_group(tx);\n}\n",
+        &[(Scope::Prod, true)],
+    ),
+    (
+        "a cfg of a statement of several lines does not reach the next block",
+        "crates/x/src/a.rs",
+        "#[cfg(feature = \"transport-multicast\")]\nfn run() {\n    #[cfg(feature = \"router-multicast-faces\")]\n    let a: u8 =\n        1;\n    if a {\n        fwd.attach_mcast_group(tx);\n    }\n}\n",
         &[(Scope::Prod, true)],
     ),
 ];

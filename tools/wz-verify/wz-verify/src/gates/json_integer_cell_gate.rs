@@ -818,7 +818,7 @@ fn check(cx: &Context) -> Report {
         Err(e) => return Report::refused(e.to_string()),
     };
     let mut files: Vec<(String, String)> = Vec::new();
-    for (rel, entry) in corpus.entries() {
+    for (rel, entry) in corpus.entries_in(&["crates/*/src/**/*.rs"]) {
         if !entry.is_blob() || !is_writer(rel) {
             continue;
         }

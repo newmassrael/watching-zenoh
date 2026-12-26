@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether the link `scheme` names delivers reliably where its locator states no class: the
+    /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
+    /// by does.
+    pub fn scheme_is_reliable(scheme: &str) -> bool {
+        Self::ALL.iter().any(|kind| {
+            let facts = kind.facts();
+            facts.reliable && facts.metadata.is_empty() && facts.scheme == scheme
+        })
+    }
+
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
     /// a foreign peer has to be able to parse and connect to.
     ///
@@ -2769,7 +2779,10 @@ impl LinkSubject {
 /// A trait of its own because the fixed-memory profile has no pointer to share behind: its
 /// bundle holds its kernel and its link as its own fields, so it does not implement this, and a
 /// constructor that would ask it to share does not compile for it.
-pub trait ShareValues: SessionRuntime {
+///
+/// Its kernels own the settings of their session, as such a kernel may outlive every other part of
+/// it.
+pub trait ShareValues: SessionRuntime<Settings: crate::session_settings::SettingsOwned> {
     /// Wrap `value` in the profile's [`Shared`](SessionRuntime::Shared) pointer, or
     /// [`HeapRefused`] with `value` let go of when the heap has no room for the pointer's cell.
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused>;
@@ -2819,7 +2832,7 @@ mod own_locked {
     impl Listed for Option<super::TxQueueShape> {}
 
     #[cfg(feature = "transport-stats")]
-    impl Listed for Option<crate::stats_registry::TransportMetrics> {}
+    impl Listed for crate::stats_registry::TransportMetrics {}
 
     #[cfg(all(
         feature = "transport-stats",
@@ -2850,7 +2863,7 @@ impl OwnLocked for crate::session_actions::SessionFacts {}
 impl OwnLocked for Option<TxQueueShape> {}
 
 #[cfg(feature = "transport-stats")]
-impl OwnLocked for Option<crate::stats_registry::TransportMetrics> {}
+impl OwnLocked for crate::stats_registry::TransportMetrics {}
 
 #[cfg(all(
     feature = "transport-stats",
@@ -2966,6 +2979,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// because the kernel's one interaction with the value is CREATING an empty
     /// one; everything else is the owning profile's business.
     type IterationWork: Default;
+
+    /// How a link's kernel holds the policies and the limits of its session
+    /// ([`crate::session_settings`]): the values of its own where a link may outlive the rest of its
+    /// session, the session's one place where each link lies in its session's memory.
+    type Settings: crate::session_settings::SettingsHold;
 
     /// What the session's kernel keeps of its peer where nothing else of the runtime's does
     /// ([`crate::peer_row::KernelPeer`]): a runtime whose peers' rows keep each peer's gates
@@ -3327,6 +3345,17 @@ impl Drop for SlotLease {
         self.home.release(self.slot);
     }
 }
+
+/// The frame a datagram lies in, where its link hands it up as shareable storage
+/// (`rx-shared-bytes`): the walk carries it to every record it lends
+/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
+/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
+/// bytes and for a batch inflated into a buffer of its own.
+#[cfg(feature = "rx-shared-bytes")]
+pub type UnitFrame<'u> = Option<&'u RxBytes>;
+/// The frame a datagram lies in: nothing, in a build that shares no frame.
+#[cfg(not(feature = "rx-shared-bytes"))]
+pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// An inbound frame's bytes: owned, or a range of storage the link lent.
 ///
@@ -4096,8 +4125,7 @@ mod tests {
             core::any::type_name::<T>()
         }
         assert!(
-            own_locked::<Option<crate::stats_registry::TransportMetrics>>()
-                .contains("TransportMetrics")
+            own_locked::<crate::stats_registry::TransportMetrics>().contains("TransportMetrics")
         );
     }
 

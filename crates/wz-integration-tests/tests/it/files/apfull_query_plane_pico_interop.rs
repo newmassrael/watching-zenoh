@@ -73,8 +73,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, spawn_answering_zqueryable, spawn_on_ephemeral_port,
-    wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
+    graceful_terminate, read_captured, run_query_until_answered, spawn_answering_zqueryable,
+    spawn_on_ephemeral_port, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary,
+    ChildGuard, QueryAttempts,
 };
 
 /// How long the foreign exchange gets. Generous for the reason the sibling
@@ -388,61 +389,39 @@ fn apfull_query_reply_err_decoded_by_a_real_pico_z_get() {
     // and it is synchronous with respect to the drive loop that dispatches that
     // Query — so there is no window for the Query to arrive first.
     //
-    // pico's one-shot `z_get` does not self-retry its open, so absorb the transient
-    // the sibling helpers absorb (6 attempts) rather than reading a lost race as a
-    // wz failure.
-    const OPEN_ATTEMPTS: usize = 6;
-    let mut attached: Option<(ChildGuard, std::fs::File)> = None;
-    for attempt in 1..=OPEN_ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_get stdout");
-        let out_writer = out.try_clone().expect("dup z_get stdout handle");
-        let mut out_reader = out;
-        let mut child = ChildGuard::wrap(
-            "z_get client (zenoh-pico)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(&z_get)
-                .args(["-k", QUERY_KEYEXPR, "-e", &endpoint, "-m", "client"])
-                .stderr(Stdio::from(
-                    out_writer.try_clone().expect("dup stderr handle"),
-                ))
-                .stdout(Stdio::from(out_writer))
-                .spawn()
-                .expect("spawn z_get via stdbuf"),
-        );
-        match wait_for_substring(&mut out_reader, "Sending Query", Duration::from_secs(8)) {
-            Ok(_) => {
-                attached = Some((child, out_reader));
-                break;
-            }
-            Err(_) => {
-                let _ = child.child_mut().kill();
-                let _ = child.child_mut().wait();
-                eprintln!(
-                    "z_get open attempt {attempt}/{OPEN_ATTEMPTS} did not send its Query; retrying"
-                );
-            }
-        }
-    }
-    let (mut get_child, mut get_reader) = match attached {
-        Some(pair) => pair,
-        None => {
-            graceful_terminate(demo_guard.child_mut(), Duration::from_secs(5));
-            panic!(
-                "pico z_get failed to open a session to the AP-full queryable after \
-                 {OPEN_ATTEMPTS} attempts"
-            );
-        }
-    };
-
     let witness = format!("Received an error: {err_payload}");
-    let received =
-        wait_for_substring(&mut get_reader, &witness, EXCHANGE_TIMEOUT).map(|c| c.to_string());
+    let received = run_query_until_answered(
+        "the AP-full queryable's error reply to pico z_get",
+        QueryAttempts::Once {
+            because: "the queryable is declared on the accept the query rides, before the loop \
+                      that dispatches it",
+        },
+        &witness,
+        EXCHANGE_TIMEOUT,
+        || {
+            let out = tempfile::tempfile().expect("tempfile for z_get stdout");
+            let child = ChildGuard::wrap(
+                "z_get client (zenoh-pico)",
+                Command::new("stdbuf")
+                    .args(["-oL", "-eL"])
+                    .arg(&z_get)
+                    .args(["-k", QUERY_KEYEXPR, "-e", &endpoint, "-m", "client"])
+                    .stderr(Stdio::from(out.try_clone().expect("dup stderr handle")))
+                    .stdout(Stdio::from(out.try_clone().expect("dup stdout handle")))
+                    .spawn()
+                    .expect("spawn z_get via stdbuf"),
+            );
+            (child, out)
+        },
+    )
+    .map(|(mut child, _, said)| {
+        let _ = child.child_mut().kill();
+        let _ = child.child_mut().wait();
+        said
+    });
     let fired = wait_for_substring(&mut demo_reader, "QUERYABLE FIRED", EXCHANGE_TIMEOUT)
         .map(|c| c.to_string());
 
-    let _ = get_child.child_mut().kill();
-    let _ = get_child.child_mut().wait();
     graceful_terminate(demo_guard.child_mut(), Duration::from_secs(5));
     let demo_log = read_captured(&mut demo_reader);
 

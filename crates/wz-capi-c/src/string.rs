@@ -292,6 +292,19 @@ pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
     }
 }
 
+/// Tell the caller's refusal by `rule`, a sentence of the image, when it gave a slot for one: an
+/// owned string of this ABI has bytes of its own, so it holds a copy.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(feature = "transfer-endpoint")]
+pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static std::ffi::CStr) {
+    if !out.is_null() {
+        // SAFETY: the caller's contract.
+        unsafe { *out = owned_string_from(rule.to_bytes()) };
+    }
+}
+
 /// Write `text` as the caller's refusal, when it gave a slot for one: an owned string the program
 /// drops with `z_string_drop`.
 ///

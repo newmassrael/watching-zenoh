@@ -5,9 +5,9 @@
 # suite's base is written from: `wz-conformance-ut`'s rules and an adapter of zenoh's Rust API.
 #
 # NOT a member of wz's workspace, like every package that links upstream: upstream never enters
-# `crates/`'s dependency graph. `../ut-zenoh-wz` is the same program above wz's crate.
+# `crates/`'s dependency graph. `ut-zenoh-wz` is the same program above wz's crate.
 [workspace]
-members = ["../ut-zenoh-wz"]
+members = ["ut-zenoh-wz"]
 
 [package]
 name = "wz-conformance-ut-zenoh"
@@ -23,13 +23,16 @@ path = "src/main.rs"
 # `unstable` for the two optional fields of the primitives the API keeps behind it: a publisher's
 # reliability and a subscriber's locality.
 zenoh = { version = "=1.10.2", features = ["unstable"] }
+# The advanced publisher, which publishes as the API's own publisher does.
+zenoh-ext = { version = "=1.10.2", features = ["unstable"] }
 wz-conformance-ut = { path = "../../crates/wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../../crates/wz-conformance-ut-c" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-# The rows the program's answers are held to.
+# The rows the program's answers are held to, and the fixture that builds the program.
 wz-conformance-suite = { path = "../../crates/wz-conformance-suite" }
+wz-codegen-build = { path = "../../crates/wz-codegen-build" }
 # What the rows of `tests/system` wait through, and the socket that keeps a port for a program.
 wz-host-test-support = { path = "../../crates/wz-host-test-support" }
 socket2 = "0.6"
@@ -43,5 +46,5 @@ path = "tests/system/main.rs"
 # routing asserts that the face an Interest came from is on its south side
 # (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn send_current_subscribers(`), which a peer
 # that declares a publisher trips, and its release build answers the Interest instead.
-[profile.test.package."https://github.com/rust-lang/crates.io-index#zenoh@1.10.2"]
+[profile.dev.package."https://github.com/rust-lang/crates.io-index#zenoh@1.10.2"]
 debug-assertions = false

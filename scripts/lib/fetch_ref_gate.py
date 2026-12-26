@@ -37,6 +37,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {"--check": ("scripts/**", ".githooks/**", ".github/workflows/**", ".github/actions/**")}
+
 ROOT = Path(__file__).resolve().parents[2]
 #: The tracked paths read, as `git ls-files` pathspecs.
 SCOPE = ("scripts", ".githooks", ".github/workflows", ".github/actions")
@@ -45,6 +48,7 @@ REFMAP = "--refmap="
 #: `then`, `do`, `else` or a wrapper word, with any `-C <dir>` and `-c <k=v>` between.
 SHELL_FETCH = re.compile(r"(?:^|[;&|(!]|\$\(|\b(?:(?:then|do|else|exec|time)\b|run:?))\s*git"
                          r"(?:\s+-[Cc]\s+(?:\"[^\"]*\"|'[^']*'|\S+))*\s+fetch(?=\s|$|[;&|)])")
+PYTHON_FETCH = re.compile(r"[\"']fetch[\"']")
 #: `--refmap=` with nothing after it but an empty quote pair.
 SHELL_REFMAP = re.compile(r"(?:^|\s)--refmap=(?:''|\"\")?(?=\s|$|[;&|)])")
 
@@ -120,6 +124,10 @@ def python_findings(path: str, text: str) -> list[str]:
 def findings(files: dict[str, str]) -> list[str]:
     out: list[str] = []
     for path, text in sorted(files.items()):
+        if "fetch" not in text:
+            continue  # both readings ask for the word
+        if path.endswith(".py") and not PYTHON_FETCH.search(text):
+            continue  # and Python's for a string that is it
         out += python_findings(path, text) if path.endswith(".py") else shell_findings(path, text)
     return out
 

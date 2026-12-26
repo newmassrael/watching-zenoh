@@ -17,6 +17,8 @@ every file that states a number is generated from the register.
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
     abi_register.py --pending    print the names of the checkout's pending records, one a line:
                                  scripts/abi-file.sh asks it before it needs any tool
+    abi_register.py --generated  print the path of each generated file of every family, one a line:
+                                 what scripts/abi-file.sh holds the tree to after a filing
     abi_register.py --check [S]  the registers, the pending records, the generated files, the
                                  catalogs and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
@@ -31,6 +33,9 @@ every file that states a number is generated from the register.
                                  (shown_summary: its last correction's words, else its own), of
                                  the checkout or of the index or a commit (S as for --check): the
                                  one reading a text outside this repository takes them by
+    abi_register.py --landed-before
+                                 print the last landing HEAD holds before itself, or `NO_LANDING`:
+                                 what a gate that is given a base by name is given in run-ci.sh
     abi_register.py --selftest   every rule on fixture trees, and two landings on a temporary
                                  git repository
 
@@ -118,13 +123,40 @@ section Declared changes):
   addition  new names only: a function, a type, a macro, an enumerator of an open enum, a member
             appended to a sized struct, or a row it gives;
   meaning   what a function or a value does changes as its documentation states it, and no
-            signature, value or layout changes;
+            signature, value or layout changes: a policy is retired, no longer takes a value or is
+            at another where a program states none (section Policies);
   break     a signature, a value or a layout changes, or a row is retired.
   correction  nothing of the ABI changes: the words a filed revision says to a reader are wrong
             (section Corrections); it takes no adds, retires or release.
 A meaning, a break and a correction are a decision the record names its approver of, and why.
 The register's row keeps both with the record's summary, and a pico break's reason goes to the
 baselines' changes as well.
+
+## Policies
+
+A program states a policy by text, its name and its value (zext_config_set_policy, and a config
+document), so no header holds either and no baseline can miss one that is gone. What the library
+answers to them is as much the ABI's: the names it takes, the values it takes of each, the value a
+session has where the program states none, and the profiles it takes by name (zext_config_set_profile)
+with what each states. They are read from the declaration (policy_answers, profile_values), as the
+generator of the library's own table reads them, in a build that carries the capability a policy
+turns on and in one that does not, since each answers for itself. A policy the build alone decides
+is refused by name whatever its value, so it is none a program is answered for, and one that comes
+to be decided so is gone.
+
+The baseline of them is the declaration of the commit the change grew from. A name or a value of it
+that is no longer taken, or a policy at another value where nothing is stated, is a finding unless a
+change that its approver approved says so: a pending record of a meaning or a break whose summary
+names the policy, and the value it no longer takes or is now at, each in backticks, or says that the
+name is retired (`<name>` is retired); or the revision a landing filed one as. A policy the capability of which is retired is its break's; one that goes
+alone is a meaning, as no header changes. A policy or a value that is new needs no record.
+
+Whose word approves it turns on what the change does. Where a program states none, a policy leaves a
+value of zenoh-pico's own that a cell of the pico differential judges its defect, which the policy
+names (`defect`), by the owner's ruling of 2026-12-24 that no defect of zenoh-pico is followed, so a
+record of that cites the ruling (DEFECT_RULING) and waits for no other word. The ruling says nothing of
+a program that states the value: a value no longer taken, a name that goes and every other change are
+the owner's to approve by themselves. The finding says which of the two it is and what to write.
 
 ## Approvers
 
@@ -133,7 +165,7 @@ manual is made from, so it is said by role and never by the name of a session, a
 workflow that relayed the decision: approved_by is one of APPROVERS ("the owner", or "the owner's
 delegate" for a decision made under the owner's delegation), optionally followed by ", YYYY-MM-DD".
 The same holds of every approval line ("A break, approved by <approver>: ...") a correction's
-summary or baseline_reason says. Rows the merge base holds are the record of what was filed and are
+summary or baseline_reason says. Rows the base holds are the record of what was filed and are
 not judged again (check 6); every pending record, and every revision and correction row the tree
 adds, is.
 
@@ -205,7 +237,9 @@ marked with the new revision.
 A landing runs `file` on the candidate: for each family that has a pending record it numbers them
 (assign), writes the register and the generated files; for capi-pico it writes
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
-reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
+reasons are the baseline's reason). A family with no record has its generated files written as its
+register stands: the action runs where only its inputs are, and an output absent after it is one
+the filing removed, so a filing writes every generated file whatever its records name. Then it deletes the records. The baselines need the pinned
 compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
 back as it was and the item is returned. A record whose words check 6a or 6b refuses is refused
 before anything is written (filing_findings): once filed they are a frozen row, which only a
@@ -255,8 +289,8 @@ For each family:
    the family's revisions lists or a correction names (section Corrections), or a pending record
    of the family that does; a token that names no record is refused; and no note there states a
    revision by its number (NOTE_RE): numbered_findings;
-6. against the merge base with origin/main, the register only grows (growth_findings): no row
-   the base holds changes, but for the retired mark of a new revision, new revisions and rows
+6. against the base, the last landing before the commit judged (landed_before), the register only
+   grows (growth_findings): no row the base holds changes, but for the retired mark of a new revision, new revisions and rows
    follow the base's last ones, and the released majors start with the base's; each revision and
    correction row the base does not hold names its approvers by role (section Approvers);
 6a. what each revision says to a reader, with the tree's pending corrections filed, names its
@@ -276,7 +310,11 @@ For each family:
    names is there for a program to use (section Public words): undeclared_findings. A wz_* name is
    6d's, by the same headers.
 
-   The merge base's corrections are the first rows of the register's, as its revisions are;
+6f. against the base's declaration, each policy, each value it takes and the value it is at
+   where a program states none, and each profile and what it states, is as it was, or a record or a
+   new revision says it is not (section Policies): policy_findings, profile_findings.
+
+   The base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
    2026-12-09), and capi_manual.py --export hands it to the manual's maker as data, keyed by the
    hash of what each revision says. So the words are held to 6a and 6b, and not to every rule of a
@@ -288,7 +326,10 @@ The words of the core's design in a header a family holds (wz_capi_c.h and wz_ca
 capi-c) are capi_manual.py --check's to judge, with every other header a package or a bundle holds;
 this program reads those headers for internal names alone (6d).
 
-The index, a commit and the merge base are read with git by --check, --added and --landed alone; the
+The base is read off the history of the commit judged and no ref of the clone, since a ref is as old as
+the clone's last fetch and the verdict of a commit is one, whichever machine gives it.
+
+The index, a commit and the base are read with git by --check, --added and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
 """
 
@@ -308,7 +349,9 @@ from typing import Callable
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_tree import GitError, GitTree  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
+from wz_config import (  # noqa: E402
+    BUILD_BINDING, DEFECT_KEY, ZEXT_INCLUDE, built_default, original_own_value, original_policy_default, policy_domain)
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
 import shipped_names  # noqa: E402  the names no package library may hold
 from upstream_citation_anchor_gate import UPSTREAM_ROOTS  # noqa: E402  the directories of zenoh's sources
@@ -444,7 +487,7 @@ _NOT_LITERAL = re.compile("'''|[\x00-\x08\x0b-\x1f\x7f\x85\U00002028\U00002029]"
 # The pico family's files.
 CATALOG = Path("deploy/wz-config.toml")
 ABI = "pico"
-REVISION_H = Path("crates/wz-capi-core/include/zext/revision.h")
+REVISION_H = Path(ZEXT_INCLUDE, "zext/revision.h")
 REVISION_RS = Path("crates/wz-capi-pico/src/revision_generated.rs")
 CAPABILITIES_RS = Path("crates/wz-capi-pico/src/capabilities_generated.rs")
 # The baselines' directory, which a filing writes through capi_abi_baseline_gate.py --write.
@@ -520,6 +563,9 @@ class Family:
     # The directories of the headers of the libraries a package holds beside the family's that no
     # register numbers.
     unnumbered: tuple[Path, ...] = ()
+    # The original whose ABI the family's library stands in for, where a program states a policy to it by
+    # its name and the catalog declares the policies (section Policies), or None.
+    policies_of: str | None = None
 
     @property
     def numbered(self) -> bool:
@@ -1151,11 +1197,11 @@ PICO = Family(
     render=lambda register: {REVISION_H: render_header(register),
                              REVISION_RS: render_revision_rs(register),
                              CAPABILITIES_RS: render_capabilities_rs(register)},
-    token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
-    headers=Path("crates/wz-capi-core/include"),
+    token_dirs=(Path(ZEXT_INCLUDE), Path("crates/wz-capi-pico/src")),
+    headers=Path(ZEXT_INCLUDE),
     thread_sources=CRATES,
     beside=((Path("crates/wz-capi-pico/examples/c"), ".c"), (Path("crates/wz-capi-pico/examples/c"), ".h")),
-    baselines=BASELINES)
+    baselines=BASELINES, policies_of="zenoh-pico")
 CAPI_C = Family(
     name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
     read_catalog=catalog_capi_c, catalog_noun="function wz_capi_c.h declares", row_re=C_DOOR_RE,
@@ -1267,13 +1313,19 @@ def notes_fs(root: Path, family: Family | None = None) -> list[str]:
     return found
 
 
+def told_documents_fs(root: Path, family: Family) -> list[str]:
+    """The files a filing reads beside the register (check 6b): the package headers of 'family', what its
+    package holds beside them and its baselines. No source is among them, so a filing is the same
+    whatever the bodies of the library say."""
+    return sorted({path.relative_to(root).as_posix() for directory, suffix in _documents(family)
+                   for path in (root / directory).rglob(f"*{suffix}") if path.is_file()})
+
+
 def documents_fs(root: Path, family: Family | None = None) -> list[str]:
-    """The files checks 6b to 6d read beside the register: the package headers of 'family', what its
-    package holds beside them, its baselines, the sources that may name a thread and those of its
-    library that define what a program calls."""
+    """The files checks 6b to 6d read beside the register: those a filing reads (told_documents_fs), the
+    sources that may name a thread and those of its library that define what a program calls."""
     family = family or PICO
-    found = [path for directory, suffix in _documents(family)
-             for path in (root / directory).rglob(f"*{suffix}") if path.is_file()]
+    found = [root / path for path in told_documents_fs(root, family)]
     found += [path for directory in family.thread_sources for path in (root / directory).glob("*/src/**/*.rs")
               if path.is_file() and any(word in path.read_text(encoding="utf-8", errors="replace")
                                         for word in THREAD_WORDS)]
@@ -1317,14 +1369,14 @@ def unnumbered_word_findings(register: dict, family: Family, documents: dict[str
 
 
 def growth_findings(base: dict, now: dict, family: Family | None = None) -> list[str]:
-    """How the register 'now' grew from the merge base's 'base' other than by appending."""
+    """How the register 'now' grew from the base's 'base' other than by appending."""
     family = family or PICO
     out = []
     old = base["revisions"]
     for row in old:
         at = row["revision"]
         if at > len(now["revisions"]) or now["revisions"][at - 1] != row:
-            out.append(f"revision {at} is not the merge base's: a filed revision never changes")
+            out.append(f"revision {at} is not the base's: a filed revision never changes")
     first_new = len(old) + 1
 
     def key(row: dict) -> object:
@@ -1352,16 +1404,16 @@ def growth_findings(base: dict, now: dict, family: Family | None = None) -> list
                 out.append(f"{label(new_rows[cap_id])} is not the next free id, {next_id}")
             next_id = cap_id + 1
     elif [key(row) for row in now["rows"][:len(base["rows"])]] != [key(row) for row in base["rows"]]:
-        out.append("the merge base's rows are not the first rows: a new row is appended")
+        out.append("the base's rows are not the first rows: a new row is appended")
     for k in [key(row) for row in now["rows"] if key(row) not in old_rows]:
         row = new_rows[k]
         if row["since"] is None or row["since"] < first_new:
             out.append(f"{label(row)} names no new revision as its since")
     if now["released"][:len(base["released"])] != base["released"]:
-        out.append("the released majors do not start with the merge base's: a release stays recorded")
+        out.append("the released majors do not start with the base's: a release stays recorded")
     old_fixes = base.get("corrections", [])
     if now.get("corrections", [])[:len(old_fixes)] != old_fixes:
-        out.append("the merge base's corrections are not the first ones: a filed correction never "
+        out.append("the base's corrections are not the first ones: a filed correction never "
                    "changes, and a new one is appended")
     for row in now["revisions"][len(old):]:
         out += [f"revision {row['revision']}: {why}" for why in approval_line_findings(row["summary"])]
@@ -1370,6 +1422,121 @@ def growth_findings(base: dict, now: dict, family: Family | None = None) -> list
         out += [f"correction row {at}: {why}" for why in ([why] if why else [])
                 + approval_line_findings(row["summary"] or "")]
     return out
+
+
+#: The two builds a policy answers for: one that carries the capability it turns on, or has none to
+#: carry, and one that lacks it.
+CARRIES, LACKS = "carries", "lacks"
+#: Who approved, once for every policy, that wz leaves a value of an original that is judged its defect.
+DEFECT_RULING = "the owner, 2026-12-24"
+
+
+def policy_answers(text: str, where: str, original: str) -> dict[str, dict]:
+    """What the library that stands in for 'original' answers of each policy the declaration 'text'
+    holds (section Policies): under each of CARRIES and LACKS that a build of it can be, the values it
+    takes and the one a session has where nothing is stated; the capability the policy turns on; the
+    original's own value, and the cell that judges it a defect (DEFECT_KEY of wz_config.py) or None."""
+    data = _toml(text, where)
+    carried = {row["id"] for row in data.get("capability", []) if ABI in row.get("abis", [])}
+    answers = {}
+    for pol in data.get("policy", []):
+        if pol.get("binding") == BUILD_BINDING:
+            continue
+        capability = pol.get("capability")
+        builds = {}
+        if capability is None or capability in carried:
+            builds[CARRIES] = (policy_domain(pol, {}, originals=(original,)), original_policy_default(pol, original))
+        if capability is not None:
+            builds[LACKS] = (policy_domain(pol, {}, carried=False, originals=(original,)), built_default(pol, False))
+        answers[pol["id"]] = {"capability": capability, "builds": builds, "own": original_own_value(pol, original),
+                              "defect": pol.get(DEFECT_KEY)}
+    return answers
+
+
+def profile_values(text: str, where: str) -> dict[str, dict[str, str]]:
+    """The value each profile the declaration 'text' holds states of each policy, by its name."""
+    return {row["id"]: dict(row.get("policies", {})) for row in _toml(text, where).get("profile", [])}
+
+
+def untold(said: list[str], *names: str) -> bool:
+    """Whether none of 'said', what each approved change tells a reader, says all of 'names' in backticks."""
+    return not any(all(f"`{name}`" in text for name in names) for text in said)
+
+
+def retired(name: str) -> str:
+    """What a change that takes 'name' away says of it: a change that names it for another reason tells no
+    reader that it is gone."""
+    return f"`{name}` is retired"
+
+
+def owes(*names: str, defect: str | None = None) -> str:
+    """The end of a finding that no approved change says: what a record says to pass, and whose word it takes,
+    which is the standing DEFECT_RULING where a policy no program states leaves a value of an original's that
+    the cell 'defect' judges."""
+    said = " and ".join(name if name.startswith("`") else f"`{name}`" for name in names)
+    word = (f'approved_by = "{DEFECT_RULING}", since the cell `{defect}` judges the value left a defect and that '
+            "ruling follows none: its reason says so, and it covers this value where none is stated alone") \
+        if defect is not None else \
+        "the owner's own word of this change in approved_by, which no ruling on zenoh-pico's defects stands for"
+    return (f"and no approved change says so: a pending record ({PENDING.as_posix()}/<name>.toml) of change = "
+            f'"meaning", or the "break" that retires its capability, with {said} in its summary, and {word}')
+
+
+def left_defect(have: dict, left: str) -> str | None:
+    """The cell that judges 'left', the value the policy answer 'have' no longer is at where none is stated,
+    the original's defect."""
+    return have["defect"] if left == have["own"] else None
+
+
+def profile_findings(base: dict[str, dict[str, str]], now: dict[str, dict[str, str]], answers: dict[str, dict],
+                     said: list[str]) -> list[str]:
+    """Each profile of 'base' (profile_values) that 'now' has not, or has at another value of a policy both
+    state, and that none of 'said' says (check 6f); 'answers' are the policies' of 'now' (policy_answers): a
+    profile that follows a policy's unstated value is changed by whoever changed that. A policy a profile
+    states no more is gone itself."""
+    out = [f"profile {name} is gone: a program that names it is refused, {owes(retired(name))}"
+           for name in base if name not in now and not any(retired(name) in text for text in said)]
+    return out + [f"profile {name} states {pid} as {now[name][pid]}, and stated {value}, "
+                  + owes(pid, now[name][pid], defect=left_defect(answers[pid], value)
+                         if now[name][pid] == next(iter(answers[pid]["builds"].values()))[1] else None)
+                  for name, stated in base.items() if name in now
+                  for pid, value in stated.items()
+                  if now[name].get(pid, value) != value and untold(said, pid, now[name][pid])]
+
+
+def policy_findings(base: dict[str, dict], now: dict[str, dict], said: list[str]) -> list[str]:
+    """Each name, value and unstated value of the policy answers 'base' (policy_answers) that 'now' no
+    longer gives and none of 'said', what each approved change tells a reader, says (check 6f)."""
+    out = []
+    for pid, was in base.items():
+        have = now.get(pid)
+        if have is None:
+            if not any(retired(pid) in text for text in said):
+                out.append(f"policy {pid} is gone: a program that states it by name is refused, {owes(retired(pid))}")
+            continue
+        for build in (CARRIES, LACKS):
+            # A build of a kind the other declaration has none of was one of its one kind.
+            old_values, old = was["builds"].get(build) or next(iter(was["builds"].values()))
+            values, unstated = have["builds"].get(build) or next(iter(have["builds"].values()))
+            at = f" in a build without {have['capability']}" if build == LACKS and LACKS in have["builds"] else ""
+            for value in old_values:
+                if value not in values and untold(said, pid, value):
+                    out.append(f"policy {pid} no longer takes {value}{at}: a program that states it is refused, "
+                               + owes(pid, value))
+            if unstated != old and untold(said, pid, unstated):
+                out.append(f"policy {pid} is {unstated} where a program states none{at}, and was {old}, "
+                           + owes(pid, unstated, defect=left_defect(have, old)))
+    return list(dict.fromkeys(out))
+
+
+def approved_words(base: dict | None, register: dict, records: list[dict]) -> list[str]:
+    """What each approved change this tree makes tells a reader: the summaries of 'records' that are a
+    meaning's or a break's, and those of the revisions of 'register' the base's 'base' has not,
+    whose approval line says they were one's."""
+    filed = register["revisions"][len(base["revisions"]):] if base is not None else []
+    return ([record["summary"] for record in records if record["change"] in APPROVED]
+            + [row["summary"] for row in filed
+               if any(f"{opening}, approved by " in row["summary"] for opening in APPROVAL_OPENING.values())])
 
 
 def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
@@ -1408,11 +1575,13 @@ def corrected_register(root: Path, family: Family | None = None) -> dict:
 
 
 def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, str | None],
-          documents: dict[str, list[str]], families: tuple[Family, ...] = FAMILIES) -> list[str]:
+          documents: dict[str, list[str]], families: tuple[Family, ...] = FAMILIES,
+          declared: str | None = None) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
     'notes' are the files of each family that may hold a note of a revision (notes_fs), 'bases'
-    the merge base's register of each family and 'documents' its package headers, baselines and
-    sources of threads (documents_fs), each by the family's name."""
+    the base's register of each family and 'documents' its package headers, baselines and
+    sources of threads (documents_fs), each by the family's name; 'declared' is the base's
+    declaration of the policies (CATALOG)."""
     try:
         trees = _trees(read, families)
         records = pending_records(read, names, trees)
@@ -1452,12 +1621,21 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
             findings += token_findings(path, note_text, numbers, family)
         findings += numbered_findings(texts, family)
         base_text = bases.get(family.name)
-        if base_text is not None:
-            try:
-                findings += growth_findings(read_register(base_text, family, "the merge base's register"),
-                                            register, family)
-            except Refusal as err:
-                findings.append(str(err))
+        base = None
+        try:
+            if base_text is not None:
+                base = read_register(base_text, family, "the base's register")
+                findings += growth_findings(base, register, family)
+            if family.policies_of is not None and declared is not None:
+                stated = read(CATALOG) or ""
+                if stated != declared:
+                    before, said = "the base's declaration", approved_words(base, register, mine)
+                    answers = policy_answers(stated, str(CATALOG), family.policies_of)
+                    findings += policy_findings(policy_answers(declared, before, family.policies_of), answers, said)
+                    findings += profile_findings(profile_values(declared, before),
+                                                 profile_values(stated, str(CATALOG)), answers, said)
+        except Refusal as err:
+            findings.append(str(err))
         findings += told_findings(register, mine, family)
         held = held_by[family.name]
         findings += told_word_findings(register, mine, family, held)
@@ -1586,7 +1764,7 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
         return []
     added = [finding for family in families if (mine := [r for r in records if r["family"] == family.name])
              for finding in filing_findings(trees[family.name]["register"], mine, family,
-                                            {path: read(Path(path)) or "" for path in documents_fs(root, family)})]
+                                            {path: read(Path(path)) or "" for path in told_documents_fs(root, family)})]
     if added:
         raise Refusal("; ".join(added))
     writes: dict[Path, str] = {}
@@ -1595,9 +1773,12 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     restates: list[tuple[Path, int, str]] = []
     for family in families:
         mine = [record for record in records if record["family"] == family.name]
+        filed = assign(trees[family.name]["register"], mine, family) if mine else trees[family.name]["register"]
+        # A family with no record is written too: the action runs where only its inputs stand, and bx takes an
+        # output that is not there after it for one the filing removed.
+        writes.update(generated(filed, family))
         if not mine:
             continue
-        filed = assign(trees[family.name]["register"], mine, family)
         writes[family.register] = render_register(filed, family)
         fixes = [(family.name, row) for row in filed["corrections"]
                  if row["records"] and set(row["records"]) <= {record["name"] for record in mine}]
@@ -1608,7 +1789,6 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
             filed_rows += fixes
             continue
         row = filed["revisions"][-1]
-        writes.update(generated(filed, family))
         filed_rows.append((family.name, row))
         filed_rows += fixes
         if family.baselines is not None:
@@ -1668,19 +1848,47 @@ def restate_baselines_with_the_gate(root: Path, revision: int, reason: str) -> N
                       "baselines are not restated, so nothing is filed")
 
 
-def merge_base_register(family: Family, head: str = "HEAD") -> tuple[str | None, str]:
-    """The register of 'family' at the merge base of 'head' with origin/main, and what was
-    compared."""
-    done = subprocess.run(["git", "merge-base", head, "origin/main"], cwd=ROOT,
-                          capture_output=True, text=True)
+def landing_message(root: Path = ROOT) -> str:
+    """The subject of the commit each landing ends with, which bx.toml gives the queue's integrator."""
+    said = re.findall(r'^derive_message\s*=\s*"([^"\n]+)"$', (root / "bx.toml").read_text(encoding="utf-8"), re.M)
+    if len(said) != 1:
+        raise Refusal(f"bx.toml states {len(said)} derive_message rows, and a landing is told by the one")
+    return said[0]
+
+
+def landed_before(rev: str, message: str, root: Path = ROOT) -> str | None:
+    """The last landing the commit 'rev' holds before itself, a landing being told by its 'message': what an
+    item, a landing's candidate and a commit of main each grew from. None where the clone holds none."""
+    # Each landing holds the ones before it, so the first of them in this order is the last to have landed.
+    done = subprocess.run(["git", "log", "--topo-order", "--format=%H%x09%s", rev], cwd=root,
+                          capture_output=True, text=True, errors="replace")
     if done.returncode != 0:
-        return None, "no merge base with origin/main: the register's growth is not judged"
-    base = done.stdout.strip()
-    shown = subprocess.run(["git", "show", f"{base}:{family.register.as_posix()}"], cwd=ROOT,
-                           capture_output=True, text=True, encoding="utf-8")
-    if shown.returncode != 0:
-        return None, f"the merge base {base[:10]} holds no register: nothing it grew from"
-    return shown.stdout, f"the register grew from the merge base {base[:10]}"
+        return None
+    for line in done.stdout.splitlines()[1:]:
+        commit, _, subject = line.partition("\t")
+        if subject == message:
+            return commit
+    return None
+
+
+#: What is said for the last landing where the clone holds none: a name git resolves to nothing, so a gate given it as its base
+#: says it had none.
+NO_LANDING = "no-landing-in-this-clone"
+
+
+def base_name(root: Path = ROOT) -> str:
+    """The name of the last landing before the checkout of 'root'."""
+    return landed_before("HEAD", landing_message(root), root) or NO_LANDING
+
+
+def base_register(family: Family, base: str | None) -> tuple[str | None, str]:
+    """The register of 'family' at the landing 'base', and what was compared."""
+    if base is None:
+        return None, "this clone holds no landing before the commit: what the tree grew from is not judged"
+    text = read_git(f"{base}:")(family.register)
+    if text is None:
+        return None, f"the landing {base[:10]} holds no register: nothing it grew from"
+    return text, f"the register grew from the landing {base[:10]}"
 
 
 def read_git(spec: str, root: Path = ROOT):
@@ -1748,13 +1956,13 @@ def added_findings(root: Path, base: str, head: str, families: tuple[Family, ...
     """The findings of the commit 'head' of the repository at 'root' that the commit 'base' it grew
     from has not (--added): a finding of both is the base's, and refuses no change that stands on it.
     And its additions that add no name (nameless_additions), which its landing would refuse to file."""
-    def found(rev: str, bases: dict[str, str | None]) -> list[str]:
+    def found(rev: str, bases: dict[str, str | None], declared: str | None = None) -> list[str]:
         spec = f"{rev}:"
         return check(read_git(spec, root), pending_git(spec, root),
                      {family.name: notes_git(spec, family, root) for family in families}, bases,
-                     {family.name: documents_git(spec, family, root) for family in families}, families)
+                     {family.name: documents_git(spec, family, root) for family in families}, families, declared)
     at_base = read_git(f"{base}:", root)
-    mine = found(head, {family.name: at_base(family.register) for family in families})
+    mine = found(head, {family.name: at_base(family.register) for family in families}, at_base(CATALOG))
     # The base is asked only of a finding, as a check takes seconds and most changes bring none.
     before = found(base, {}) if mine else []
     return ([finding for finding in mine if finding not in before]
@@ -1834,7 +2042,7 @@ def landed_findings(names: list[str]) -> list[str]:
 # Selftest
 
 #: The header of the pico ABI a comment of the generated one sends a program to.
-PRESENT_H = Path("crates/wz-capi-core/include/zext/version.h")
+PRESENT_H = Path(ZEXT_INCLUDE, "zext/version.h")
 PRESENT_FIXTURE = {PRESENT_H: "int zext_capability_present(int capability);\n"}
 CATALOG_FIXTURE = "".join(
     f'[[capability]]\nid = "{name}"\nabis = {json.dumps(abis)}\n\n'
@@ -2197,7 +2405,9 @@ def selftest() -> int:
     correction_arms(arm, base, text)
     word_arms(arm, base)
     restate_process_arms(arm)
+    policy_arms(arm, base)
     landing_arms(arm, base, text)
+    base_arms(arm)
     capi_c_arms(arm, base, text)
 
     print(f"abi_register selftest: {total - failed}/{total} arm(s) pass")
@@ -2628,7 +2838,7 @@ def word_arms(arm, base: dict) -> None:
     arm("check: a role of an engine two families share is one finding, and one a library may hold is none",
         len(checked[0]) == 1 and checked[0][0].startswith(engine) and checked[1] == [], checked)
 
-    lib, own = "crates/wz-capi-dissect/include/wz_dissect.h", "crates/wz-capi-core/include/zext_testing.h"
+    lib, own = "crates/wz-capi-dissect/include/wz_dissect.h", f"{ZEXT_INCLUDE}/zext_testing.h"
     told = "/* See wz_x.py,\n * wz_x.py and wz_dissect_wrap of wz_dissect.h. */ // --wz-mode\nint wz_capi_c_word;\n"
     texts = {header: C_HEADER_FIXTURE + told}
     for beside, words in (({}, ["wz_x.py", "wz_dissect_wrap", "wz_dissect.h", "--wz-mode"]),
@@ -2649,7 +2859,7 @@ def word_arms(arm, base: dict) -> None:
                                               "crates/wz-capi-pico/examples/c/periodic.c": "int main(void);\n"})
     arm("headers: one no package holds is not read, and an example the package holds may be named", found == [], found)
 
-    api, spi = "crates/wz-capi-core/include/zext/api.h", "crates/wz-capi-core/include/zext_spi.h"
+    api, spi = f"{ZEXT_INCLUDE}/zext/api.h", f"{ZEXT_INCLUDE}/zext_spi.h"
     arms = (BASELINES / "arm--target.json").as_posix()
     door, c_door = "crates/wz-capi-pico/src/door.rs", "crates/wz-capi-c/src/door.rs"
     known = {api: "int zext_hold(void);\nint zext_hold_options_default(void);\n", spi: "int zext_seam(void);\n",
@@ -2775,6 +2985,201 @@ def restate_process_arms(arm) -> None:
             why is not None and "--restate 7 exited 1" in why, why)
 
 
+#: A policy of a capability a pico build may lack, one of a capability no pico build carries, one of
+#: none and one the build alone decides.
+POLICY_FIXTURE = """
+[[policy]]
+id = "chain"
+kind = "choice"
+kconfig = "WZ_POLICY_CHAIN"
+choices = ["refuse", "read"]
+default = "refuse"
+capability = "beta"
+
+[[policy]]
+id = "core-rule"
+kind = "bool"
+kconfig = "WZ_POLICY_CORE_RULE"
+default = "off"
+capability = "core-only"
+
+[[policy]]
+id = "order"
+kind = "choice"
+kconfig = "WZ_POLICY_ORDER"
+choices = ["first", "last", "none"]
+default = "first"
+
+[[policy]]
+id = "built"
+kind = "bool"
+kconfig = "WZ_POLICY_BUILT"
+default = "off"
+binding = "build"
+"""
+#: The policies of the fixture but "chain".
+POLICY_FIXTURE_REST = POLICY_FIXTURE[POLICY_FIXTURE.index('[[policy]]\nid = "core-rule"'):]
+
+
+def policy_arms(arm, base: dict) -> None:
+    """What a program that states a policy is answered, held to the declaration it grew from (section
+    Policies)."""
+    def answers(*swaps: tuple[str, str]) -> dict[str, dict]:
+        text = CATALOG_FIXTURE + POLICY_FIXTURE
+        for old, new in swaps:
+            if text.count(old) != 1:
+                raise AssertionError(f"{old!r} stands {text.count(old)} times in the fixture")
+            text = text.replace(old, new)
+        return policy_answers(text, "fixture", "zenoh-pico")
+
+    was = answers()
+    arm("policies: each answers for the builds it has, a build without the capability by its first value",
+        {pid: row["builds"] for pid, row in was.items()} == {
+            "chain": {CARRIES: (["refuse", "read"], "refuse"), LACKS: (["refuse"], "refuse")},
+            "core-rule": {LACKS: (["off"], "off")},
+            "order": {CARRIES: (["first", "last", "none"], "first")}}, was)
+    chain = 'choices = ["refuse", "read"]\ndefault = "refuse"'
+    order = 'choices = ["first", "last", "none"]\ndefault = "first"'
+    retired = POLICY_FIXTURE[POLICY_FIXTURE.index('[[policy]]\nid = "order"'):POLICY_FIXTURE.index('[[policy]]\nid = "built"')]
+    cases = [
+        ("a policy that is gone", [(retired, "")], ["policy order is gone"], ["`order` is retired."], ["`order` is `last`."]),
+        ("a policy the build alone comes to decide", [(order, order + '\nbinding = "build"')], ["policy order is gone"],
+         ["The policy `order` is retired: the build decides."], ["`order` is the build's."]),
+        ("a value no longer taken", [(order, order.replace(', "none"', ""))],
+         ["policy order no longer takes none: "], ["`order` is no more `none`."], ["`order` changed."]),
+        ("another value where none is stated", [(order, order.replace('default = "first"', 'default = "last"'))],
+         ["policy order is last where a program states none, and was first"], ["`order` is `last` unstated."],
+         ["`last` stands."]),
+        ("a first value moved, which a build without the capability is told alone",
+         [(chain, 'choices = ["read", "refuse"]\ndefault = "read"')],
+         ["policy chain is read where a program states none, and was refuse",
+          "policy chain no longer takes refuse in a build without beta: ",
+          "policy chain is read where a program states none in a build without beta, and was refuse"],
+         ["`chain`: `read` in place of `refuse`."], ["`chain` moved."]),
+        ("a policy given to a capability a build may lack",
+         [(order, order + '\ncapability = "beta"')],
+         ["policy order no longer takes last in a build without beta: ",
+          "policy order no longer takes none in a build without beta: "],
+         ["`order` takes no `last` and no `none` without it."], ["`order` is of `beta`."]),
+    ]
+    for name, swaps, heads, telling, silent in cases:
+        now = answers(*swaps)
+        found = policy_findings(was, now, [])
+        arm(f"policies: {name} is refused, and nothing else is",
+            len(found) == len(heads) and all(f.startswith(h) for f, h in zip(found, heads)), found)
+        arm(f"policies: {name} is said by an approved change that names it in backticks, and by no other text",
+            policy_findings(was, now, telling) == [] and policy_findings(was, now, silent) == found,
+            (policy_findings(was, now, telling), policy_findings(was, now, silent)))
+    more = answers((order, order.replace('"none"]', '"none", "any"]')), (chain, chain.replace('"read"]', '"read", "ask"]')))
+    arm("policies: CONTROL: a value that is new, and the same declaration, need no record",
+        policy_findings(was, more, []) == [] and policy_findings(was, was, []) == [], policy_findings(was, more, []))
+    arm("policies: a policy that is new needs no record, and is gone the other way",
+        policy_findings({}, was, []) == [] and len(policy_findings(was, {}, [])) == len(was))
+    built = 'kconfig = "WZ_POLICY_BUILT"\ndefault = "off"'
+    arm("policies: CONTROL: a policy the build alone decides answers no program, whatever its value",
+        policy_findings(was, answers((built, built.replace("off", "on"))), []) == [])
+    first = {"standard": {"chain": "refuse", "order": "first"}, "other": {"chain": "refuse"}}
+    then = {"standard": {"chain": "read"}}
+    moved = answers((chain, chain.replace('default = "refuse"', 'default = "read"')))
+    found = profile_findings(first, then, moved, [])
+    arm("policies: a profile that is gone, and one that states another value of a policy, are refused; a policy "
+        "it states no more is that policy's own", len(found) == 2 and found[0].startswith("profile other is gone: ")
+        and found[1].startswith("profile standard states chain as read, and stated refuse, "), found)
+    arm("policies: an approved change that names the profile, and the policy and its value, says both",
+        profile_findings(first, then, moved, ["`other` is retired.", "`chain` is `read`."]) == []
+        and profile_findings(first, first, was, []) == [])
+    left = chain + '\ncapability = "beta"\n'
+    judged = ('choices = ["read", "refuse"]\ndefault = "read"\ndefect = "z_get 0 scene"\ncapability = "beta"\n'
+              '\n[policy.original_default]\nzenoh-pico = "refuse"\n')
+    fixed = answers((left, judged))
+    found = policy_findings(was, fixed, [])
+    lost = [f for f in found if " no longer takes " in f]
+    ruled = [*(f for f in found if f not in lost),
+             *profile_findings(first, {**then, "other": {"chain": "refuse"}}, fixed, [])]
+    ruling, own_word = f'approved_by = "{DEFECT_RULING}"', "the owner's own word of this change"
+    arm("policies: the finding of a value left that a cell judges the original's defect says the ruling that approves it",
+        len(ruled) == 3 and all(ruling in f and "`z_get 0 scene`" in f and own_word not in f for f in ruled), ruled)
+    apart = profile_findings({"own": {"chain": "refuse"}}, {"own": {"chain": "read"}},
+                             answers((left, judged.replace('default = "read"', 'default = "refuse"'))), [])
+    arm("policies: a profile's value that is not the policy's unstated one is no part of that ruling",
+        len(apart) == 1 and own_word in apart[0] and ruling not in apart[0], apart)
+    back = [*policy_findings(fixed, answers((left, judged.replace('["read", "refuse"]', '["refuse"]')
+                                                   .replace('default = "read"', 'default = "refuse"'))), []),
+            *policy_findings(was, {}, []), *policy_findings(was, moved, []), *lost]
+    arm("policies: and that of any other change, a name that goes and a judged value no longer taken among them, says "
+        "the owner's own word is needed", len(lost) == 1 and len(back) == 4 + len(was) + 1 + 1 and all(own_word in f and ruling not in f for f in back), back)
+    record = {"family": PICO.name, "name": "r", "adds": [], "retires": [], "release": False, "corrects": None,
+              "reason": None, "approved_by": None}
+    kinds = {kind: dict(record, change=kind, summary=f"{kind} says `order`.\n") for kind in ("addition", "meaning", "break")}
+    for kind in APPROVED:
+        kinds[kind].update(reason="why", approved_by="the owner")
+    said = {kind: (len(approved_words(base, base, [row])), len(approved_words(base, assign(base, [row]), [])))
+            for kind, row in kinds.items()}
+    arm("policies: an approved change is told by its pending record, and by the revision it was filed as; an "
+        "addition tells of none", said == {"addition": (0, 0), "meaning": (1, 1), "break": (1, 1)}, said)
+    arm("policies: a revision the base already has tells of nothing this tree changes",
+        approved_words(assign(base, [kinds["break"]]), assign(base, [kinds["break"]]), []) == [])
+
+
+def base_arms(arm) -> None:
+    """What a commit grew from, in a history of two landings: the second's item is a lane of two commits."""
+    message = "docs: File what landed"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=selftest", "-c", "user.email=selftest@invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def commit(subject: str) -> str:
+            git("commit", "-q", "--allow-empty", "-m", subject)
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q")
+        git("checkout", "-q", "-b", "trunk")
+        root = commit("the first commit")
+        first = commit(message)
+        git("checkout", "-q", "-b", "lane")
+        commit("a change")
+        lane = commit("another change")
+        git("checkout", "-q", "trunk")
+        git("merge", "-q", "--no-ff", "-m", "Merge the lane", "lane")
+        candidate = git("rev-parse", "HEAD")
+        second = commit(message)
+        git("checkout", "-q", "-b", "later", "lane")
+        git("merge", "-q", "-m", "Merge trunk", "trunk")
+        later = commit("a change on it")
+        asked = {"an item": (lane, first), "a landing's candidate": (candidate, first), "a landing": (second, first),
+                 "an item that merged main since": (later, second), "the first landing": (first, None)}
+
+        def answers() -> dict[str, str | None]:
+            return {name: landed_before(rev, message, repo) for name, (rev, _) in asked.items()}
+
+        wanted = {name: base for name, (_, base) in asked.items()}
+        arm("base: what each commit grew from is the last landing before it", answers() == wanted, answers())
+        refs = []
+        for old in (root, second):
+            git("update-ref", "refs/remotes/origin/main", old)
+            refs.append(answers())
+        arm("base: it is the same whatever the clone last fetched", refs == [wanted, wanted], refs)
+        (repo / "bx.toml").write_text(f'[land]\nderive_message = "{message}"\n', encoding="utf-8")
+        arm("base: a landing is told by the message bx.toml gives the integrator", landing_message(repo) == message)
+        named = [base_name(repo)]
+        git("checkout", "-q", first)
+        named.append(base_name(repo))
+        unknown = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", named[1]], capture_output=True, check=False).returncode
+        arm("base: it is named for a gate that takes one, and by a name git does not know where there is none",
+            named == [second, NO_LANDING] and unknown != 0, named)
+        (repo / "bx.toml").write_text("[land]\n", encoding="utf-8")
+        try:
+            landing_message(repo)
+            refused = False
+        except Refusal:
+            refused = True
+        arm("base: a bx.toml that gives none is refused", refused)
+
+
 def landing_arms(arm, base: dict, text: str) -> None:
     """Two lanes from one base, each adding a capability, merged by git onto the trunk in either
     order and filed after each merge, as the queue lands them."""
@@ -2891,6 +3296,30 @@ def landing_arms(arm, base: dict, text: str) -> None:
         except Refusal as err:
             unread = str(err)
         arm("added: a commit git does not have is refused by its name", "absent" in unread, unread)
+
+        # A policy no header names, whose name, values and unstated value the declaration alone holds.
+        steps = [git("checkout", "-q", "-b", "ruled", "trunk")]
+        put(CATALOG, catalog_text + POLICY_FIXTURE)
+        steps += [git("commit", "-q", "-a", "-m", "ruled")]
+        approved = {"reason": "why", "approved_by": "the owner"}
+        for item, declaration, record in (
+                ("unruled", POLICY_FIXTURE_REST, None),
+                ("unruled-said", POLICY_FIXTURE_REST, record_text("meaning", **approved).replace("What it does.", "`chain` is retired."))):
+            steps += [git("checkout", "-q", "-b", item, "ruled")]
+            put(CATALOG, catalog_text + declaration)
+            if record is not None:
+                put(PENDING / f"{item}.toml", record)
+            steps += [git("add", "-A"), git("commit", "-q", "-m", item)]
+        ruled = {item: added_findings(repo, "ruled", item, (PICO,)) for item in ("unruled", "unruled-said")}
+        arm("added: an item that takes a policy's name away with no record is refused, and one whose approved "
+            "record says so is not", steps == [0] * len(steps) and len(ruled["unruled"]) == 1
+            and ruled["unruled"][0].startswith("policy chain is gone: ") and ruled["unruled-said"] == [], (steps, ruled))
+        file_tree(repo, lambda at, reason: None, (PICO,))
+        filed_as = check(read_fs(repo), pending_fs(repo), {PICO.name: notes_fs(repo)}, {PICO.name: text},
+                         {PICO.name: documents_fs(repo)}, (PICO,), catalog_text + POLICY_FIXTURE)
+        arm("landing: the tree that filed the record passes against the base that still held the policy",
+            pending_fs(repo) == [] and filed_as == [], filed_as)
+        git("checkout", "-q", "-f", "trunk")
 
         def land(order: list[str]) -> tuple[list[int], list[str], list[tuple[str, int, int]]]:
             codes = [git("checkout", "-q", "-B", "landed-" + "-".join(order), "trunk")]
@@ -3149,6 +3578,20 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
                       {f.name: documents_fs(root, f) for f in FAMILIES})
         arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)
 
+        # The place bx runs the action in holds its inputs alone, and no generated Rust source need be one.
+        for named, record in (("pico-lane", record_text(adds=["delta"])),
+                              ("c-meaning", c_record("meaning", reason="why", approved_by="the owner"))):
+            lay((named, record))
+            for path in (REVISION_RS, CAPABILITIES_RS, C_REVISION_RS):
+                (root / path).unlink()
+            file_tree(root, lambda at, reason: None)
+            filed_trees = _trees(read_fs(root))
+            lost = [path.as_posix() for family in FAMILIES
+                    for path, content in generated(filed_trees[family.name]["register"], family).items()
+                    if read_fs(root)(path) != content]
+            arm(f"file: with {named} alone, every family's generated files stand where none was held",
+                lost == [], lost)
+
         lay(("c-lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
         held = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
@@ -3182,6 +3625,24 @@ def main(argv: list[str]) -> int:
     if argv == ["--pending"]:
         for name in pending_fs(ROOT):
             print(name)
+        return 0
+    if argv == ["--landed-before"]:
+        try:
+            print(base_name())
+        except (OSError, Refusal) as err:
+            print(f"abi_register: REFUSED {err}", file=sys.stderr)
+            print(NO_LANDING)
+            return 1
+        return 0
+    if argv == ["--generated"]:
+        try:
+            trees = _trees(read_fs(ROOT))
+            named = [path for family in FAMILIES for path in generated(trees[family.name]["register"], family)]
+        except (OSError, Refusal) as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
+        for path in named:
+            print(path.as_posix())
         return 0
     if argv == ["file"]:
         try:
@@ -3217,10 +3678,16 @@ def main(argv: list[str]) -> int:
             print(f"abi_register: FAIL {err}", file=sys.stderr)
             return 1
         bases = {}
+        try:
+            grew_from = landed_before("HEAD" if spec in (None, ":") else spec[:-1], landing_message())
+        except Refusal as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
         for family in FAMILIES:
-            bases[family.name], compared = merge_base_register(family, "HEAD" if spec in (None, ":") else spec[:-1])
+            bases[family.name], compared = base_register(family, grew_from)
             print(f"abi_register: {family.name}: {compared}")
-        findings = check(read, names, notes, bases, documents)
+        declared = read_git(f"{grew_from}:")(CATALOG) if grew_from is not None else None
+        findings = check(read, names, notes, bases, documents, declared=declared)
         for finding in findings:
             print(f"abi_register: FAIL {finding}", file=sys.stderr)
         if findings:

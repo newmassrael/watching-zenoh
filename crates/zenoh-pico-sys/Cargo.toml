@@ -63,6 +63,9 @@ cc = "1"
 # older one writes it as a type of one byte.
 bindgen = "0.72.1"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true
 

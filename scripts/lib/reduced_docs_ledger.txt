@@ -164,8 +164,7 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved 
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Self::hold_query`: the struct `Session` has no field or associated item named `hold_query`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Self::next_reply_deadline_ms`: the struct `Session` has no field or associated item named `next_reply_deadline_ms`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	4	error: unresolved link to `Self::send_network_message`: the struct `Session` has no field or associated item named `send_network_message`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Self::sweep_expired_queries_staged`: the struct `Session` has no field or associated item named `sweep_expired_queries_staged`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Self::sweep_expired_queries`: the struct `Session` has no field or associated item named `sweep_expired_queries`
+wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	2	error: unresolved link to `Self::sweep_expired_queries_staged`: the struct `Session` has no field or associated item named `sweep_expired_queries_staged`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Session::announce`: the struct `Session` has no field or associated item named `announce`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Session::ask`: the struct `Session` has no field or associated item named `ask`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/mod.rs	1	error: unresolved link to `Session::retract`: the struct `Session` has no field or associated item named `retract`
@@ -187,8 +186,6 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	1	error: unresol
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	2	error: unresolved link to `crate::declare::RemoteQueryableRegistry::has_matching`: no item named `RemoteQueryableRegistry` in module `declare`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	1	error: unresolved link to `crate::declare::RemoteQueryableRegistry`: no item named `RemoteQueryableRegistry` in module `declare`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	1	error: unresolved link to `wz_session_core::declare::matching::MatchingWatchList::register`: no item named `matching` in module `declare`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `NodeStamp`: no item named `NodeStamp` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `Session::queryable_stamp`: the struct `Session` has no field or associated item named `queryable_stamp`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `crate::query::QueryableRegistry::local_query`: no item named `QueryableRegistry` in module `query`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `crate::query::QueryableRegistry::register_with_locality`: no item named `QueryableRegistry` in module `query`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/transport.rs	1	error: unresolved link to `MulticastTxItem`: no item named `MulticastTxItem` in scope
@@ -221,13 +218,8 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `TlsAcceptConfig`: no item named `TlsAcceptConfig` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `TlsDialConfig::from_ca_pem`: no item named `TlsDialConfig` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `TlsDialConfig`: no item named `TlsDialConfig` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `accept_and_open_session_with_compression`: no item named `accept_and_open_session_with_compression` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `accept_and_open_session_with_lowlatency`: no item named `accept_and_open_session_with_lowlatency` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `accept_and_open_session_with_multilink`: no item named `accept_and_open_session_with_multilink` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `accept_and_open_session_with_namespace`: no item named `accept_and_open_session_with_namespace` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `accept_and_open_session_with_qos`: no item named `accept_and_open_session_with_qos` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	5	error: unresolved link to `accept_and_open_session`: no item named `accept_and_open_session` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `connect_and_open_session_with_lowlatency`: no item named `connect_and_open_session_with_lowlatency` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `crate::accept_loop::AcceptEvent`: no item named `accept_loop` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `crate::accept_loop::Face`: no item named `accept_loop` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	14	error: unresolved link to `crate::accept_loop`: no item named `accept_loop` in module `wz_runtime_tokio`

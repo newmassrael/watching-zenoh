@@ -176,6 +176,7 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = ["test-supp
 # The network a group test enters for itself (`enter_network`): the scout role's test needs a
 # multicast route, which a network of its own gives it wherever it runs.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [features]
 default = ["preset-ap-client"]
@@ -517,7 +518,7 @@ quic = ["wz/locator-quic", "wz/zenoh-transport-quic"]
 # zenoh's shared transport.link.tls block). NOT in `default`; only run-ci Layer Z
 # builds wz-ap-demo with it so a `--listen quic-datagram/` acceptor can accept a
 # real zenohd-quic-datagram dialer (`-e quic/<wz>?rel=0`) -- the cross-impl proof.
-quic-datagram = ["quic", "wz/transport-link-quic-datagram"]
+quic-datagram = ["quic", "wz/transport-link-quic-datagram", "wz/zenoh-transport-quic-datagram"]
 # R2810 — opt-in RELIABLE UDP (`udp/...?rel=1`, the plaintext QUIC stream link),
 # forwarding the wz facade's `transport-link-udp-reliable`. Unlike `quic` it needs
 # no cert plumbing: the listener makes its own throwaway certificate and the

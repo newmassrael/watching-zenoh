@@ -47,8 +47,15 @@ links = "wz-facade"
 name = "wz"
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true
+
+# Where a feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+zenoh-transport-quic-datagram = "upstream: the forward to zenoh's own feature of its link of QUIC datagrams (`io/zenoh-link/src/lib.rs` @ `Cannot use unreliable QUIC without enabling the transport_quic_datagram feature`)"
 
 # How this crate's documentation is built, read by Layer C1bz (`scripts/lib/doc_feature_sets.py`).
 #
@@ -677,6 +684,8 @@ runtime-coop-host = [
     "wz-capi-coop/std",
     "wz-capi-coop/threads",
     "wz-capi-coop/open-plan",
+    # The document may state a limit, so each session's arena is laid out as it opens.
+    "wz-capi-coop/runtime-plan",
 ]
 # The runtime tier alone: the cooperative runtime and the traits its links and MACs implement
 # (`wz::runtime_coop`, `wz::runtime_core`), with no link crate. What an image on Zephyr's own
@@ -898,7 +907,7 @@ session-reconnect = ["wz-runtime-tokio?/session-reconnect"]
 # Z_FEATURE_MATCHING parity; pico defaults it ON, so the AP presets
 # carry it. AP-only (alloc-gated watch keyexprs); an MCU no-heap watch
 # backing is a follow-up, same staging as the session-reconnect MCU seam.
-session-matching = ["wz-runtime-tokio?/session-matching"]
+session-matching = ["wz-runtime-tokio?/session-matching", "wz-capi-coop?/key-matching-listener"]
 # R2676/R2678 — session-close-ingress: a rail message closes a RUNNING session.
 # Built in R2678: the ingress stages a take-once request on the shared
 # `SessionCore` and the drive loop, which owns the FSM engine, drains it beside
@@ -924,6 +933,12 @@ session-unicast-accept = [
     "wz-runtime-coop?/accept-cookie",
     # A peer's handshake message longer than a link's buffer is read through, as zenoh reads it.
     "wz-runtime-coop?/handshake-sieve",
+    # The host's cooperative engine takes inbound links by its listening role, which it carries
+    # apart from the runtime's.
+    "wz-capi-coop?/listen",
+    "wz-capi-coop?/interest-answer",
+    "wz-capi-coop?/accept-cookie",
+    "wz-capi-coop?/handshake-sieve",
     # The zenoh-pico C library's engine accepts on the cooperative runtime, so it mints the cookie
     # where the runtime does.
     "wz-capi-pico?/accept-cookie",
@@ -935,6 +950,7 @@ session-unicast-open = [
     # reader passes over every extension it does not know; the zenoh-pico C library's images name
     # neither role here, so its preset keeps the link's refusal.
     "wz-runtime-coop?/handshake-sieve",
+    "wz-capi-coop?/handshake-sieve",
 ]
 
 # ----- domain: storage (4 active: storage-backend + storage-history +
@@ -1396,14 +1412,17 @@ zenoh-unstable = ["zenoh?/unstable"]
 zenoh-internal = ["zenoh?/internal"]
 # The zenoh crate's declaration watch (`wz::ext::declaration_watch`), wz's own door: what the peers
 # of a session's links declare and retract, a declaration at a time. It selects no crate of the
-# family by itself.
-zenoh-declaration-watch = ["zenoh?/declaration-watch"]
+# family by itself. The host's cooperative engine keeps the same watch for a program that opens its
+# sessions on the engine itself (`wz::capi_coop`).
+zenoh-declaration-watch = ["zenoh?/declaration-watch", "wz-capi-coop?/remote-declaration-watch"]
 # Upstream's `transport_tls` and `transport_quic` on that crate: its `tls/` and `quic/` links on
 # whichever engine it runs, their material read from the one `transport/link/tls` block. Each
 # selects no crate of the family by itself, so a program's TLS key turns them on beside the
 # engine's own links where it carries the zenoh crate.
 zenoh-transport-tls = ["zenoh?/transport_tls"]
 zenoh-transport-quic = ["zenoh?/transport_quic"]
+# Upstream's `transport_quic_datagram` on that crate: its `quic/` link on datagrams (`?rel=0`).
+zenoh-transport-quic-datagram = ["zenoh?/transport_quic_datagram"]
 # Upstream's `transport_unixsock-stream` and `transport_vsock` on that crate: its links over the
 # host's Unix-domain stream sockets and vsock sockets, selected as the two above are.
 zenoh-transport-unixsock-stream = ["zenoh?/transport_unixsock-stream"]
@@ -1446,12 +1465,13 @@ api-compat-c = [
 # build graph, so the feature turns on no runtime of the facade, and a build that also names
 # `runtime-tokio` (preset-ap-full among them) stops at the runtime's own refusal: the tokio AP
 # is preset-ap-full, the C library on its own engine is api-compat-pico alone.
-# The pico ABI's capabilities (query, queryable, liveliness, advanced pub/sub, gossip) are named
-# here, as the dependency takes no default features: the drop-in exports what the reference
-# build does.
+# The pico ABI's capabilities (query, queryable, liveliness, advanced pub/sub, gossip) and its
+# threading arm (`multi-thread`, on as upstream's `Z_FEATURE_MULTI_THREAD` is) are named here, as
+# the dependency takes no default features: the drop-in exports what the reference build does.
 api-compat-pico = [
     "dep:wz-capi-pico",
     "wz-capi-pico/os-host",
+    "wz-capi-pico/multi-thread",
     "wz-capi-pico/query",
     "wz-capi-pico/queryable",
     "wz-capi-pico/liveliness",

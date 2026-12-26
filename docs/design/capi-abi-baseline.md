@@ -33,7 +33,7 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
 | the functions declared | the compiler's AST of the public headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the public include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the public headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the public macros the public headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator by the probe |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the public headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator of one translation unit, whose value the same AST dump says |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
 
 A declaration belongs to the header its name is expanded in. Neither the start of its source range
@@ -45,6 +45,16 @@ its spelling, so the gate reads the expansion of the name. A place the compiler 
 file (`<built-in>`, `<command line>`, `<scratch space>`) is in no public tree, though joined to
 the probe's directory it reads as a path inside it: every location the gate reads, of a
 declaration or of a line marker, counts only when it is a file that exists.
+
+**A landing reads again only what the headers declare otherwise.** `--write` is part of every landing that
+numbers a change, and most number none of a declaration: of the 30 landings to 2026-12-26 that wrote the
+baselines, 21 moved macros alone, the revision among them. A baseline therefore records the digest of the
+program its functions and types were read of (`read_from`): the preprocessor's output, every macro
+expanded and every `#if` taken, without the definitions themselves, which are in effect already, and
+without line numbers. Where the headers still make that program, `--write` takes the recorded functions
+and types and reads the macros alone; where they make another, the pair of arm and target is read whole. The
+digest holds the gate's own text and the compiler's version, so another reader reads anew. `--check` takes
+nothing recorded: it reads every pair whole and compares, and is what finds a baseline edited by hand.
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
@@ -394,7 +404,7 @@ readings of the same facts that drift apart.
 
 | Field | Meaning | The core's value |
 |---|---|---|
-| `roots` | include directories searched in order; a declaration in them is the population's | `vendor/zenoh-pico/include`, `crates/wz-capi-core/include` |
+| `roots` | include directories searched in order; a declaration in them is the population's | `vendor/zenoh-pico/include`, `crates/wz-capi-port/include` |
 | `overlay` | generated headers, written ahead of the roots and counted with them | the arm's `zenoh-pico/config.h` |
 | `search` | include directories searched after the roots; their declarations are not the population's | none |
 | `entries` | the headers a program includes, in order | `zenoh-pico.h`, `zext.h`, `zext_spi.h` |
@@ -404,7 +414,7 @@ readings of the same facts that drift apart.
 | `std`, `flags` | the language standard and any other compile flag | `gnu11`, none |
 | `target` | one of the gate's targets (section 3), with its flags | each target in turn |
 | `prelude` | text before the entries | the Windows target's system headers and its `__asm__` rename |
-| `rule_roots` | the directories whose headers the header rules (section 9) hold | `crates/wz-capi-core/include` |
+| `rule_roots` | the directories whose headers the header rules (section 9) hold | `crates/wz-capi-port/include` |
 
 Every place the probe read a fixed prefix now reads the population's; the baseline's own rules (the
 erratum's public types, the header rules) keep the core's. The AST dump's filter is the

@@ -1,0 +1,16 @@
+title = "a put its filter sends to some faces alone is kept as every other"
+design = "docs/design/put-link-choice.md"
+section = "12.8"
+status = "branch"
+branch = "filtered-put-1225"
+change = "I3ab0ec8ea9f3efd94c5a657d2eb9e7969feee085"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+after = ["LC-K9"]
+# Images MEASURED at 4ab71116b5a over main 11ab118b5ea, LC-K9 and LC-K10 together: nostd -804, api -416, pdef -432,
+# ship -456, RAM 0 in each.
+# Gathered puts MEASURED at the same two commits, 57 cells, those that lose: with a key-id dictionary and
+# write-filter-scope = link, threads 37 to 1 and one thread 56 to 1; with each key declared and link, 36 to 1 and
+# 38 to 1; with neither, 0 and 0. The one is put-gathered-fan-publisher-to, which rose by 272 and 432 with neither.
+deletes = ["the condition that kept no put under write-filter-scope = link (FilterMatch::stands_kept)"]

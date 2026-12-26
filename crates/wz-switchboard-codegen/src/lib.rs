@@ -43,6 +43,9 @@
 //! [`SwitchboardSpec`]: wz_switchboard_schema::SwitchboardSpec
 //! [`Binding::event`]: wz_switchboard_schema::Binding::event
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::collections::BTreeSet;
 use std::fmt;
 

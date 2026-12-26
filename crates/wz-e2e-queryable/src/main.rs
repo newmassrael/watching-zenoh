@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Minimal queryable-only facade-subset e2e consumer binary.
-//!
-//! Pins EXACTLY the queryable-only coherent facade subset (see this
-//! crate's `Cargo.toml`) and answers a foreign zenoh-pico `z_get`'s
-//! query: the acceptor registers ONE queryable whose callback emits a
-//! single Put-form Reply; the queryable dispatch path (driven by the
-//! shared harness's drive loop) emits the terminating ResponseFinal.
-//!
-//! Direction is wz = data SOURCE (the queryable answers). Deliberately
-//! uses ONLY the queryable surface (`declare_queryable` + `ReplyOut`)
-//! so the source compiles under the pinned subset with zero `#[cfg]`. The
-//! acceptor scaffolding (bind / accept / open / drive / teardown) lives
-//! in [`wz_e2e_harness`]; this binary is just its CLI + setup closure.
+//! Answers a foreign zenoh-pico `z_get`: one queryable whose callback answers each query with one
+//! Put, the engine ending the reply chain as the callback returns.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
+use std::io;
 use std::process::ExitCode;
 
-use wz::runtime_tokio::session::QueryableOptions;
-use wz_e2e_harness::{run_acceptor_e2e, run_main};
+use wz_e2e_harness::wz_capi_port::{ListenerAsk, QueryRow, QueryableSink, SessionApi, WireKey};
+use wz_e2e_harness::wz_session_core::locality::Locality;
+use wz_e2e_harness::wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyFrom};
+use wz_e2e_harness::{run, Endpoint, EngineHold};
 
 const BINARY: &str = "wz-e2e-queryable";
 
@@ -33,35 +28,48 @@ fn main() -> ExitCode {
         reply,
     } = args;
 
-    run_main(
+    run(
         BINARY,
-        run_acceptor_e2e(BINARY, listen, move |opened| {
-            // Register one queryable. The callback emits a Put-form Reply;
-            // the terminating ResponseFinal is scheduled by the queryable
-            // dispatch path and flushed by the harness's drive loop. The
-            // returned Queryable handle is held by the harness across the
-            // loop (its Drop unregisters at teardown).
-            let pattern_for_callback = queryable_key.clone();
-            opened
-                .session
-                .declare_queryable(
-                    queryable_key,
-                    QueryableOptions::default(),
-                    move |query, responder| {
-                        let _ = responder.send(wz::runtime_tokio::query_sink::AnswerParts::put(
-                            reply.as_bytes(),
-                        ));
-                        log::info!(
-                            "{BINARY}: QUERYABLE FIRED pattern='{}' rid={} keyexpr='{}' reply='{}'",
-                            pattern_for_callback,
-                            query.rid,
-                            query.keyexpr,
-                            reply,
-                        );
-                    },
+        Endpoint::Listen(listen),
+        move |engine| {
+            // Held weakly: the engine holds the callback, so a callback that held the engine would
+            // keep both.
+            let answering = EngineHold::weak(engine);
+            let pattern = queryable_key.clone();
+            let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _| {
+                let Some(engine) = answering.hold() else {
+                    return;
+                };
+                let answer = AnswerParts::keyed(query.keyexpr, reply.as_bytes());
+                match SessionApi::reply_query(
+                    &*engine,
+                    row,
+                    query.keyexpr,
+                    &(&answer).into(),
+                    ReplyFrom::default(),
+                ) {
+                    Ok(()) => log::info!(
+                        "{BINARY}: QUERYABLE FIRED pattern='{pattern}' rid={} keyexpr='{}' \
+                         reply='{reply}'",
+                        query.rid,
+                        query.keyexpr,
+                    ),
+                    Err(refused) => {
+                        log::error!("{BINARY}: the reply was refused: {refused:?}");
+                    }
+                }
+            });
+            engine
+                .declare_entity_on_wire(
+                    &queryable_key,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(Locality::Any, false, false, sink),
                 )
-                .map_err(|e| std::io::Error::other(format!("declare_queryable failed: {e:?}")))
-        }),
+                .map(drop)
+                .map_err(|e| io::Error::other(format!("the queryable was refused: {e:?}")))
+        },
+        |_| Ok(()),
     )
 }
 

@@ -47,7 +47,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// The cache classes' registry, whose actions-cache `readers` restore a key they do not save.
 const REGISTRY: &str = ".github/cache-classes.json";
@@ -875,19 +875,45 @@ fn verdict(
     0
 }
 
+/// The readers the tree's registry declares; none for a tree with no registry.
+fn tree_readers(corpus: &Corpus) -> Result<Readers, String> {
+    let Some(text) = corpus.text(REGISTRY).map_err(|e| e.to_string())? else {
+        return Ok(Readers::new());
+    };
+    super::workflow_cache_budget_gate::json_loads(text)
+        .map(|registry| declared_readers(&registry))
+        .map_err(|e| format!("{REGISTRY}: {e}"))
+}
+
+/// What the three rules find in the tree. A rule that finds nothing to judge says so in Layer C0
+/// alone, as a tree that never held it is no change's.
+fn changed(corpus: &Corpus) -> Result<Vec<Found>, String> {
+    let docs = load_tree(corpus)?;
+    let (mut failures, _) = check(&docs, &tree_readers(corpus)?);
+    let mut namer = Namer::default();
+    let (callers, unread) = reader_callers(corpus, &mut namer)?;
+    failures.extend(unread);
+    failures.extend(kconfig_check(&docs, &callers, &mut namer).0);
+    failures.extend(concurrency_check(&docs).0);
+    Ok(failures.into_iter().map(Found::at_line).collect())
+}
+
+/// Whether `path` holds a workflow, an action or their registry. A script that comes to reach the
+/// configuration reader is a step's finding too, and is left to Layer C0: a script is moved by
+/// most changes, and each would read them all.
+fn is_subject(path: &str) -> bool {
+    path == REGISTRY || (path.starts_with(".github/") && path.ends_with(".yml"))
+}
+
 /// The script's `main()` over a corpus.
 pub fn run_check(corpus: &Corpus) -> Report {
     let docs = match load_tree(corpus) {
         Ok(docs) => docs,
         Err(e) => return Report::refused(e),
     };
-    let readers = match corpus.text(REGISTRY) {
-        Ok(Some(text)) => match super::workflow_cache_budget_gate::json_loads(text) {
-            Ok(registry) => declared_readers(&registry),
-            Err(e) => return Report::refused(format!("{REGISTRY}: {e}")),
-        },
-        Ok(None) => Readers::new(),
-        Err(e) => return Report::refused(e.to_string()),
+    let readers = match tree_readers(corpus) {
+        Ok(readers) => readers,
+        Err(e) => return Report::refused(e),
     };
     let mut report = Report::default();
     let (failures, seen) = check(&docs, &readers);
@@ -980,6 +1006,14 @@ impl Gate for WorkflowCacheSave {
             Ok(corpus) => run_check(corpus),
             Err(e) => Report::refused(e.to_string()),
         }
+    }
+
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        moved
+            .paths
+            .iter()
+            .any(|path| is_subject(path))
+            .then(|| changed(tree))
     }
 
     fn selftest(&self, cx: &Context) -> Report {
@@ -1731,6 +1765,37 @@ mod tests {
                 "flight\n",
             )
         );
+    }
+
+    #[test]
+    fn workflow_cache_save_answers_a_change_of_a_workflow_or_the_registry() {
+        let tree = |readers: &str| {
+            Corpus::in_memory([
+                (".github/workflows/a.yml", wf(&[RESTORE])),
+                (
+                    REGISTRY,
+                    format!(
+                        r#"{{"classes": [{{"id": "k", "kind": "actions-cache", "prefixes": ["k-"], "readers": [{readers}]}}]}}"#
+                    ),
+                ),
+                (KCONFIG_ACTION_FILE, ACTION.to_string()),
+                (READER, SELFTEST_READER.to_string()),
+            ])
+        };
+        let said = |tree: &Corpus, path: &str| {
+            let found = GATE.change(tree, &Moved::of(&[path]))?.unwrap();
+            Some(found.iter().filter(|f| f.text.contains("never")).count())
+        };
+        for path in [".github/workflows/a.yml", REGISTRY] {
+            assert_eq!(said(&tree(""), path), Some(1), "{path}");
+            assert_eq!(said(&tree(r#""a.yml:j""#), path), Some(0), "{path}");
+        }
+        assert_eq!(said(&tree(""), "scripts/lib/a.py"), None);
+        // Red if a registry that does not read is taken for one that declares no reader.
+        assert!(GATE
+            .change(&tree("]"), &Moved::of(&[REGISTRY]))
+            .unwrap()
+            .is_err());
     }
 
     #[test]

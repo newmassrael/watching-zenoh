@@ -1,0 +1,603 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# What of the requirements no test case of the zenoh conformance test suite asks, and why.
+#
+# A purpose quotes the words of the requirements its test case judges, so what is asked is read from
+# the purposes and is not written here. A row is of a requirement no test case asks (no `text`), or
+# of words of one, within one sentence, that none does (`text`), quoted as a purpose quotes: the
+# words as they stand, or a longer part by its first and last words with ` ... ` between. Every word
+# of a requirement is asked by a test case or has its row. It has both only where `beside` names
+# the test cases that ask it and `why` says what of it they do not. `because` is
+# `unwritten` for what a test case could ask and none does yet, `waits` for what needs something
+# the suite is to be given, and `unobservable` for what nothing a test case sees shows; `purpose`
+# is the purpose written for it, where there is one with no test case. A test case that takes
+# something up takes its row away.
+#
+# crates/wz-conformance-suite (coverage) holds the file to the purposes, and its example
+# `requirement_coverage` prints the table of the two: every sentence of the requirements, with the
+# test cases that ask it or why none does.
+
+format = "wz-conformance-unasked"
+format_version = 1
+
+[[unasked]]
+requirement = "B-ENC-2"
+because = "unobservable"
+why = '''
+A case is given the fields of a message and not its octets, so it does not see how many bytes a
+value took.
+'''
+
+[[unasked]]
+requirement = "B-ENC-3"
+text = "A receiver refuses the message that holds a length that does not fit."
+because = "unwritten"
+why = '''
+It needs a message a case gives as octets: the codec the lower tester writes with has no form
+for it.
+'''
+
+[[unasked]]
+requirement = "B-ENC-4"
+text = "A zenoh id is a non-zero unsigned 128-bit integer."
+because = "unwritten"
+why = "The case judges how many bytes an id has, and not that it is other than zero."
+
+[[unasked]]
+requirement = "B-ENC-4"
+text = "It is written as its significant bytes in little-endian order"
+because = "unwritten"
+why = '''
+The case judges how many bytes an id has, and not that the last of them is other than zero.
+'''
+
+[[unasked]]
+requirement = "B-ENC-5"
+text = "or a Join"
+because = "unwritten"
+why = "The case that reads a Join does not judge the role it states."
+
+[[unasked]]
+requirement = "B-ENC-5"
+text = "0b00 router, 0b01 peer"
+because = "unwritten"
+why = "The one role a case judges is that of a client."
+
+[[unasked]]
+requirement = "B-ENC-7"
+text = "OAM 0x00"
+because = "unwritten"
+why = "No case sends or reads a transport OAM."
+
+[[unasked]]
+requirement = "B-EXT-1"
+text = "0b11 reserved"
+because = "unwritten"
+why = '''
+It needs a message a case gives as octets: the codec the lower tester writes with has no form
+for it.
+'''
+
+[[unasked]]
+requirement = "B-EXT-2"
+text = "that fits in 32 bits"
+because = "unwritten"
+why = '''
+It needs a message a case gives as octets: the codec the lower tester writes with has no form
+for it.
+'''
+
+[[unasked]]
+requirement = "B-EXT-3"
+text = "An extension is known ... the encoding together."
+because = "unwritten"
+why = '''
+The unknown extensions the cases send are of an id the base does not define: none has the id of
+one it does with another M bit or encoding.
+'''
+
+[[unasked]]
+requirement = "B-EXT-5"
+because = "unwritten"
+why = '''
+It needs a message a case gives as octets: the codec the lower tester writes with has no form
+for it.
+'''
+
+[[unasked]]
+requirement = "B-BATCH-1"
+text = "A batch is at most 65535 bytes."
+because = "unobservable"
+why = "Its two bytes of length state no more."
+
+[[unasked]]
+requirement = "B-BATCH-2"
+text = "(a datagram link)"
+because = "unwritten"
+why = '''
+The datagrams the cases read and send are those of a group: no configuration has a unicast
+session over a datagram link.
+'''
+
+[[unasked]]
+requirement = "B-BATCH-4"
+because = "unwritten"
+why = "No case opens a session that agrees on compression."
+
+[[unasked]]
+requirement = "B-BATCH-5"
+text = "or in the peer's Join on a multicast group"
+because = "unwritten"
+why = "No case has the implementation send more than the batch size of a Join."
+
+[[unasked]]
+requirement = "B-BATCH-5"
+text = '''
+A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2).
+'''
+because = "unwritten"
+why = "Every Init and Join the cases send states a batch size."
+
+[[unasked]]
+requirement = "B-INIT-1"
+text = "(bits 3 and 2 reserved)"
+because = "unwritten"
+why = "No case judges the bits in an Init it reads, or sets them in one it sends."
+
+[[unasked]]
+requirement = "B-INIT-4"
+text = '''
+QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence, authentication id 0x3 byte
+sequence, multilink id 0x4 byte sequence, low latency id 0x5 unit, compression id 0x6 unit
+'''
+because = "unwritten"
+why = "No case agrees on what these extensions offer."
+
+[[unasked]]
+requirement = "B-INIT-4"
+text = "region name id 0x8 byte sequence"
+because = "unwritten"
+why = "No case sends or reads a region name."
+
+[[unasked]]
+requirement = "B-INIT-6"
+because = "unwritten"
+why = '''
+The cases the implementation accepts a link in end inconclusive where no InitAck comes: none of
+them judges that it does.
+'''
+
+[[unasked]]
+requirement = "B-INIT-8"
+text = "and the session runs at the value the InitAck states."
+beside = ["TP-SN-2"]
+because = "unwritten"
+why = '''
+It is asked of the sequence numbers: no InitAck a case sends states less for the request ids
+than the implementation did.
+'''
+
+[[unasked]]
+requirement = "B-OPEN-2"
+because = "unobservable"
+why = "A batch is at most 65535 bytes, so none holds an OpenSyn of a longer cookie."
+
+[[unasked]]
+requirement = "B-OPEN-3"
+because = "unwritten"
+why = "No case agrees on what these extensions carry on."
+
+[[unasked]]
+requirement = "B-CLOSE-2"
+text = "unsupported 0x01"
+because = "unwritten"
+why = "No case brings the implementation to send it."
+
+[[unasked]]
+requirement = "B-CLOSE-2"
+text = "maximum sessions 0x03 ... connection to self 0x07"
+because = "unwritten"
+why = "No case brings the implementation to send one of them."
+
+[[unasked]]
+requirement = "B-CLOSE-3"
+text = "on each of its links"
+because = "unwritten"
+why = "No configuration has a session of two links."
+
+[[unasked]]
+requirement = "B-CLOSE-5"
+text = "and with S set every link of the session"
+because = "unwritten"
+why = "No configuration has a session of two links."
+
+[[unasked]]
+requirement = "B-CLOSE-5"
+text = "A session whose last link has ended is closed."
+because = "unwritten"
+why = '''
+The case reads that the link ends: none asks what the implementation still does with the
+session.
+'''
+
+[[unasked]]
+requirement = "B-KA-2"
+because = "waits"
+purpose = "TP-KA-1"
+why = '''
+The case waits a time the PICS or the case states, and a timer takes one from a parameter only
+from a later pin of the test profile on.
+'''
+
+[[unasked]]
+requirement = "B-LEASE-1"
+because = "waits"
+purpose = "TP-LEASE-1"
+why = '''
+The case waits a time the PICS or the case states, and a timer takes one from a parameter only
+from a later pin of the test profile on.
+'''
+
+[[unasked]]
+requirement = "B-TOAM-1"
+because = "unwritten"
+why = "No case sends or reads a transport OAM."
+
+[[unasked]]
+requirement = "B-FRAME-1"
+text = "bit 6 reserved"
+because = "unwritten"
+why = "No case judges the bit in a Frame it reads, or sets it in one it sends."
+
+[[unasked]]
+requirement = "B-FRAME-2"
+text = "(0 control to 7 background)"
+because = "unwritten"
+why = "The cases of priorities have Frames and Fragments of the priorities 2 and 5 alone."
+
+[[unasked]]
+requirement = "B-FRAME-2"
+text = "its other bits are reserved."
+because = "unwritten"
+why = "No case judges the bits in an extension it reads, or sets them in one it sends."
+
+[[unasked]]
+requirement = "B-SN-1"
+text = "2^14 - 1 for 16 bits"
+beside = ["TP-SN-6"]
+because = "unwritten"
+why = '''
+It is asked of what the implementation takes. What it sends itself is followed to the largest of
+8 bits alone.
+'''
+
+[[unasked]]
+requirement = "B-SN-1"
+text = "2^28 - 1 for 32 bits and 2^63 - 1 for 64 bits"
+beside = ["TP-SN-6"]
+because = "unobservable"
+why = '''
+It is asked of what the implementation takes. It chooses the first number of what it sends
+itself, and a run does not hold the Frames from there to the largest.
+'''
+
+[[unasked]]
+requirement = "B-FRAG-3"
+text = "or Join,"
+because = "unwritten"
+why = "The cases of the markers are of a unicast session: none states a patch in a Join."
+
+[[unasked]]
+requirement = "B-JOIN-1"
+text = "the reliable channel's then the best-effort channel's"
+because = "unwritten"
+why = '''
+The case judges that each of the two fits the resolution, and not which is of which channel.
+'''
+
+[[unasked]]
+requirement = "B-JOIN-2"
+text = "A Join without S states the defaults"
+beside = ["TP-JOIN-1"]
+because = "unwritten"
+why = '''
+It is read in what the implementation sends: no case sends it a Join that leaves S clear.
+'''
+
+[[unasked]]
+requirement = "B-JOIN-3"
+text = "in order"
+because = "unwritten"
+why = "The case judges that each number fits the resolution, and not which is of which channel."
+
+[[unasked]]
+requirement = "B-JOIN-3"
+text = '''
+shared memory id 0x2 byte sequence with M = 1; patch id 0x7 64-bit integer with M = 0
+'''
+because = "unwritten"
+why = "No case reads either in a Join, or sends one."
+
+[[unasked]]
+requirement = "B-JOIN-5"
+text = "version, resolutions or"
+because = "unwritten"
+why = "The Join the case has ignored differs in its batch size alone."
+
+[[unasked]]
+requirement = "B-NET-1"
+text = "OAM 0x1f"
+because = "unwritten"
+why = "No case sends or reads a network OAM."
+
+[[unasked]]
+requirement = "B-NET-2"
+text = "(UTF-8 text)"
+because = "unwritten"
+why = "No key expression of the cases has a character of more than one byte."
+
+[[unasked]]
+requirement = "B-NET-4"
+text = "clear for drop"
+because = "unwritten"
+why = "The Push the case reads was put to block, and none sends or reads one to drop."
+
+[[unasked]]
+requirement = "B-NET-4"
+text = "(do not batch)"
+because = "unwritten"
+why = "The case reads that the bit is set, and not that the Push went out on its own."
+
+[[unasked]]
+requirement = "B-NET-4"
+text = "bit 5 (F) is block for the first message only"
+because = "unwritten"
+why = "No case asks for it, and no primitive does."
+
+[[unasked]]
+requirement = "B-NET-4"
+text = '''
+exactly when the message's QoS is other than priority 5 (data), drop and not express, and a
+receiver takes a message without it as that, whatever the message's kind
+'''
+because = "unwritten"
+why = '''
+It is read written for another QoS: no case reads it left out for this one, and none asks which
+QoS the implementation took.
+'''
+
+[[unasked]]
+requirement = "B-NET-5"
+because = "unwritten"
+why = "No case sends or reads a timestamp."
+
+[[unasked]]
+requirement = "B-NET-6"
+because = "unwritten"
+why = "No case sends or reads a node id."
+
+[[unasked]]
+requirement = "B-PUSH-1"
+text = "timestamp 0x2, node id 0x3, timestamp stack 0x7 a byte sequence with M = 0"
+because = "unwritten"
+why = "No case sends or reads one of them."
+
+[[unasked]]
+requirement = "B-REQ-1"
+text = "QoS 0x1, timestamp 0x2, node id 0x3"
+because = "unwritten"
+why = "No case sends or reads one of them."
+
+[[unasked]]
+requirement = "B-REQ-1"
+text = '''
+budget id 0x5 a 64-bit integer, timeout id 0x6 a 64-bit integer in milliseconds, timestamp stack
+0x7
+'''
+because = "unwritten"
+why = "No case sends or reads one of them."
+
+[[unasked]]
+requirement = "B-RESP-1"
+text = "(QoS 0x1 ... timestamp stack 0x7)"
+because = "unwritten"
+why = "No case sends or judges one of them."
+
+[[unasked]]
+requirement = "B-RESP-2"
+text = "bits 6 and 5 reserved"
+because = "unwritten"
+why = "No case judges the bits in a ResponseFinal it reads, or sets them in one it sends."
+
+[[unasked]]
+requirement = "B-DECL-1"
+text = "bit 6 reserved"
+because = "unwritten"
+why = "No case judges the bit in a Declare it reads, or sets it in one it sends."
+
+[[unasked]]
+requirement = "B-DECL-1"
+text = "(QoS 0x1, timestamp 0x2, node id 0x3)"
+because = "unwritten"
+why = "No case sends or judges one of them."
+
+[[unasked]]
+requirement = "B-DECL-4"
+text = '''
+A queryable declaration may carry the queryable info extension, id 0x01, a 64-bit integer with M
+= 0, whose bit 0 says the queryable is complete and whose bits 23 to 8 are its distance.
+'''
+because = "unwritten"
+why = "The case that sends it judges nothing that rests on it, and none reads one."
+
+[[unasked]]
+requirement = "B-DECL-6"
+text = "then the extensions when Z is set."
+because = "unwritten"
+why = "No case sends or judges one."
+
+[[unasked]]
+requirement = "B-INT-1"
+text = "bit 0 K (key expressions)"
+because = "unwritten"
+why = "The one case whose Interest sets it judges no answer by it."
+
+[[unasked]]
+requirement = "B-INT-1"
+text = "bit 2 Q (queryables)"
+because = "unwritten"
+why = "The one case whose Interest asks for queryables judges no answer by it."
+
+[[unasked]]
+requirement = "B-INT-1"
+text = "bit 6 M"
+because = "unwritten"
+why = '''
+The Interests the cases send have their key expression whole, with no id that is anyone's.
+'''
+
+[[unasked]]
+requirement = "B-INT-1"
+text = "bit 7 A (aggregate the replies)"
+because = "unwritten"
+why = "The Interests the cases send leave it clear."
+
+[[unasked]]
+requirement = "B-INT-1"
+text = "Then the extensions when Z is set ... node id 0x3)."
+because = "unwritten"
+why = "No case sends or judges one of them."
+
+[[unasked]]
+requirement = "B-INT-3"
+text = "and sends a peer none."
+because = "unwritten"
+why = "The lower tester of the cases is a client."
+
+[[unasked]]
+requirement = "B-INT-4"
+because = "unwritten"
+why = "No case sends an Interest whose option A is set."
+
+[[unasked]]
+requirement = "B-NOAM-1"
+because = "unwritten"
+why = "No case sends or reads a network OAM."
+
+[[unasked]]
+requirement = "B-KE-1"
+because = "unwritten"
+why = '''
+Every key expression of the cases is well formed: none asks what the implementation does with
+one that is not.
+'''
+
+[[unasked]]
+requirement = "B-KE-2"
+text = '''
+no two "$*" in a row, no two "**" chunks in a row, no chunk that is "$*" alone (it is written
+"*"), and no "**" chunk followed by a "*" chunk (written "*" then "**")
+'''
+because = "unwritten"
+why = '''
+The key expressions the cases have the implementation write are in canon form as they are given.
+'''
+
+[[unasked]]
+requirement = "B-ROUTE-2"
+text = "or the best matching one (best matching)"
+because = "unwritten"
+why = "The Requests the cases send are of the targets all and all complete."
+
+[[unasked]]
+requirement = "B-ROUTE-3"
+text = ", queryables and tokens"
+because = "unwritten"
+why = "The Interest the case sends a router asks for subscribers."
+
+[[unasked]]
+requirement = "B-ROUTE-3"
+text = "and B-INT-3"
+because = "unwritten"
+why = "No case has a face declare something after another sent a router its Interest."
+
+[[unasked]]
+requirement = "B-BODY-1"
+text = "A receiver refuses a body of another id."
+because = "unwritten"
+why = '''
+It needs a message a case gives as octets: the codec the lower tester writes with has no form
+for it.
+'''
+
+[[unasked]]
+requirement = "B-PUT-2"
+because = "unwritten"
+why = "No case sends or judges an extension of a Put."
+
+[[unasked]]
+requirement = "B-DEL-1"
+text = "bit 6 reserved."
+because = "unwritten"
+why = "No case judges the reserved bit."
+
+[[unasked]]
+requirement = "B-DEL-1"
+text = "source info id 0x1 byte sequence and"
+because = "unwritten"
+why = "No case sends or judges a Del with a source info."
+
+[[unasked]]
+requirement = "B-DEL-1"
+text = "each with M = 0."
+because = "unwritten"
+why = "The case that reads the attachment does not judge the flag M of its header."
+
+[[unasked]]
+requirement = "B-QUERY-1"
+text = '''
+source info id 0x1 byte sequence, body id 0x3 byte sequence and attachment id 0x5 byte sequence,
+each with M = 0.
+'''
+because = "unwritten"
+why = "No case sends or judges a Query with one of them."
+
+[[unasked]]
+requirement = "B-REPLY-1"
+text = "C (bit 5, a consolidation follows, as in B-QUERY-1)"
+because = "unwritten"
+why = "No case sends or judges a Reply with a consolidation."
+
+[[unasked]]
+requirement = "B-REPLY-1"
+text = "bit 6 reserved."
+because = "unwritten"
+why = "No case judges the bit in a Reply it reads, or sets it in one it sends."
+
+[[unasked]]
+requirement = "B-REPLY-1"
+text = "Then the consolidation when C is set,"
+because = "unwritten"
+why = "No case sends or judges a Reply with a consolidation."
+
+[[unasked]]
+requirement = "B-ERR-1"
+text = "E (bit 6, ... bit 5 reserved."
+because = "unwritten"
+why = "The Err the case sends holds a payload alone."
+
+[[unasked]]
+requirement = "B-REPLY-2"
+text = "in its Put"
+because = "unwritten"
+why = "No case replies with a Put that has an attachment."
+
+[[unasked]]
+requirement = "B-ERR-1"
+text = '''
+Then the encoding when E is set (B-ZENC-1), the extensions when Z is set (source info id 0x1
+byte sequence with M = 0, shared memory id 0x2 unit with M = 1)
+'''
+because = "unwritten"
+why = "The Err the case sends holds a payload alone."

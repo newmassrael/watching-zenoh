@@ -3,7 +3,7 @@
 (* What a program that supplies a session's transport, and the session     *)
 (* that runs over it, may rely on, with no mechanism (SCE ADR 0115, D1):   *)
 (* the contract of zext_transport_t in                                     *)
-(* crates/wz-capi-core/include/zext/transport.h, "the program's transport" *)
+(* crates/wz-capi-port/include/zext/transport.h, "the program's transport" *)
 (* and the sections this names.                                            *)
 (*                                                                         *)
 (* A link is named by the session before the program is asked to open it  *)
@@ -394,6 +394,7 @@ NothingAfterRelease == \A l \in Links : st[l] = "released" => call[l] = "none"
 \* from no listener.
 AcceptedNeverOpened == \A l \in Accepts : ~openCalled[l]
 ListenersCarryNothing == \A l \in Listeners : wanted[l] = 0 /\ handed[l] = 0
-\* The program's close is called only on a link the session let go and the program did not end.
+\* The program's close is called only on a link the session let go before it heard the link end: the
+\* program may have said it is gone since, and its close still comes, once.
 CloseOnlyWhenLetGo == \A l \in Links : call[l] = "close" => st[l] = "closing"
 ====

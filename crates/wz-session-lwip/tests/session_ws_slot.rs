@@ -24,6 +24,8 @@
 //!
 //! Host-test level: no board runs it.
 
+use wz_test_panics as _;
+
 use std::cell::RefCell;
 use std::net::{IpAddr, SocketAddr};
 

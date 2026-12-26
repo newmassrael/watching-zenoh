@@ -1,3 +1,81 @@
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: a18e62ba77476cf287ba691b52b5ecc21e70d6ecfd7f9d068e2d8eb11bfee75a
+// source: close.scxml
+// source: cobs_decode.scxml
+// source: cobs_encode.scxml
+// source: compressed_batch.scxml
+// source: crc32.scxml
+// source: decl_final.scxml
+// source: decl_kexpr.scxml
+// source: decl_queryable.scxml
+// source: decl_subscriber.scxml
+// source: decl_token.scxml
+// source: declare.scxml
+// source: encoding.scxml
+// source: entity_global_id.scxml
+// source: err.scxml
+// source: ext_entry.scxml
+// source: ext_envelope.scxml
+// source: ext_unit.scxml
+// source: ext_zbuf.scxml
+// source: ext_zint.scxml
+// source: fragment.scxml
+// source: frame.scxml
+// source: hello.scxml
+// source: init_body.scxml
+// source: interest.scxml
+// source: interest_body.scxml
+// source: join.scxml
+// source: keep_alive.scxml
+// source: linkstate.scxml
+// source: linkstate_link.scxml
+// source: linkstate_list.scxml
+// source: linkstate_weight.scxml
+// source: locator.scxml
+// source: msg_del.scxml
+// source: msg_put.scxml
+// source: network_message.scxml
+// source: oam.scxml
+// source: open_body.scxml
+// source: push.scxml
+// source: query.scxml
+// source: query_ext_body.scxml
+// source: query_ext_entry.scxml
+// source: query_value.scxml
+// source: query_value_zbuf.scxml
+// source: reply.scxml
+// source: request.scxml
+// source: responder_ext.scxml
+// source: response.scxml
+// source: response_final.scxml
+// source: scout.scxml
+// source: scouting_hello.scxml
+// source: scouting_scout.scxml
+// source: serial_envelope.scxml
+// source: source_info.scxml
+// source: source_info_ext.scxml
+// source: stream_envelope.scxml
+// source: timestamp.scxml
+// source: timestamp_ext.scxml
+// source: transport_close.scxml
+// source: transport_fragment_header.scxml
+// source: transport_frame_header.scxml
+// source: transport_init.scxml
+// source: transport_join.scxml
+// source: transport_keep_alive.scxml
+// source: transport_message.scxml
+// source: transport_oam.scxml
+// source: transport_open.scxml
+// source: undecl_kexpr.scxml
+// source: undecl_queryable.scxml
+// source: undecl_subscriber.scxml
+// source: undecl_token.scxml
+// source: wire_expr_ext.scxml
+// source: wire_expr_ext_body.scxml
+// source: wireexpr.scxml
+// source: wireexpr_local.scxml
+// source: wireexpr_nonlocal.scxml
+// source: zbuf_slice.scxml
 // SCE Forge: Auto-generated deployment `Node` from deploy/codec_node.yaml
 // Do not edit — regenerate from the deploy input and the codec documents.
 
@@ -662,4 +740,3 @@ impl ::sce_forge_runtime::codec::HoldsStr<super::wireexpr_nonlocal::WireexprNonl
 impl ::sce_forge_runtime::codec::HoldsBytes<super::zbuf_slice::ZbufSliceBytesField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
-

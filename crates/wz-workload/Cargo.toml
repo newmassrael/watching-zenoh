@@ -42,5 +42,8 @@ alloc = []
 # Rust project's own port of the C library's mathematics, `no_std`, already in this workspace's lock.
 libm = { version = "0.2", default-features = false }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

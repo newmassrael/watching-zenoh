@@ -1,0 +1,28 @@
+title = "a kept put is sent from its leg's frame, and every leg's answer is read by one body"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-p2b-conduit-frame-1225"
+change = "I415b5ea751431ca0d4206d695cdce2039c9e2b0b"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The second tip of LC-9's step on the dispatch. A push went through a frame of its own between its
+# leg and the dispatch, which held the loop a refused or a chained push goes round. The first send is
+# made in the leg's frame now and ends there when the link took the push or when a send ends in its
+# call; what any other answer asks is one body out of line, SessionLinkActions::push_unsent. A kept
+# put's own reading of its answer (send_kept_on) is gone: every leg's is leg_sent's.
+# IMAGES of a53ea960f41 over main 068b7b6c718, flash: pico-client-coop-nostd -32, pico-default -520,
+# pico-api-coop-nostd -520, the DLL -300; RAM +0 in each. LC-9P2a's growth in the DLL is paid back, and
+# more than paid back in pico-default and pico-api-coop-nostd; 16 bytes of it stay in the first.
+# FRAMES, bytes: the dispatch's is 336 in pico-client-coop-nostd and 400 in pico-default, as before.
+# INSTRUCTIONS, expected and not run on the cells: the frame that goes was 65 of one message, of which
+# some move to its leg. The dispatch's own 346 stay but for the ring it stated twice, two or three:
+# its body in pico-default is 642 -> 639 instructions long.
+# Source lines, the tests' and comments aside: 127 in, 120 out.
+# CELLS IT MOVES: every put, by the frame; express in a batch, lost with one thread by 176 a message,
+# is expected near 120 over and is not closed by this alone.
+# STILL TO GO: LC-9P2a's list, less send_kept_on; the write with options (publisher_write,
+# WriteStatements::of_form, put_own) and the doors into put_prepared.
+deletes = ["send_kept_on", "SessionLinkActions::send_push_message as a frame of its own"]
+after = ["LC-9P2a"]

@@ -16,7 +16,9 @@
 # another engine cannot depend on it. What both engines must agree on moves here, and
 # `wz-capi-core` re-exports it, so the zenoh-c ABI keeps its paths.
 #
-# `rlib` only, like `wz-capi-core`: a Rust-internal seam, not an artifact anyone links from C.
+# `rlib` only, like `wz-capi-core`: a Rust-internal seam, not an artifact anyone links from C. The
+# headers of wz's own C doors live beside it, in `include/`: the pico ABI exports the doors, and
+# what they carry is this crate's vocabulary.
 
 [package]
 name = "wz-capi-port"
@@ -190,6 +192,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-wildcard-single",
     "keyexpr-wildcard-double",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # What each feature that no upstream has is for (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]

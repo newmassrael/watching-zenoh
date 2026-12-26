@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The Declare of send_undeclare_subscriber with the wire expression extension of `key`, written
+  whole (B-DECL-5).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_undeclare_subscriber_keyed"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+    <data id="entity" sce:type="uint32" sce:direction="in"/>
+    <data id="key" sce:type="string[256]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="frame">
+            <sce:record-match>
+              <sce:specific field="header_r" value="true"/>
+              <sce:specific field="header_x6" value="false"/>
+              <sce:specific field="sn" param="sn"/>
+              <sce:omit field="extensions"/>
+              <sce:list-match field="messages">
+                <sce:record-match>
+                  <sce:union-match field="arm" variant="declare">
+                    <sce:record-match>
+                      <sce:specific field="header_x6" value="false"/>
+                      <sce:omit field="interest_id"/>
+                      <sce:omit field="extensions"/>
+                      <sce:record-match field="declaration">
+                        <sce:union-match field="arm" variant="undecl_subscriber">
+                          <sce:record-match>
+                            <sce:specific field="header_x5" value="false"/>
+                            <sce:specific field="header_x6" value="false"/>
+                            <sce:specific field="entity_id" param="entity"/>
+                            <sce:list-match field="extensions">
+                              <sce:record-match>
+                                <sce:union-match field="arm" variant="ext_wire_expr">
+                                  <sce:record-match>
+                                    <sce:record-match field="wire_expr">
+                                      <sce:specific field="flags_m" value="false"/>
+                                      <sce:specific field="flags_reserved" value="0"/>
+                                      <sce:specific field="scope" value="0"/>
+                                      <sce:specific field="suffix" param="key"/>
+                                    </sce:record-match>
+                                  </sce:record-match>
+                                </sce:union-match>
+                              </sce:record-match>
+                            </sce:list-match>
+                          </sce:record-match>
+                        </sce:union-match>
+                      </sce:record-match>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

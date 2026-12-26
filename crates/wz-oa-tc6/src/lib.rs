@@ -42,6 +42,9 @@
 //! exchange when nothing is known to be waiting, unless the board supplies the
 //! interrupt line's level ([`Tc6::set_interrupt_probe`]).
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod proto;
 
 use proto::{control_header, std_reg, DataHeader, Footer, Reg, CPS_MAX, WORD};

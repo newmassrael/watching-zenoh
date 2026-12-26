@@ -94,8 +94,9 @@ owner (perf_landings.py owners_of).
     a figure of another instrument than that one, with no `reread` of it     FAIL
     a row that table has and this one does not                               FAIL
 
-The table a change began from is the one at its merge base with origin/main, and on main the one before the landing. Where
-neither is in the clone the comparison is not made, which is said.
+The table a change began from is the one of the last landing before the commit judged, told off that commit's own history
+and off no ref of the clone, which is as old as its last fetch. Where the clone holds none the comparison is not made,
+which is said.
 
 Exit status of --judge: 0, 1 and 3 as above, 2 a run or the table that does not read. The other modes: 0, or 1 with each
 fault named, and 2.
@@ -587,14 +588,22 @@ def tables_at(rev: str) -> tuple[dict | None, dict, list[str]]:
     return table, down or EMPTY, [f"{TABLE}: {fault}" for fault in found] + [f"{LOWERED}: {fault}" for fault in more]
 
 
-def held_before() -> tuple[dict | None, str]:
-    """The rows this change began from, and where they are; none where the clone does not hold them."""
-    head, base = git("rev-parse", "HEAD"), git("merge-base", "HEAD", "origin/main")
-    if base is None or base == head:
-        base = git("rev-parse", "--verify", "--quiet", "HEAD^1")
+def grew_from() -> str | None:
+    """The last landing before this checkout's commit, by its own history (`abi_register.landed_before`)."""
+    import abi_register
+
+    try:
+        return abi_register.landed_before("HEAD", abi_register.landing_message(ROOT), ROOT)
+    except abi_register.Refusal as err:
+        raise Refused(str(err)) from err
+
+
+def held_before(base: str | None, tables: tuple[dict | None, dict, list[str]]) -> tuple[dict | None, str]:
+    """The rows this change began from, and where they are, `base` being the landing it grew from and `tables` what that one
+    holds (`tables_at`); none where the clone does not hold them."""
     if base is None:
-        return None, "the commit before this change is not in this clone: what went up is not judged"
-    own, lowered, found = tables_at(base.strip())
+        return None, "this clone holds no landing before the commit: what went up is not judged"
+    own, lowered, found = tables
     if found:
         return None, f"{base[:10]}'s rows do not read ({found[0]}): what went up is not judged"
     if own is None:
@@ -676,7 +685,8 @@ def cmd_check() -> int:
     said, held = "", EMPTY
     if own is not None and lowered is not None:
         held = standing(own, lowered)
-        earlier, said = held_before()
+        base = grew_from()
+        earlier, said = held_before(base, (None, EMPTY, []) if base is None else tables_at(base))
         found = raise_faults(held, earlier, recorded_owners())
     for line in found:
         print(f"opcount-ratchet check: FAIL {line}", file=sys.stderr)
@@ -928,6 +938,13 @@ def selftest() -> int:
     expect("a row gone", len(raise_faults({"cells": {}}, table, set())), 5)
     expect("a raise that stands from before", raise_faults(up, up, {"debt-a"}), [])
     expect("no table before", raise_faults(silent, None, set()), [])
+    # Red if a clone with no landing before the commit passes for one it judged, or the rows are not the landing's.
+    landing = "a" * 40
+    expect("the rows a change began from are its landing's", held_before(landing, (table, EMPTY, [])),
+           (standing(table, EMPTY), f"against {landing[:10]}"))
+    for said, held in (("no landing", held_before(None, (table, EMPTY, []))), ("its table unread", held_before(landing, (table, EMPTY, ["x"]))),
+                       ("no table there", held_before(landing, (None, EMPTY, [])))):
+        expect(f"{said} is said, and compared with nothing", (held[0], "not judged" in held[1] or "nothing went up" in held[1]), (None, True))
     for name, change in (("a stray cell", {"cells": {"sing/op": table["cells"]["put/op"]}}),
                          ("an instrument no row names", {"cells": {}}),
                          ("a row that does not say its waits", {"cells": {"put/op": {
@@ -966,9 +983,9 @@ def main(argv: list[str]) -> int:
         parser.error("--receipt goes with --judge")
     if args.selftest:
         return selftest()
-    if args.check:
-        return cmd_check()
     try:
+        if args.check:
+            return cmd_check()
         if args.lane:
             return cmd_lane(args.lane)
         if args.judge:

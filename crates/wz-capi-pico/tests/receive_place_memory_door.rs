@@ -16,6 +16,8 @@
 //! transport's `drop`, and touches neither again. One test, in a process of its own, because the
 //! memory provided for sessions is the process's.
 
+use wz_test_panics as _;
+
 #[path = "support/program_world.rs"]
 mod world;
 

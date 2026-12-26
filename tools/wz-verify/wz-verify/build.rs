@@ -4,7 +4,8 @@
 //! The registry of gates, from the files that hold them: every `src/gates/<module>.rs` is one
 //! gate, the port of `scripts/lib/<module>.py`, and exposes `pub const GATE: &dyn Gate`. This
 //! writes the module declarations and `ALL` (ordered by name) to `$OUT_DIR/gates.rs`, so
-//! porting a gate adds one file and edits no list.
+//! porting a gate adds one file and edits no list. Beside them it writes the digest of the sources
+//! that decide what each gate says (`src/code.rs`), by which what a gate said is kept.
 
 #![expect(
     clippy::disallowed_methods,
@@ -12,16 +13,86 @@
               gate's run"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[path = "src/code.rs"]
+mod code;
+
+/// What a build reads beside the crates of the workspace, from the workspace's directory, and the
+/// name each has among the sources.
+const BESIDE: [(&str, &str); 4] = [
+    ("Cargo.toml", "Cargo.toml"),
+    ("Cargo.lock", "Cargo.lock"),
+    ("../../rust-toolchain.toml", "rust-toolchain.toml"),
+    ("../../.cargo/config.toml", ".cargo/config.toml"),
+];
 
 /// The words of the command line a gate's name would shadow.
-const COMMANDS: [&str; 6] = ["list", "run", "parity", "trace", "change", "sources"];
+const COMMANDS: [&str; 9] = [
+    "list", "run", "parity", "trace", "change", "counts", "brings", "ask", "sources",
+];
+
+/// Every file under `at`, by its path from `root`, into `sources`.
+fn take(root: &Path, at: &Path, sources: &mut BTreeMap<String, String>) {
+    if at.is_dir() {
+        for entry in std::fs::read_dir(at).unwrap_or_else(|e| panic!("{}: {e}", at.display())) {
+            take(root, &entry.expect("a directory entry").path(), sources);
+        }
+        return;
+    }
+    let text = std::fs::read_to_string(at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+    let name = at.strip_prefix(root).expect("a file of the workspace");
+    let name = name.to_str().expect("a UTF-8 path").replace('\\', "/");
+    sources.insert(name, text);
+}
+
+/// The digest of the sources that decide what each gate says, by its name, with how many gates' files
+/// are among them, and the digest of those that decide what the grammar reads of a file.
+fn digests(manifest: &Path) -> (BTreeMap<String, (String, usize)>, String) {
+    let root = manifest.parent().expect("the workspace's directory");
+    let mut sources = BTreeMap::new();
+    for entry in std::fs::read_dir(root).unwrap_or_else(|e| panic!("{}: {e}", root.display())) {
+        let member = entry.expect("a directory entry").path();
+        for part in ["Cargo.toml", "build.rs", "src"].map(|part| member.join(part)) {
+            if member.is_dir() && part.exists() {
+                println!("cargo:rerun-if-changed={}", part.display());
+                take(root, &part, &mut sources);
+            }
+        }
+    }
+    for (path, name) in BESIDE {
+        let path = root.join(path);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let text = std::fs::read_to_string(&path);
+            let text = text.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            sources.insert(name.to_string(), text);
+        }
+    }
+    let digest = |paths: BTreeSet<String>| {
+        let mut digest = sha1_smol::Sha1::new();
+        for path in paths {
+            let text = &sources[&path];
+            digest.update(format!("{path} {}\0{text}", text.len()).as_bytes());
+        }
+        digest.digest().to_string()
+    };
+    let gates = code::of_gates(&sources).into_iter();
+    let of_gates = |path: &&String| path.starts_with("wz-verify/src/gates/");
+    let gates = gates.map(|(gate, paths)| {
+        let count = paths.iter().filter(of_gates).count();
+        (gate, (digest(paths), count))
+    });
+    let gates = gates.collect();
+    (gates, digest(code::of_reader(&sources)))
+}
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let dir = manifest.join("src").join("gates");
-    println!("cargo:rerun-if-changed=src/gates");
+    println!("cargo:rerun-if-changed={}", dir.display());
     let mut gates: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| entry.expect("a directory entry").path())
@@ -67,6 +138,26 @@ fn main() {
     out.push_str("#[cfg(test)]\npub const FILES: &[&str] = &[\n");
     for (name, _) in &gates {
         writeln!(out, "    {name:?},").expect("a String takes writes");
+    }
+    out.push_str("];\n\n");
+    let (digests, reader) = digests(&manifest);
+    out.push_str(
+        "/// The digest of the sources that decide what the grammar reads of a file (`code.rs`).\n",
+    );
+    writeln!(out, "pub const READER: &str = {reader:?};\n").expect("a String takes writes");
+    out.push_str(
+        "/// The digest of the sources that decide what the gate `name` says (`code.rs`).\n",
+    );
+    out.push_str("pub fn code_of(name: &str) -> Option<&'static str> {\n    match name {\n");
+    for (name, _) in &gates {
+        let (digest, _) = &digests[name];
+        writeln!(out, "        {name:?} => Some({digest:?}),").expect("a String takes writes");
+    }
+    out.push_str("        _ => None,\n    }\n}\n");
+    out.push_str("\n/// How many gates' files are among the sources of each gate of [`ALL`], in its order.\n");
+    out.push_str("#[cfg(test)]\npub const HAVE: &[usize] = &[\n");
+    for (name, _) in &gates {
+        writeln!(out, "    {},", digests[name].1).expect("a String takes writes");
     }
     out.push_str("];\n");
     // One test per gate, so each is run, and fails, by its name.

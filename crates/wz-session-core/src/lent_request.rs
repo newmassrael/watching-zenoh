@@ -168,7 +168,7 @@ impl RequestWriter<'_> {
             .saturating_add(usize::from(carried.attachment.is_some()));
         let consolidation = query
             .consolidation
-            .map(|mode| self.form.numbering.byte(mode));
+            .map(crate::query_mode::ConsolidationMode::wire_byte);
         let mut header = QUERY_HEADER;
         if consolidation.is_some() {
             header |= QUERY_FLAG_C;
@@ -208,7 +208,7 @@ impl RequestWriter<'_> {
         if let Some(info) = carried.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(body_eid::SOURCE_INFO, left));
-            out.identity(info.zid, info.eid, Some(info.sn));
+            out.source(info);
         }
         if let Some(attachment) = carried.attachment {
             out.byte(body_eid::QUERY_ATTACHMENT);
@@ -242,7 +242,7 @@ mod tests {
     use crate::declare_ext_qos::QOS_DECLARE;
     use crate::policy::{QueryForm, RequestTarget};
     use crate::query_mode::{ConsolidationMode, QueryTarget};
-    use crate::query_parts::{SOURCE_INFO_RIDES, VALUE_RIDES};
+    use crate::query_parts::VALUE_RIDES;
     use crate::reply_stage::EncodingParts;
     use crate::sample::SourceInfo;
     use crate::wire_key::WireKey;
@@ -254,7 +254,6 @@ mod tests {
     /// query states, the target among them.
     const FORM: QueryForm = QueryForm {
         target: RequestTarget::Carry,
-        numbering: crate::policy::ConsolidationNumbering::AutoAtZero,
     };
 
     /// The bytes the owned path writes for `parts`.
@@ -372,23 +371,17 @@ mod tests {
         assert!(compared > 0);
     }
 
-    /// A get numbers its consolidation as the writing session's form states
-    /// (`consolidation-numbering`): `auto-at-zero` one higher than `none-at-zero`, which has no
-    /// AUTO on the wire. The query body is last, so its header (consolidation alone) and the mode's
-    /// byte end the message on both paths. Turned red by a writer that numbers in another column
-    /// than its form's, or by the two paths numbering apart.
+    /// A get's consolidation is written as the protocol numbers it. The query body is last, so its
+    /// header (consolidation alone) and the mode's byte end the message on both paths. Turned red
+    /// by a writer that numbers as zenoh-pico's API enum does, or by the two paths numbering apart.
     #[test]
-    fn a_gets_consolidation_is_written_in_its_forms_numbering() {
-        use crate::policy::ConsolidationNumbering::{AutoAtZero, NoneAtZero};
+    fn a_gets_consolidation_is_written_as_the_protocol_numbers_it() {
         let cases = [
-            (AutoAtZero, ConsolidationMode::None, 1u8),
-            (AutoAtZero, ConsolidationMode::Monotonic, 2),
-            (AutoAtZero, ConsolidationMode::Latest, 3),
-            (NoneAtZero, ConsolidationMode::None, 0),
-            (NoneAtZero, ConsolidationMode::Monotonic, 1),
-            (NoneAtZero, ConsolidationMode::Latest, 2),
+            (ConsolidationMode::None, 1u8),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ];
-        for (numbering, mode, byte) in cases {
+        for (mode, byte) in cases {
             let parts = GetParts {
                 rid: 7,
                 key: WireKey::literal("demo/**").expect("a literal"),
@@ -397,13 +390,8 @@ mod tests {
                     ..QueryParts::PLAIN
                 },
             };
-            let form = QueryForm { numbering, ..FORM };
-            let lent = lent_bytes_in(parts, form).expect("written");
-            assert_eq!(
-                lent,
-                owned_bytes_in(&parts, form).expect("built"),
-                "{parts:?}"
-            );
+            let lent = lent_bytes_in(parts, FORM).expect("written");
+            assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
             assert_eq!(
                 lent.get(lent.len() - 2..),
                 Some(&[0x23, byte][..]),
@@ -428,7 +416,6 @@ mod tests {
         }
         let omits = QueryForm {
             target: RequestTarget::Omit,
-            ..FORM
         };
         assert_eq!(
             FORM.target,
@@ -594,29 +581,22 @@ mod tests {
         assert_eq!(writer.encoded_len(), Err(CodecError::LengthOutOfRange));
     }
 
-    /// What the owned builder refuses, the writer refuses, before a byte is written: a source
-    /// info naming no id, and a schema past the codec's bound.
+    /// What the owned builder refuses, the writer refuses, before a byte is written: a schema past
+    /// the codec's bound, under a value and alone.
     #[test]
     fn what_the_owned_builder_refuses_the_writer_refuses() {
-        let nobody = SourceInfo::default();
         let long_schema = [b's'; 256];
-        let refused = [
-            QueryParts {
-                source_info: Some(nobody.view()),
-                ..QueryParts::PLAIN
-            },
-            QueryParts {
+        for payload in [&b""[..], b"value"] {
+            let query = QueryParts {
                 value: Some((
                     EncodingParts {
                         packed_id: 1,
                         schema: Some(&long_schema),
                     },
-                    b"",
+                    payload,
                 )),
                 ..QueryParts::PLAIN
-            },
-        ];
-        for query in refused {
+            };
             let parts = GetParts {
                 rid: 1,
                 key: WireKey::literal("demo/a").expect("a literal"),
@@ -631,7 +611,7 @@ mod tests {
                 lent,
                 "the count refuses it alike"
             );
-            if SOURCE_INFO_RIDES && VALUE_RIDES {
+            if VALUE_RIDES {
                 assert_eq!(lent, Some(CodecError::LengthOutOfRange), "{query:?}");
                 assert!(
                     owned_bytes(&parts).is_err(),

@@ -142,14 +142,12 @@ because the population is one crate's link pipelines, and the floor below
 catches the case where the reader stops matching the tree altogether.
 
 Nor does it check every PATH through a body: an arm that called the primitive
-and another that called `TcpStream::connect` would satisfy it. That hole is why
-the e2e assertion exists next to it
-(`tls_e2e.rs::a_tls_link_disables_nagle_on_both_the_dial_and_the_accept_half`),
-which reads `nodelay()` back off the real socket on both halves. The scan
+and another that called `TcpStream::connect` would satisfy it. The engine that
+ships is held past that hole by tests that read the option back off the real
+socket on both halves (`wz-runtime-posix`'s `nagle_is_off` and
+`an_accepted_connection_names_both_its_ends_and_has_nagle_off`). The scan
 answers "does this producer reach the tuning at all"; the tests answer "does
-the shipped door actually deliver it". Neither subsumes the other, and closing
-the defect needed both: the tests prove the two broken schemes are fixed, the
-scan is what a seventh scheme trips over.
+the shipped door actually deliver it". Neither subsumes the other.
 "#;
 
 /// Where wz's link backends live; every TCP-backed link pipeline is in this one crate.
@@ -380,7 +378,7 @@ fn producers(sources: &[(String, String)]) -> Producers {
 fn sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let prefix = format!("{CRATE_SRC}/");
     let mut found: Vec<(String, String)> = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}**/*.rs")]) {
         let path = file.path();
         if !path.starts_with(&prefix) || !path.ends_with(".rs") {
             continue;

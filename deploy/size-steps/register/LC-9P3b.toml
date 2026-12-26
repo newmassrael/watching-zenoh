@@ -1,0 +1,33 @@
+title = "what a write brings and states is made where its door keeps it"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-options-in-place-1225"
+change = "Ibdc181f248a7f00f5103ffb785d0510354321a4d"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# The second tip of LC-9's step on the write with options. A write's body and its statements were each
+# answered by value and moved into their door's place, and the move read in wide loads what was just
+# written in narrow stores, which a processor cannot forward: the load waits for the stores. Each is
+# written once now, member by member, where the write reads it. A put whose upstream options leave
+# every member null, as their defaults do, is asked of its publisher's plan at the door as one with
+# NULL options is.
+# IMAGES of 51a93b774d4 over main 9438f8a119a, flash: pico-client-coop-nostd 0, pico-default -160,
+# pico-api-coop-nostd -160, the DLL -164; RAM +0 in each.
+# LOADS that wait for a store no more than 120 instructions before them, of one write in an open window,
+# one thread, read from its instructions and their registers, LC-9P3a -> this: a delete 9 -> 1, a delete
+# with a priority 12 -> 0, a put with an attachment 12 -> 4, a put with a priority 4 -> 0, express
+# 7 -> 3, default options 1 -> 0, bare 0 -> 0.
+# INSTRUCTIONS of the same, 9438f8a119a -> 51a93b774d4, the program's own part in both: default options
+# 1,114.1 -> 890.1, a priority 1,235.1 -> 1,204.1, express 2,970.0 -> 2,943.0, express beside default
+# options 3,251.0 -> 3,040.0, a delete 1,112.1 -> 1,090.1, a delete with a priority 1,542.1 -> 1,480.1,
+# an attachment 1,591.1 in both, bare 811.1 -> 810.1.
+# Source lines, the tests' and comments aside: 42 more; LC-9P3a's were 158 fewer.
+# CELLS IT MOVES: puts and deletes with options, delete-all and segments with a time among them. Not run
+# on the cells.
+# STILL TO GO: three of an attachment's four loads wait on what take_moved_bytes answers; the three of
+# express are RingLend::lend's and PlaceState::write_message's; put_own beside put_prepared;
+# publish_by_options, filled and put_run of the pico ABI.
+deletes = ["the move of a write's body and the move of its statements into their door's place"]
+after = ["LC-9P3a"]

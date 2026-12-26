@@ -2785,13 +2785,14 @@ def _selftest_cases() -> int:
                                     {**build_limits(decl, pico, None), "WZ_LIMIT_MAX_FACES": "9"})
                != (out / CONFIG_H).read_text(encoding="utf-8"))
         staged = pathlib.Path(work) / "staged"
-        stage_headers(staged / INCLUDE_DIR, "/* the build's */\n")
+        config_h = "/* the build's */\n#define Z_FEATURE_MULTI_THREAD 1\n"
+        stage_headers(staged / INCLUDE_DIR, config_h)
         staged_files = {p.relative_to(staged).as_posix(): p.read_bytes() for p in staged.rglob("*") if p.is_file()}
         expect("a pico library's package carries zenoh-pico's API, wz's own headers and its build's config.h, "
                "and the manifest lists each",
                all(name in staged_files for name in REQUIRED_HEADERS)
                and f"{INCLUDE_DIR}/zext/api.h" in staged_files and f"{INCLUDE_DIR}/zenoh-pico/api/types.h" in staged_files
-               and staged_files[CONFIG_H] == b"/* the build's */\n"
+               and staged_files[CONFIG_H] == config_h.encode()
                and [e["path"] for e in header_entries({**staged_files, "lib/x.so": b""})] == sorted(staged_files))
         demo_entry = entries[1]
         expect("the session node is present when its feature is on",

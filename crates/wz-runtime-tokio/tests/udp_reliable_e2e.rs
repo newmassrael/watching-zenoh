@@ -23,6 +23,8 @@
 //! trust its certificate, because the server cannot read a packet that carries
 //! no tag and no header protection.
 
+use wz_test_panics as _;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

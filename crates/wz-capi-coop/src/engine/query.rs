@@ -54,8 +54,12 @@ use wz_session_core::callbacks::QueryableCallback;
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::query::{stage_answer, AnswerOf};
-use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
+#[cfg(feature = "node-clock")]
+use wz_session_core::query_sink::AnswerParts;
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom, ShownQuery};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
+#[cfg(feature = "node-clock")]
+use wz_session_core::reply_stage::TimestampParts;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 
 use crate::calls::CoopCalls;
@@ -103,7 +107,7 @@ pub(super) fn queryable_id<Abi: EngineCallbacks>(
 /// since the call was begun: the one place a query is handed to a queryable's callback.
 pub(super) fn ask<Abi: EngineCallbacks>(
     row: &super::EntityLatched<Abi>,
-    query: &QueryRef<'_>,
+    query: &impl ShownQuery,
     at: QueryRow,
 ) {
     if row.retired() {
@@ -182,9 +186,7 @@ pub(super) enum Release {
 /// alone, so none of them reads a row of its held Finals after the arena that lent them went.
 pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopCalls<Abi>>;
 
-// The rows a form that lays its state out at the open lends the queries answered; the on-use form
-// counts them in its own tables and names none.
-#[cfg(not(wz_on_use))]
+// The rows a form that lays its state out at the open lends the queries answered.
 pub(crate) use wz_session_core::query_plane::FinalHold;
 pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals};
 
@@ -201,19 +203,10 @@ pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
 pub(super) type OwnFinalHold<'a, Abi> =
     wz_session_core::query_plane::OwnFinalHold<'a, CoopCalls<Abi>>;
 
-/// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
-/// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
-/// ask one, which a build whose faces' sets are lent their rows runs, or one whose tables take
-/// their memory on use where its faces can depart, and only with the queryables a plane holds
-/// Finals for (`test_faces::state_of`).
-#[cfg(all(
-    test,
-    feature = "queryable",
-    any(
-        wz_face_spans,
-        all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
-    )
-))]
+/// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena the
+/// test leaks. Only the registry's tests ask one, which a build whose faces' sets are lent their
+/// rows runs, and only with the queryables a plane holds Finals for (`test_faces::state_of`).
+#[cfg(all(test, feature = "queryable", wz_face_spans))]
 pub(super) fn leaked_plane<Abi: EngineCallbacks>(rows: usize) -> Box<QueryPlane<Abi>> {
     let holds = leaked_holds(rows);
     let mut place = Box::<QueryPlane<Abi>>::new_uninit();
@@ -239,20 +232,6 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     // SAFETY: the arena holds the one table, made at its start, once.
     let laid = unsafe { arena.laid(held) };
     FinalHolds::over(laid.table(wz_session_core::bounded::At::START, rows))
-}
-
-/// The Finals of at most `rows` queries, counted, taking their rows at the first query held.
-#[cfg(all(
-    test,
-    wz_on_use,
-    feature = "queryable",
-    feature = "std",
-    feature = "liveliness",
-    feature = "listen"
-))]
-fn leaked_holds(rows: usize) -> PlaneHolds {
-    use wz_session_core::bounded::BoundedVec;
-    FinalHolds::over(BoundedVec::counted(rows))
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -339,7 +318,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
     /// cannot leave before it. A closed session answers nothing and refuses nothing;
     /// [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
-    /// link generation or request id it never answered.
+    /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
+    /// makes from inside a call into its own transport (`Session::is_in_program_call`).
     pub(crate) fn reply_query(
         &self,
         row: QueryRow,
@@ -350,6 +330,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if super::SessionApi::is_closed(self) {
             return Ok(());
         }
+        // Refused, and not held as a reply its link has no room for is: a reply is written into
+        // bytes by the link's own session, which is out on the send this one is made inside of.
+        #[cfg(feature = "app-transport")]
+        if self.is_in_program_call() {
+            return Err(ReplyError::NoRoom);
+        }
+        // Here, before the ways part: a reply to the session's own query, to a peer's and to one the
+        // router handed are stamped by this one place.
+        #[cfg(feature = "node-clock")]
+        if let QueryAnswer::Sample(parts) = answer {
+            let stamp = parts.wants_stamp().then(|| self.reply_stamp()).flatten();
+            if let Some(stamp) = &stamp {
+                let mut stamped: AnswerParts<'_> = **parts;
+                stamped.timestamp = Some(TimestampParts::of(stamp));
+                return self.reply_stated(row, key, &QueryAnswer::Sample(&stamped), from);
+            }
+        }
+        self.reply_stated(row, key, answer, from)
+    }
+
+    /// [`Self::reply_query`] of an answer that carries the timestamp it goes out with, or none.
+    fn reply_stated(
+        &self,
+        row: QueryRow,
+        key: &str,
+        answer: &QueryAnswer<'_>,
+        from: ReplyFrom<'_>,
+    ) -> Result<(), ReplyError> {
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
             return self.reply_routed(row.rid, answer, from);
@@ -397,6 +405,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answer(row.generation, row.rid, Release::Turn, raised);
         }
         staged
+    }
+
+    /// The time the session's clock gives a reply that states none, where the session's
+    /// `reply-auto-timestamp` policy stamps such a reply and its clock stamps for its role.
+    #[cfg(feature = "node-clock")]
+    fn reply_stamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        if !self.stamps_replies.contains(&true) {
+            return None;
+        }
+        self.node_clock.view().stamp()
     }
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API

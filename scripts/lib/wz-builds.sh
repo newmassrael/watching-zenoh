@@ -292,3 +292,71 @@ wz_build_capi_c_lifecycle() {
         --target-dir "$1" --quiet) || return 1
     wz_library_leaves_nothing "$1/debug/libwz_capi_c.so"
 }
+
+# THE UPPER TESTERS of the conformance suite (conformance/suite/upper-testers.toml): a program above
+# each library, every one at the same path under a directory named by the tester's id.
+
+# wz_build_upper_tester <id>: the program of the tester <id>. It is made beside its place and moved
+# there, because a program that runs cannot be written over.
+wz_build_upper_tester() {
+    local dir made pico zenoh_c
+    dir="$WZ_ARTIFACTS/target/fixtures/upper-testers/$1"
+    made="$dir/upper-tester.made"
+    pico="$WZ_ARTIFACTS/target/zenoh-pico-build"
+    zenoh_c="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"
+    mkdir -p "$dir" || return 1
+    case "$1" in
+        zenoh) wz_build_rust_upper_tester wz-conformance-ut-zenoh ut-zenoh "$made" ;;
+        wz-zenoh) wz_build_rust_upper_tester wz-conformance-ut-zenoh-wz ut-zenoh-wz "$made" ;;
+        zenoh-pico) wz_link_pico_upper_tester "$pico-default" "$pico-default/lib" zenohpico "$made" ;;
+        zenoh-pico-reference) wz_link_pico_upper_tester "$pico" "$pico/lib" zenohpico "$made" ;;
+        zenoh-pico-integration)
+            wz_link_pico_upper_tester "$pico-integration" "$pico-integration/lib" zenohpico "$made"
+            ;;
+        wz-pico)
+            wz_link_pico_upper_tester "$pico" \
+                "$(pico_library_dir reference)/$(rust_host_triple)/capi-nostd" wz_capi_pico "$made"
+            ;;
+        zenoh-c)
+            wz_link_upper_tester "$zenoh_c/lib" zenohc "$made" -DWZUT_ZENOH_C -I "$zenoh_c/include"
+            ;;
+        wz-zenoh-c)
+            wz_link_upper_tester "$(wz_capi_c_oracle_dir)/debug" wz_capi_c "$made" \
+                -DWZUT_ZENOH_C -I "$zenoh_c/include"
+            ;;
+        *)
+            echo "wz-builds: '$1' names no upper tester" >&2
+            return 1
+            ;;
+    esac || return 1
+    mv -f "$made" "$dir/upper-tester"
+}
+
+# wz_build_rust_upper_tester <package> <binary> <program>: an upper tester above a crate of zenoh's
+# Rust API, built into the target directory a test of the package builds it in, so that upstream's
+# crates are built once for the two.
+wz_build_rust_upper_tester() {
+    local target="$PWD/conformance/ut-zenoh/target"
+    cargo build --locked --manifest-path conformance/ut-zenoh/Cargo.toml -p "$1" --bin "$2" \
+        --target-dir "$target" --quiet || return 1
+    cp "$target/debug/$2" "$3"
+}
+
+# wz_link_pico_upper_tester <pico build dir> <library dir> <library> <program>: the C upper tester
+# against the headers zenoh-pico was configured to in <pico build dir>.
+wz_link_pico_upper_tester() {
+    wz_link_upper_tester "$2" "$3" "$4" -DZENOH_LINUX -I "$1/zenohpico/include" \
+        -I vendor/zenoh-pico/include -I "${WZ_MBEDTLS_PREFIX:-$WZ_ARTIFACTS/target/mbedtls}/include"
+}
+
+# wz_link_upper_tester <library dir> <library> <program> <compiler words>...: the C upper tester
+# linked against the library under test. The library's directory is recorded as DT_RPATH, which the
+# loader searches before LD_LIBRARY_PATH, so the program runs with the library it is the tester of.
+wz_link_upper_tester() {
+    local dir="$1" library="$2" program="$3"
+    shift 3
+    "${CC:-cc}" -std=gnu11 -Wall -Werror "$@" -I crates/wz-conformance-ut-c/include \
+        crates/wz-conformance-ut-c/c/upper_tester.c \
+        "$WZ_ARTIFACTS/target/fixtures/wz-conformance-ut-c/debug/libwz_conformance_ut_c.a" \
+        -o "$program" -L "$dir" "-l$library" "-Wl,--disable-new-dtags,-rpath,$dir"
+}

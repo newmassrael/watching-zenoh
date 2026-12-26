@@ -385,7 +385,7 @@ fn a_found_locator_is_read_as_the_stated_endpoints_are() {
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
     assert!(lookup.begin(&ask, None, 0));
-    answer(0x11, "tcp/10.0.0.1:7447#iface=lo");
+    answer(0x11, "tcp/10.0.0.1:7447#other=lo");
     assert_eq!(lookup.step(1_000), LookStep::Found);
     let mut rows = Vec::new();
     lookup.write_rows(|text| {
@@ -394,7 +394,7 @@ fn a_found_locator_is_read_as_the_stated_endpoints_are() {
     });
     let kept = match PairRule::OF_THE_BUILD.unknown {
         UnknownKey::Stop => "tcp/10.0.0.1:7447",
-        UnknownKey::PassOver => "tcp/10.0.0.1:7447#iface=lo",
+        UnknownKey::PassOver => "tcp/10.0.0.1:7447#other=lo",
     };
     assert_eq!(rows, [kept]);
 }

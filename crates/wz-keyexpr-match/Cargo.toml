@@ -45,9 +45,9 @@ keyexpr-wildcard-double = []
 keyexpr-dollar-star = []
 # The directional relation (`keyexpr_includes`), which the ACL and routing coverage scans ask.
 keyexpr-includes = []
-# The count of the walks `keyexpr_intersects` makes on the calling thread (`intersect_walks`),
-# with which the tests of a crate that matches keys tell an answer read from the keys' facts from
-# one that walked them. It needs `std`, so no library build turns it on.
+# The counts of the walks `keyexpr_intersects` makes (`intersect_walks`) and of the keys whose
+# facts were read (`keys_read`) on the calling thread, with which the tests of a crate that matches
+# keys tell an answer read from the keys' facts from one that walked them, and one that read neither. It needs `std`, so no library build turns it on.
 walk-count = []
 
 # What one question of two keys costs (benches/match_cost.rs): the instrument a move of the
@@ -70,6 +70,9 @@ required-features = [
 # traits of the key's facts and shape.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

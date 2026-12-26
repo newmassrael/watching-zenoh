@@ -4,7 +4,8 @@
 //! A filtered write and a querier's get under each value of `write-filter-scope`: `session`, one
 //! verdict for the session and every face and group sent the write; `link`, a face sent it only
 //! where its peer declared a match, a group the filters ask only where a member did, and a group
-//! they do not ask always; `off`, no Interest asked and nothing held back.
+//! they do not ask always; `off`, no Interest asked and nothing held back; `peer-told`, any put
+//! sent to every face but one whose peer ended its initial declarations and wants none of it.
 //!
 //! Each test runs in the simulated world (`tests::sim`). The faces' tests open a session to one
 //! router stand-in, which dials a second beside it; each router counts every Push, Interest and
@@ -18,6 +19,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine as Engine, Sim, StandIn};
 use super::DoorPut;
@@ -81,7 +83,7 @@ fn publisher_filter(engine: &Engine) -> wz_capi_port::FilterId {
 fn barrier(engine: &Engine) {
     engine
         .publish_on_wire_all(
-            "demo/scope/barrier",
+            HEARD_BY_BOTH,
             &WireKey::literal(),
             b"barrier",
             &PublishOptions::put().with_locality(Locality::Remote),
@@ -142,6 +144,365 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
                 )
             });
             assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
+        }
+    });
+}
+
+/// The key of a put both stand-ins subscribe to, so each hears it under every scope.
+const HEARD_BY_BOTH: &str = "demo/scope/barrier";
+
+/// A session of role `own` under `scope` on two faces, the stand-ins at their far ends of role
+/// `far` and subscribed to [`HEARD_BY_BOTH`], the first to [`KEY`] too, and the publisher's
+/// filter on [`KEY`], open and keeping its entity's bare way. `second_ends` where the second ends
+/// its initial declarations, as the first does.
+fn on_two_nodes(
+    sim: &Sim,
+    (own, far): (WhatAmI, WhatAmI),
+    scope: WriteFilterScope,
+    second_ends: bool,
+) -> ([StandIn; 2], EngineHold<Engine>, wz_capi_port::FilterId) {
+    let first = sim.stand_in_announcing(
+        super::sim::STAND_IN_AT,
+        super::ROUTER_ZID,
+        far,
+        CatchAll::None,
+    );
+    let second = sim.stand_in_announcing(SECOND_AT, SECOND_ROUTER_ZID, far, CatchAll::None);
+    let config = sim.config().with(|config| crate::CoopConfig {
+        whatami: own,
+        ..config
+    });
+    let engine = sim.open_ip_under(config, under(scope));
+    engine
+        .attach_face(&format!("udp/{SECOND_AT}"))
+        .expect("the second node is dialled");
+    sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+    let levels = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    let (_hold, filter) = super::plain_put::way_with(&*engine, KEY, levels, |_| {});
+    first.send(Command::DeclareSubscriber(1, KEY));
+    for node in [&first, &second] {
+        node.send(Command::DeclareSubscriber(2, HEARD_BY_BOTH));
+    }
+    first.send(Command::FinishInitial);
+    if second_ends {
+        second.send(Command::FinishInitial);
+    }
+    sim.rest(&engine);
+    assert!(!engine.write_filter_active(filter), "the filter is open");
+    ([first, second], engine, filter)
+}
+
+/// Whether the last Push of `keys` is the barrier's.
+fn heard_barrier(keys: &[(wz_session_core::wire_id::ExprId, Option<String>)]) -> bool {
+    keys.last()
+        .is_some_and(|(_, suffix)| suffix.as_deref() == Some(HEARD_BY_BOTH))
+}
+
+/// How many Pushes each of `nodes` was sent since `before`, read once each received the barrier
+/// put after them, which is not counted.
+fn sent_since(sim: &Sim, engine: &Engine, nodes: &[StandIn; 2], before: [usize; 2]) -> [usize; 2] {
+    barrier(engine);
+    sim.reads_until(engine, "both nodes to receive the barrier", || {
+        nodes
+            .iter()
+            .all(|node| node.seen(|s| heard_barrier(&s.push_keys)))
+    });
+    sim.rest(engine);
+    let now = pushes_of(nodes);
+    [0, 1].map(|at| now[at] - before[at] - 1)
+}
+
+/// What each node was sent before the next put.
+fn pushes_of(nodes: &[StandIn; 2]) -> [usize; 2] {
+    [0, 1].map(|at: usize| nodes[at].seen(|s| s.pushes))
+}
+
+/// One put on [`KEY`] in each way a program makes one: with options and bare through its
+/// publisher's filter, the bare one twice, so the second is sent as the first was kept, and with
+/// options named by no filter. How many puts it made.
+fn put_each_way(engine: &Engine, filter: wz_capi_port::FilterId, scope: WriteFilterScope) -> usize {
+    let options = PublishOptions::put();
+    let put = engine.publish_filtered(filter, b"x", wz_capi_port::FilteredWrite::Options(&options));
+    assert!(
+        matches!(put, FilteredPut::Sent(Ok(_))),
+        "{scope:?}: {put:?}"
+    );
+    for at in 0..2 {
+        let put = engine.put_bare(filter, b"x");
+        assert!(
+            matches!(put, FilteredPut::Sent(Ok(_))),
+            "{scope:?}: bare put {at}: {put:?}"
+        );
+    }
+    engine
+        .publish_on_wire_all(KEY, &WireKey::literal(), b"x", &options)
+        .expect("a put the links carry");
+    4
+}
+
+/// Of two peers that ended their initial declarations, one of them subscribed, each put is
+/// written to one link under `peer-told`: the one whose peer subscribed, whether its publisher's
+/// filter names it or none does, and whether it is decided or sent as it was kept. Under
+/// `session`, the CONTROL, to both. Turned red by a `FilterMatch::under` that asks nothing under
+/// `peer-told`, or a put no filter names left out of it (`Session::key_of`).
+#[test]
+fn under_peer_told_a_put_is_written_to_the_one_peer_that_subscribed() {
+    each_seed(|seed| {
+        for (scope, links) in [
+            (WriteFilterScope::PeerTold, 1),
+            (WriteFilterScope::Session, 2),
+        ] {
+            let sim = Sim::new(seed);
+            let peers = (WhatAmI::Peer, WhatAmI::Peer);
+            let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let sent = sent_since(&sim, &engine, &nodes, before);
+            assert_eq!(sent, [puts, puts * (links - 1)], "{scope:?}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Under `peer-told` a peer that has not ended its initial declarations is sent every put, as a
+/// subscriber of its may be on its way, and none from the first put after it ended them: the put
+/// kept for both faces is forgotten as the end arrives. Turned red by a test of the peer that
+/// asks no end (`FilterMatch::takes`), or an end that moves no version a kept put stands on
+/// (`RemoteDeclPeer::final_arrived`).
+#[test]
+fn under_peer_told_a_peer_is_sent_every_put_until_it_ends_its_first_declarations() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::PeerTold;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, false);
+        let before = pushes_of(&nodes);
+        let puts = put_each_way(&engine, filter, scope);
+        assert_eq!(sent_since(&sim, &engine, &nodes, before), [puts; 2]);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::FinishInitial);
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        let before = pushes_of(&nodes);
+        let puts = put_each_way(&engine, filter, scope);
+        assert_eq!(sent_since(&sim, &engine, &nodes, before), [puts, 0]);
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Whether a bare put of `filter`'s entity is sent as an earlier one was kept, which it is asked
+/// by one more such put: `stands` in a build that keeps one, never in another.
+fn kept_for(engine: &Engine, filter: wz_capi_port::FilterId, stands: bool) {
+    let wz_capi_port::FilteredWrite::Bare(facts, _) = super::bare() else {
+        unreachable!("a bare write is bare");
+    };
+    let kept = engine.publish_kept(filter, b"x", facts);
+    assert_eq!(
+        kept.is_some(),
+        stands && cfg!(wz_prepared_puts),
+        "whether a put is kept for the filter"
+    );
+}
+
+/// Under `peer-told` a peer that subscribes after a put was kept for the faces before it is sent
+/// the next put, and none again once it retracts the subscriber. Turned red by a kept put a
+/// peer's declaration leaves standing (`MatchingRead::written`).
+#[test]
+fn under_peer_told_a_peer_that_subscribes_later_is_sent_the_next_put() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::PeerTold;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+        let before = pushes_of(&nodes);
+        let puts = put_each_way(&engine, filter, scope);
+        assert_eq!(sent_since(&sim, &engine, &nodes, before), [puts, 0]);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::DeclareSubscriber(3, "demo/scope/*"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        let before = pushes_of(&nodes);
+        let puts = put_each_way(&engine, filter, scope);
+        assert_eq!(sent_since(&sim, &engine, &nodes, before), [puts; 2]);
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Under `link` a bare put is kept for the faces whose peers declared a match, as under any other
+/// scope, and decided again once that moved: the peer that subscribes later is sent the next put,
+/// the one that retracted its subscriber none after, and a filter its entity lifted lets every
+/// face have it. Turned red by a decision that keeps no put its filter sends to some faces alone
+/// (`Session::decide_put`), or a kept put a peer's declaration or the lift leaves standing.
+#[test]
+fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::Link;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+        // The put no filter names goes to every face under `link`, the others to `second`'s where
+        // it is to have them.
+        let sent = |second: bool| {
+            // The put `kept_for` made is read before the next are counted.
+            sim.rest(&engine);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let to_second = if second { puts } else { 1 };
+            assert_eq!(
+                sent_since(&sim, &engine, &nodes, before),
+                [puts, to_second],
+                "the second is sent the filtered puts: {second}"
+            );
+        };
+        sent(false);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::DeclareSubscriber(3, "demo/scope/*"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        sent(true);
+        kept_for(&engine, filter, true);
+        nodes[1].send(Command::PushThenUndeclareSubscriber(3, "demo/other", b"v"));
+        sim.rest(&engine);
+        kept_for(&engine, filter, false);
+        sent(false);
+        kept_for(&engine, filter, true);
+        assert!(engine.lift_write_filter(filter), "the filter is held");
+        kept_for(&engine, filter, false);
+        sent(true);
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A bare put of a publisher declared for one node goes to that node's face alone and is kept for
+/// it, whatever the other node subscribes to, under a scope that asks the peers for each write and
+/// one that does not; the CONTROL is the publisher of [`on_two_nodes`], for every node. A put
+/// kept before the node retracts its subscriber is not sent after. Turned red by a plain way that an
+/// addressed row does not keep (`SessionTables::declare`), or a put kept for more faces than its
+/// node's (`Reach::of_row`).
+#[cfg(feature = "publish-target")]
+#[test]
+fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+    use wz_session_core::session_tables::Plane;
+    use wz_session_core::session_zid::SessionZid;
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            let sim = Sim::new(seed);
+            let peers = (WhatAmI::Peer, WhatAmI::Peer);
+            let (nodes, engine, every) = on_two_nodes(&sim, peers, scope, true);
+            nodes[1].send(Command::DeclareSubscriber(3, KEY));
+            sim.rest(&engine);
+            let ask = RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                word: super::levels_to(Locality::Remote).to_bits(),
+                timeout_ms: 0,
+                node: Some(SessionZid::new(&[SECOND_ROUTER_ZID; 4]).expect("a zid")),
+                aggregate: false,
+                asks: Asking::Always,
+                schema: None,
+                plain: true,
+            };
+            let one = engine
+                .declare_row(KEY, super::filter_key(None), EntityLinks::ANY, ask)
+                .expect("a session with ids left declares")
+                .0
+                .row_id();
+            sim.rest(&engine);
+            assert!(!engine.write_filter_active(one), "its node subscribed");
+            let bare = |filter| {
+                let put = engine.put_bare(filter, b"x");
+                assert!(
+                    matches!(put, FilteredPut::Sent(Ok(_))),
+                    "{scope:?}: {put:?}"
+                );
+            };
+            for (filter, reached) in [(one, [0, 2]), (every, [2, 2])] {
+                sim.rest(&engine);
+                let before = pushes_of(&nodes);
+                bare(filter);
+                bare(filter);
+                assert_eq!(
+                    sent_since(&sim, &engine, &nodes, before),
+                    reached,
+                    "{scope:?}: (first, second) puts"
+                );
+                kept_for(&engine, filter, true);
+            }
+            nodes[1].send(Command::PushThenUndeclareSubscriber(3, "demo/other", b"v"));
+            sim.rest(&engine);
+            kept_for(&engine, one, false);
+            assert!(engine.write_filter_active(one), "its node wants nothing");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Under `link` which faces a put is sent to follows the key a peer's subscriber was declared on,
+/// not the id that named it: an id alone subscribes to nothing, a subscriber declared by it opens
+/// the peer's face to the next put, the id bound to another key, or to the put's, moves nothing,
+/// and the retraction closes the face, with a put kept for the faces before at each step. Turned
+/// red by a match that reads a subscriber's key by its id when the put is made, or a kept put the
+/// subscriber or its retraction leaves standing (`MatchingRead::written`).
+#[test]
+fn under_link_a_put_follows_the_key_a_subscriber_named_and_not_its_id() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::Link;
+        let sim = Sim::new(seed);
+        let peers = (WhatAmI::Peer, WhatAmI::Peer);
+        let (nodes, engine, filter) = on_two_nodes(&sim, peers, scope, true);
+        // What the second is sent of a put decided or kept before, and of the puts after `told`.
+        let after = |told: Option<Command>, second: bool, what: &str| {
+            if let Some(told) = told {
+                nodes[1].send(told);
+            }
+            sim.rest(&engine);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let to_second = if second { puts } else { 1 };
+            assert_eq!(
+                sent_since(&sim, &engine, &nodes, before),
+                [puts, to_second],
+                "{what}"
+            );
+            kept_for(&engine, filter, true);
+        };
+        after(None, false, "the second declared nothing on the key");
+        let id = Command::DeclareKeyexpr(9, "demo/scope/*");
+        after(Some(id), false, "an id is no subscriber");
+        let by_id = Command::DeclareSubscriberById(9, 3);
+        after(Some(by_id), true, "subscribed by the id");
+        let away = Command::RebindKeyexpr(9, "demo/other");
+        after(Some(away), true, "the id names another key");
+        let gone = Command::PushThenUndeclareSubscriber(3, "demo/other", b"v");
+        after(Some(gone), false, "the subscriber is retracted");
+        let back = Command::RebindKeyexpr(9, KEY);
+        after(Some(back), false, "the id names the put's key");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Only two peers tell each other all they hold: under `peer-told` a peer sends every put to a
+/// router, and a client to either, whatever they declared or ended, as under `session`. Turned
+/// red by a rule that asks the end alone (`UpFacts::meets_as_peers`, `Session::match_on`).
+#[test]
+fn under_peer_told_a_node_that_is_no_peer_is_sent_every_put() {
+    each_seed(|seed| {
+        let scope = WriteFilterScope::PeerTold;
+        for ends in [
+            (WhatAmI::Peer, WhatAmI::Router),
+            (WhatAmI::Client, WhatAmI::Router),
+            (WhatAmI::Client, WhatAmI::Peer),
+        ] {
+            let sim = Sim::new(seed);
+            let (nodes, engine, filter) = on_two_nodes(&sim, ends, scope, true);
+            let before = pushes_of(&nodes);
+            let puts = put_each_way(&engine, filter, scope);
+            let sent = sent_since(&sim, &engine, &nodes, before);
+            assert_eq!(sent, [puts; 2], "{ends:?}");
+            SessionDrive::close(&*engine);
         }
     });
 }
@@ -384,8 +745,7 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
             let sim = Sim::new(seed);
             let scope = policy.write_filter_scope();
             let router = sim.stand_in(CatchAll::None);
-            let dictionary =
-                std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
+            let dictionary = KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary");
             let engine = sim
                 .open_ip_keyed(
                     super::sim::SESSION_HOST,
@@ -479,6 +839,68 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
             sim.reads_until(&engine, "the first router to be asked", || {
                 first.seen(|s| s.queries) == 1
             });
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Beside a link whose peer declared nothing, a group no filter asks is sent a filtered put under
+/// `link`, and the link is not: the group's place says nothing of a face. Under `session`, the
+/// CONTROL, the filter's one answer sends it to both. Turned red by a face let in by the group no
+/// filter asks, or a group held back by what the link's peer did not declare
+/// (`FilterMatch::group`, `FilterMatch::takes`).
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::world_group::{open_member_under, GROUP_AT};
+
+    each_seed(|seed| {
+        for (scope, on_the_link) in [(WriteFilterScope::Link, 0), (WriteFilterScope::Session, 1)] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |policy| {
+                    policy
+                        .select_write_filter_scope(scope)
+                        .expect("the test build keeps every value of write-filter-scope");
+                },
+            );
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            sim.rest(&engine);
+            let before = (router.seen(|s| s.pushes), sim.sent_to_group(GROUP_AT));
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: {put:?}"
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                (
+                    router.seen(|s| s.pushes) - before.0,
+                    sim.sent_to_group(GROUP_AT) - before.1
+                ),
+                (on_the_link, 1),
+                "{scope:?}: (link, group) puts"
+            );
             SessionDrive::close(&*engine);
         }
     });

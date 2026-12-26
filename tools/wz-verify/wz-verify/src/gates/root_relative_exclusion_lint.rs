@@ -307,7 +307,7 @@ pub fn parts_tests(text: &str) -> Result<Vec<Test>, String> {
 /// Every python file of the tree, in git's order, with its text.
 fn python_files(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    for path in corpus.entries().keys().filter(|p| p.ends_with(".py")) {
+    for (path, _) in corpus.entries_in(&["**/*.py"]) {
         let Some(file) = corpus.file(path) else {
             continue;
         };

@@ -68,6 +68,9 @@ struct Wire {
     shut: Cell<bool>,
     /// What the stream says is left until it closes at its peer's expiry.
     expiry_left_ms: Cell<Option<u64>>,
+    /// The datagram socket has no room for a datagram.
+    #[cfg(wz_room_promises)]
+    full: Cell<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,12 @@ impl DatagramSocket for Datagrams {
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Broken> {
         self.0.sent.borrow_mut().push((to, bytes.to_vec()));
         Ok(())
+    }
+
+    #[cfg(wz_room_promises)]
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        assert_eq!(timeout_us, 0, "a promise waits for nothing");
+        (!self.0.full.get(), 0)
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -387,15 +396,16 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
 }
 
 /// A stream link promises through the body the room its ring holds, until the permit drops, and
-/// a datagram link the trivial room of a socket that takes each datagram whole at its send: a
+/// a datagram link the room its socket says it has, with a permit that holds nothing: a
 /// promise past the stream's ring is refused, and while the promise holds a frame lent with none
-/// is refused its room, which the promise's own frame is lent; a datagram link lends either as
-/// any, each lent its row's word. Turned red by a body that leaves the promise or the lend of the
+/// is refused its room, which the promise's own frame is lent; a datagram link promises none while
+/// its socket is full, and lends either as any, each lent its row's word. Turned red by a datagram
+/// link that promises without asking its socket (`StreamFlow::promise_datagrams`), or by a body that leaves the promise or the lend of the
 /// word to the trait's defaults, the trivial permit for either link, or a promise's frame lent
 /// through the stream's plain lend.
 #[cfg(wz_room_promises)]
 #[test]
-fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivial_room() {
+fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_its_sockets() {
     let (class, priority) = (Reliability::Reliable, Priority::DEFAULT);
     let word = wz_session_core::promise_word::PromiseWord::new();
     // SAFETY: the word outlives both links and every permit of this test.
@@ -432,10 +442,16 @@ fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivia
     let mut place = MaybeUninit::<LinkBody>::uninit();
     let link = datagram_in(&mut place, &wire);
     BoxedLinkDriver::lend_promises(&*link, lend);
+    wire.full.set(true);
+    assert!(
+        BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 1).is_none(),
+        "no room on a full socket"
+    );
+    wire.full.set(false);
     assert!(
         BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 3)
             .is_some_and(|room| !room.is_held()),
-        "a datagram link promises the trivial room"
+        "the room is the socket's, and the permit holds none of it"
     );
     let lent = BoxedLinkDriver::tx_lend_promised(&*link, 16, priority)
         .expect("a datagram link lends a promise's frame as any");

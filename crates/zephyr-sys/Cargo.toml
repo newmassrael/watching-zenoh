@@ -25,5 +25,8 @@ description = "Hand-written FFI to the Zephyr kernel symbols the wz Zephyr profi
 name = "zephyr_sys"
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

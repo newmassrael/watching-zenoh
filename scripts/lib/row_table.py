@@ -140,31 +140,26 @@ once named the run each came from, and keeps the copy that says less.
                                                    (`filter_findings`); each table of LINE_TABLES
                                                    holds rows of one key each, and each tracked
                                                    `.tsv` is one that git merges by its rows
+    python3 scripts/lib/row_table.py --new-legs BASE..HEAD
+                                                   each leg the table of HEAD holds and that of BASE
+                                                   does not is named by its rows (`new_leg_findings`);
+                                                   2 where either is not read. Whoever asks names both
+                                                   (land_preflight.py, gate `rows`): a clone's own
+                                                   `origin/main` is as old as its last fetch
     python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
                                                    merge three copies into A (above), a text
                                                    merge left with markers of N characters (7)
-    python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
-                                                   tab, and `package|scope|tokens|filter|handoff`
-                                                   with the tokens joined by commas
-    python3 scripts/lib/row_table.py --forms PATH... SET [BASE]
-                                                   the forms of SET (`forms`) in the tables
-                                                   PATH (each ends in `.toml`), one a line: the
-                                                   member, a tab, and its feature list
-    python3 scripts/lib/row_table.py --form PATH... SET MEMBER
-                                                   the feature list of one form (`form`)
-    python3 scripts/lib/row_table.py --hold PATH... SET MEMBER ACTUAL WHAT
-                                                   0 when the form's row says ACTUAL, else 1 and
-                                                   the sentence of `hold`, WHAT naming where
-                                                   ACTUAL was read
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import difflib
 import hashlib
 import importlib
+import io
 import itertools
 import json
 import pathlib
@@ -174,6 +169,13 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from typing import Callable, Sequence
+
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv", "deploy/**", "docs/**",
+                "scripts/host-bench/op_stages.tsv", "bx.toml", ".gitattributes",
+                "crates/*/Cargo.toml", "crates/*/tests/**"),
+}
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -219,9 +221,9 @@ LINE_TABLES = {
     "scripts/lib/c1cf_member_weights.tsv": _WORD,
     "scripts/lib/c1cn_census_weights.tsv": _WORD,
     "scripts/lib/c1cs_case_weights.tsv": _WORD,
+    "scripts/lib/retired-scripts.tsv": _COLUMNS,
     "scripts/lib/verdict_leg_killers.tsv": LineShape(cells=2),
     "scripts/lib/z8_row_weights.tsv": _WORD,
-    "tools/wz-verify/retired-scripts.tsv": _COLUMNS,
 }
 #: Each tracked `.tsv` file whose rows have no key, and why.
 UNKEYED_TSV = {
@@ -547,24 +549,26 @@ def new_leg_findings(base_names: set[str], listed: list[Leg], base: str) -> list
     return out
 
 
-def base_leg_names(root: pathlib.Path) -> tuple[set[str] | None, str]:
-    """The leg names of the table at the merge base of HEAD with origin/main, and what that base
-    is; `None` where there is no base or its tree holds no table, which is said."""
-    done = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
-                          capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        return None, "no merge base with origin/main: the names of new legs are not judged"
-    base = done.stdout.strip()
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{LEGS_TABLE}"],
-                           capture_output=True, text=True, encoding="utf-8", check=False)
-    if shown.returncode != 0:
-        return None, (f"the merge base {base[:10]} holds no {LEGS_TABLE}: the names it brings are "
-                      "the gate's keys of the legs it moves, and are not judged")
+def range_findings(root: pathlib.Path, span: str) -> list[str]:
+    """What `new_leg_findings` says of the legs the commit after `..` in `span` holds and the one before it
+    does not. The rows of the base are read one by one, so that a base whose table is out of the form
+    judges the item that repairs it. ValueError where either commit's table is not to be had."""
+    base, dots, head = span.partition("..")
+    if not (base and dots and head):
+        raise ValueError(f"{span!r} is no range BASE..HEAD")
+    texts = []
+    for rev in (base, head):
+        shown = subprocess.run(["git", "-C", str(root), "show", f"{rev}:{LEGS_TABLE}"],
+                               capture_output=True, text=True, encoding="utf-8", check=False)
+        if shown.returncode != 0:
+            raise ValueError(f"{rev}:{LEGS_TABLE} was not read: {shown.stderr.strip()}")
+        texts.append(shown.stdout)
+    held = {row.group(1) for row in map(_ROW.fullmatch, texts[0].split("\n")) if row is not None}
     try:
-        names = {leg.name for leg in legs(parse(shown.stdout))}
+        listed = legs(parse(texts[1]))
     except Malformed as err:
-        return None, f"the merge base {base[:10]}'s {LEGS_TABLE} does not read ({err}): not judged"
-    return names, f"the merge base {base[:10]}"
+        return [f"{LEGS_TABLE}: {err}"]
+    return [f"{LEGS_TABLE}: {line}" for line in new_leg_findings(held, listed, base[:10])]
 
 
 def _declares_test(manifest: pathlib.Path, target: str) -> bool:
@@ -620,7 +624,7 @@ def repeated_runs(listed: list[Leg]) -> list[str]:
     is one test run whatever the legs are named (the scope says only where it runs), and a second
     leg of it is what two branches that each name a leg their own way leave behind when both land.
     A property of the whole table, so the merge, which also reads the replay's partial legs, leaves
-    it to `--check` and `--legs` on the merged tree."""
+    it to `--check` and `leg_table.py` on the merged tree."""
     seen: dict[tuple, str] = {}
     out: list[str] = []
     for leg in listed:
@@ -974,10 +978,8 @@ def undriven(tracked: dict[str, str]) -> list[str]:
     return out
 
 
-def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, "")) -> list[str]:
-    """The findings of every table; `base` is the names of the legs the base's table holds and
-    what the base is (`base_leg_names`), and with no names a new leg's name is not judged."""
-    base_names, base_what = base
+def check(root: pathlib.Path = ROOT) -> list[str]:
+    """The findings of every table, each read of this tree alone (`range_findings` judges what a change adds)."""
     findings: list[str] = []
     for path in TABLES:
         try:
@@ -987,9 +989,6 @@ def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, 
                 listed = legs(table)
                 findings.extend(f"{path}: {line}" for line in repeated_runs(listed))
                 findings.extend(f"{path}: {line}" for line in filter_findings(listed, root))
-                if base_names is not None:
-                    findings.extend(f"{path}: {line}"
-                                    for line in new_leg_findings(base_names, listed, base_what))
             else:
                 _read_as(table, path)
         except (OSError, ValueError) as err:
@@ -1116,6 +1115,48 @@ def selftest() -> int:
         f"the leg 'wz-a:t:bc47754b', which the base's table does not hold, is not named by its rows: "
         f"{want!r} (the package, the filter or `*`, and the cksum of its tokens joined by commas in "
         "table order)"], got)
+    with tempfile.TemporaryDirectory(prefix="wz-row-table-range-") as held:
+        root = pathlib.Path(held)
+
+        def git(*words: str) -> str:
+            return subprocess.run(["git", "-C", held, "-c", "user.name=t", "-c", "user.email=t@invalid", *words],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def at(*names: str, tail: str = "") -> str:
+            text = render(Table(("# legs",), tuple(Row(name, "wz-a|hook||") for name in sorted(names))))
+            (root / LEGS_TABLE).write_text(text + tail, encoding="utf-8")
+            git("add", LEGS_TABLE)
+            git("commit", "-q", "--no-verify", "-m", "t")
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q")
+        (root / LEGS_TABLE).parent.mkdir(parents=True)
+        own = leg_name(Leg("", "wz-a", "hook", (), "", ""))
+        old = at("wz-a:gone")
+        base = at("wz-a:gone", "wz-a:kept")
+        bad = at("wz-a:gone", "wz-a:kept", "wz-a:new")
+        good = at("wz-a:gone", "wz-a:kept", own)
+        broken = at("wz-a:kept", tail="no row\n")
+        # The clone's own main, older than the base: red if it is what a leg is held to.
+        git("update-ref", "refs/remotes/origin/main", old)
+        found = range_findings(root, f"{base}..{bad}")
+        expect("a leg the range adds is held to its rows, and one the base holds is not",
+               len(found) == 1 and f"'wz-a:new', which {base[:10]}'s table does not hold" in found[0], found)
+        expect("a new leg named by its rows passes", range_findings(root, f"{base}..{good}") == [])
+        expect("a base out of the form still says what it holds", range_findings(root, f"{broken}..{base}") == [
+            line.replace("wz-a:new", "wz-a:gone").replace(base[:10], broken[:10]) for line in found])
+        expect("a table the range leaves out of the form is refused",
+               "no row" in "".join(range_findings(root, f"{base}..{broken}")))
+        for span in (base, f"{base}..", f"{'0' * 40}..{base}", f"{base}..{'0' * 40}"):
+            try:
+                range_findings(root, span)
+                refusal = ""
+            except ValueError as err:
+                refusal = str(err)
+            # Red if a range that was not read is a pass.
+            expect("a range that is not read is not judged", refusal, span)
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            expect("and the command says so", main(["--new-legs", "HEAD"]) == 2 and "NOT JUDGED" in told.getvalue(), told.getvalue())
     with tempfile.TemporaryDirectory(prefix="wz-row-table-filters-") as held:
         root = pathlib.Path(held)
         crate = root / "crates" / "wz-a"
@@ -1389,10 +1430,7 @@ def main(argv: list[str]) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
-    mode.add_argument("--legs", type=pathlib.Path, metavar="PATH")
-    mode.add_argument("--forms", nargs="+", metavar="ARG", help="PATH... SET [BASE]")
-    mode.add_argument("--form", nargs="+", metavar="ARG", help="PATH... SET MEMBER")
-    mode.add_argument("--hold", nargs="+", metavar="ARG", help="PATH... SET MEMBER ACTUAL WHAT")
+    mode.add_argument("--new-legs", metavar="BASE..HEAD")
     mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
                       help="the ancestor's, our and their copy, and the table's path")
     parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
@@ -1409,47 +1447,16 @@ def main(argv: list[str]) -> int:
         if why:
             print(f"row_table: FAIL {why}", file=sys.stderr)
         return status
-    for mode_name, words, rest, usage in (
-            ("--forms", args.forms, (1, 2), "PATH... SET [BASE]"),
-            ("--form", args.form, (2,), "PATH... SET MEMBER"),
-            ("--hold", args.hold, (4,), "PATH... SET MEMBER ACTUAL WHAT")):
-        if not words:
-            continue
-        paths = list(itertools.takewhile(lambda word: word.endswith(".toml"), words))
-        tail = words[len(paths):]
-        if not paths or len(tail) not in rest:
-            print(f"row_table: FAIL {mode_name} takes {usage}", file=sys.stderr)
-            return 1
+    if args.new_legs:
         try:
-            texts = [(path, pathlib.Path(path).read_text(encoding="utf-8")) for path in paths]
-            tables = [parse(text) for _, text in texts]
-            if mode_name == "--forms":
-                for member, features in forms(tables, *tail):
-                    print(f"{member}\t{features}")
-            elif mode_name == "--form":
-                print(form(tables, *tail))
-            else:
-                why = hold(texts, *tail)
-                if why is not None:
-                    print(f"row_table: FAIL {why}", file=sys.stderr)
-                    return 1
-        except (OSError, ValueError) as err:
-            print(f"row_table: FAIL {' '.join(paths)}: {err}", file=sys.stderr)
-            return 1
-        return 0
-    if args.legs:
-        try:
-            listed = legs(parse(args.legs.read_text(encoding="utf-8")))
-        except (OSError, ValueError) as err:
-            print(f"row_table: FAIL {args.legs}: {err}", file=sys.stderr)
-            return 1
-        for leg in listed:
-            print(f"{leg.name}\t{leg.row}")
-        return 0
-    base = base_leg_names(ROOT)
-    if base[0] is None:
-        print(f"row_table: {base[1]}")
-    findings = check(ROOT, base)
+            findings = range_findings(ROOT, args.new_legs)
+        except ValueError as err:
+            print(f"row_table: NOT JUDGED: {err}", file=sys.stderr)
+            return 2
+        for line in findings:
+            print(f"row_table: FAIL {line}")
+        return 1 if findings else 0
+    findings = check(ROOT)
     for line in findings:
         print(f"row_table: FAIL {line}")
     if findings:

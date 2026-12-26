@@ -37,5 +37,8 @@ libc = { version = "0.2", default-features = false }
 version = "0.61"
 features = ["Win32_Networking_WinSock"]
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

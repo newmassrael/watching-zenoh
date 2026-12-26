@@ -175,25 +175,41 @@ impl OpenEndpoints<'static> {
     };
 }
 
+/// The batch an open's endpoint texts are judged by ([`OpenEndpoints::judge`]): the bytes each link
+/// of the session is lent. A build whose links state no batch of their own (`link-settings`) judges
+/// no text by it and keeps nothing here, so its judgement carries no word it does not read.
+#[derive(Clone, Copy)]
+pub struct TextBatch(#[cfg(feature = "link-settings")] u16);
+
+impl TextBatch {
+    /// The batch of `bytes`.
+    #[inline(always)]
+    pub fn of(bytes: u16) -> Self {
+        #[cfg(not(feature = "link-settings"))]
+        let _ = bytes;
+        Self(
+            #[cfg(feature = "link-settings")]
+            bytes,
+        )
+    }
+}
+
 impl OpenEndpoints<'_> {
     /// Judge every text, each to dial and then each to listen on, as its row will hold it: the
     /// first whose row would be longer than a row, or which states a value its reader refuses,
     /// by its role and its row of its role's list. The open judges them as a stage of their own,
     /// before its session's image is taken and before the frame that takes it, so no reading of a
     /// text lies under the open's lend; the lend answers what was found where the rows are counted
-    /// (`Self::admit`).
+    /// (`Self::admit`). `batch` is the session's, which a text's own is held to.
     // Out of line: the caller's frame holds what was found and nothing of the reading.
     #[inline(never)]
-    pub fn judge(&self, #[cfg(feature = "link-settings")] batch: u16) -> JudgedTexts {
+    pub fn judge(&self, batch: TextBatch) -> JudgedTexts {
         let mut first = None;
-        self.walk(&mut |role, row, endpoint| {
-            first = text_refusal(
-                endpoint,
-                #[cfg(feature = "link-settings")]
-                batch,
-            )
-            .map(|why| FirstRefused { role, row, why });
-            first.is_none()
+        let found = &mut first;
+        // By value, so a batch the build keeps nothing of is no word of the closure.
+        self.walk(&mut move |role, row, endpoint| {
+            *found = text_refusal(endpoint, batch).map(|why| FirstRefused { role, row, why });
+            found.is_none()
         });
         JudgedTexts(first)
     }
@@ -286,37 +302,20 @@ impl OpenEndpoints<'_> {
 /// Why an admitted text is not written ([`OpenEndpoints::write_into`]): none where the rows lie in
 /// the session's arena, whose plan counted them and which [`OpenEndpoints::admit`] admitted every
 /// text against.
-#[cfg(not(wz_on_use))]
 pub(crate) type Unwritten = core::convert::Infallible;
-
-/// Why an admitted text is not written ([`OpenEndpoints::write_into`]): the rows of its role are
-/// taken of the allocator at its first text, which had no room for them.
-#[cfg(wz_on_use)]
-pub(crate) type Unwritten = OpenError;
 
 /// Why `endpoint`'s row would not hold it ([`RowText::write`]): a text longer than a row, or one
 /// that states a value its reader refuses; `None` for a text its row holds.
-fn text_refusal(
-    endpoint: RowText<'_>,
-    #[cfg(feature = "link-settings")] batch: u16,
-) -> Option<TextRefusal> {
+fn text_refusal(endpoint: RowText<'_>, batch: TextBatch) -> Option<TextRefusal> {
     // A text that is a part of the endpoint is judged where the ABI keeps it, and a made one where
     // it is made.
     if endpoint.made() {
-        return made_refusal(
-            endpoint,
-            #[cfg(feature = "link-settings")]
-            batch,
-        );
+        return made_refusal(endpoint, batch);
     }
     if endpoint.text.len() > LOCATOR_TEXT_BYTES {
         return Some(TextRefusal::TooLong);
     }
-    value_refusal(
-        endpoint.text,
-        #[cfg(feature = "link-settings")]
-        batch,
-    )
+    value_refusal(endpoint.text, batch)
 }
 
 /// [`text_refusal`] of a text its row holds made (`RowText::made`), made here to be judged.
@@ -324,33 +323,26 @@ fn text_refusal(
 // every other.
 #[cold]
 #[inline(never)]
-fn made_refusal(
-    endpoint: RowText<'_>,
-    #[cfg(feature = "link-settings")] batch: u16,
-) -> Option<TextRefusal> {
+fn made_refusal(endpoint: RowText<'_>, batch: TextBatch) -> Option<TextRefusal> {
     let mut row = LocatorText::new();
     if !endpoint.write(&mut row) {
         return Some(TextRefusal::TooLong);
     }
-    value_refusal(
-        row.as_str(),
-        #[cfg(feature = "link-settings")]
-        batch,
-    )
+    value_refusal(row.as_str(), batch)
 }
 
 /// Whether `kept`, a text as its row holds it, states a value its reader refuses.
 #[inline(always)]
-fn value_refusal(kept: &str, #[cfg(feature = "link-settings")] batch: u16) -> Option<TextRefusal> {
+fn value_refusal(kept: &str, batch: TextBatch) -> Option<TextRefusal> {
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::read_endpoint_config`).
     #[cfg(feature = "link-settings")]
-    if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept, batch).is_err() {
+    if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept, batch.0).is_err() {
         return Some(TextRefusal::ValueRefused);
     }
     #[cfg(not(feature = "link-settings"))]
-    let _ = kept;
+    let _ = (kept, batch);
     None
 }
 
@@ -424,10 +416,6 @@ fn write_text(
     });
     match written {
         Ok(_) => Ok(()),
-        #[cfg(wz_on_use)]
-        Err(EndpointTextRefused::NoMemory { bytes }) => {
-            Err(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
-        }
         // A text too long for a row, or one past the rows, which `admit` refused before the open
         // took them.
         Err(why) => {
@@ -558,17 +546,29 @@ impl<'a> OpenInput<'a> {
             listen,
             groups: &[],
         };
-        let judged = endpoints.judge(
-            #[cfg(feature = "link-settings")]
-            config.batch_size,
-        );
+        let judged = endpoints.judge(TextBatch::of(config.batch_size));
+        let config = ValuePlace::new(place).write(CoopConfig {
+            endpoints: Counted::of(dial.iter().map(RowText::written)),
+            listen: Counted::of(listen.iter().map(RowText::written)),
+            groups: 0,
+            ..config
+        });
+        Self::judged(config, limits, endpoints, judged)
+    }
+
+    /// The input of a config the ABI wrote itself, whose `endpoints` it had judged before
+    /// ([`OpenEndpoints::judge`]): it states no link apart from the session's, and takes no block
+    /// ahead. An ABI that states either names it over this one, so an ABI that has no word for a
+    /// link's own settings builds beside an engine whose other hosts state them.
+    #[inline(always)]
+    pub fn judged(
+        config: ValueWritten<'a, CoopConfig>,
+        limits: &'a SessionLimits,
+        endpoints: OpenEndpoints<'a>,
+        judged: JudgedTexts,
+    ) -> Self {
         Self {
-            config: ValuePlace::new(place).write(CoopConfig {
-                endpoints: Counted::of(dial.iter().map(RowText::written)),
-                listen: Counted::of(listen.iter().map(RowText::written)),
-                groups: 0,
-                ..config
-            }),
+            config,
             limits,
             endpoints,
             #[cfg(feature = "link-settings")]
@@ -604,25 +604,21 @@ pub trait OpenSource {
 
 #[cfg(test)]
 mod tests {
-    use super::{EndpointRole, OpenEndpoints, RowText};
+    use super::{EndpointRole, OpenEndpoints, RowText, TextBatch};
     use crate::arena::{ArenaLimit, ArenaRefused};
     use crate::engine::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-    #[cfg(not(wz_on_use))]
     use alloc::boxed::Box;
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
-    #[cfg(not(wz_on_use))]
     use core::ptr::NonNull;
     use wz_runtime_coop::faces::EndpointTexts;
-    #[cfg(not(wz_on_use))]
     use wz_session_core::bounded::Arena;
     use wz_session_core::caps::MAX_LOCATOR_LEN;
     use wz_session_core::limit_binding::UnlentRows;
 
     /// The rows of a session lent `dials` rows to dial and `listens` to listen on, in a test's
     /// own memory, none written.
-    #[cfg(not(wz_on_use))]
     fn session_rows(dials: usize, listens: usize) -> EndpointTexts<crate::StatePolicy> {
         const BYTES: usize = 4096;
         #[repr(C, align(16))]
@@ -638,13 +634,6 @@ mod tests {
                 .lend(listens)
                 .expect("the memory holds the listen rows"),
         )
-    }
-
-    /// The rows of a session that names `dials` endpoints to dial and `listens` to listen on,
-    /// where the tables take their memory on use: counted to them, none taken or written.
-    #[cfg(wz_on_use)]
-    fn session_rows(dials: usize, listens: usize) -> EndpointTexts<crate::StatePolicy> {
-        EndpointTexts::counted(dials, listens)
     }
 
     /// Endpoints whose texts are `dial` and `listen`.
@@ -681,16 +670,9 @@ mod tests {
         rows: (usize, usize),
     ) -> Result<EndpointTexts<crate::StatePolicy>, OpenError> {
         let endpoints = held.endpoints();
-        let judged = endpoints.judge(
-            #[cfg(feature = "link-settings")]
-            u16::MAX,
-        );
-        endpoints.admit(rows, judged)?;
+        endpoints.admit(rows, endpoints.judge(TextBatch::of(u16::MAX)))?;
         let mut texts = session_rows(rows.0, rows.1);
-        #[cfg(not(wz_on_use))]
         let Ok(()) = endpoints.write_into(&mut texts);
-        #[cfg(wz_on_use)]
-        endpoints.write_into(&mut texts)?;
         Ok(texts)
     }
 
@@ -719,12 +701,12 @@ mod tests {
     #[test]
     fn each_text_is_written_as_far_as_its_reading_reads() {
         use wz_session_core::locator_grammar::{PairRule, UnknownKey};
-        let dial = ["tcp/10.0.0.1:7447#iface=lo", "tcp/10.0.0.2:7447#tout"];
+        let dial = ["tcp/10.0.0.1:7447#other=lo", "tcp/10.0.0.2:7447#tout"];
         let endpoints = written(&dial, &[]);
         let rows = admitted(endpoints, (2, 0)).expect("admitted");
         let kept = match PairRule::OF_THE_BUILD.unknown {
             UnknownKey::Stop => "tcp/10.0.0.1:7447",
-            UnknownKey::PassOver => "tcp/10.0.0.1:7447#iface=lo",
+            UnknownKey::PassOver => "tcp/10.0.0.1:7447#other=lo",
         };
         assert_eq!(rows.text(EndpointRole::Dial, 0), kept);
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447#tout");
@@ -875,10 +857,11 @@ mod tests {
         endpoints
             .endpoints()
             .read_listens(&mut |text| read.push(String::from(text)));
-        // A `tcp/` link reads no interface, which zenoh-pico's rule ends its text at.
+        // A `tcp/` link reads no interface where the build places no socket of it, and zenoh-pico's
+        // rule ends its text there.
         let tcp = match PairRule::OF_THE_BUILD.unknown {
-            UnknownKey::Stop => "tcp/0.0.0.0:7448",
-            UnknownKey::PassOver => "tcp/0.0.0.0:7448#iface=lo",
+            UnknownKey::Stop if !cfg!(feature = "link-socket-place") => "tcp/0.0.0.0:7448",
+            _ => "tcp/0.0.0.0:7448#iface=lo",
         };
         assert_eq!(read, [tcp, "udp/0.0.0.0:7449#iface=lo"]);
         let mut none = 0;
@@ -1023,12 +1006,7 @@ mod tests {
         };
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
         let longer = format!("{long}7");
-        let judge = |held: Held<'_>| {
-            held.endpoints().judge(
-                #[cfg(feature = "link-settings")]
-                u16::MAX,
-            )
-        };
+        let judge = |held: Held<'_>| held.endpoints().judge(TextBatch::of(u16::MAX));
         let dial = ["tcp/10.0.0.1:7447", long.as_str(), longer.as_str()];
         assert_eq!(
             judge(written(&dial, &[longer.as_str()])),
@@ -1050,10 +1028,9 @@ mod tests {
     fn a_made_text_is_judged_as_its_row_holds_it() {
         use super::TextRefusal;
         let why = |endpoint: &str| {
-            let judged = written(&[endpoint], &[]).endpoints().judge(
-                #[cfg(feature = "link-settings")]
-                2048,
-            );
+            let judged = written(&[endpoint], &[])
+                .endpoints()
+                .judge(TextBatch::of(2048));
             judged.0.map(|first| first.why)
         };
         let path = "p".repeat(MAX_LOCATOR_LEN);
@@ -1145,7 +1122,7 @@ mod tests {
             &["tcp/0.0.0.0:7447#batch_size=1"],
         );
         let fits = fits.endpoints();
-        assert_eq!(fits.admit((2, 1), fits.judge(2048)), Ok(()));
+        assert_eq!(fits.admit((2, 1), fits.judge(TextBatch::of(2048))), Ok(()));
         for (dial, listen, at) in [
             (
                 &["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447#batch_size=2049"][..],
@@ -1176,7 +1153,7 @@ mod tests {
             };
             let held = written(dial, listen);
             let endpoints = held.endpoints();
-            let refused = endpoints.admit((2, 1), endpoints.judge(2048));
+            let refused = endpoints.admit((2, 1), endpoints.judge(TextBatch::of(2048)));
             assert_eq!(refused, Err(expected), "{dial:?} {listen:?}");
         }
     }

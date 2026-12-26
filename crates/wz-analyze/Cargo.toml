@@ -98,6 +98,7 @@ rustls = { workspace = true, features = ["ring", "std"] }
 # the crate that must invert it, because a second copy of the packet layout here
 # would be a second opinion about where a header ends.
 wz-tls-record = { path = "../wz-tls-record", features = ["fixtures"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # R2440 — THE EDGE R2386 DID NOT DRAW, and it broke the build rather than a
 # test. That round narrowed `declare_build::build_declare_final_reply` from

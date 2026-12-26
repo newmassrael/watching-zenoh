@@ -79,6 +79,7 @@ from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+# lane-digest: builds in . -- its probe is a package it writes over one of crates/
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The directory of the workspace's packages; the workspace's manifest and lock are the root's.
@@ -286,6 +287,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # alias rows: a crate-private alias (`bounded::KeyPlans`) and the bodies that read and
             # forget a plan, none an item with a path of its own.
             "rx-key-plans",
+            # `told-group-faces` counts the groups' places among those of a row's told set
+            # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
+            "told-group-faces",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -449,14 +453,19 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
     } | {
         # The keys of an endpoint's `#config` a capability of the build reads: each is read only as
         # `cfg!(feature = ..)` in the private rows of the locator grammar
-        # (`locator_grammar::TLS_PSK_ROWS`, `LinkKey::DECLARED`, which exist in every build) and by
+        # (`locator_grammar::TLS_PSK_ROWS`, `PLACE_KEYS`, `QUIC_KEYS`, `LinkKey::DECLARED`, which exist in every build) and by
         # its tests; no policy names it and no `#[cfg]` attaches it to an item.
         f: (
             "no `#[cfg]` in this package attaches this feature to any item; it appears only as "
             "`cfg!(feature = ..)` in the private rows of the locator grammar, which the census "
             "re-derives every run"
         )
-        for f in ("carries-tls-psk-at-link", "stream-socket-buffers")
+        for f in (
+            "carries-tls-psk-at-link",
+            "link-socket-place",
+            "quic-tuning-keys",
+            "stream-socket-buffers",
+        )
     } | {
         # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
         # variant `endpoint::Scheme::QuicDatagram` of an enum every build has, that variant's
@@ -660,6 +669,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # final declarations and a listener's private registration with it;
             # the listener's event type exists in every build.
             "declarations-synced-event",
+            # `session-extcompression` and `transport-lowlatency` are forwarded to the session
+            # core and reached here through a session's one offer (`SessionOffer`), which every
+            # build has; what they gate in this package is inside private functions and tests.
+            "session-extcompression",
+            "transport-lowlatency",
             # `ext-pubsub-sample-miss-detection` LEFT this list for `DEFERRED`, by the R2386
             # route: `AdvancedPublisher::emit_heartbeat_once`, which sends the publisher's beacon
             # at once, is a `pub` method under the bare feature.

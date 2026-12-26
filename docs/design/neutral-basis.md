@@ -103,7 +103,9 @@ with no basis, `"<item key>" = "<class>"`. The class is the package's classifica
 
 A policy's default is zenoh-pico's own value (`wz_config.py --check` holds it beside
 `[policy.original_default]`), so the default value of a policy is always derived, and the rows
-of a policy are its other values.
+of a policy are its other values. Where zenoh-pico's value is a judged defect the policy names it in
+`defect` and defaults to the value that keeps the promise (`docs/capi-pico-differential.md`, 4.5): there zenoh-pico's
+value is the derived one, and the default is a row like any other.
 
 The table only shrinks. A row goes when its item gets a basis or leaves wz, in the commit that
 does it; no row is added, so a new item without a basis is refused where it is made. The first

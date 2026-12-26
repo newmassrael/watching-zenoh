@@ -30,9 +30,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use wz_session_core::locator_directory::DirectoryZid;
-use wz_session_core::on_use::Block;
 use wz_session_core::peer_connection::PeerConnectionState;
-use wz_session_core::peer_planner::{PeerPlanner, PeerPorts};
+use wz_session_core::peer_planner::{Block, PeerPlanner, PeerPorts};
 
 use crate::accept_loop::{
     candidate_locators, first_dialable_locator, FaceId, LoopDirectory, RedialSchedule,

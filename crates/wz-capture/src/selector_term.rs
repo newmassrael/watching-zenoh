@@ -291,9 +291,7 @@ fn literal(value: &ShownValue) -> Option<String> {
         ShownValue::Bytes(v) if v.is_empty() => String::from("\"\""),
         ShownValue::Bytes(v) => {
             let mut out = String::from("0x");
-            for b in v {
-                let _ = write!(out, "{b:02x}");
-            }
+            wz_session_core::doc_out::hex_onto(v, &mut out);
             out
         }
         ShownValue::Zid(v) | ShownValue::Text(v) | ShownValue::Label(v) => word_or_quoted(v),

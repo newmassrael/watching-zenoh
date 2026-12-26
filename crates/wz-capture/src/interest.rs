@@ -676,7 +676,7 @@ pub struct InterestCorrelation {
 #[derive(Debug, Clone, Default)]
 pub struct InterestCensus {
     /// R311y919 (open-debt item 452) — the coordinate space of the list being
-    /// walked, set once per [`Self::observe_flow`] and read where a declaration
+    /// walked, set by [`Self::observe_frame`] and read where a declaration
     /// or a request records its anchor.
     ///
     /// On the census rather than in the two constructors' signatures: both are
@@ -684,7 +684,7 @@ pub struct InterestCensus {
     /// the WALK rather than of any one declaration.
     anchors: crate::AnchorSpace,
     /// Round 2019 (item 270) — which message list is being walked, set once per
-    /// [`Self::observe_flow`]. Half of the space token; see
+    /// [`Self::observe_frame`]. Half of the space token; see
     /// [`Self::space_of`].
     list: usize,
     interests: Vec<DeclaredInterest>,
@@ -814,50 +814,13 @@ impl InterestCensus {
         out
     }
 
-    /// Fold ONE flow's declarations in, resolving keyexprs against the id
-    /// spaces of the SESSION that flow belongs to.
-    ///
-    /// R2457 (open-debt item 702) — it read "per FLOW and not per capture, for
-    /// the reason [`ThroughputTable`] states: id spaces are per session, so one
-    /// table across two flows would cross-resolve them". The premise was right
-    /// and the conclusion one step too strong: per-session is what the sentence
-    /// asks for, and per-flow is a conservative band around it that is exact
-    /// while a session has one link and too tight when it has two. `spaces` is
-    /// now the CAPTURE's, keyed by [`crate::agg::SpaceOwner`], and two sessions
-    /// still get separate tokens.
-    pub fn observe_flow(
-        &mut self,
-        flow: &FlowKey,
-        frames: impl IntoIterator<Item = impl core::ops::Deref<Target = PassiveFrame>>,
-        // Round 2019 (item 270) — the list's index in
-        // `Dissection::message_lists()`, which is what `crate::agg` already
-        // takes for the same reason: it is half the space token, and without it
-        // two directions of two different flows are one number.
-        list: usize,
-        spaces: &mut KeyexprSpaces,
-    ) {
-        // R2206 (open-debt item 561) — the SPACE is the frames', not an
-        // argument. It used to be decided one layer up by a match over the
-        // message lists, with nothing joining that match to the caller that
-        // chose the coordinates; the serial line is what that cost. Every frame
-        // of one list comes out of one producer, so the first answers for the
-        // list -- and `the_space_a_list_reports_is_the_one_its_frames_carry`
-        // holds that rather than leaving it as a sentence. R2511 reads it off
-        // each frame instead, which is the same value for that reason and is
-        // what an interleaved walk needs.
-        let mut correlation = InterestCorrelation::default();
-        for frame in frames {
-            self.observe_frame(flow, &frame, list, &mut correlation, spaces);
-        }
-    }
-
-    /// R2511 (open-debt item 713) — ONE frame of one list, which is what the
-    /// loop above always was.
-    ///
-    /// Split out so a driver can choose its ORDER over the capture's frames;
-    /// [`interests_grouped`] now walks
+    /// Fold ONE frame of one list, in CAPTURE order: [`interests_grouped`] walks
     /// [`crate::Dissection::message_frames_in_capture_order`], and
-    /// `crate::agg::aggregate_grouped` carries the argument for why.
+    /// `crate::agg::aggregate_grouped` carries the argument for why. `list` is the
+    /// list's index in `Dissection::message_lists()`, half of the space token:
+    /// without it two directions of two different flows are one number. `spaces`
+    /// is the CAPTURE's, keyed by [`crate::agg::SpaceOwner`], holds what the frame
+    /// declares, and stands at its row.
     ///
     /// # What moved with the loop, and what deliberately did not
     ///
@@ -903,7 +866,8 @@ impl InterestCensus {
                 #[cfg(feature = "reassembly")]
                 Carried::Fragment { .. } => return,
             };
-            for (message, _span) in batch.records() {
+            for (record, (message, _span)) in batch.records().enumerate() {
+                spaces.at_record(record);
                 match message {
                     NetworkMessage::Declare(d) => {
                         self.observe_declare(spaces, correlation, flow, frame.direction, anchor, d)
@@ -983,7 +947,7 @@ impl InterestCensus {
     #[allow(clippy::too_many_arguments)]
     fn observe_declare(
         &mut self,
-        spaces: &mut KeyexprSpaces,
+        spaces: &KeyexprSpaces,
         correlation: &mut InterestCorrelation,
         flow: &FlowKey,
         direction: Direction,
@@ -1018,10 +982,6 @@ impl InterestCensus {
                 self.requests[at].answers += 1;
             }
         }
-        // RESOLVED BEFORE ABSORBED. A `DeclKexpr` arriving in the same batch
-        // binds an id every LATER reference resolves through, and reading the
-        // tables after absorbing this message would let a declaration resolve
-        // through a binding that had not yet gone past when it did.
         // The declaration this message declared, when it declared one. Held so
         // the scope judgement below runs from ONE place rather than once per
         // arm: a fourth declaration kind must then join the judgement by
@@ -1102,9 +1062,6 @@ impl InterestCensus {
         if let (Some(request), Some(declaration)) = (answering, declared) {
             self.judge_answer(request, declaration);
         }
-        // The alias tables, through the one absorber, so this plane and the
-        // throughput plane resolve a keyexpr identically or not at all.
-        spaces.absorb(direction, declare);
     }
 
     /// Decide whether one declaration is within what one request asked for.
@@ -1427,7 +1384,6 @@ pub fn interests_grouped(
 pub(crate) struct InterestFold {
     census: InterestCensus,
     correlation: InterestCorrelation,
-    spaces: KeyexprSpaces,
 }
 
 impl InterestFold {
@@ -1436,7 +1392,6 @@ impl InterestFold {
         Self {
             census: InterestCensus::new(),
             correlation: InterestCorrelation::default(),
-            spaces: KeyexprSpaces::new(),
         }
     }
 
@@ -1447,11 +1402,14 @@ impl InterestFold {
 }
 
 impl crate::ordered_fold::OrderedFold for InterestFold {
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        Vec::new()
+    }
+
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self {
             census,
             correlation,
-            spaces,
         } = self;
         let InterestCensus {
             anchors: _,
@@ -1474,7 +1432,6 @@ impl crate::ordered_fold::OrderedFold for InterestFold {
             .into_iter()
             .map(|((list, side, id), at)| ((moves.list(list), side, id), at))
             .collect();
-        spaces.relist(moves);
     }
 
     /// The interest plane is folded under no selector.
@@ -1499,18 +1456,15 @@ impl crate::ordered_fold::OrderedFold for InterestFold {
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        _message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut KeyexprSpaces,
     ) {
-        self.spaces.enter_flow(grouping.owners(list));
-        // R2513 — see `crate::agg::KeyexprSpaces::at_packet`.
-        self.spaces.at_packet(packet);
+        let Some((flow, _)) = ctx.place() else {
+            return;
+        };
         self.census
-            .observe_frame(flow, frame, list, &mut self.correlation, &mut self.spaces);
+            .observe_frame(&flow, frame, ctx.list(), &mut self.correlation, keys);
     }
 }
 

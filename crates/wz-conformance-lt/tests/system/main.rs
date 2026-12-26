@@ -5,5 +5,7 @@
 //! that waits in a thread or in a call of a socket, and what the links tell of the sockets they
 //! are over. A test of a file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;
 mod world;

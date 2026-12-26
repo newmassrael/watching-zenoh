@@ -35,5 +35,8 @@ description = "Stack budget check shared by the bare-metal deploy binaries: pain
 name = "wz_mcu_stack"
 path = "src/lib.rs"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

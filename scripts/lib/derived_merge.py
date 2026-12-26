@@ -47,8 +47,8 @@ two commits and never of what the machine that runs it downloaded before:
 * the crates: exactly the packages the copies of the lock name that the merge's commits hold (ours,
   theirs and each merge base's), in one directory of the merge's own (`fetch`). Of a crate cargo
   resolves by its manifest alone, so a crate of crates.io is there as its manifest and an empty file
-  at each place a target of it has (`crate_shape`), and that is kept by the checksum its lock holds
-  (`CRATES_KEPT`): the .crate is read from the machine's download cache once, its digest held to the
+  at each place a target of it has (`lock_resolve.crate_shape`), and that is kept by the checksum its lock holds
+  (`lock_resolve.CRATES_KEPT`): the .crate is read from the machine's download cache once, its digest held to the
   checksum, and a crate that cache lacks is downloaded there first (`cargo fetch` of the copies). A
   lock that names a package of another source, a git remote, is vendored whole
   (`cargo vendor --locked`);
@@ -134,10 +134,10 @@ files it hands each driver, so a merge ended while a driver runs leaves them in 
 and never in the checkout.
 
 Every scratch directory lies under one parent of the system's temporary directory and is named by
-the process that made it (`SCRATCH_PARENT`). A run ended by SIGTERM, SIGHUP or SIGINT, as a hook's or
+the process that made it (own_scratch.py). A run ended by SIGTERM, SIGHUP or SIGINT, as a hook's or
 the queue's timeout ends one, unwinds and takes its own away (`_exit_on_signals`); one ended by
 SIGKILL cannot, and the next run takes away the directories of every run that no longer lives
-(`sweep_scratch`).
+(`own_scratch.sweep_scratch`).
 
 Where a history has two merge bases, git first merges those into the ancestor, by the same driver and
 under the same `GITHEAD_<commit>`, and asks that inner merge for markers longer than the outer one's
@@ -267,7 +267,6 @@ import contextlib
 import functools
 import hashlib
 import importlib
-import io
 import json
 import os
 import pathlib
@@ -277,7 +276,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 from dataclasses import dataclass
 from typing import Iterator
@@ -285,15 +283,29 @@ from typing import Iterator
 # `tomllib` is stdlib from 3.11 and the floor is 3.10: the floor's TOML reader is a sibling, and a
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from bx_patterns import covered, files_covered  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 from git_tree import (FIXTURE_COMMIT_ENV, Fixture, clean_env, env_alternates, git, glob_regex,  # noqa: E402
                       links_beside, object_dirs_env)
+from lock_resolve import (CRATES_IO, HEADER, LOCK, CrateHost, Key, Lock, Malformed, Package, Refused,  # noqa: E402
+                          cargo_refusal, cargo_said, crate_archive, crate_shape, crates_named, key_order,
+                          lay_out_in_place, parse_lock, scrub, touch_all)
+from own_scratch import (SCRATCH_PARENT, in_scratch, process_start, scratch_dir, scratch_parent,  # noqa: E402
+                         sweep_scratch)
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
-from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, read_decl_toml, tool_entry,  # noqa: E402
-                       tool_prefix, venv_sites)
+from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, tool_entry, tool_prefix,  # noqa: E402
+                       venv_sites)
+
+#: What `--check` reads of the tree (changed_gate_selftests.py).
+ARM_READS = {
+    "--check": ("bx.toml", "mnemosyne.toml", ".gitattributes", ".gitmodules", ".githooks/**", "scripts/**",
+                "configs/**", "deploy/**", "vendor/zenoh-pico", "crates/wz-capi-core/src/lib.rs",
+                "crates/wz-capi-pico/src/lib.rs", "crates/wz-session-core/src/static_key_ids/fixture.json",
+                "crates/*/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
+}
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-LOCK = "Cargo.lock"
 #: The generators whose files this merge derives, from the root of a tree.
 WZ_CONFIG = "scripts/lib/wz_config.py"
 WZ_PACKAGE = "scripts/lib/wz_package.py"
@@ -316,12 +328,6 @@ GENERATE_RUN = f"python3 -I {WZ_CONFIG} --write"
 #: covers moves nothing the resolution reads.
 LOCK_READS = ("**/Cargo.toml", "**/Cargo.lock", "**/.cargo/**", "**/rust-toolchain", "**/rust-toolchain.toml",
               ".gitmodules")
-#: The source a lock names for a crate of crates.io.
-CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
-#: The directory of the user's cache that holds, by its checksum, what cargo resolves a crate by.
-CRATES_KEPT = "wz-crate-shapes"
-#: Where cargo looks for a target of a crate that gives it no path.
-_TARGET_PLACE = re.compile(r"src/(?:lib|main)\.rs|build\.rs|src/bin/[^/]+(?:/main)?\.rs")
 #: A registered command that runs this driver, whatever it wraps it in.
 OWN_COMMAND = re.compile(r"derived_merge\.py['\"]?\s+--merge\b")
 #: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
@@ -338,105 +344,10 @@ REPLAY = "scripts/lib/derived_merge_replay.json"
 #: A replay case's verdict: the person's lock, another lock, or a refusal.
 VERDICTS = ("same", "differs", "refused")
 
-HEADER = ("# This file is automatically @generated by Cargo.", "# It is not intended for manual editing.")
-#: git's variables that name a repository or one of its objects; a git run in a submodule must not
-#: inherit them. GIT_ATTR_SOURCE is the tree a re-merge reads attributes from (`git --attr-source`,
-#: merge_keeps_parents_gate.py), which no submodule holds.
-_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_ATTR_SOURCE")
 
-
-#: The one parent of every scratch directory this program makes, in the system's temporary
-#: directory, one for each user so that no user's directory blocks another's. A directory under it is
-#: named by the process that made it (`_owner_tag`): a run that a SIGKILL or a lost terminal ended
-#: runs no `finally`, and the next run tells its directories from a live run's by that name.
-SCRATCH_PARENT = "wz-derived"
 #: The signals a hook's or the landing queue's timeout ends a run with: each is raised as
 #: `SystemExit` (`_exit_on_signals`), so the `finally` of every scratch directory runs.
 ENDING_SIGNALS = ("SIGTERM", "SIGHUP", "SIGINT")
-_SCRATCH_NAME = re.compile(r"(\d+)-(\d+|x)-")
-_swept: list[pathlib.Path] = []
-
-
-def scratch_parent() -> pathlib.Path:
-    uid = getattr(os, "getuid", None)
-    name = SCRATCH_PARENT if uid is None else f"{SCRATCH_PARENT}-{uid()}"
-    return pathlib.Path(tempfile.gettempdir()) / name
-
-
-def _process_start(pid: int) -> str | None:
-    """When process `pid` started, as field 22 of /proc/<pid>/stat (clock ticks since boot), which a
-    later process given the same pid does not share; None when no process has the pid; "" when it
-    lives and the system does not say when it started. A system that cannot be asked keeps it."""
-    try:
-        text = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
-    except FileNotFoundError:
-        if pathlib.Path("/proc/self/stat").is_file():
-            return None
-    except OSError:
-        return ""
-    else:
-        # The command's name, field 2, is in parentheses and may hold spaces or parentheses itself.
-        fields = text[text.rfind(")") + 1:].split()
-        return fields[19] if len(fields) > 19 else ""
-    if os.name == "nt":
-        # os.kill there ends the process it names whatever the signal.
-        return ""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return None
-    except OSError:
-        return ""
-    return ""
-
-
-def _owner_tag(pid: int) -> str:
-    return f"{pid}-{_process_start(pid) or 'x'}"
-
-
-def _lives(pid: int, start: str) -> bool:
-    now = _process_start(pid)
-    if now is None:
-        return False
-    return start == "x" or now == "" or now == start
-
-
-def sweep_scratch(parent: pathlib.Path) -> list[pathlib.Path]:
-    """Take away every directory under `parent` whose process no longer runs: the pid it is named by
-    names no process, or one that started at another time. The directories taken away."""
-    gone: list[pathlib.Path] = []
-    if not parent.is_dir():
-        return gone
-    for entry in sorted(parent.iterdir()):
-        named = _SCRATCH_NAME.match(entry.name)
-        if named is None or _lives(int(named.group(1)), named.group(2)):
-            continue
-        shutil.rmtree(entry, ignore_errors=True)
-        gone.append(entry)
-    return gone
-
-
-def scratch_dir(prefix: str, parent: pathlib.Path | None = None) -> pathlib.Path:
-    """A new directory of this process under `parent` (`scratch_parent()`), for the caller to take
-    away. The first of a process's directories takes away the ones dead runs left there."""
-    parent = scratch_parent() if parent is None else parent
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if parent not in _swept:
-        _swept.append(parent)
-        sweep_scratch(parent)
-    return pathlib.Path(tempfile.mkdtemp(prefix=f"{_owner_tag(os.getpid())}-{prefix}-", dir=parent))
-
-
-@contextlib.contextmanager
-def in_scratch(prefix: str, parent: pathlib.Path | None = None) -> Iterator[pathlib.Path]:
-    """A directory of this process (`scratch_dir`), taken away when the block ends, a signal of
-    `ENDING_SIGNALS` included once `_exit_on_signals` turned it into `SystemExit`."""
-    made = scratch_dir(prefix, parent)
-    try:
-        yield made
-    finally:
-        shutil.rmtree(made, ignore_errors=True)
 
 
 def _exit_on_signals() -> None:
@@ -503,43 +414,7 @@ def generators_to_run(paths: list[str]) -> list[Generator]:
     return [g for g in GENERATORS if g.name in names]
 
 
-class Malformed(ValueError):
-    pass
-
-
-class Refused(ValueError):
-    pass
-
-
 # --- a lock ---------------------------------------------------------------------------------------
-
-#: A package's identity in a lock: (name, version, source or None).
-Key = tuple
-
-
-@dataclass(frozen=True)
-class Package:
-    name: str
-    version: str
-    source: str | None
-    checksum: str | None
-    #: The Keys it depends on, in key order.
-    deps: tuple
-
-    @property
-    def key(self) -> Key:
-        return (self.name, self.version, self.source)
-
-
-@dataclass(frozen=True)
-class Lock:
-    version: int | None
-    #: Key -> Package.
-    packages: dict
-
-
-def _key_order(k: Key) -> tuple:
-    return (k[0], k[1], k[2] or "")
 
 
 def _semver(v: str) -> tuple:
@@ -550,53 +425,6 @@ def _semver(v: str) -> tuple:
     pre = m.group(4)
     ids = () if pre is None else tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in pre.split("."))
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if pre is not None else 1, ids)
-
-
-def parse_lock(text: str) -> Lock:
-    """The packages of a Cargo.lock, each dependency resolved to the key of the package it names.
-    An empty text is the empty lock: git gives an empty ancestor for a path both sides added."""
-    if not text.strip():
-        return Lock(None, {})
-    try:
-        doc = read_decl_toml(text)
-    except ValueError as err:
-        raise Malformed(f"no TOML this merge reads: {err}") from None
-    extra = set(doc) - {"version", "package"}
-    if extra:
-        raise Malformed(f"tables this merge does not know: {sorted(extra)}")
-    version = doc.get("version")
-    if not isinstance(version, int):
-        raise Malformed("no lock format version (a format older than 3, which this merge does not write)")
-    raw = doc.get("package", [])
-    by_name: dict[str, list[dict]] = {}
-    for p in raw:
-        unknown = set(p) - {"name", "version", "source", "checksum", "dependencies"}
-        if unknown:
-            raise Malformed(f"fields this merge does not know of {p.get('name')}: {sorted(unknown)}")
-        by_name.setdefault(p["name"], []).append(p)
-
-    def resolve(spec: str) -> Key:
-        m = re.fullmatch(r"(\S+)(?: (\S+))?(?: \((.+)\))?", spec)
-        if m is None:
-            raise Malformed(f"the dependency {spec!r} names no package")
-        name, version, source = m.groups()
-        found = [p for p in by_name.get(name, [])
-                 if (version is None or p["version"] == version) and (source is None or p.get("source") == source)]
-        if len(found) > 1 and source is None:
-            # cargo writes no source for the one package of a name and version that has none
-            found = [p for p in found if p.get("source") is None]
-        if len(found) != 1:
-            raise Malformed(f"the dependency {spec!r} names {len(found)} packages")
-        return (found[0]["name"], found[0]["version"], found[0].get("source"))
-
-    packages: dict[Key, Package] = {}
-    for p in raw:
-        key = (p["name"], p["version"], p.get("source"))
-        if key in packages:
-            raise Malformed(f"the package {key} is there twice")
-        deps = tuple(sorted({resolve(d) for d in p.get("dependencies", [])}, key=_key_order))
-        packages[key] = Package(p["name"], p["version"], p.get("source"), p.get("checksum"), deps)
-    return Lock(version, packages)
 
 
 def _quote(s: str) -> str:
@@ -671,7 +499,7 @@ def merge_locks(base: Lock, ours: Lock, theirs: Lock) -> Lock:
             side = a if a is not None else b
             deps = set(side.deps)
         merged[k] = Package(side.name, side.version, side.source, side.checksum,
-                            tuple(sorted(deps, key=_key_order)))
+                            tuple(sorted(deps, key=key_order)))
     # A dependency of the merge that a side removed comes back, with what it needs.
     todo = [d for p in merged.values() for d in p.deps if d not in merged]
     while todo:
@@ -711,13 +539,6 @@ def merge_lock_texts(base: str, ours: str, theirs: str) -> str:
 
 # --- what cargo says ------------------------------------------------------------------------------
 
-#: cargo's sentences that name what an offline resolution lacked.
-_NEEDS = (
-    re.compile(r"no matching package named `([^`]+)` found"),
-    re.compile(r"failed to download `([^`]+)`"),
-    re.compile(r"failed to select a version for the requirement `([^`]+)`"),
-    re.compile(r"failed to get `([^`]+)` as a dependency"),
-)
 #: cargo's sentences that name a crate a fetch did not get: by its name and version, by the
 #: registry's URL of it (crates.io's `.../crates/<name>/<version>/download`, or a template's
 #: `.../<name>-<version>.crate`), or the dependency whose source did not load.
@@ -732,67 +553,12 @@ _FETCH_FAILED = (
 #: words, then those of cargo 1.85 on), with the lock's path.
 _STALE = re.compile(r"(?:the lock file (\S+) needs to be updated but|cannot update the lock file (\S+) because)"
                     r" --locked was passed")
-#: The most of cargo's words a refusal carries.
-_DETAIL = 600
-#: cargo's progress lines, a verb set right: not part of what went wrong.
-_PROGRESS = re.compile(r"^\s+(?:Locking|Adding|Updating|Removing|Downgrading|Downloading|Downloaded|Unchanged"
-                       r"|Vendoring)\b")
-
-
-def scrub(text: str, places: tuple = (), home: str = "") -> str:
-    """A machine's paths out of a line that may be read on the public remote: each scratch place
-    `(path, name)` by its name (the merged tree is `<merged tree>`), and the home directory `~`."""
-    for path, name in places:
-        if path:
-            text = text.replace(path, name)
-    if home and home != "/":
-        text = text.replace(home, "~")
-    return text
-
-
-def _cargo_said(stderr: str, places: tuple, home: str) -> str:
-    """What cargo said went wrong, on one line, its paths scrubbed."""
-    lines = [scrub(line.rstrip(), places, home) for line in stderr.splitlines()]
-    lines = [line for line in lines if line.strip() and not _PROGRESS.match(line)]
-    first = next((i for i, line in enumerate(lines) if line.startswith("error")), 0)
-    said = [line.strip() for line in lines[first:] if not line.strip().startswith(("note:", "help:"))]
-    # cargo's first line says what failed and its last the deepest cause; a long chain between
-    # them is cut from the middle.
-    detail = " | ".join(said) or "no word from cargo"
-    if len(detail) > _DETAIL:
-        tail: list[str] = []
-        while said[1:] and len(" | ".join([said[0], "...", *tail, said[-1]])) <= _DETAIL:
-            tail.insert(0, said.pop())
-        detail = " | ".join([said[0], "...", *tail])[:_DETAIL]
-    return detail
-
-
-def _named(stderr: str, patterns: tuple) -> list[str]:
-    """The crates cargo's sentences name, each once, in the order the patterns find them."""
-    named: list[str] = []
-    for pattern in patterns:
-        for m in pattern.finditer(stderr):
-            crate = " v".join(m.groups())
-            if crate not in named:
-                named.append(crate)
-    return named
-
-
-def cargo_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "") -> str:
-    """Why cargo did not resolve the merged workspace from the crates the merge's locks pin, on one
-    line, naming each crate it needed and found none of."""
-    detail = _cargo_said(stderr, places, home)
-    needs = _named(stderr, _NEEDS)
-    if needs:
-        return (f"offline resolution needs {', '.join(needs)}, which no lock of the merge pins "
-                f"(cargo metadata --offline in {workspace}): {detail}")
-    return f"cargo metadata --offline in {workspace} did not resolve the merged workspace: {detail}"
 
 
 def fetch_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "") -> str:
     """Why the crates the merge's locks pin were not fetched, on one line: a side's lock its own
     manifests move, or the crates the registry or a git remote did not give, by name."""
-    detail = _cargo_said(stderr, places, home)
+    detail = cargo_said(stderr, places, home)
     what = f"cargo vendor --locked of the merge's copies of {workspace}/{LOCK}"
     stale = _STALE.search(stderr)
     if stale is not None:
@@ -802,7 +568,7 @@ def fetch_refusal(stderr: str, workspace: str, places: tuple = (), home: str = "
         side = f"the {sides[0]} copy" if sides else "a copy"
         return (f"fetch failed: {side} of {workspace}/{LOCK} is not the lock of its own manifests, so it pins "
                 f"no crates to fetch ({what}): {detail}")
-    failed = _named(stderr, _FETCH_FAILED)
+    failed = crates_named(stderr, _FETCH_FAILED)
     if failed:
         return f"fetch failed: {', '.join(failed)} ({what}): {detail}"
     return f"fetch failed ({what}): {detail}"
@@ -855,7 +621,7 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
             # What a lock is resolved by is a handful of manifests: a table's driver, which can take as
             # long as the resolution, is run for the merge itself and not again for this one.
             tree, unmerged = host.merged_tree(commit, LOCK_READS if is_lock else None)
-            read = unmerged if reads is None else [p for p in unmerged if _covered(list(reads), p)]
+            read = unmerged if reads is None else [p for p in unmerged if covered(list(reads), p)]
             if read:
                 shown = ", ".join(read[:3]) + (", ..." if len(read) > 3 else "")
                 why = f"the merge leaves {len(read)} path(s) it derives from unmerged ({shown})"
@@ -880,15 +646,6 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
     return Outcome(text)
 
 
-def lay_out_in_place(tree: pathlib.Path, workspace: str) -> None:
-    """A pinning repository's workspace of `tree` (`pinning_layout`) with wz under its root, a link to
-    `tree` itself, so that cargo reads its lock as the repository's own build does; any other
-    workspace as it is."""
-    directory = tree / workspace
-    if pinning_layout.needs_layout(directory):
-        pinning_layout.link_wz(directory, tree)
-
-
 def _read_json(path: pathlib.Path) -> dict | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -903,51 +660,6 @@ def _keep(path: pathlib.Path, data: bytes) -> None:
     part = path.with_name(f".{path.name}.{os.getpid()}")
     part.write_bytes(data)
     os.replace(part, path)
-
-
-def _touch(root: pathlib.Path, paths: list[str]) -> None:
-    """An empty file at each of `paths` under `root`."""
-    for directory in sorted({os.path.dirname(path) for path in paths}):
-        (root / directory).mkdir(parents=True, exist_ok=True)
-    for path in paths:
-        (root / path).touch()
-
-
-def crate_shape(names: list[str], manifest: str) -> list[str]:
-    """The files of a crate, of its files' `names`, by which cargo finds the targets of its `manifest`:
-    those at the places a target has with no path of its own, and those the manifest gives as one."""
-    told = set(re.findall(r'(?m)^path = "([^"\\]+)"$', manifest))
-    return sorted(n for n in names if (n in told or _TARGET_PLACE.fullmatch(n))
-                  and not n.startswith("/") and ".." not in n.split("/"))
-
-
-def _keep_crate(at: pathlib.Path, package: Package, data: bytes) -> pathlib.Path | None:
-    """`at`, the shape of the crate whose .crate is `data`, made whole or not at all; None where the
-    archive has no manifest."""
-    top = f"{package.name}-{package.version}/"
-    names: list[str] = []
-    manifest = None
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member in tar:
-            name = member.name.removeprefix(top)
-            if member.isfile():
-                names.append(name)
-                if name == "Cargo.toml":
-                    manifest = tar.extractfile(member).read()
-    if manifest is None:
-        return None
-    part = pathlib.Path(tempfile.mkdtemp(prefix=".part-", dir=at.parent))
-    try:
-        (part / "Cargo.toml").write_bytes(manifest)
-        _touch(part, crate_shape(names, manifest.decode("utf-8")))
-        (part / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": package.checksum}),
-                                                   encoding="utf-8")
-        with contextlib.suppress(OSError):
-            # Another merge may have kept it in between: its own is the same.
-            part.rename(at)
-    finally:
-        shutil.rmtree(part, ignore_errors=True)
-    return at if at.is_dir() else None
 
 
 def _held(entry: pathlib.Path | None, key: str, data: bytes) -> dict:
@@ -968,7 +680,7 @@ def _taken(held: dict, entry: pathlib.Path | None) -> str:
     return data.decode("utf-8", "surrogateescape")
 
 
-class GitHost:
+class GitHost(CrateHost):
     """What merge_path asks of the machine, through git, cargo and the merged tree's generator:
 
         nested() -> bool                    this run is inside the merge the driver asked for
@@ -1005,10 +717,13 @@ class GitHost:
     """
 
     def __init__(self, env: dict | None = None, marker_size: int = MARKER_SIZE) -> None:
-        self.env = dict(os.environ if env is None else env)
+        super().__init__(env)
         self.marker_size = marker_size
-        self.missing: list[str] = []
         self.top = pathlib.Path(self._git("rev-parse", "--show-toplevel", cwd=pathlib.Path.cwd()).strip())
+
+    def _foreign_env(self) -> dict:
+        """What names the nested merge left out too."""
+        return {k: v for k, v in super()._foreign_env().items() if k not in (NESTED, ASKED)}
 
     def _git(self, *args: str, cwd: pathlib.Path | None = None, env: dict | None = None,
              given: str | None = None) -> str:
@@ -1019,11 +734,6 @@ class GitHost:
             raise Refused(f"git {' '.join(args[:2])} failed (status {run.returncode}): "
                           f"{said[-1] if said else 'no word from git'}")
         return run.stdout
-
-    def _foreign_env(self) -> dict:
-        """The environment of a program that is not this repository's git: no variable naming
-        this repository, and none naming the nested merge."""
-        return {k: v for k, v in self.env.items() if k not in _REPO_VARS and k not in (NESTED, ASKED)}
 
     def nested(self) -> bool:
         return self.env.get(NESTED) == "1"
@@ -1105,7 +815,7 @@ class GitHost:
         such a path is our copy there, which nothing that reads only `reads` can see."""
         listed = {p for at in ("HEAD", commit)
                   for p in self._git("ls-tree", "-r", "-z", "--name-only", at).split("\0") if p}
-        read = [p for p in sorted(listed) if _covered(list(reads), p)]
+        read = [p for p in sorted(listed) if covered(list(reads), p)]
         words = self._git("check-attr", "-z", "--stdin", "merge", given="".join(p + "\0" for p in read)).split("\0")
         used = set(words[2::3])
         return [word for name, _ in self._drivers() if name not in used
@@ -1200,7 +910,7 @@ class GitHost:
             taken = {path for path in files if read.fullmatch(path)}
             self._git("checkout-index", "-z", "--stdin", f"--prefix={root}/", env=env,
                       given="".join(f"{path}\0" for path in sorted(taken)))
-            _touch(root, [path for path in files if path.endswith(".rs") and path not in taken])
+            touch_all(root, [path for path in files if path.endswith(".rs") and path not in taken])
         missing: list[str] = []
         for meta, sub_path in entries:
             mode, _kind, oid = meta.split()
@@ -1272,48 +982,7 @@ class GitHost:
             named = ", ".join(f"{p.name} v{p.version}" for p in lacking)
             raise Refused(f"fetch failed: {named} (cargo fetch of the merge's copies of {workspace}/{LOCK}): "
                           f"{said or 'cargo said nothing, and its download cache holds no such crate'}")
-        pinned = root.parent / "pinned"
-        pinned.mkdir()
-        for package in crates:
-            (pinned / f"{package.name}-{package.version}").symlink_to(shapes[package.key], target_is_directory=True)
-        config = root.parent / "pinned.toml"
-        config.write_text(f'[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\n'
-                          f"directory = {json.dumps(str(pinned))}\n", encoding="utf-8")
-        return config
-
-    def _home(self) -> str:
-        return self.env.get("HOME") or os.path.expanduser("~")
-
-    def _crates_kept(self, scratch: pathlib.Path) -> pathlib.Path:
-        """Where this user's shapes of crates are kept from one merge to the next; in `scratch`, for this
-        merge alone, where the user's cache takes none."""
-        kept = pathlib.Path(self.env.get("XDG_CACHE_HOME") or pathlib.Path(self._home()) / ".cache") / CRATES_KEPT
-        with contextlib.suppress(OSError):
-            kept.mkdir(parents=True, exist_ok=True)
-        if not os.access(kept, os.W_OK):
-            kept = scratch / CRATES_KEPT
-            kept.mkdir()
-        return kept
-
-    def _shapes(self, kept: pathlib.Path, crates: list) -> dict:
-        """The directory in `kept` of each of `crates` (Key -> path): there already by its checksum, or
-        made of its .crate in cargo's download cache; none for one neither holds."""
-        downloads = pathlib.Path(self.env.get("CARGO_HOME") or pathlib.Path(self._home()) / ".cargo") / "registry/cache"
-
-        def shape(package: Package) -> pathlib.Path | None:
-            at = kept / package.checksum
-            if at.is_dir():
-                return at
-            for registry in sorted(downloads.glob("*")):
-                try:
-                    data = (registry / f"{package.name}-{package.version}.crate").read_bytes()
-                except OSError:
-                    continue
-                if hashlib.sha256(data).hexdigest() == package.checksum:
-                    return _keep_crate(at, package, data)
-            return None
-
-        return {p.key: at for p in crates if (at := shape(p)) is not None}
+        return self._pin(root.parent, crates, shapes)
 
     def _side_trees(self, root: pathlib.Path, path: str, sides: list) -> tuple[list, list, list]:
         """The tree of each side's commit written out beside root as far as cargo reads it: the manifests
@@ -1339,7 +1008,7 @@ class GitHost:
             run = subprocess.run(["cargo", "fetch", "--manifest-path", str(manifest)], cwd=manifest.parent,
                                  env=self._foreign_env(), capture_output=True, text=True, check=False)
             if run.returncode != 0:
-                said.append(_cargo_said(run.stderr, tuple(places), self._home()))
+                said.append(cargo_said(run.stderr, tuple(places), self._home()))
         return " | ".join(said)
 
     def _vendored(self, root: pathlib.Path, path: str, sides: list) -> pathlib.Path | None:
@@ -1373,34 +1042,6 @@ class GitHost:
         config = scratch / "pinned.toml"
         config.write_text(run.stdout, encoding="utf-8")
         return config
-
-    def resolve(self, root: pathlib.Path, path: str, start: str, pinned: pathlib.Path | None) -> str:
-        self._ready(root)
-        lock = root / path
-        workspace = pathlib.PurePosixPath(path).parent.as_posix()
-        lock.write_bytes(start.encode("utf-8"))
-        # A download cache of its own, empty: the fetched crates are the only ones cargo sees, so
-        # what this machine downloaded for anything else cannot become part of the merge.
-        home = root.parent / "cargo-home"
-        home.mkdir(exist_ok=True)
-        config = [] if pinned is None else ["--config", str(pinned)]
-        lay_out_in_place(root, workspace)
-        run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", *config,
-                              "--manifest-path", str(lock.parent / "Cargo.toml")],
-                             cwd=lock.parent, env={**self._foreign_env(), "CARGO_HOME": str(home)},
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
-        if run.returncode != 0:
-            places = ((str(root.parent / "pinned"), "<pinned crates>"), (str(root), "<merged tree>"))
-            why = cargo_refusal(run.stderr, workspace, places, os.path.expanduser("~"))
-            if self.missing:
-                why += f" (submodules not here at the merged commit: {', '.join(self.missing)})"
-            raise Refused(why)
-        text = lock.read_bytes().decode("utf-8")
-        try:
-            parse_lock(text)
-        except Malformed as err:
-            raise Refused(f"cargo wrote a lock this merge does not read: {err}") from None
-        return text
 
     def generate(self, root: pathlib.Path, path: str) -> str:
         made = self._made(root)
@@ -1601,13 +1242,6 @@ def _strings(table: dict, key: str, name: str) -> list[str]:
     return value
 
 
-def _covered(patterns: list[str], path: str) -> bool:
-    """Whether one of `patterns` covers `path`: what it matches and what is under it, as bx reads one."""
-    parts = path.split("/")
-    above = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
-    return any(glob_regex(p).fullmatch(a) for p in patterns for a in above)
-
-
 def landing_actions(bx_text: str) -> list[tuple[list[str], list[str]]]:
     """The (inputs, outputs) of each action `[land] derive` names that runs on every landing (it has
     no `when`) and declares its inputs, of a bx.toml text. ValueError where the tables do not read so."""
@@ -1625,7 +1259,7 @@ def landing_derived(bx_text: str) -> frozenset[str]:
     """The files every landing writes whole from other files, of a bx.toml text: each output that
     is one path of an action `landing_actions` gives, none of whose inputs covers it."""
     return frozenset(path for inputs, outputs in landing_actions(bx_text) for path in outputs
-                     if "*" not in path and "?" not in path and not _covered(inputs, path))
+                     if "*" not in path and "?" not in path and not covered(inputs, path))
 
 
 def generation(bx_text: str) -> tuple[list[str], frozenset[str]] | None:
@@ -1643,7 +1277,7 @@ def landing_writes(actions: list[tuple[list[str], list[str]]], path: str) -> boo
     """Whether one of `actions` (`landing_actions`) writes `path`, under a pattern of its outputs or
     by name, and reads it under none of its inputs: a conflict there the landing queue settles by
     running the action on the candidate (bx RFC 0024, 4.5a)."""
-    return any(_covered(outputs, path) and not _covered(inputs, path) for inputs, outputs in actions)
+    return any(covered(outputs, path) and not covered(inputs, path) for inputs, outputs in actions)
 
 
 def derived_paths(root: pathlib.Path = ROOT, generated: dict[str, str] | None = None) -> set[str]:
@@ -1774,11 +1408,26 @@ def hook_scripts(root: pathlib.Path) -> list[str]:
                    if not line.lstrip().startswith("#") for m in re.findall(r"\bscripts/lib/(\w+)\.py\b", line)})
 
 
-@functools.lru_cache(maxsize=None)
+#: What each source read imports, by its digest: the sources of the tree are megabytes a caller would hold to its end.
+_IMPORTED: dict[bytes, tuple[str, ...]] = {}
+
+
 def _imported(text: str) -> tuple[str, ...]:
     """The modules the python source `text` imports, by the first part of their names."""
+    name = hashlib.sha256(text.encode("utf-8")).digest()
+    if name not in _IMPORTED:
+        _IMPORTED[name] = _imports_of(text)
+    return _IMPORTED[name]
+
+
+def _imports_of(text: str) -> tuple[str, ...]:
     out: list[str] = []
-    for node in ast.walk(ast.parse(text)):
+    # The statements alone: an import is one, and the expressions are most of a tree.
+    todo: list[ast.AST] = [ast.parse(text)]
+    while todo:
+        node = todo.pop()
+        for held in ("body", "orelse", "finalbody", "handlers", "cases"):
+            todo += getattr(node, held, ())
         if isinstance(node, ast.Import):
             out += [a.name.partition(".")[0] for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
@@ -1814,28 +1463,6 @@ def hook_modules(root: pathlib.Path) -> list[str]:
     return sorted(n for n in outside if n not in sys.stdlib_module_names and n not in ours)
 
 
-def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
-    """Each file under `root` a pattern of an action's inputs covers, by its path there: walked from
-    the part of the pattern before its first wildcard, git's own directories left out."""
-    parts = pattern.split("/")
-    static: list[str] = []
-    for part in parts:
-        if any(c in part for c in "*?["):
-            break
-        static.append(part)
-    base = root.joinpath(*static)
-    if base.is_file():
-        if _covered([pattern], "/".join(static)):
-            yield "/".join(static)
-        return
-    for here, dirs, names in os.walk(base):
-        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__"]
-        for name in names:
-            rel = pathlib.Path(here, name).relative_to(root).as_posix()
-            if name != ".git" and _covered([pattern], rel):
-                yield rel
-
-
 def inputs_alone_findings(bx_text: str, root: pathlib.Path) -> list[str]:
     """Where the landing's derive of the generated files does not run as bx runs a kept action: in a
     copy of `root` that holds its declared inputs alone, its command ends in an error, or writes a
@@ -1847,7 +1474,7 @@ def inputs_alone_findings(bx_text: str, root: pathlib.Path) -> list[str]:
     inputs, outputs = made
     with in_scratch("alone") as copy:
         for pattern in inputs:
-            for rel in _input_files(root, pattern):
+            for rel in files_covered(root, pattern):
                 (copy / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / rel, copy / rel)
         done = subprocess.run([sys.executable, *shlex.split(GENERATE_RUN)[1:]], cwd=copy, capture_output=True,
@@ -1889,13 +1516,13 @@ def generation_findings(bx_text: str, root: pathlib.Path, generated: dict[str, s
         out.append(f"{p}: a generated file {name} of {BX_TOML} does not name among its outputs")
     for p in sorted(outputs - set(generated)):
         out.append(f"{p}: {name} of {BX_TOML} names it among its outputs, but the generator writes no such file")
-    for p in sorted(p for p in outputs if _covered(inputs, p)):
+    for p in sorted(p for p in outputs if covered(inputs, p)):
         out.append(f"{p}: an input of {name} of {BX_TOML} covers this output, so the landing does not derive it "
                    f"whole")
     scripts, _outside = import_closure(root, sorted({pathlib.PurePosixPath(g.argv[0]).stem for g in GENERATORS}))
     for script in sorted(scripts):
         path = f"scripts/lib/{script}.py"
-        if not _covered(inputs, path):
+        if not covered(inputs, path):
             out.append(f"{path}: the generator imports it, and no input of {name} of {BX_TOML} names it, so the "
                        f"landing's run of the generator is refused for reading it")
     return out
@@ -1977,7 +1604,7 @@ def replay_locks(data: dict) -> dict:
     """The copies of the replay, by name, each a Lock of the pool's packages."""
     sources = data["sources"]
     keys = [(name, version, None if source is None else sources[source]) for name, version, source in data["keys"]]
-    pool = [Package(*keys[key], checksum, tuple(sorted((keys[d] for d in deps), key=_key_order)))
+    pool = [Package(*keys[key], checksum, tuple(sorted((keys[d] for d in deps), key=key_order)))
             for key, checksum, deps in data["packages"]]
     locks: dict[str, Lock] = {}
     for name, copy in data["copies"].items():
@@ -2124,19 +1751,6 @@ def _rustfmt_case(expect) -> bool:
     return True
 
 
-def _crate(name: str, version: str, source: str = "") -> bytes:
-    """A .crate as a registry serves it: the package gzipped in a tar under `<name>-<version>/`."""
-    held = io.BytesIO()
-    with tarfile.open(fileobj=held, mode="w:gz") as tar:
-        for member, text in (("Cargo.toml", f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'),
-                             ("src/lib.rs", source)):
-            data = text.encode("utf-8")
-            info = tarfile.TarInfo(f"{name}-{version}/{member}")
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    return held.getvalue()
-
-
 def _cargo_case(expect) -> bool:
     """The driver's lock against the real cargo and git, with no network: a registry on disk (a git
     index and its crates under file://) stands in for crates.io, a git repository on disk for a git
@@ -2171,7 +1785,7 @@ def _cargo_case(expect) -> bool:
         index, dl = registry / "index", registry / "dl"
         dl.mkdir(parents=True)
         for name in ("wzfx-a", "wzfx-b", "wzfx-p"):
-            data = _crate(name, "1.0.0")
+            data = crate_archive(name, "1.0.0")
             (dl / f"{name}-1.0.0.crate").write_bytes(data)
             entry = {"name": name, "vers": "1.0.0", "deps": [], "cksum": hashlib.sha256(data).hexdigest(),
                      "features": {}, "yanked": False}
@@ -2328,7 +1942,7 @@ def _cargo_case(expect) -> bool:
         kept.mkdir()
         cached = top / "forged/registry/cache/any/wzfx-a-1.0.0.crate"
         cached.parent.mkdir(parents=True)
-        cached.write_bytes(_crate("wzfx-a", "1.0.0", "// another\n"))
+        cached.write_bytes(crate_archive("wzfx-a", "1.0.0", "// another\n"))
         real = (dl / "wzfx-a-1.0.0.crate").read_bytes()
         pinned = Package("wzfx-a", "1.0.0", CRATES_IO, hashlib.sha256(real).hexdigest(), ())
         # Red if a crate is taken by its name and version, and not by the checksum the lock holds.
@@ -2499,7 +2113,7 @@ def selftest() -> int:
     def pkg(name: str, version: str = "1.0.0", deps: tuple = (), source: str | None = reg,
             checksum: str | None = "s") -> Package:
         return Package(name, version, source, None if source is None else checksum + name + version,
-                       tuple(sorted(deps, key=_key_order)))
+                       tuple(sorted(deps, key=key_order)))
 
     def k(name: str, version: str = "1.0.0", source: str | None = reg) -> Key:
         return (name, version, source)
@@ -2793,6 +2407,18 @@ def selftest() -> int:
         found = generation_findings(other_bx, top, both)
         expect("a [land] that does not derive the generated files is a finding",
                len(found) == 1 and "does not name " + GENERATE_ACTION in found[0], found)
+
+    with in_scratch("inputs") as top:
+        for rel in ("a/b/c.txt", "a/b/d/c.txt", "a/x/c.txt", "a/c.txt", "e/a/b/c.txt", "a/.git/c.txt"):
+            (top / rel).parent.mkdir(parents=True, exist_ok=True)
+            (top / rel).write_text(rel, encoding="utf-8")
+        listed = {pattern: sorted(files_covered(top, pattern))
+                  for pattern in ("a/*/c.txt", "a/b*", "a/**/c.txt", "a/?/d", "a/x", "a/c.txt", "a/z/*")}
+        # Red if the walk leaves out a directory a pattern reaches: below its match, or below its `**`.
+        expect("an input pattern lists what it covers, below its match and below its double star too",
+               listed == {"a/*/c.txt": ["a/b/c.txt", "a/x/c.txt"], "a/b*": ["a/b/c.txt", "a/b/d/c.txt"],
+                          "a/**/c.txt": ["a/b/c.txt", "a/b/d/c.txt", "a/c.txt", "a/x/c.txt"],
+                          "a/?/d": ["a/b/d/c.txt"], "a/x": ["a/x/c.txt"], "a/c.txt": ["a/c.txt"], "a/z/*": []}, listed)
 
     # The landing's derive as bx runs a kept action, on this tree: a copy that holds its inputs alone.
     if (ROOT / "vendor" / "zenoh-pico" / "include" / "zenoh-pico" / "config.h.in").is_file():
@@ -3270,7 +2896,7 @@ wz_package.write_fixtures()
             mine = scratch_dir("live", parent)
             stranger = parent / "named-by-no-run"
             stranger.mkdir()
-            start = _process_start(os.getpid())
+            start = process_start(os.getpid())
             earlier = parent / f"{os.getpid()}-{int(start) + 1 if start else 'x'}-earlier"
             earlier.mkdir()
             gone = sweep_scratch(parent)

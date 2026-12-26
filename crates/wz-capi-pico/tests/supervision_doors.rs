@@ -15,6 +15,8 @@
 
 #![cfg(all(feature = "supervision", feature = "model"))]
 
+use wz_test_panics as _;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 

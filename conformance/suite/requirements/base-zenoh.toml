@@ -80,6 +80,21 @@ implementation's shared memory build defines; the base gives no text for it.
 '''
 
 [[requirement]]
+id = "B-PUT-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A Put or a Del whose user gave it a timestamp carries that timestamp, its time and the id of its
+clock: a publisher that stamps what it publishes stamps only what its user gave no timestamp.
+'''
+sources = [
+    '`zenoh/src/api/builders/publisher.rs` @ `timestamp: timestamp.into(),`',
+    '`zenoh-ext/src/advanced_publisher.rs` @ `builder: self.builder.timestamp(timestamp),`',
+]
+
+[[requirement]]
 id = "B-DEL-1"
 strength = "MUST"
 kind = "dynamic"
@@ -134,6 +149,19 @@ sources = [
 ]
 
 [[requirement]]
+id = "B-REPLY-2"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+A Reply whose user gave it an attachment carries that attachment in its Put or its Del.
+'''
+sources = [
+    '`zenoh/src/api/queryable.rs` @ `ext_attachment: sample.attachment.map(|a| a.into()),`',
+]
+
+[[requirement]]
 id = "B-ERR-1"
 strength = "MUST"
 kind = "dynamic"
@@ -169,5 +197,7 @@ sources = [
 ]
 issue = '''
 The definition draws the id in 16 bits; the base codec reads the integer in 32 bits and the id
-type is 16 bits wide. Which bound a receiver holds an id to is not stated.
+type is 16 bits wide. Which bound a receiver holds an id to is not stated. Nor is what an id means:
+the definition leaves that to its users
+(`commons/zenoh-protocol/src/core/encoding.rs` @ `impose any encoding mapping and users are free to use any mapping they like.`).
 '''

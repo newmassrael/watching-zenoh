@@ -374,10 +374,7 @@ pub unsafe extern "C" fn z_session_id(
 
 /// The 2-bit INIT `whatami` wire encoding: 0 Router, 1 Peer, 2 Client.
 const WHATAMI_WIRE_ROUTER: u8 = 0;
-/// Select routers only — `z_info_routers_zid`.
-const WHATAMI_ROUTER_ONLY: bool = true;
-/// Select everything that is not a router — `z_info_peers_zid`.
-const WHATAMI_NON_ROUTER: bool = false;
+const WHATAMI_WIRE_PEER: u8 = 1;
 
 /// Invoke `callback` once per connected ROUTER (zenoh-c `z_info_routers_zid`).
 ///
@@ -390,11 +387,12 @@ pub unsafe extern "C" fn z_info_routers_zid(
     callback: *mut z_moved_closure_zid_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe { enumerate_peers(session, callback, WHATAMI_ROUTER_ONLY) }
+    unsafe { enumerate_peers(session, callback, WHATAMI_WIRE_ROUTER) }
 }
 
-/// Invoke `callback` once per connected PEER or CLIENT (zenoh-c
-/// `z_info_peers_zid`).
+/// Invoke `callback` once per connected PEER (zenoh-c `z_info_peers_zid`). A client that dialled
+/// the session is in neither list, as zenoh's lists name none
+/// (`zenoh/src/api/builders/info.rs` @ `self.runtime.get_zids(WhatAmI::Peer)`).
 ///
 /// # Safety
 /// `session` must be null or a valid loaned session; `callback` must be null or a
@@ -405,7 +403,7 @@ pub unsafe extern "C" fn z_info_peers_zid(
     callback: *mut z_moved_closure_zid_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe { enumerate_peers(session, callback, WHATAMI_NON_ROUTER) }
+    unsafe { enumerate_peers(session, callback, WHATAMI_WIRE_PEER) }
 }
 
 /// The shared body of the two enumerations, so the closure-consumption contract
@@ -422,7 +420,7 @@ pub unsafe extern "C" fn z_info_peers_zid(
 unsafe fn enumerate_peers(
     session: *const z_loaned_session_t,
     callback: *mut z_moved_closure_zid_t,
-    routers: bool,
+    listed: u8,
 ) -> ZResult {
     guarded(|| {
         if callback.is_null() {
@@ -444,7 +442,7 @@ unsafe fn enumerate_peers(
                 return Z_OK;
             };
             for (zid, whatami) in handle.peer_identities() {
-                if (whatami == WHATAMI_WIRE_ROUTER) != routers {
+                if whatami != listed {
                     continue;
                 }
                 let id = z_id_t::from_wire(&zid);

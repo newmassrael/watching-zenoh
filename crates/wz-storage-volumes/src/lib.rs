@@ -11,6 +11,9 @@
 //! storage manager and the Rust API's (`wz-storage-host`) resolve the same names to the same
 //! volumes.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub mod volume_build;
 
 // A volume loaded from a library at run time through the volume ABI.

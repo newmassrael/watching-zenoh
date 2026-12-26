@@ -108,6 +108,15 @@ cites = [
 why = "A session states patch 1, the patch that marks the first and the dropped fragments."
 
 [[answer]]
+item = "T-QOS"
+answer = "yes"
+cites = [
+    '`commons/zenoh-config/src/defaults.rs` @ `qos: QoSUnicastConf::default(),`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `self = self.qos(*config.transport().unicast().qos().enabled());`',
+]
+why = "A session offers the QoS of a unicast session unless its configuration turns it off, which the default one does not."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [
@@ -130,6 +139,15 @@ cites = [
     "`zenoh/src/api/liveliness.rs` @ `pub fn declare_token<'b, TryIntoKeyExpr>(`",
 ]
 why = "A session declares liveliness tokens."
+
+[[answer]]
+item = "N-INTEREST"
+answer = "yes"
+cites = [
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_subscribers(`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].register_interest(ctx.reborrow(), msg, res);`',
+]
+why = "A session's gateway answers an Interest in what is declared and keeps one in what follows."
 
 [[answer]]
 item = "T-VERSION"
@@ -164,8 +182,10 @@ default = "65535"
 cites = [
     '`commons/zenoh-config/src/defaults.rs` @ `batch_size: BatchSize::MAX,`',
     '`commons/zenoh-protocol/src/transport/mod.rs` @ `pub type BatchSize = u16;`',
+    '`io/zenoh-transport/src/unicast/establishment/open.rs` @ `.min(link_unicast.config.batch.mtu)`',
+    '`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `mtu = (mtu as u32).min(tgt) as BatchSize;`',
 ]
-why = "The configuration states the batch size, and its default is the largest a 16-bit batch size holds."
+why = "The configuration states the batch size, and its default is the largest a 16-bit batch size holds. A link states no more than it carries at once, and a tcp link lowers that to whole halves of its segments, so the test environment answers for its own test link."
 
 [[answer]]
 item = "T-BATCH-MCAST"

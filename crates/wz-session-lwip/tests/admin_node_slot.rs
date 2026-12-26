@@ -38,6 +38,8 @@
 // which is what makes the refusal free of the heap; boxing it would allocate.
 #![allow(clippy::result_large_err)]
 
+use wz_test_panics as _;
+
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
 

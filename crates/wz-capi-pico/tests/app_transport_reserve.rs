@@ -13,12 +13,12 @@
 //! the address space the opens added is read from `/proc/self/status` (`VmSize`) and held to
 //! `OPENS_ADD_AT_MOST`, with the allocator held to one arena (`one_allocator_arena`). A build of a
 //! sanitizer (`wz_sanitized`, `build.rs`) opens the sessions and reads nothing: the allocator is the
-//! sanitizer's, which reserves addresses of its own and takes no count of arenas. The form this
-//! measures is the one whose tables are laid out at the open (the release's); a build whose tables
-//! take their memory on use reserves no arena and passes as well. A test binary of its own, of one
-//! test, so no other test maps memory while it reads.
+//! sanitizer's, which reserves addresses of its own and takes no count of arenas. A test binary of
+//! its own, of one test, so no other test maps memory while it reads.
 
 #![cfg(all(feature = "app-transport", feature = "peer"))]
+
+use wz_test_panics as _;
 
 use std::ffi::{c_char, c_void, CStr};
 

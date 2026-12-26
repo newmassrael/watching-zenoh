@@ -921,113 +921,6 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
     type Halves = crate::link_cells::PlacedHalves;
 }
 
-/// `K`, each part of its links made in a cell of the heap ([`OnHeap`](crate::link_cells::OnHeap)):
-/// the kind of a session that takes its links' memory as each link opens and lends its links no
-/// table of cells, so neither its stacks nor its transport name one. Every other item is `K`'s.
-#[cfg(all(
-    feature = "runtime",
-    feature = "session-unicast",
-    not(feature = "session-slot")
-))]
-pub struct LinksOnHeap<K: LockKind>(PhantomData<fn() -> K>);
-
-#[cfg(all(
-    feature = "runtime",
-    feature = "session-unicast",
-    not(feature = "session-slot")
-))]
-impl<K: LockKind> LockKind for LinksOnHeap<K> {
-    const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
-    const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
-    const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
-
-    type Mutex<T>
-        = K::Mutex<T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
-        K::wrap(value)
-    }
-
-    #[inline]
-    fn with<T: Send + 'static, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        K::with(mutex, f)
-    }
-
-    #[inline]
-    fn take<T: Send + 'static, U>(
-        mutex: &Self::Mutex<T>,
-        wait: bool,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        K::take(mutex, wait, f)
-    }
-
-    type PlaceLock = K::PlaceLock;
-
-    type OwnLock<T>
-        = K::OwnLock<T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T> {
-        K::own_lock(value)
-    }
-
-    #[inline]
-    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        K::with_own(lock, f)
-    }
-    type LinkCount = crate::link_cells::OnHeap<K::LinkCount>;
-    type SharedCount = K::SharedCount;
-
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    #[inline]
-    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
-        source: S,
-    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
-        K::hold_entropy(source)
-    }
-
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    type EntropyHeld<S: wz_session_core::entropy::EntropySource + Send + 'static> =
-        K::EntropyHeld<S>;
-
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    #[inline]
-    unsafe fn place_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
-        source: S,
-        at: core::ptr::NonNull<u8>,
-    ) -> EntropyCell<Self::SharedCount> {
-        // SAFETY: the caller's.
-        unsafe { K::place_entropy(source, at) }
-    }
-    type Halves = K::Halves;
-    type Flag = K::Flag;
-    type Word = K::Word;
-    type Count = K::Count;
-    type Local<T>
-        = K::Local<T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
-        K::new_local(value)
-    }
-
-    #[inline]
-    fn with_local<T: Send + 'static, U>(
-        local: &Self::Local<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Result<U, wz_session_core::link::LocalHeld> {
-        K::with_local(local, f)
-    }
-}
-
 /// `K`, each part of its links made of the tables its session lent and of nothing else
 /// ([`OnLent`](crate::link_cells::OnLent)): the kind of a session that lends its links every table
 /// at its open, before any link opens, so neither its stacks nor its transport name the heap for a
@@ -1412,6 +1305,27 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         Some(PlaceHold { hold, _rank: rank })
     }
 
+    /// The hold `rank` marks, kept without its guard ([`PlaceHold::keep`]), as one again.
+    ///
+    /// # Safety
+    /// `rank` is what a hold of this place was kept as, and the hold was made again from it by no
+    /// other call.
+    #[inline]
+    pub unsafe fn held_again(&self, rank: RankHeld) -> PlaceHold<'_, K, T> {
+        PlaceHold {
+            // SAFETY: the caller's contract: the hold's guard was forgotten as it was kept.
+            hold: unsafe { self.place.held_again() },
+            _rank: rank,
+        }
+    }
+
+    /// Where the place's value lies, for the holder of a hold kept without its guard
+    /// ([`PlaceHold::keep`]).
+    #[inline]
+    pub fn value_ptr(&self) -> *mut T {
+        self.place.data_ptr()
+    }
+
     /// The notes left to the place now: none while no thread holds it. Read by the tests of
     /// `faces` alone, so built where that module is.
     #[cfg(all(
@@ -1563,6 +1477,17 @@ pub struct PlaceHold<'a, K: LockKind, T: Send + 'static> {
     any(feature = "alloc", feature = "session-slot")
 ))]
 impl<'a, K: LockKind, T: Send + 'static> PlaceHold<'a, K, T> {
+    /// The hold kept with no reference to its place, by a holder that has one: the place stays held
+    /// until the hold is made again from the mark handed back and dropped
+    /// ([`PlaceLock::held_again`]).
+    #[inline]
+    #[must_use = "the place stays held until the hold is made again"]
+    pub fn keep(hold: Self) -> RankHeld {
+        let PlaceHold { hold, _rank } = hold;
+        core::mem::forget(hold);
+        _rank
+    }
+
     /// Let the place go where no note was left to the hold
     /// ([`wz_host_sync::NotedRawMutex::unlock_noted`]): `Err` is the hold, still held, with the
     /// notes taken out of it, which the holder makes before it lets go again.
@@ -1884,7 +1809,8 @@ impl Drop for RankHeld {
 }
 
 /// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a place
-/// whose take never waits ([`FacePlace::WAITS`]).
+/// whose take never waits ([`FacePlace::WAITS`]). A debug build fails at once, before the wait, the
+/// thread that holds the place already: it would wait on itself.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
@@ -1892,6 +1818,11 @@ impl Drop for RankHeld {
 #[inline(always)]
 fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
     if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        assert!(
+            !crate::lockset::holds(core::ptr::from_ref(place).cast::<u8>() as usize),
+            "a face's place is waited on by the thread that holds it"
+        );
         RankHeld::waited_on(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
@@ -1983,33 +1914,6 @@ pub(crate) mod tests {
         let own = Held::own_lock(1_u32);
         Held::with_own(&own, |value| *value += 1);
         assert_eq!(Held::with_own(&own, |value| *value), 2);
-    }
-
-    /// A kind whose links' cells are the heap's is the kind it wraps in all else: a value is
-    /// wrapped and held as the wrapped kind holds it, its faces' places are that kind's, and its links'
-    /// handles are counted as that kind counts them, each cell of the heap. Turned red by an item
-    /// of `LinksOnHeap` that is not the wrapped kind's.
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    #[test]
-    fn a_kind_whose_links_cells_are_the_heaps_is_its_kind_in_all_else() {
-        use crate::link_cells::CellRc;
-        type OnHeap = super::LinksOnHeap<Held>;
-        let value = OnHeap::wrap(1u32);
-        assert_eq!(
-            OnHeap::with(&value, |held| {
-                *held += 1;
-                *held
-            }),
-            2
-        );
-        assert_eq!(OnHeap::try_with(&value, |held| *held), Some(2));
-        let _: core::marker::PhantomData<<Held as LockKind>::PlaceLock> =
-            core::marker::PhantomData::<<OnHeap as LockKind>::PlaceLock>;
-        let link = CellRc::<u32, <OnHeap as LockKind>::LinkCount>::try_on_heap(7)
-            .expect("the heap has room");
-        let again = link.clone();
-        assert_eq!(CellRc::handles(&again), 2, "counted as one task's");
-        assert_eq!(*again, 7);
     }
 
     /// A kind whose links' parts are the lent tables' is the kind it wraps in all else, and its
@@ -2562,6 +2466,34 @@ mod face_place_tests {
     use wz_session_core::transport_place::TransportPlace;
 
     type Place = FacePlace<Confined<TestOwner>, u32>;
+
+    /// A debug build fails the wait of a thread on a face's place it holds, before the wait, and
+    /// the place is free once the hold unwound; a try inside the hold finds it held. The CONTROL is
+    /// a wait on another place inside the same hold. Turned red by a wait that goes on to the lock,
+    /// where the thread waits on itself for ever (`place_waited`).
+    #[cfg(all(any(unix, windows), debug_assertions, feature = "std"))]
+    #[test]
+    fn a_debug_build_fails_a_wait_on_a_place_its_own_thread_holds() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        extern crate std;
+        let place = FacePlace::<super::Shared, u32>::empty();
+        let other = FacePlace::<super::Shared, u32>::empty();
+        place.hold(1);
+        other.hold(2);
+        let inside = catch_unwind(AssertUnwindSafe(|| {
+            place.lend(|_| {
+                assert_eq!(place.try_lend(|value| *value), Lend::Held);
+                assert_eq!(other.lend(|value| *value), Some(2), "CONTROL");
+                place.lend(|value| *value)
+            })
+        }));
+        let why = inside.expect_err("the wait fails");
+        assert_eq!(
+            why.downcast_ref::<&str>().copied(),
+            Some("a face's place is waited on by the thread that holds it")
+        );
+        assert_eq!(place.lend(|value| *value), Some(1), "free once unwound");
+    }
 
     /// A face whose lend can wait is tried, and not waited on, while the calling thread holds a
     /// mark that bars a wait on a face, one nested in another as well; a kind whose lend never

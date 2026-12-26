@@ -8,10 +8,18 @@ include!(concat!(env!("OUT_DIR"), "/gates.rs"));
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, FILES};
+    use super::{ALL, FILES, HAVE};
     use crate::gate::{Origin, Reads, COMMAND};
     use regex::Regex;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn a_change_of_one_gate_leaves_most_of_the_others_as_they_were() {
+        // Red when a file every gate has names them all: each change of a gate then makes what every
+        // gate said, and every count, be asked again (`code.rs`).
+        let few = HAVE.iter().filter(|have| **have * 10 < ALL.len()).count();
+        assert!(few * 2 > ALL.len(), "{few} of {} gates", ALL.len());
+    }
 
     #[test]
     fn every_gate_is_named_by_its_file_and_its_python_module() {

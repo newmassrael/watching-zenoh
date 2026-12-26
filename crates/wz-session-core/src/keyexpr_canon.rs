@@ -202,9 +202,15 @@ pub enum CanonStop {
 /// alone (line 829, `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
 /// `Some(&b'/') if matches!(bytes.get(i + 3), Some(b'*')) => {`).
 pub fn canon_status(text: &[u8]) -> Result<CanonBytes, CanonStop> {
+    let (judged_from, past_ascii) = plain_chunks(text);
+    let Some(from) = judged_from else {
+        return Ok(CanonBytes::read(past_ascii));
+    };
+    let mut rest = text.get(from..).unwrap_or_default();
+    // The bit past ASCII of the bytes read so far.
+    let mut read = u8::from(past_ascii).wrapping_shl(7);
+    // A plain chunk is not a `**`.
     let mut after_double = false;
-    let mut read = 0;
-    let mut rest = text;
     loop {
         let chunk = rest;
         if let [b'*', past @ ..] = chunk {
@@ -244,15 +250,71 @@ pub fn canon_status(text: &[u8]) -> Result<CanonBytes, CanonStop> {
         }
         match rest {
             [_, past @ ..] => rest = past,
-            [] => {
-                return Ok(if read.is_ascii() {
-                    CanonBytes::Ascii
-                } else {
-                    CanonBytes::PastAscii
-                })
-            }
+            [] => return Ok(CanonBytes::read(!read.is_ascii())),
         }
     }
+}
+
+/// Where the chunks of `text` a walk has to judge start: every chunk before there is not empty and
+/// holds none of the bytes a chunk is judged by (`*`, `$`, `#`, `?`), so the canon form keeps it as
+/// it is. `None` where all of them are such chunks. Beside it, whether a byte past ASCII was read.
+///
+/// Read a word at a time, every byte of it by the same few steps on the word, as nearly every key a
+/// program names is such chunks alone; a text shorter than a word is left to the walk.
+#[inline(always)]
+fn plain_chunks(text: &[u8]) -> (Option<usize>, bool) {
+    const WORD: usize = size_of::<usize>();
+    /// `byte` in every byte of a word.
+    const fn every(byte: u8) -> usize {
+        usize::from_ne_bytes([byte; WORD])
+    }
+    let mut rest = text;
+    let mut read = 0;
+    // Whether a `/` lies before the word's first byte, as that byte's high bit. The text starts as
+    // after one: an empty chunk is a `/` there.
+    let mut before = 0x80;
+    let whole = loop {
+        let Some(word) = rest.first_chunk::<WORD>() else {
+            break false;
+        };
+        // The first byte lowest, whatever the machine's order.
+        let word = usize::from_le_bytes(*word);
+        read |= word;
+        // A byte below `-`: `#`, `$` and `*` are, and a letter, a digit, `-`, `.` and `_` are not.
+        let low = word.wrapping_sub(every(b'-')) & !word & every(0x80);
+        // `/` and `?` differ in one bit; the high bit of each byte that is either.
+        let other = (word | every(0x10)) ^ every(b'?');
+        let either = !((other & every(0x7f)).wrapping_add(every(0x7f)) | other | every(0x7f));
+        let question = either.wrapping_shr(3) & word & every(0x10);
+        let twice = either & (either.wrapping_shl(8) | before);
+        if low | question | twice != 0 {
+            break false;
+        }
+        // The last byte's bit, as the next word's first byte has it.
+        before = either.wrapping_shr(usize::BITS.wrapping_sub(8));
+        let mut step = rest.len().wrapping_sub(WORD);
+        if step == 0 {
+            // A text that ends with a `/` ends with an empty chunk.
+            break before == 0;
+        }
+        if step < WORD {
+            // The text's last word, read over the end of this one, which judged what lies before it.
+            before = 0;
+        } else {
+            step = WORD;
+        }
+        rest = rest.get(step..).unwrap_or_default();
+    };
+    let past_ascii = read & every(0x80) != 0;
+    if whole {
+        return (None, past_ascii);
+    }
+    // The walk judges from the start of the chunk the word belongs to.
+    let ahead = text.len().wrapping_sub(rest.len());
+    let from = text
+        .get(..ahead)
+        .and_then(|ahead| ahead.iter().rposition(|byte| *byte == b'/'));
+    (Some(from.map_or(0, |end| end.wrapping_add(1))), past_ascii)
 }
 
 /// What [`canon_status`] read of a text in canon form.
@@ -262,6 +324,17 @@ pub enum CanonBytes {
     Ascii,
     /// A byte past ASCII, which the walk does not read as UTF-8.
     PastAscii,
+}
+
+impl CanonBytes {
+    /// What a walk of a whole text read, `past_ascii` whether a byte past ASCII among it.
+    fn read(past_ascii: bool) -> Self {
+        if past_ascii {
+            Self::PastAscii
+        } else {
+            Self::Ascii
+        }
+    }
 }
 
 /// The canonical form of `input` written into `out` from its first byte, and its length: the
@@ -2377,6 +2450,60 @@ mod tests {
             canon > past_ascii && past_ascii > 0,
             "CONTROL: both kinds are met"
         );
+
+        // The same texts of up to three bytes with plain ones around them, so that each of its
+        // bytes is met at every place of a word, across two, and in the last word read again.
+        const AHEAD: &[u8] = b"demo/x-1.y_z/temp";
+        const AFTER: &[u8] = b"room/12/ab";
+        let mut long = 0_usize;
+        for len in 0..=3_u32 {
+            for nth in 0..BYTES.len().pow(len) {
+                let mut left = nth;
+                let mut middle = std::vec::Vec::new();
+                for _ in 0..len {
+                    middle.push(BYTES[left % BYTES.len()]);
+                    left /= BYTES.len();
+                }
+                for ahead in 0..=AHEAD.len() {
+                    for after in 0..=AFTER.len() {
+                        let text = [&AHEAD[..ahead], &middle, &AFTER[..after]].concat();
+                        let read = CanonBytes::read(!text.is_ascii());
+                        assert_eq!(
+                            canon_status(&text),
+                            by_chunks(&text).map(|()| read),
+                            "{text:x?}"
+                        );
+                        long += usize::from(plain_chunks(&text).0.is_none());
+                    }
+                }
+            }
+        }
+        assert!(long > 100, "CONTROL: some are read by words alone: {long}");
+    }
+
+    /// A text of plain chunks is read by words alone, and of any other the walk judges the chunk it is
+    /// held up by and those after it. Turned red by a word that takes a letter, a digit, `-`, `.`,
+    /// `_`, `~`, `@` or a byte past ASCII for one a chunk is judged by, by an empty chunk read past,
+    /// or by a walk that starts inside a chunk.
+    #[test]
+    fn a_plain_key_is_read_by_words_alone() {
+        let cases: [(&str, Option<usize>); 7] = [
+            ("demo/example/zenoh-rs-pub", None),
+            ("0123456789/ABCXYZabcxyz/-._~@/~", None),
+            ("caf\u{e9}/salle12\u{b0}/t", None),
+            ("demo/example/*", Some(5)),
+            ("demo/example/a//b", Some(5)),
+            ("demo/example/", Some(5)),
+            ("a", Some(0)),
+        ];
+        for (text, judged_from) in cases {
+            let past_ascii = !text.is_ascii();
+            assert_eq!(
+                plain_chunks(text.as_bytes()),
+                (judged_from, past_ascii),
+                "{text}"
+            );
+        }
     }
 
     /// A text is judged its own canonical form exactly when the canonizer writes it back as it is,

@@ -1,0 +1,16 @@
+title = "a peer's row is found by its id at the end it was made, and a new id is bound without a walk"
+design = "docs/size/steps/decl-receive.md"
+section = "15"
+status = "branch"
+branch = "drx-14-r3-1225"
+change = "I3d5d7fd2db0c6347ec872470b831892a8fdccb94"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-13"]
+estimate = [-60, 200]
+deletes = ["the chain's first place in its head", "the walk that found no row holds a new id", "the walk to a chain's last row"]
+# Measured with DRX-14-run on 496cbfb9a5: nostd +0, pdef +832, api +832, ship +880, RAM +0. `place_of_id`
+# +232, `bind_place` +234, `detach` +122, `RawWalk::step` +112; `find_id`, `step`, `next` and `over` -320.
+# Measured in instructions after it landed, a loss: 724 to 856 more for a gathered sample, 59 for `decl/mat`.
+# DRX-14-first takes the circle back.

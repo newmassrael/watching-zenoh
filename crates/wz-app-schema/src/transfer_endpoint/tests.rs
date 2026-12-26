@@ -3325,10 +3325,93 @@ fn a_message_given_up_before_an_answer_tells_no_node() {
     let offer = put_by(&mut sender, 0).map(|put| (put.0, put.1));
     assert_eq!(offer, Some((Class::Offer, None)));
     assert!(sender.cancel(0, 7));
+    assert_eq!(told_of(&mut sender), (1, true));
     assert_eq!(put_by(&mut sender, 0), None);
-    let Some(Event::ReceiverEnded { end, .. }) = sender.next_event() else {
-        panic!("an end");
-    };
-    assert_eq!(end, End::Cancelled);
-    assert!(matches!(sender.next_event(), Some(Event::Over { .. })));
+}
+
+/// How many receivers `sender` tells the end of, each given up, and whether its message is over,
+/// with nothing asked of it but its events.
+fn told_of(sender: &mut Endpoint<'_, '_>) -> (usize, bool) {
+    let mut ended = 0;
+    loop {
+        match sender.next_event() {
+            Some(Event::ReceiverEnded { end, .. }) => {
+                assert_eq!(end, End::Cancelled);
+                ended += 1;
+            }
+            Some(Event::Over { message: 0 }) => break (ended, true),
+            None => break (ended, false),
+            Some(other) => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A message given up is over at once where none of its receivers is owed a word that can be put:
+/// the protocol has no word for it, or its place holds no such reason. One that can be told is told
+/// first (the CONTROL), so a sender dropped once its message is over left no receiver waiting.
+/// Turned red by a word owed that cannot be written, which only a put asked for lets go
+/// (`Endpoint::drive`), or by a message over with a word still to put.
+#[test]
+fn a_message_given_up_is_over_once_each_word_that_can_be_put_is() {
+    for (text, reason, told) in [(TOLD, 7, false), (ASKED, 256, false), (ASKED, 7, true)] {
+        let mut sender = endpoint(plan(text), options(1), 1, (0, 0));
+        assert_eq!(sender.send(whole(30), 5, None, &receivers(&[2])), Ok(0));
+        assert!(put_by(&mut sender, 0).is_some(), "given up under way");
+        assert!(sender.cancel(0, reason));
+        assert_eq!(told_of(&mut sender), (1, !told), "{reason}");
+        let word = put_by(&mut sender, 0).map(|put| put.0);
+        assert_eq!(word, told.then_some(Class::Abort));
+        assert_eq!(told_of(&mut sender), (0, told), "{reason}");
+    }
+}
+
+/// A receiver nothing was put to holds nothing of the message: one given up before its offer, or its
+/// first piece where there is no offer, left, in the quiet time or not taken by the session, is over
+/// at once and tells nobody. A put handed out and not settled may have left, so whom it was for is
+/// told, once (the CONTROL). Turned red by a word owed to a receiver nothing was put to
+/// (`Endpoint::holds_nothing`), or none owed to one whose put's outcome is not known.
+#[test]
+fn a_message_given_up_before_anything_was_put_tells_nobody() {
+    // Pieces with no offer, and a word on them that names no receiver.
+    let unasked = edited(
+        TOLD,
+        &[
+            (
+                "\"layouts\":{",
+                "\"layouts\":{\"word\":{\"record\":[{\"name\":\"id\",\"bytes\":2},\
+                 {\"name\":\"by\",\"bytes\":2},{\"name\":\"why\",\"bytes\":1}]},",
+            ),
+            (
+                "\"channels\":{",
+                "\"channels\":{\"words\":{\"layout\":\"word\",\"classes\":{\"abort\":{\"roles\":{\
+                 \"id\":\"id\",\"sender\":\"by\",\"reason\":\"why\"}}}},",
+            ),
+        ],
+    );
+    let ways = [(true, false), (false, false), (false, true)];
+    let cases = [ASKED, unasked]
+        .into_iter()
+        .flat_map(|text| ways.map(|(quiet, handed)| (text, quiet, handed)));
+    for (text, quiet, handed) in cases {
+        let first = Options {
+            continues: !quiet,
+            ..options(1)
+        };
+        let mut sender = endpoint(plan(text), first, 1, (0, 0));
+        assert_eq!(sender.send(whole(30), 5, None, &receivers(&[2, 3])), Ok(0));
+        let mut out = [0; 1400];
+        assert_eq!(sender.pending(&mut out).is_some(), !quiet);
+        if !handed {
+            sender.settle(Outcome::Later, 0);
+        }
+        assert!(sender.cancel(0, 7));
+        assert_eq!(told_of(&mut sender), (2, !handed), "{quiet}");
+        if handed {
+            sender.settle(Outcome::Sent, 0);
+        }
+        let word = put_by(&mut sender, 0).map(|put| (put.0, handed));
+        assert_eq!(word, handed.then_some((Class::Abort, true)));
+        assert_eq!(put_by(&mut sender, 0), None, "the other holds nothing");
+        assert_eq!(told_of(&mut sender), (0, handed));
+    }
 }

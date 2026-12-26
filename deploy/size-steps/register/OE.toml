@@ -8,7 +8,7 @@ owner = "one-owner"
 # These steps do not win the open call: they move its connection to the engine's steps and remove
 # almost none of it. Two promises, each set against its own (note, section 7), single-threaded at
 # 673a74dc849: the open that waits, the default, 83,668 instructions until the link stands against
-# the reference's 150,576, won; the open that returns, a switch not built, 42,825 by the count
+# the reference's 150,576, won; the open that returns, a switch built in OE-4 and not run, 42,825 by the count
 # against 27,042, of which the config is 10,972. The cell open/call counts as lost until the switch
 # stands, and is won with it only where the config goes to its floor, about 3,500, and the rest from
 # 31,853 to 23,542, both other lanes'. zenoh-pico's z_open returns once connected, which the default

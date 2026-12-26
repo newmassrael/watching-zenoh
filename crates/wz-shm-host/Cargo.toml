@@ -62,5 +62,8 @@ getrandom = { version = "0.2", optional = true }
 # The advanced plane's seam for a chunk it puts. Behind `advanced-publisher`.
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

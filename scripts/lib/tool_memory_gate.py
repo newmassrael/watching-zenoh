@@ -12,9 +12,11 @@ is the design.
 from /proc while it runs; a cap stops the group, so a measurement cannot take a machine down.
 `--check` is red where a tool of scripts/lib (a file with a `__main__` block) has no table, or does
 not call `hold`; where a table names no script, a flag its script does not name, or a value out of
-its form; and, for each `--selftest` table of a tool the change touches (all of them with `--all`),
-where that run held more than its budget or failed. A selftest is the tool's representative
-input and takes seconds, so the check is a gate a push can run. `--range A..B` runs no selftest and
+its form; and, for each `--selftest` table of a tool the change touches (with `--all`, of every tool whose
+selftest is no leg of `LANE`), where that run held more than its budget or failed. A selftest is the
+tool's representative input and takes seconds, so the check is a gate a push can run. A leg of the lane
+that runs a selftest is its measurement: the tool holds itself to its budget there (`tool_memory.hold`)
+and ends `OVER_BUDGET` past it, so `--all`, the lane's own form, does not run it a second time. `--range A..B` runs no selftest and
 says only what the table and the `__main__` blocks say of the tools that range changes: what a
 landing is asked (`land_preflight.py`), since a tool added with no row or no hold is refused
 otherwise by a lane after it. `--staged REV` says the same of the tools the index changes from REV,
@@ -58,6 +60,10 @@ from tool_memory import (  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LIB = "scripts/lib"
 TABLE = f"{LIB}/{tool_memory.TABLE}"
+#: The lane that runs `--check --all`, and the script its legs are written in.
+LANE = "C0"
+RUNCI = "scripts/run-ci.sh"
+_OWN_SELFTEST = re.compile(r"^python3(?: -[IB])* " + LIB + r"/([a-z0-9_]+\.py) --selftest(?: (?:2?>).*)?$")
 #: How often a measured child is read, and every how many reads its whole group.
 POLL_SECONDS = 0.1
 GROUP_POLLS = 5
@@ -329,18 +335,41 @@ def staged_findings(root: pathlib.Path, rev: str) -> list[str]:
     return table_findings(root, budgets, touched, texts)
 
 
+def lane_selftests(root: pathlib.Path) -> set[str]:
+    """The tools whose `--selftest` is the whole command of a leg of `LANE`; none in a tree with no `RUNCI`."""
+    import runci_plan  # noqa: PLC0415 -- a held tool does not read the lanes
+
+    try:
+        body = runci_plan.lane_bodies((root / RUNCI).read_text(encoding="utf-8")).get(LANE, "")
+    except OSError:
+        return set()
+    lines = body.split("\n")
+    out = set()
+    for first, last, _, _ in runci_plan.leg_statements(body):
+        words = " ".join(line.rstrip().rstrip("\\") for line in lines[first:last + 1]).split()
+        ran = _OWN_SELFTEST.match(" ".join(words[words.index("--") + 1:])) if "--" in words else None
+        if ran:
+            out.add(ran.group(1))
+    return out
+
+
 def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/main",
           say: Callable[[str], None] = lambda line: print(line, flush=True)) -> list[str]:
-    """What is wrong with the table and with the runs of its selftests, each run's memory said."""
+    """What is wrong with the table and with the runs of its selftests, each run's memory said: of the
+    tools changed from `base`, or with `every` of each whose selftest the lane does not run itself."""
     try:
         budgets = read_table(root / TABLE)
     except (OSError, Malformed) as e:
         return [f"{TABLE}: {e}"]
     found = table_findings(root, budgets)
     touched = None if every else changed_tools(root, base)
+    held_there = lane_selftests(root) if every else set()
     runs = [b for b in budgets.values()
             if b.flag == "--selftest" and b.where == "local" and (root / LIB / b.script).is_file()
+            and b.script not in held_there
             and (touched is None or b.script in touched or pathlib.Path(TABLE).name in touched)]
+    if held_there:
+        say(f"  {len(held_there)} selftest(s) are legs of Layer {LANE}, which hold themselves there; {len(runs)} run here")
     if not runs:
         return found
     import concurrent.futures  # noqa: PLC0415 -- a held tool does not measure
@@ -708,6 +737,15 @@ def selftest() -> int:
         expect("a run over its budget is a finding naming it",
                "over its budget of 40 MB" in (verdict("holds.py --big", 40, large) or ""))
 
+        # In an action of bx. Red if the table were read there: a tool with no row fails for it, and prints that it is held.
+        (lib / "acts.py").write_text(tool("print(tool_memory.held_room_mb())"))
+        told_of = {name: subprocess.run([sys.executable, "-I", str(lib / "acts.py")], capture_output=True, text=True, check=False,
+                                        env={**os.environ, **env}) for name, env in (("out", {}), ("in", {tool_memory.ACTION_ENV: "a"}))}
+        expect("a tool with no budget runs in an action of bx, not held, and nowhere else",
+               told_of["out"].returncode == 1 and "LookupError" in told_of["out"].stderr
+               and (told_of["in"].returncode, told_of["in"].stdout) == (0, "None\n"), told_of)
+        (lib / "acts.py").unlink()
+
         # Held: red if hold did not read, read against another table, or did not raise.
         grown = subprocess.run([sys.executable, "-I", str(lib / "grows.py")], capture_output=True, text=True,
                                timeout=hang)
@@ -981,6 +1019,22 @@ def selftest() -> int:
             over = check(root, say=said.append)
         expect("a selftest over its budget is a finding", any(f.startswith("holds.py --selftest: ") for f in over),
                over)
+        # Red if a selftest a leg runs is run again here, or one is passed over that no leg runs whole: one
+        # of another lane, one whose leg runs more than it, one a comment names.
+        (root / "scripts" / "run-ci.sh").write_text(
+            "layer_c0() {\n"
+            "    _runci_leg holds.selftest --after x -- python3 -I scripts/lib/holds.py --selftest >/dev/null\n"
+            "    _runci_leg grows.selftest -- python3 scripts/lib/grows.py --selftest --quick\n"
+            "    # _runci_leg norow.selftest -- python3 scripts/lib/norow.py --selftest\n"
+            "}\nlayer_c1() {\n    _runci_leg nohold.selftest -- python3 scripts/lib/nohold.py --selftest\n}\n"
+            "run_layer C0 layer_c0 || overall=1\nrun_layer C1 layer_c1 || overall=1\n")
+        alone: list[str] = []
+        with wz_jobs.fixed(2):
+            left = check(root, say=alone.append)
+        expect("a selftest a leg of the lane runs is not run again, another is", lane_selftests(root) == {"holds.py"}
+               and not any("holds.py --selftest" in line for line in alone + left)
+               and any("grows.py --selftest" in line for line in alone), (lane_selftests(root), alone, left))
+        (root / "scripts" / "run-ci.sh").unlink()
         # Red if a landing is refused for a tool it does not change, or passes one it adds with no row.
         budgets_now = read_table(lib / "tool_budgets.toml")
         of_two = table_findings(root, budgets_now, {"norow.py", "holds.py"})
@@ -1079,7 +1133,7 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--staged", metavar="REV", help="the table's findings of the tools the index changes from REV")
     mode.add_argument("--measure", action="store_true")
     mode.add_argument("--census", action="store_true")
-    parser.add_argument("--all", action="store_true", help="with --check: measure every selftest")
+    parser.add_argument("--all", action="store_true", help="with --check: measure every selftest no leg of the lane runs")
     parser.add_argument("--base", default="origin/main", help="with --check: what a change is from")
     parser.add_argument("--cap-mb", type=int, default=DEFAULT_CAP_MB)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)

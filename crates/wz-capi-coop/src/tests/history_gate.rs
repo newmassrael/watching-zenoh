@@ -256,6 +256,71 @@ fn only_the_link_the_history_answered_opens_and_the_wait_opens_the_rest() {
     });
 }
 
+/// A put that lends its own key and names the gated publisher in its options goes by that
+/// publisher's gates, as one its filter names does: to the first router alone while the later
+/// links' gates are closed, and to every router once the wait opened them. Once the publisher is
+/// undeclared, as a session's close on another thread may do between the program's put and its
+/// take, a put that still names it is sent nowhere. The CONTROL is a put on the same key that names
+/// no publisher, which every router receives. Turned red by a take that reads no gate for a key
+/// its caller lends (`Session::key_of`), or that sends for a publisher it holds no more
+/// (`Session::gates_of_publisher`).
+#[test]
+fn a_put_that_lends_its_key_goes_by_the_gates_of_the_publisher_it_names() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut filter = None;
+        let three = on_three_links(&sim, |engine| {
+            let queryable = history(engine, HISTORY, || {});
+            let gated = publisher(engine);
+            assert_eq!(
+                engine.gate_write_filter_links(gated, queryable, wait()),
+                Ok(())
+            );
+            filter = Some(gated);
+        });
+        let Three {
+            first,
+            second,
+            third,
+            engine,
+        } = &three;
+        let filter = filter.expect("gated");
+        let named = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_publisher(filter);
+        let unnamed = PublishOptions::put().with_locality(Locality::Remote);
+        let sent = |opts: &PublishOptions<'_>| {
+            sim.rest(engine);
+            let before = pushes_of([first, second, third]);
+            let put = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"live", opts);
+            assert!(put.is_ok(), "seed {seed:#x}: {put:?}");
+            pushes_since_after_a_barrier(&sim, engine, [first, second, third], before)
+        };
+        assert_eq!(
+            sent(&unnamed),
+            [1, 1, 1],
+            "CONTROL, seed {seed:#x}: a put that names no publisher goes on every link"
+        );
+        assert_eq!(
+            sent(&named),
+            [1, 0, 0],
+            "seed {seed:#x}: the links that came up after the gate are closed"
+        );
+        sim.advance_ms(u64::from(WAIT_MS) + 1);
+        assert_eq!(
+            sent(&named),
+            [1, 1, 1],
+            "seed {seed:#x}: the wait opened the gates"
+        );
+        engine.undeclare_write_filter(filter);
+        assert_eq!(
+            sent(&named),
+            [0, 0, 0],
+            "seed {seed:#x}: the publisher the put names is gone"
+        );
+    });
+}
+
 /// While the history's callback runs for a query of the second link, that link's gate stays
 /// closed past the deadline the link came up with: a put the callback makes reaches the first
 /// router and the third, whose deadline passed, and NOT the second, over whose link the query

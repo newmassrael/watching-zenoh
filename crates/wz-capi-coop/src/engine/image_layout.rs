@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The parts of a session's image where its tables take their memory on use, each by its offset
-//! from the block's first byte and the pages it lies on: what a reading of the pages a process
-//! wrote of the image (`/proc/<pid>/pagemap`) names its rows by
-//! (`docs/size/steps/listener-face-at-open.md`, section 8). Four levels: the image's head, the
-//! engine's fields, the fields of its state and those of the engine's half, then the transport's.
-//! A part's bytes run to the next part of its level, its padding included. Fields a test build
-//! alone has are named so, as they move what follows them. A measurement, read with
-//! `--ignored --nocapture`: it asserts only that each part lies inside its level. Where the open
-//! lays the session's tables out in the block (a region), the arena follows the head and the
-//! application's rows the arena ([`block_parts`]), and `tests::arena_host` prints the arena's rows
-//! by page.
+//! The parts of a session's image, each by its offset from the block's first byte and the pages it
+//! lies on: what a reading of the pages a process wrote of the image (`/proc/<pid>/pagemap`) names
+//! its rows by (`docs/size/steps/listener-face-at-open.md`, section 8). Four levels: the image's
+//! head, the engine's fields, the fields of its state and those of the engine's half, then the
+//! transport's. A part's bytes run to the next part of its level, its padding included. Fields a
+//! test build alone has are named so, as they move what follows them. A measurement, read with
+//! `--ignored --nocapture`: it asserts only that each part lies inside its level. The arena follows
+//! the head and the application's rows the arena ([`block_parts`]), and `tests::arena_host` prints
+//! the arena's rows by page.
 
 use super::*;
 use core::mem::{offset_of, size_of};
@@ -51,7 +49,6 @@ const TEST_ONLY: [&str; 14] = [
 /// bytes, as `image::take_with_arena` lays them: the head's
 /// bytes, where the arena starts, where it ends, from which the application's rows start within a
 /// page (`AfterArena`), and the block's bytes, the keys' blocks past those rows.
-#[cfg(not(wz_on_use))]
 pub(crate) fn block_parts(reserved: usize) -> [usize; 4] {
     let block = image_block_layout::<Links, Clock, Abi>(reserved, &SessionLimits::BUILD)
         .expect("the block lies within the address space")
@@ -140,6 +137,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("state", offset_of!(Engine, state)));
     #[cfg(feature = "router")]
     engine.push(("router", offset_of!(Engine, router)));
+    #[cfg(feature = "router")]
+    engine.push(("gated_faces", offset_of!(Engine, gated_faces)));
     engine.push(("direct", offset_of!(Engine, direct)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("epoch_us", offset_of!(Engine, epoch_us)));
@@ -153,6 +152,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("ways", offset_of!(Engine, ways)));
     #[cfg(wz_prepared_puts)]
     engine.push(("prepared", offset_of!(Engine, prepared)));
+    engine.push(("settings", offset_of!(Engine, settings)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("due", offset_of!(Engine, due)));
     #[cfg(all(test, feature = "std"))]
@@ -244,10 +244,9 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(all(test, wz_owners))]
     engine.push(("test_pool", offset_of!(Engine, test_pool)));
     engine.push(("longest_key", offset_of!(Engine, longest_key)));
-    #[cfg(not(wz_on_use))]
     engine.push(("arena_bytes", offset_of!(Engine, arena_bytes)));
     #[cfg(feature = "memory-rows")]
-    engine.push(("memory", offset_of!(Engine, memory)));
+    engine.push(("plan_again", offset_of!(Engine, plan_again)));
     engine.push(("verdicts", offset_of!(Engine, verdicts)));
     #[cfg(feature = "threads")]
     engine.push(("changed", offset_of!(Engine, changed)));
@@ -262,15 +261,19 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("stop_state", offset_of!(Engine, stop_state)));
     #[cfg(feature = "group")]
     engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(wz_window_waits)]
+    #[cfg(any(wz_window_waits, wz_prepared_puts))]
     engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
     #[cfg(feature = "group")]
     engine.push(("groups_rest_owed", offset_of!(Engine, groups_rest_owed)));
     engine.push(("batching", offset_of!(Engine, batching)));
+    #[cfg(feature = "liveliness-to-self")]
+    engine.push(("hears_own", offset_of!(Engine, hears_own)));
     engine.push(("held_drop", offset_of!(Engine, held_drop)));
     #[cfg(feature = "push")]
     engine.push(("droppable", offset_of!(Engine, droppable)));
@@ -291,6 +294,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
         "answers_current_once",
         offset_of!(Engine, answers_current_once),
     ));
+    #[cfg(all(feature = "queryable", feature = "node-clock"))]
+    engine.push(("stamps_replies", offset_of!(Engine, stamps_replies)));
     #[cfg(any(feature = "query", feature = "queryable"))]
     engine.push(("reply_keys", offset_of!(Engine, reply_keys)));
     #[cfg(any(feature = "query", feature = "queryable"))]
@@ -371,8 +376,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("policy", offset_of!(Half, policy)));
     #[cfg(feature = "key-set-closed")]
     half.push(("key_set", offset_of!(Half, key_set)));
-    #[cfg(feature = "link-sets")]
-    half.push(("peer_slots", offset_of!(Half, peer_slots)));
     #[cfg(feature = "entity-link-rules")]
     half.push(("peer_table", offset_of!(Half, peer_table)));
     #[cfg(feature = "open-plan")]
@@ -381,10 +384,11 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(not(wz_prepared_puts))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
-    half.push(("let_go_at", offset_of!(Half, let_go_at)));
+    half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    half.push(("due_at", offset_of!(Half, due_at)));
     #[cfg(all(test, feature = "std"))]
     half.push(("let_go_runs", offset_of!(Half, let_go_runs)));
     #[cfg(all(test, feature = "std"))]
@@ -426,9 +430,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "group")]
     half.push(("groups", offset_of!(Half, groups)));
     half.push(("transport", offset_of!(Half, transport)));
-    #[cfg(not(wz_on_use))]
-    half.push(("rooms", offset_of!(Half, rooms)));
-    #[cfg(wz_on_use)]
     half.push(("rooms", offset_of!(Half, rooms)));
     half.push(("entropy", offset_of!(Half, entropy)));
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
@@ -451,6 +452,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("gossip", offset_of!(Half, gossip)));
     #[cfg(feature = "router")]
     half.push(("router_tick_us", offset_of!(Half, router_tick_us)));
+    #[cfg(feature = "router")]
+    half.push(("hushed", offset_of!(Half, hushed)));
+    #[cfg(feature = "router")]
+    half.push(("role_ahead", offset_of!(Half, role_ahead)));
     #[cfg(feature = "router")]
     half.push(("routed_matches", offset_of!(Half, routed_matches)));
     #[cfg(feature = "scout-answer")]
@@ -502,6 +507,8 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         ),
         #[cfg(wz_plans)]
         ("plans", size_of::<plan::PlanRoom>()),
+        #[cfg(wz_prepared_puts)]
+        ("prepared puts", size_of::<PreparedPuts>()),
     ];
     for (name, bytes) in heads {
         std::println!("engine-table: {name} {bytes}");
@@ -509,7 +516,7 @@ fn the_engines_own_tables_keep_their_heads_alone() {
     }
 }
 
-/// The tables of a row for each write filter, which the open does not write, end the engine one
+/// The tables of a row for each write filter, whose rows the open does not write, end the engine one
 /// right after another, so no field the open writes lies past the first of them: only the engine's
 /// padding does. Turned red by a field declared after or between them.
 #[test]

@@ -330,6 +330,25 @@ impl ExtEntryView for wz_codecs::ext_entry::ExtEntryView<'_> {
     }
 }
 
+/// The bytes of the ZBuf a view kept as `entry`, for as long as the frame they lie in, where its
+/// identity is `eid`: what [`last_by_eid_in`] reads of the chain the entry was kept out of, borrowing
+/// nothing of the view.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "pubsub-attachment",
+    any(
+        feature = "pubsub-put",
+        feature = "pubsub-delete",
+        feature = "query-reply"
+    )
+))]
+pub(crate) fn kept_zbuf<'f>(
+    entry: Option<&wz_codecs::ext_entry::ExtEntryView<'f>>,
+    eid: u8,
+) -> Option<&'f [u8]> {
+    entry.filter(|entry| entry.eid() == eid)?.plain_zbuf_in()
+}
+
 impl<'a> ExtEntryBytes<'a> for wz_codecs::ext_entry::ExtEntryView<'a> {
     fn plain_zbuf_in(&self) -> Option<&'a [u8]> {
         use wz_codecs::ext_entry::ExtEntryViewVariant;

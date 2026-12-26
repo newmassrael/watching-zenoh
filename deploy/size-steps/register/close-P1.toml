@@ -3,6 +3,6 @@ design = "docs/size/steps/close-drain.md"
 section = "5"
 status = "withdrawn"
 families = ["open-close", "peers"]
-cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
 reason = "the off form loses the last bytes a program put when its peer's are unread, a defect of zenoh-pico wz does not follow (owner 2026-12-24): the cell z_close 0 scene-peer-unread of deploy/capi-pico-differential/cells.toml holds both answers"

@@ -16,8 +16,8 @@ reading of the text for one data model.
                          linkage (also with no argument)
     --write [--reason R] rewrite the baselines from the headers (the landing's act; see below)
     --against REV        with --check: judge the committed baselines' own change since REV
-                         (default: the merge base with origin/main), so a hand-edited baseline is
-                         judged as the headers are
+                         (default: the last landing before HEAD, abi_register.landed_before), so a
+                         hand-edited baseline is judged as the headers are
     --check --profile-file PATH --baselines DIR [--target T]...
                          compare the arm of a profile kept outside this tree with the baselines its
                          keeper holds in DIR (section A profile kept outside this tree)
@@ -32,6 +32,8 @@ reading of the text for one data model.
     --macros BASE..HEAD  what the commit HEAD brings of --macros' findings that the commit BASE has not,
                          each read from the commit: what a submission and a landing are refused by
                          (scripts/lib/land_preflight.py, gate 1j of .githooks/pre-push)
+    --filing-reads       read what a filing reads beside the headers it compiles, write nothing and
+                         print the modules that read it (section The landing's action)
     --selftest           every class of change, and C++ linkage, on fixture headers
     --extract --population P --out M
                          write the ABI model of the population file P (any C library's headers,
@@ -119,7 +121,7 @@ of HEAD declares and that BASE has not left so already, is refused.
 The default build of the pico C library, the one a build that names nothing makes, is a surface
 too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
 states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
-pin is held here against the last recorded baseline by the same rules, whatever the merge base
+pin is held here against the last recorded baseline by the same rules, whatever the base
 pins: a break that landed with no record is still one, and can be recorded late, and a break a
 landing has written into the baselines is no change, so it cannot be recorded twice. A capability
 it stated on and states off, a key gone or another value moved is a break; one turned on or a key
@@ -131,6 +133,14 @@ interface minor that moves with an addition are no change a record declares. A m
 break name who approved them (approved_by), which abi_register.py holds. --check judges a checkout
 that holds pending records by these rules, in place of reading its difference as a stale
 baseline, and refuses a difference no record declares; --write writes nothing when they fail.
+
+## The landing's action
+
+The action abi-file of bx.toml files a landing's records, and its inputs are what bx keeps a filing by
+and lays for it. --check holds them to what a filing reads (filing_findings): the filer reads all of it,
+with no compiler, under an audit of what it opens, and a path it reads that no input names is refused,
+as is an input that names nothing it reads, one that meets what another action writes and it does not
+read, and a program it starts.
 
 ## A profile kept outside this tree
 
@@ -249,6 +259,8 @@ from __future__ import annotations
 import concurrent.futures
 import dataclasses
 import functools
+import hashlib
+import io
 import json
 import os
 import pathlib
@@ -259,6 +271,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator
+from typing import IO
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -267,7 +280,7 @@ import drop_in_header_gate as dig  # noqa: E402  the one list of the extension h
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
-EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
+EXT_INCLUDE = dig.EXT.parent
 # The extension headers a package holds, each included by its own reader after zenoh-pico.h:
 # zext.h by a program, zext_spi.h by an extension library (rule H3 of
 # docs/design/zext-conventions.md), which zext.h does not include. The population holds both.
@@ -341,7 +354,9 @@ BUILD_LIMIT_PREFIX = "ZEXT_LIMIT_"
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
 # The keys of a baseline, in the order --write writes them; a baseline holding another is a finding.
-DOC_KEYS = ("format", "version", "major", "revision", "open_enums", "changes", "stamp", *KINDS)
+DOC_KEYS = ("format", "version", "major", "revision", "open_enums", "changes", "stamp", "read_from", *KINDS)
+# The digest of the program a baseline's functions and types were read of (Unit), by which --write takes them again.
+READ_FROM = "read_from"
 # A probe's facts carry their format 1 spelling under this key, beside the kinds (section Formats).
 NOTATION_1 = "notation_1"
 NOTATION_CHANGE = "format 2: notation"
@@ -427,7 +442,7 @@ def arm_builds(decl: dict) -> Iterator[tuple[str, dict]]:
             names.append(("--profile", path.stem))
     for option, name in names:
         try:
-            yield name, pk.resolve_build(decl, option, name)
+            yield name, pk.resolve_build(decl, option, name, ext=False)
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
 
@@ -609,11 +624,11 @@ def shipped_file(name: str, work: pathlib.Path, dirs: list[str]) -> str | None:
 
 
 def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path,
-                 name_filter: str) -> list[str]:
-    """The compiler's own frontend command for probe_head.c (zig cc -###), its action changed from
+                 name_filter: str, source: str = "probe_head.c") -> list[str]:
+    """The compiler's own frontend command for 'source' (zig cc -###), its action changed from
     an object to a JSON dump of the declarations whose names hold 'name_filter' (ast_filters): the
     same include paths, macros and target the probe is compiled with."""
-    done = subprocess.run([ZIG, "cc", "-###", *target_flags, *flags, "-c", "probe_head.c", "-o",
+    done = subprocess.run([ZIG, "cc", "-###", *target_flags, *flags, "-c", source, "-o",
                            "unused.o"], cwd=work, capture_output=True, text=True)
     lines = [l for l in done.stderr.splitlines() if '"-cc1"' in l]
     if done.returncode != 0 or len(lines) != 1:
@@ -648,24 +663,19 @@ def ast_filters(prefixes: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(prefixes))
 
 
-def ast_objects(lines: Iterable[str], prefixes: tuple[str, ...]) -> Iterator[dict]:
+def ast_objects(dump: IO[bytes], prefixes: tuple[str, ...]) -> Iterator[dict]:
     """Each object of a JSON AST dump that holds a name with one of 'prefixes'. The dump writes one
-    object per declaration the filter matched, each opening with a line '{' and closing with a line
-    '}' of its own, so an object is read alone and the dump, every name the filter matches, is never
-    held whole."""
-    marks = tuple(f'"name": "{p}' for p in prefixes)
-    held: list[str] | None = None
-    for line in lines:
-        bare = line.rstrip("\n")
-        if held is None:
-            if bare == "{":
-                held = [line]
-            continue
-        held.append(line)
-        if bare == "}":
-            text, held = "".join(held), None
-            if any(mark in text for mark in marks):
-                yield json.loads(text)
+    object per declaration the filter matched, each closing with a line '}' of its own, so it is cut at
+    those lines a block at a time and never held whole, and only an object that holds such a name is read
+    further: they are few of the 200 MB a Windows header makes."""
+    named = re.compile(b'"name": "(?:' + "|".join(map(re.escape, prefixes)).encode() + b")")
+    ends = b"\n}\n"
+    rest = b""
+    while block := dump.read(1 << 22):
+        *objects, rest = (rest + block).split(ends)
+        for text in objects:
+            if named.search(text):
+                yield json.loads(text + ends)
 
 
 def declared_at(obj: dict) -> tuple[str, int]:
@@ -691,8 +701,7 @@ def ast_declarations(cmd: list[str], work: pathlib.Path, dirs: list[str],
     found = []
     err_path = work / "ast_dump.err"
     with open(err_path, "w", encoding="utf-8") as err, \
-            subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=err,
-                             encoding="utf-8") as proc:
+            subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=err) as proc:
         for obj in ast_objects(proc.stdout, prefixes):
             kind, name = obj.get("kind"), obj.get("name", "")
             if kind not in AST_KINDS or not name.startswith(prefixes):
@@ -710,78 +719,123 @@ def ast_declarations(cmd: list[str], work: pathlib.Path, dirs: list[str],
 
 
 def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str],
-                 prefixes: tuple[str, ...], macro_prefixes: tuple[str, ...]):
-    """Public declarations (names with one of 'prefixes') and object-like macros (one of
-    'macro_prefixes') the package headers make. The declarations are the compiler's own reading (its
-    AST: every declaration of the translation unit, with where it is written), so a typedef of a
-    function type or a macro of a call is never taken for a function; the macros come from
-    'cc -E -dD', each attributed to the file its line marker names, and so do the package headers
-    the translation unit includes."""
-    decls = list(dict.fromkeys(
+                 prefixes: tuple[str, ...]) -> list[tuple[str, str, str, int]]:
+    """Public declarations (names with one of 'prefixes') the package headers make: the compiler's own
+    reading (its AST: every declaration of the translation unit, with where it is written), so a
+    typedef of a function type or a macro of a call is never taken for a function."""
+    return list(dict.fromkeys(
         decl for name_filter in ast_filters(prefixes)
         for decl in ast_declarations(cc1_ast_dump(target_flags, flags, work, name_filter), work,
                                      dirs, prefixes)))
-    macros, included = {}, set()
-    arm_header = False
+
+
+@dataclasses.dataclass(frozen=True)
+class Unit:
+    """What the preprocessor ('cc -E -dD') makes of the headers: the object-like macros the package ones
+    leave defined, by name, the package headers it includes, and the digest of the program that is left."""
+    macros: dict[str, str]
+    included: frozenset[str]
+    digest: str
+
+
+#: What of this file decides the digest beside the program: a reading by other code is another reading.
+READER = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
+
+
+def unit_of(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str],
+            macro_prefixes: tuple[str, ...]) -> Unit:
+    """probe_head.c as a compiler's parser meets it. A macro is a package header's by the file its line
+    marker names. The digest is of the program without its macro definitions, which are in effect
+    already: every use is expanded and every #if taken, so two programs of one digest declare the same
+    functions and types, whatever the macros they were made of say. With each line goes whether a
+    package header holds it, since only a declaration of one is in the population, and no line number,
+    which a comment moves."""
+    macros: dict[str, str] = {}
+    included: set[str] = set()
+    program = hashlib.sha256("\0".join([READER, ZIG_VERSION, *target_flags, *(
+        flag for flag in flags if not flag.startswith(("-I", "-D")))]).encode())
+    places: dict[str, str | None] = {}
+    path, arm_header, was = None, False, False
     text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
-    shipped = False
     for line in text.splitlines():
         if line.startswith("# ") and '"' in line:
-            path = shipped_file(line.split('"')[1], work, dirs)
-            shipped = path is not None
+            named = line.split('"')[1]
+            if named not in places:
+                places[named] = shipped_file(named, work, dirs)
+            path = places[named]
             if path:
                 included.add(path)
                 arm_header = path.replace(os.sep, "/").endswith("/" + ARM_HEADER)
-            continue
-        if not shipped:
-            continue
-        if line.startswith("#define "):
-            m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
+        elif line.startswith(("#define ", "#undef ")):
+            m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line) if path else None
             if arm_header and m and m.group(1).startswith(BUILD_LIMIT_PREFIX):
                 continue
             if m and not m.group(2) and m.group(1).startswith(macro_prefixes):
                 macros[m.group(1)] = " ".join(m.group(3).split())
-    return decls, macros, included
+        elif line and not line.isspace():
+            if (path is not None) is not was:
+                was = path is not None
+                program.update(b"\0package\n" if was else b"\0outside\n")
+            program.update(line.encode() + b"\n")
+    return Unit(macros, frozenset(included), program.hexdigest())
 
 
-def probe_source(functions: set[str], ints: dict[str, str]) -> str:
+def macro_facts(target_flags: list[str], flags: list[str], work: pathlib.Path, macros: dict[str, str]) -> dict[str, str]:
+    """The fact of each macro: its value as the compiler evaluates it as an integer constant, else its text.
+    Each is an enumerator of one translation unit, read from the compiler's AST: the frontend goes on past one
+    it refuses, so one reading says the values and the refusals, where an object needs a second without them.
+    '0 +' makes the value an integer's, which a constant of an enum's or of a boolean's type is not printed as; after
+    the name it would make a type's name a cast of it."""
+    ordered = sorted(name for name, text in macros.items() if text)
+    facts = {name: f"text {text}" for name, text in macros.items()}
+    if not ordered:
+        return facts
+    (work / "probe_macros.c").write_text('#include "probe_head.c"\n' + "".join(
+        f"enum {{ wz_abi_m_{name} = 0 + ({name}) }};\n" for name in ordered), encoding="utf-8")
+    done = subprocess.run(cc1_ast_dump(target_flags, [*flags, "-w", "-ferror-limit=0"], work, "wz_abi_m_", "probe_macros.c"),
+                          cwd=work, capture_output=True)
+    refused = {int(line) for line in re.findall(rb"probe_macros\.c:(\d+):", done.stderr)}
+    values = {}
+    for read in ast_objects(io.BytesIO(done.stdout), ("wz_abi_m_",)):
+        value = read
+        while "value" not in value and value.get("inner"):
+            value = value["inner"][0]
+        values[read["name"]] = value.get("value", "")
+    for line, name in enumerate(ordered, 2):
+        if line in refused:
+            continue
+        value = values.get(f"wz_abi_m_{name}", "")
+        if not re.fullmatch(r"-?\d+", value):
+            raise Refusal(f"the compiler gives {name} the value {value!r}: {done.stderr.decode('utf-8', 'replace').strip()[:400]}")
+        facts[name] = f"= {value}"
+    if done.returncode != 0 and not refused:
+        raise Refusal(f"the macros' probe does not compile: {done.stderr.decode('utf-8', 'replace').strip()[:400]}")
+    return facts
+
+
+def probe_source(functions: set[str]) -> str:
     """The probe: a variable of each function's pointer type, so its prototype is in DWARF whether
-    or not the compiler describes an unused declaration (clang does not), and an enumerator of each
-    integer macro, so its value is the compiler's."""
-    lines = ['#include "probe_head.c"']
-    lines += [f"__typeof__(&{f}) wz_abi_f_{f} = &{f};" for f in sorted(functions)]
-    lines += [f"enum {{ wz_abi_m_{name} = ({name}) }};" for name in sorted(ints)]
-    return "\n".join(lines) + "\n"
+    or not the compiler describes an unused declaration (clang does not)."""
+    return "\n".join(['#include "probe_head.c"', *(f"__typeof__(&{f}) wz_abi_f_{f} = &{f};" for f in sorted(functions))]) + "\n"
 
 
-def compile_probe(target_flags, flags, work, functions, macros):
-    """Compile the probe. A name that is no function (a macro of a call, a type) and a macro that
-    is no integer constant are dropped where the compiler refuses them, and the probe is compiled
-    again; a dropped macro is kept by its text."""
+def compile_probe(target_flags, flags, work, functions):
+    """Compile the probe. A name the compiler takes no address of (a function a header marks
+    unavailable) is dropped where it refuses it, and the probe is compiled again."""
     functions = set(functions)
-    ints = {k: v for k, v in macros.items() if v}
-    texts = {k: v for k, v in macros.items() if not v}
     for _ in range(12):
-        (work / "probe.c").write_text(probe_source(functions, ints), encoding="utf-8")
+        (work / "probe.c").write_text(probe_source(functions), encoding="utf-8")
         done = subprocess.run([ZIG, "cc", *target_flags, *DEBUG_FLAGS, "-c", "-O0", "-w",
                                "-ferror-limit=0", *flags, "probe.c", "-o", "probe.o"], cwd=work,
                               capture_output=True, text=True)
         if done.returncode == 0:
-            return work / "probe.o", functions, ints, texts
+            return work / "probe.o", functions
         src = (work / "probe.c").read_text(encoding="utf-8").splitlines()
-        dropped = 0
-        for n in sorted(set(int(x) for x in re.findall(r"probe\.c:(\d+):", done.stderr))):
-            line = src[n - 1] if 0 < n <= len(src) else ""
-            fn = re.search(r"wz_abi_f_(\w+)", line)
-            mac = re.search(r"wz_abi_m_(\w+)", line)
-            if fn and fn.group(1) in functions:
-                functions.discard(fn.group(1))
-                dropped += 1
-            elif mac and mac.group(1) in ints:
-                texts[mac.group(1)] = ints.pop(mac.group(1))
-                dropped += 1
-        if not dropped:
+        refused = {m.group(1) for n in {int(x) for x in re.findall(r"probe\.c:(\d+):", done.stderr)}
+                   if 0 < n <= len(src) and (m := re.search(r"wz_abi_f_(\w+)", src[n - 1]))}
+        if not refused & functions:
             raise Refusal(f"the probe does not compile: {done.stderr.strip()[:400]}")
+        functions -= refused
     raise Refusal("the probe did not compile after dropping what the compiler refused")
 
 
@@ -1075,17 +1129,16 @@ class Model:
         return f"{head} size={size} {{{'; '.join(members)}}}"
 
 
-def facts_of(model: Model, functions: set[str], ints: dict[str, str], texts: dict[str, str],
+def facts_of(model: Model, functions: set[str], macros: dict[str, str],
              prefixes: tuple[str, ...] = FN_PREFIXES) -> dict:
-    """The facts in this format's notation (read with 'model'), and the same facts in format 1's
-    under NOTATION_1; a typedef of a name with one of 'prefixes' is held whatever reaches it."""
-    return {**spelled_facts(model, functions, ints, texts, prefixes),
-            NOTATION_1: spelled_facts(Model(model.dies, legacy=True), functions, ints, texts,
-                                      prefixes)}
+    """The facts in this format's notation (read with 'model'), with the 'macros' (macro_facts), and the
+    same facts in format 1's under NOTATION_1; a typedef of a name with one of 'prefixes' is held
+    whatever reaches it."""
+    return {**spelled_facts(model, functions, macros, prefixes),
+            NOTATION_1: spelled_facts(Model(model.dies, legacy=True), functions, macros, prefixes)}
 
 
-def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
-                  texts: dict[str, str], prefixes: tuple[str, ...]) -> dict:
+def spelled_facts(model: Model, functions: set[str], macros: dict[str, str], prefixes: tuple[str, ...]) -> dict:
     dies = model.dies
     fns = {}
     for d in dies.values():
@@ -1100,13 +1153,6 @@ def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
             fns[fname] = f"{model.spell(model.of(dies[sub]))} {fname}({model.params(dies[sub])})"
         elif d["tag"] == "DW_TAG_typedef" and name.startswith(prefixes):
             model.define(d["off"])
-    values = {}
-    for d in dies.values():
-        name = d["attrs"].get("DW_AT_name", "")
-        if d["tag"] == "DW_TAG_enumerator" and name.startswith("wz_abi_m_"):
-            values[name[len("wz_abi_m_"):]] = d["attrs"].get("DW_AT_const_value")
-    macros = {name: f"= {values[name]}" for name in ints if name in values}
-    macros.update({name: f"text {text}" for name, text in texts.items()})
     missing = sorted(set(functions) - set(fns))
     if missing:
         raise Refusal(f"the probe's DWARF has no prototype of {len(missing)} function(s), first {missing[0]}")
@@ -1117,19 +1163,28 @@ def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
 
 def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs: list[str],
              ext_dirs: list[str] | None = None, *, prefixes: tuple[str, ...] = FN_PREFIXES,
-             macro_prefixes: tuple[str, ...] = MACRO_PREFIXES) -> dict:
+             macro_prefixes: tuple[str, ...] = MACRO_PREFIXES, recorded: dict | None = None) -> dict:
     """The facts of probe_head.c in 'work', names with one of 'prefixes' and macros with one of
-    'macro_prefixes', with the findings of the header rules under RULES: those hold the headers of
-    'ext_dirs' (every package tree when None)."""
-    decls, macros, included = declarations(target_flags, flags, work, dirs, prefixes,
-                                           macro_prefixes)
+    'macro_prefixes', with the digest of the program they were read of under READ_FROM (Unit) and the
+    findings of the header rules under RULES: those hold the headers of 'ext_dirs' (every package tree
+    when None).
+
+    'recorded' is a baseline of these headers. Where it was read of a program of the same digest its
+    functions and types are taken from it and its macros alone are read, which is all a landing moves
+    that numbers a change of no declaration: 21 of 30 landings to 2026-12-26. The rules are not read then."""
+    unit = unit_of(target_flags, flags, work, dirs, macro_prefixes)
+    macros = macro_facts(target_flags, flags, work, unit.macros)
+    if recorded is not None and recorded.get("version") == FORMAT_VERSION and recorded.get(READ_FROM) == unit.digest:
+        return {**current(recorded), "macros": dict(sorted(macros.items())), READ_FROM: unit.digest}
+    decls = declarations(target_flags, flags, work, dirs, prefixes)
     functions = {name for kind, name, _, _ in decls if kind == "function"}
-    obj, functions, ints, texts = compile_probe(target_flags, flags, work, functions, macros)
+    obj, functions = compile_probe(target_flags, flags, work, functions)
     model = Model(read_dies(obj))
-    facts = facts_of(model, functions, ints, texts, prefixes)
-    held = [p for p in sorted(included) if in_shipped(p, ext_dirs if ext_dirs is not None else dirs)]
-    facts[RULES] = rule_findings(model, decls, held,
-                                 lambda names: undefined_constants(names, target_flags, flags, work))
+    facts = {**facts_of(model, functions, macros, prefixes), READ_FROM: unit.digest}
+    held = [p for p in sorted(unit.included) if in_shipped(p, ext_dirs if ext_dirs is not None else dirs)]
+    if recorded is None:
+        facts[RULES] = rule_findings(model, decls, held,
+                                     lambda names: undefined_constants(names, target_flags, flags, work))
     return facts
 
 
@@ -1150,19 +1205,21 @@ def stage(work: pathlib.Path, population: Population) -> tuple[list[str], list[s
             + [f"-I{d}" for d in (*roots, *population.search)]), dirs
 
 
-def extract(population: Population) -> dict:
-    """The facts of one population (probe_in), its header rules holding its rule_roots."""
+def extract(population: Population, recorded: dict | None = None) -> dict:
+    """The facts of one population (probe_in, 'recorded' as it takes it), its header rules holding its
+    rule_roots."""
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         includes, dirs = stage(work, population)
         return probe_in(work, TARGETS[population.target]["flags"],
                         [f"-std={population.std}", *population.flags, *includes], dirs,
                         [str(d.resolve()) for d in population.rule_roots],
-                        prefixes=population.prefixes, macro_prefixes=population.macro_prefixes)
+                        prefixes=population.prefixes, macro_prefixes=population.macro_prefixes, recorded=recorded)
 
 
-def probe(arm_header: str, target: str) -> dict:
-    return extract(core_population(arm_header, target))
+def probe(arm_header: str, target: str, baseline: pathlib.Path | None = None) -> dict:
+    """The facts of one arm and target; those its 'baseline' records of the same program, where one is named."""
+    return extract(core_population(arm_header, target), None if baseline is None else load(baseline))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1924,7 +1981,8 @@ def document(major: int, rev: int, open_enums: list[str], changes: list[dict], f
     """A baseline as --write writes it: the keys of DOC_KEYS, in that order, 'stamp' the default
     build's stamp pinned as it is written."""
     return {"format": FORMAT, "version": FORMAT_VERSION, "major": major, "revision": rev,
-            "open_enums": open_enums, "changes": changes, "stamp": stamp, **current(facts)}
+            "open_enums": open_enums, "changes": changes, "stamp": stamp, READ_FROM: facts.get(READ_FROM),
+            **current(facts)}
 
 
 def document_findings(base: dict, major: int, rev: int) -> list[str]:
@@ -2113,10 +2171,14 @@ def committed(path: pathlib.Path, rev: str) -> dict | None:
     return json.loads(done.stdout) if done.returncode == 0 else None
 
 
-def merge_base() -> str | None:
-    done = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT,
-                          capture_output=True, text=True)
-    return done.stdout.strip() if done.returncode == 0 else None
+def grew_from() -> str | None:
+    """The landing HEAD grew from, read off its own history (abi_register.py, section Check)."""
+    import abi_register
+
+    try:
+        return abi_register.landed_before("HEAD", abi_register.landing_message())
+    except abi_register.Refusal as err:
+        raise Refusal(str(err)) from err
 
 
 def compiler() -> str | None:
@@ -2143,16 +2205,20 @@ def interpreter() -> str | None:
 
 def pairs() -> list[tuple[str, dict, str, bool | None, str]]:
     """Every arm and target, with whether the arm is held there and why not."""
-    return [(arm, spec, target, *held_on(spec["on"], target))
+    import wz_config
+
+    decl = wz_config.load_decl()
+    return [(arm, spec, target, *held_on(spec["on"], target, decl))
             for arm, spec in arms().items() for target in TARGETS]
 
 
-def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
+def probe_all(jobs: list[tuple[str, dict, str]], recorded: bool = False) -> dict[tuple[str, str], dict]:
     """The facts of every (arm, target) in `jobs`. Each probe is its own compiler runs in its own
     directory and its own reading of their output, so they run side by side in processes (the
     reading is Python, which threads would serialise); a probe that fails raises here as it
-    would alone."""
-    return side_by_side(probe, {(arm, target): (spec["headers"][target], target)
+    would alone. 'recorded': each takes from its baseline what it records of the same program (probe_in)."""
+    return side_by_side(probe, {(arm, target): (spec["headers"][target], target,
+                                                *([baseline_path(arm, target)] if recorded else []))
                                 for arm, spec, target in jobs}, wz_jobs.process_pool)
 
 
@@ -2181,7 +2247,7 @@ def cmd_check(against: str | None) -> int:
     major, rev, released = source_version()
     findings, deferred, expected = [], [], set()
     why_not = compiler()
-    since = against or merge_base()
+    since = against or grew_from()
     records = declared()
     seen_adds: list[str] = []
     seen_breaks: list[str] = []
@@ -2192,6 +2258,7 @@ def cmd_check(against: str | None) -> int:
     if no_arms:
         print(f"capi_abi_baseline_gate: DEFERRED every arm: {no_arms} (not a pass)")
         return 0
+    findings += filing_findings()
     every = pairs()
     facts = {} if why_not else probe_all([(arm, spec, target)
                                           for arm, spec, target, held, _ in every if held])
@@ -2380,7 +2447,7 @@ def cmd_macros() -> int:
 # brings no finding.
 MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
                "crates/wz-capi-pico/Cargo.toml", "docs/abi",
-               "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
+               "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
 # The files of a commit --macros runs on: those the resolution of a profile and the reading of a
 # record open, and the modules that make them. A file it lacks ends --macros without a finding,
 # which says it did not judge and is no pass; the process arms of the selftest run it on exactly this.
@@ -2406,12 +2473,15 @@ def macros_at(rev: str, repository: pathlib.Path = ROOT) -> tuple[int, list[str]
     if names.returncode != 0:
         return 2, [names.stderr.strip()]
     paths = [path for path in names.stdout.split("\0") if MACRO_TREE_RE.fullmatch(path)]
-    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp:
-        packed = subprocess.run(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
-                                capture_output=True)
-        if packed.returncode != 0:
-            return 2, [packed.stderr.decode("utf-8", "replace").strip()]
-        subprocess.run(["tar", "-xf", "-", "-C", tmp], input=packed.stdout, check=True)
+    with tempfile.TemporaryDirectory(prefix="wz-abi-macros-") as tmp, tempfile.TemporaryFile() as refused:
+        # From one program to the other: the records of the ABI grow with every landing.
+        with subprocess.Popen(["git", "archive", "--format=tar", rev, "--", *paths], cwd=repository,
+                              stdout=subprocess.PIPE, stderr=refused) as packing:
+            unpacked = subprocess.run(["tar", "-xf", "-", "-C", tmp], stdin=packing.stdout)
+        if packing.returncode != 0:
+            refused.seek(0)
+            return 2, [refused.read().decode("utf-8", "replace").strip()]
+        unpacked.check_returncode()
         # Cargo reads the features of a workspace whose targets are there, and not what they hold.
         for path in (path for path in names.stdout.split("\0") if path.endswith(".rs")):
             source = pathlib.Path(tmp, path)
@@ -2612,7 +2682,10 @@ def cmd_write(reason: str | None) -> int:
     why_not = compiler()
     every = pairs()
     facts = {} if why_not else probe_all([(arm, spec, target)
-                                          for arm, spec, target, held, _ in every if held])
+                                          for arm, spec, target, held, _ in every if held], recorded=True)
+    again = sum(NOTATION_1 not in read for read in facts.values())
+    print(f"capi_abi_baseline_gate: {again} of {len(facts)} program(s) are the ones the baselines were read of: "
+          "their macros alone are read")
     pinned = pinned_stamp()
     recorded: dict[pathlib.Path, dict | None] = {}
     if facts:
@@ -2654,6 +2727,107 @@ def cmd_write(reason: str | None) -> int:
         print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
     print(f"capi_abi_baseline_gate: wrote {written} baseline(s)")
     return 1 if refusals else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# What a filing reads (section The landing's action)
+
+#: The action of bx.toml that files a revision, the script it runs and the program that script starts.
+FILING_ACTION = "abi-file"
+FILING_SCRIPT = "scripts/abi-file.sh"
+FILING_PROGRAM = "scripts/lib/capi_abi_baseline_gate.py"
+
+
+def filing_reads() -> int:
+    """Read what a filing reads of the tree whatever records it holds, all but the headers it hands the
+    compiler (EXT_INCLUDE and PICO_INCLUDE), and print each module that read it: what filing_findings runs
+    under an audit of what it opens."""
+    import abi_register
+
+    refused = interpreter()
+    if refused:
+        raise Refusal(refused)
+    read = abi_register.read_fs(ROOT)
+    try:
+        abi_register.pending_records(read, abi_register.pending_fs(ROOT), abi_register._trees(read))
+    except abi_register.Refusal as err:
+        raise Refusal(str(err)) from None
+    for path in sorted({path for family in abi_register.FAMILIES
+                        for path in abi_register.told_documents_fs(ROOT, family)}):
+        read(pathlib.Path(path))
+    source_version()
+    for arm, _, target, held, _ in pairs():
+        if held:
+            load(baseline_path(arm, target))
+    declared()
+    declared_statements()
+    pinned_stamp()
+    for module in list(sys.modules.values()):
+        source = getattr(module, "__file__", None)
+        if source and ROOT in (path := pathlib.Path(source).resolve()).parents:
+            print(path.relative_to(ROOT).as_posix())
+    return 0
+
+
+def input_findings(reads: set[str], started: set[str], inputs: list[str],
+                   written: dict[str, list[str]] | None = None) -> list[str]:
+    """What the inputs of FILING_ACTION and what a filing 'reads' differ in: a path no input names, at
+    which bx refuses the run and the landing returns its item; an input that names nothing read, which
+    runs the action again for a change that changes nothing; and one that meets what another action has
+    'written', by its name, and no filing reads, for which bx runs that action first. A program it
+    'started' reads what is not seen."""
+    from bx_patterns import covers, may_overlap
+
+    at = f"bx.toml [actions.{FILING_ACTION}] inputs"
+    missing = sorted(path for path in reads if not any(covers(i, path) for i in inputs))
+    idle = sorted(i for i in inputs if not any(covers(i, path) for path in reads))
+    return [f"a filing starts {name}, and what that reads of the tree is not seen" for name in sorted(started)] + [
+        f"{at}: {path!r} is read by a filing and no input names it" for path in missing] + [
+        f"{at}: {i!r} names nothing a filing reads" for i in idle] + [
+        f"{at}: {i!r} meets {out!r}, which {name} writes and no filing reads, and bx runs {name} first for it"
+        for i in inputs for name, outputs in sorted((written or {}).items()) for out in outputs
+        if may_overlap(i, out) and not any(covers(out, path) for path in reads)]
+
+
+def filing_python() -> pathlib.Path:
+    """The interpreter FILING_SCRIPT files with: that of the pinned kconfiglib in bx's tool store."""
+    import wz_config
+
+    prefix = wz_config.kconfig_tool_prefix()
+    if prefix is None:
+        raise Refusal("bx.toml declares no kconfiglib, which the filing runs with")
+    return prefix / "bin" / "python"
+
+
+def filing_findings() -> list[str]:
+    """input_findings of this checkout, the reads those of FILING_PROGRAM run under the audit of
+    changed_gate_selftests.py, of the script that starts it and of the compiler."""
+    import changed_gate_selftests as audit
+    import tool_memory
+    import wz_config
+
+    python = filing_python()
+    if not python.is_file():
+        return [f"what a filing reads could not be read: {python} is absent, the pinned Kconfig interpreter "
+                f"{FILING_SCRIPT} files with (scripts/provision-kconfiglib.sh)"]
+    tree = audit.checkout_at(ROOT)
+    # As bx runs the action: with the filing's own interpreter, since another finds kconfiglib through bx.toml, and
+    # with the action's name, by which a tool holds itself to no budget and reads no table of them.
+    status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads", str(python),
+                                                   {tool_memory.ACTION_ENV: FILING_ACTION}, looks=True)
+    if status != 0:
+        return [f"what a filing reads could not be read: {said.strip()[-400:]}"]
+    script = "\n".join(line for line in (ROOT / FILING_SCRIPT).read_text(encoding="utf-8").splitlines()
+                       if not line.lstrip().startswith("#"))
+    headers = EXT_INCLUDE.relative_to(ROOT).as_posix() + "/"
+    held = {line for line in said.splitlines() if line in tree.oids}
+    held |= {FILING_SCRIPT, *(word for word in re.findall(r"scripts/[\w./-]+", script) if word in tree.oids)}
+    held |= {path for path in tree.oids if path.startswith(headers)}
+    # A submodule is one entry of the tree: what is read below it is named below it.
+    reads = {f"{path}/." if path in tree.gitlinks else path for path in reads | held}
+    actions = wz_config.read_decl_toml((ROOT / "bx.toml").read_text(encoding="utf-8"))["actions"]
+    written = {name: action.get("outputs") or [] for name, action in actions.items() if name != FILING_ACTION}
+    return input_findings(reads, started, actions[FILING_ACTION]["inputs"], written)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2779,7 +2953,7 @@ def cmd_kept(asked: KeptArguments, read: Callable, linked: Callable) -> int:
         raise Refusal(f"{asked.profile.name} is not judged: {refused}")
     decl = wz_config.load_decl()
     try:
-        build = pk.resolve_profile_file(decl, asked.profile)
+        build = pk.resolve_profile_file(decl, asked.profile, ext=False)
     except pk.Refusal as err:
         raise Refusal(f"the profile file does not resolve: {err}") from err
     name, arm = build["profile"], arm_of(decl, build)
@@ -3012,10 +3186,10 @@ SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif
 
 
 def selftest_facts(header: str, outside: str | None = None,
-                   included: dict[str, str] | None = None) -> dict:
+                   included: dict[str, str] | None = None, recorded: dict | None = None) -> dict:
     """The facts of a fixture header; 'outside', when given, is outside.h in an include directory
-    the probe does not hold as packaged, and 'included' the package headers it includes, by their
-    path beside it."""
+    the probe does not hold as packaged, 'included' the package headers it includes, by their
+    path beside it, and 'recorded' a baseline of an earlier reading of it."""
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
         work = pathlib.Path(tmp)
         (work / "probe_head.c").write_text(header, encoding="utf-8")
@@ -3024,7 +3198,8 @@ def selftest_facts(header: str, outside: str | None = None,
         if outside is not None:
             (pathlib.Path(other) / "outside.h").write_text(outside, encoding="utf-8")
             flags = [f"-I{other}"]
-        return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], flags, [str(work.resolve())])
+        return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], flags, [str(work.resolve())],
+                        recorded=recorded)
 
 
 def selftest_prover(header: str, included: dict[str, str] | None = None):
@@ -3124,7 +3299,7 @@ def kind_arms(expect) -> None:
 
     off = {**stated, "unstable_api": False}
     on_record = recorded_stamp({"stamp": stated}, unasked)
-    expect("stamp: one the merge base pins as the checkout does, shrunk against what the last "
+    expect("stamp: one the base pins as the checkout does, shrunk against what the last "
            "baseline records, is a break",
            stamp_change(off, dict(off)) == ([], []) and stamp_against([on_record], off) == shrunk)
     expect("stamp: a baseline written before baselines recorded it reads the pin when written",
@@ -3233,10 +3408,14 @@ def macro_process_arms(expect, decl: dict) -> None:
                                    "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
                                   cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
 
-        def commit(files: dict[str, str]) -> str:
+        def commit(files: dict[str, str | None]) -> str:
+            """The files committed, each with its text, or as this checkout holds it where that is None."""
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
-                (root / name).write_text(text, encoding="utf-8")
+                if text is None:
+                    shutil.copyfile(ROOT / name, root / name)
+                else:
+                    (root / name).write_text(text, encoding="utf-8")
             git("add", "-A")
             git("commit", "-q", "-m", "selftest")
             return git("rev-parse", "HEAD")
@@ -3250,7 +3429,7 @@ def macro_process_arms(expect, decl: dict) -> None:
         tracked = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                                  cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
         git("init", "-q")
-        start = commit({name: (ROOT / name).read_text(encoding="utf-8") if MACRO_TREE_RE.fullmatch(name) else ""
+        start = commit({name: None if MACRO_TREE_RE.fullmatch(name) else ""
                         for name in tracked.split("\0")
                         if (MACRO_TREE_RE.fullmatch(name) or name.endswith(".rs")) and (ROOT / name).is_file()})
         import wz_config
@@ -3262,7 +3441,20 @@ def macro_process_arms(expect, decl: dict) -> None:
         profile = (root / SELFTEST_TURNING_PROFILE).read_text(encoding="utf-8")
         line = f"CONFIG_{decl['caps'][SELFTEST_TURNED_ON]['kconfig']}=y\n"
         on = commit({SELFTEST_TURNING_PROFILE: profile + line})
-        status, said = asked(start, on)
+        beside = commit({SELFTEST_TURNING_PROFILE: profile + line + "# a later change\n"})
+        turned = (root / SELFTEST_TURNED_PROFILE).read_text(encoding="utf-8")
+        off = commit({SELFTEST_TURNED_PROFILE: turned.replace(line, "")})
+        git("checkout", "-q", beside)
+        recorded = commit({"docs/abi/pending/selftest-turned-on.toml":
+                           f'summary = "A door."\nchange = "addition"\nturns_on = ["{SELFTEST_TURNED_ON}"]\n'})
+        apart = commit({"README.md": "apart\n"})
+        bare = commit({"scripts/lib/wz_config.py": "raise SystemExit(1)\n"})
+        git("checkout", "-q", apart)
+        # At once: each reads commits, and the checkout they all run in moves no more.
+        said_of = side_by_side(asked, {"on": (start, on), "beside": (on, beside), "off": (beside, off),
+                                       "recorded": (start, recorded), "apart": (recorded, apart),
+                                       "bare": (apart, bare)}, wz_jobs.program_pool)
+        status, said = said_of["on"]
         macro = wz_config.wz_feature_macro(SELFTEST_TURNED_ON)
         brought = set(re.findall(r"FAIL macro (\w+)", said))
         # Red if a profile turns a public macro on and the change is let past with no pending record.
@@ -3272,33 +3464,24 @@ def macro_process_arms(expect, decl: dict) -> None:
                    decl["caps"], {SELFTEST_TURNED_ON})}
                and f"{FAIL_PREFIX}macro {macro}: = 0 -> = 1 in 4 baseline(s)" in said
                and f"the capability {SELFTEST_TURNED_ON}," in said and "docs/abi/pending/" in said)
-        beside = commit({SELFTEST_TURNING_PROFILE: profile + line + "# a later change\n"})
-        status, said = asked(on, beside)
+        status, said = said_of["beside"]
         # Red if a landing that left a macro undeclared is charged to the next one.
         expect(f"--macros: what the base left undeclared refuses no commit on it: {status} {said}",
                status == 0 and "adds no finding" in said)
-        turned = (root / SELFTEST_TURNED_PROFILE).read_text(encoding="utf-8")
-        off = commit({SELFTEST_TURNED_PROFILE: turned.replace(line, "")})
-        status, said = asked(beside, off)
+        status, said = said_of["off"]
         # Red if what the base owes is counted or named beside what the commit brings: whoever reads it
         # repairs another change's macro.
         expect(f"--macros: a commit that turns {macro} off is told of that alone, on a base that owes another: "
                f"{status} {said}",
                status == 1 and said.count(FAIL_PREFIX) == 1
                and f"{FAIL_PREFIX}macro {macro}: = 1 -> = 0 in 4 baseline(s)" in said)
-        git("checkout", "-q", beside)
-        recorded = commit({"docs/abi/pending/selftest-turned-on.toml":
-                           f'summary = "A door."\nchange = "addition"\nturns_on = ["{SELFTEST_TURNED_ON}"]\n'})
-        status, said = asked(start, recorded)
+        status, said = said_of["recorded"]
         expect(f"--macros: the same change with the record that names it passes: {status} {said}",
                status == 0 and FAIL_PREFIX not in said)
-        apart = commit({"README.md": "apart\n"})
-        status, said = asked(recorded, apart)
+        status, said = said_of["apart"]
         expect(f"--macros: a commit that moves nothing a macro is decided by is not read: {status} {said}",
                status == 0 and "nothing that decides a capability macro moved" in said)
-        bare = commit({"scripts/lib/wz_config.py": "raise SystemExit(1)\n"})
-        git("checkout", "-q", apart)
-        status, said = asked(apart, bare)
+        status, said = said_of["bare"]
         # Red if a gate that died before it judged reads as a pass or as a refusal.
         expect(f"--macros: a commit it could not read is not judged: {status} {said}", status == 2)
 
@@ -3902,6 +4085,58 @@ def cmd_selftest() -> int:
     base, why = judge_write(None, first, 1, 1, None, released=shipped)
     expect("a first baseline is written under the source's major, with the keys --write writes",
            not why and base["major"] == 1 and tuple(base) == DOC_KEYS)
+    filed = {"a/x.h", "b/y.py", "sub/."}
+    for what, reads, started, inputs, written, said in (
+            ("what a filing reads and no more is accepted", filed, set(), ["a/**", "b/y.py", "sub/**"], {"o": ["c/z"]}, []),
+            # Red when a filing's new read is not told before the landing returns its item for it.
+            ("a path no input names is refused", filed, set(), ["a/**", "sub/**"], {}, ["'b/y.py' is read"]),
+            ("an input that names nothing read is refused", filed, set(), ["a/**", "b/*", "sub/**", "c/**"], {},
+             ["'c/**' names nothing"]),
+            # Red when a wide input puts the filings of other actions before this one.
+            ("an input that meets what another action writes is refused", filed, set(), ["a/**", "b/**", "sub/**"],
+             {"o": ["b/z.toml", "a/x.h"]}, ["'b/**' meets 'b/z.toml', which o writes"]),
+            ("a program it starts is refused", filed, {"cargo"}, ["a/**", "b/*", "sub/**"], {}, ["starts cargo"])):
+        found = input_findings(reads, started, inputs, written)
+        expect(what, len(found) == len(said) and all(word in line for word, line in zip(said, found)))
+    # What the baseline records of the same program is taken from it: 'z_told' is a function of no header.
+    noted = {**base, "functions": {"z_told": "int z_told(void)"}}
+
+    def again(header: str) -> dict:
+        return selftest_facts(header, recorded=noted)
+
+    moved = again("/* a comment */\n\n" + SELFTEST_HEADER.replace("ZEXT_ABI_REVISION 2", "ZEXT_ABI_REVISION 3")
+                  + "#define ZEXT_CAP_NEW ((uint32_t)7)\n")
+    # Red when a landing that moves the revision alone reads every declaration again, or takes a macro as recorded.
+    expect("where macros alone move, the recorded functions and types are taken and the macros read",
+           moved["functions"] == noted["functions"] and moved["types"] == base["types"] and moved["macros"]
+           == dict(sorted({**base["macros"], "ZEXT_ABI_REVISION": "= 3", "ZEXT_CAP_NEW": "= 7"}.items())))
+    # Red when a change of a declaration is told by the baseline, through whatever macro it was written.
+    for what, before, after in (("a member's type", "int32_t b;", "int64_t b;"),
+                                ("a value of a macro a declaration takes its size from", "[Z_LIMIT]", "[Z_LIMIT + 1]"),
+                                ("a macro a declaration takes its size from", "Z_LIMIT 16", "Z_LIMIT 17"),
+                                ("a function under a macro's guard", "#define Z_SHOWN 0", "#define Z_SHOWN 1")):
+        written = ("#define Z_SHOWN 0\n" + SELFTEST_HEADER + "typedef struct z_room_t { char at[Z_LIMIT]; } z_room_t;\n"
+                   "#if Z_SHOWN\nint z_shown(void);\n#endif\n")
+        noted = {**document(1, 1, [], [], selftest_facts(written)), "functions": {"z_told": "int z_told(void)"}}
+        expect(f"CONTROL: before {what} changes, the program is the recorded one", "z_told" in again(written)["functions"])
+        expect(f"a change of {what} is read of the headers", "z_told" not in again(written.replace(before, after))["functions"])
+    outside = "int z_made_here(void);\n"
+    noted = {**document(1, 1, [], [], selftest_facts('#include "outside.h"\n', outside)), "functions": {"z_told": ""}}
+    expect("and so is a declaration a package header takes over from another's",
+           "z_told" not in selftest_facts('#include "in.h"\n', included={"in.h": outside}, recorded=noted)["functions"]
+           and "z_told" in selftest_facts('#include "outside.h"\n', outside, recorded=noted)["functions"])
+    noted = {**document(1, 1, [], [], selftest_facts(SELFTEST_HEADER)), READ_FROM: None, "functions": {"z_told": ""}}
+    expect("a baseline that records no program is not taken", "z_told" not in again(SELFTEST_HEADER)["functions"])
+    valued = selftest_facts(SELFTEST_INCLUDES + "#include <stdbool.h>\ntypedef enum z_e { Z_E = 5 } z_e;\n" + "".join(
+        f"#define Z_V_{name} {text}\n" for name, text in (
+            ("LOW", "INT64_MIN"), ("HIGH", "UINT64_MAX"), ("MINUS", "-1"), ("CHAR", "'a'"), ("BOOL", "((bool)1)"),
+            ("ENUM", "((z_e)Z_E)"), ("SIZE", "sizeof(int64_t)"), ("TYPE", "int"), ("NONE", ""), ("REAL", "1.5"),
+            ("CALL", "z_nowhere(1)"), ("AFTER", "3"))))["macros"]
+    # Red when a value is told as the compiler prints its type, or one it refuses hides those after it.
+    expect("a macro is its value as an integer, and its text where it has none", valued == dict(sorted({
+        "Z_V_LOW": "= -9223372036854775808", "Z_V_HIGH": "= 18446744073709551615", "Z_V_MINUS": "= -1", "Z_V_CHAR": "= 97",
+        "Z_V_BOOL": "= 1", "Z_V_ENUM": "= 5", "Z_V_SIZE": "= 8", "Z_V_TYPE": "text int", "Z_V_NONE": "text ",
+        "Z_V_REAL": "text 1.5", "Z_V_CALL": "text z_nowhere(1)", "Z_V_AFTER": "= 3"}.items())))
     stated = {"multi_thread": True, "unstable_api": True}
     off = {**stated, "unstable_api": False}
     on = {**base, "stamp": stated}
@@ -4131,6 +4366,8 @@ def main(argv: list[str]) -> int:
             return cmd_write(args[2] if len(args) == 3 else None)
         if len(args) == 4 and args[0] == "--restate" and args[1].isdigit() and args[2] == "--reason":
             return cmd_restate(int(args[1]), args[3])
+        if args == ["--filing-reads"]:
+            return filing_reads()
         if args == ["--macros"]:
             return cmd_macros()
         if len(args) == 2 and args[0] == "--macros" and all(args[1].partition("..")[::2]):

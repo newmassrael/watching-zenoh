@@ -956,8 +956,9 @@ mod world_tests {
     }
 
     /// `count` puts of `payload` under `congestion` on `driven`'s drive thread with no step
-    /// between them: how many were taken and how many refused. Each returns at once, as a wait
-    /// there is one for a step only that thread makes; each is taken or refused with zenoh-pico's
+    /// between them: how many were taken and how many refused. Each returns with nothing waited
+    /// for, as a wait there is one for a step only that thread makes, which the world's time,
+    /// standing still, ends the run at (`StillClock::read_ns`); each is taken or refused with zenoh-pico's
     /// code for a failed send (`Z_ERR_TRANSPORT_TX_FAILED`), none taken after a refusal, as
     /// nothing drained between them; the puts whose frames the link takes at once
     /// (`frames_a_drained_link_takes`) are taken, and its send ring is passed.
@@ -967,19 +968,10 @@ mod world_tests {
         congestion: z_congestion_control_t,
         count: usize,
     ) -> (usize, usize) {
-        // A put that waited for room would take its blocking wait, a second at the least.
-        let at_once = std::time::Duration::from_millis(500);
         let held = frames_a_drained_link_takes() * OPENED_FRAME / (payload.len() + 64);
         let (mut taken, mut refused) = (0_usize, 0_usize);
         for at in 0..count {
-            let began = std::time::Instant::now();
-            let answer = put_static(driven, payload, congestion);
-            let took = began.elapsed();
-            assert!(
-                took < at_once,
-                "put {at} under {congestion:?} waited {took:?} for a step of its own thread"
-            );
-            match answer {
+            match put_static(driven, payload, congestion) {
                 Z_OK => {
                     assert_eq!(
                         refused, 0,
@@ -1016,10 +1008,6 @@ mod world_tests {
     /// where the faces share the session's lock (`WZ_COOP_VALUE_LOCKS=off`), a face's leg
     /// (`Session::put_leg`) reads its put droppable by `drops_for_room` too.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "each put is held to return within 500 ms of the clock, which the interpreter's own pace passes"
-    )]
     fn an_application_driven_put_on_a_link_that_would_block_waits_for_nothing() {
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
@@ -1064,10 +1052,6 @@ mod world_tests {
     /// for room, and by a chain past the bound cut as a blocking message's expiry, which closes
     /// the session (`tx-expiry-keeps-session` off).
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "each put is held to return within 500 ms of the clock, which the interpreter's own pace passes"
-    )]
     fn an_application_driven_chain_on_a_link_that_would_block_waits_for_nothing() {
         let chain = chain_a_drained_link_takes();
         assert!(chain.len() > OPENED_FRAME, "CONTROL: a sample past a frame");

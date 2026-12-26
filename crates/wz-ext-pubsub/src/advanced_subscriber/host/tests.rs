@@ -161,6 +161,8 @@ pub(crate) struct Script {
     legs: Mutex<usize>,
     /// Whether the engine refuses every get, as one whose table of them is full does.
     gets_refused: AtomicBool,
+    /// Whether the engine tells its columns of room for a get it refused them.
+    tells_room: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -756,6 +758,10 @@ impl wz_capi_port::SessionApi for Script {
             over: Arc::new(Mutex::new(over)),
         });
         Ok(count)
+    }
+
+    fn tells_get_room(&self) -> bool {
+        self.tells_room.load(Ordering::SeqCst)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -3214,6 +3220,183 @@ fn an_unidentified_publishers_get_the_engine_refuses_leaves_the_history_in() {
     let mut live = script.callback(0);
     live(&sample(0, 10).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "no history holds it");
+}
+
+/// Tell the column of `script`'s first subscription of a row for a get, as an engine that refused
+/// it one does, or, when `last`, that none came in time.
+fn tell_room(script: &Script, last: bool) {
+    let row = EntityRow::from_bits(script.columns.lock().unwrap()[0].0);
+    script.walk_column(row, Entry::GetRoom { last });
+}
+
+/// The keys of the gets `script`'s engine took, in the order they were asked.
+fn keys_asked(script: &Script) -> Vec<String> {
+    let gets = script.gets.lock().unwrap();
+    gets.iter().map(|get| get.keyexpr.clone()).collect()
+}
+
+/// A subscriber of late publishers on `script`, whose engine tells of room for a get.
+fn told_of_room(script: &Arc<Script>) -> Recorded {
+    script.tells_room.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    recording(script, options)
+}
+
+/// The history of a late publisher whose get found no row is owed, numbered publisher or not: what
+/// is live is held for it, one get of every publisher's history goes out once the engine tells of
+/// room, however many were refused and however often it is told, and its end hands on what was
+/// held. Turned red by a refused get whose history is given up, a debt paid once a publisher, or
+/// one paid while no row is free that is then forgotten.
+#[test]
+fn a_late_publishers_refused_history_is_asked_once_there_is_room() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    let numbered = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut sink = script.token_callback(0);
+    with_gets_refused(&script, || {
+        for (token_id, keyexpr) in [(1, numbered.as_str()), (2, "demo/data/@adv/pub/zz/7/_")] {
+            sink(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr,
+                token_id,
+            });
+        }
+        // The first sample of a source asks for what came before it, which is refused too.
+        script.callback(0)(&sample(5, 15).record());
+    });
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "an older history may still come"
+    );
+    with_gets_refused(&script, || tell_room(&script, false));
+    assert_eq!(script.get_count(), 1, "CONTROL: the startup get alone");
+    tell_room(&script, false);
+    tell_room(&script, false);
+    assert_eq!(
+        keys_asked(&script),
+        ["demo/data/@adv/**", "demo/data/@adv/**"],
+        "one get of every publisher's history"
+    );
+    assert!(delivered.lock().unwrap().is_empty(), "it is still out");
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [15]);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "nothing is owed any more");
+}
+
+/// A history no row came for in time is given up as one nobody answered: what was held for it is
+/// handed on, and no get goes out for it later. Turned red by a wait with no end, which holds a
+/// live sample for good.
+#[test]
+fn a_history_no_room_came_for_in_time_is_given_up() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    let mut sink = script.token_callback(0);
+    with_gets_refused(&script, || {
+        sink(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/data/@adv/pub/zz/7/_",
+            token_id: 1,
+        });
+        // The first sample of a source asks for what came before it, which is refused too.
+        script.callback(0)(&sample(5, 15).record());
+    });
+    assert!(delivered.lock().unwrap().is_empty(), "CONTROL: it is held");
+    tell_room(&script, true);
+    assert_eq!(*delivered.lock().unwrap(), [15]);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 1, "the startup get alone");
+}
+
+/// The startup get, refused for want of a row, is owed as a late publisher's is. Turned red by a
+/// subscriber declared while the table is full that never learns what was published before it.
+#[test]
+fn a_refused_startup_get_is_asked_once_there_is_room() {
+    let script = Script::new(1);
+    script.gets_refused.store(true, Ordering::SeqCst);
+    let (_subscriber, delivered, _misses) = told_of_room(&script);
+    script.callback(0)(&sample(5, 15).record());
+    script.gets_refused.store(false, Ordering::SeqCst);
+    assert_eq!(script.get_count(), 0, "CONTROL: the startup get is refused");
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "held for the history still owed"
+    );
+    tell_room(&script, false);
+    assert_eq!(keys_asked(&script), ["demo/data/@adv/**"]);
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [15]);
+}
+
+/// A late publisher that finds every source row busy has its history asked for by the get of every
+/// publisher's, at once where the engine has room; one that appears while that get is out is asked
+/// for again at its end, since the get may have passed its cache by. Turned red by a publisher past
+/// the table whose history is never asked for, or one lost to the get already out.
+#[test]
+fn a_late_publisher_no_source_row_is_left_for_has_its_history_asked_for() {
+    let script = Script::new(1);
+    let (_subscriber, _delivered, _misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    let rows = wz_session_core::caps::MAX_ADVANCED_SOURCES;
+    let mut sink = script.token_callback(0);
+    let mut appears = |eid: usize| {
+        sink(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: &format!("demo/data/@adv/pub/{}/{eid}/_", publisher_hex()),
+            token_id: u64::try_from(eid).expect("a small id"),
+        });
+    };
+    (1..=rows).for_each(&mut appears);
+    assert_eq!(script.get_count(), 1 + rows, "CONTROL: a get each");
+    appears(rows + 1);
+    assert_eq!(script.get_count(), 2 + rows);
+    assert_eq!(keys_asked(&script)[1 + rows], "demo/data/@adv/**");
+    appears(rows + 2);
+    assert_eq!(script.get_count(), 2 + rows, "one is out");
+    script.end_leg(1 + rows, 0);
+    assert_eq!(script.get_count(), 3 + rows, "asked again at its end");
+    assert_eq!(keys_asked(&script)[2 + rows], "demo/data/@adv/**");
+    script.end_leg(2 + rows, 0);
+    assert_eq!(script.get_count(), 3 + rows, "nothing is owed any more");
+}
+
+/// A publisher whose token the engine had no row for has its history asked for by the get of every
+/// publisher's; however many are missed while that get is out, one more is asked at its end, and
+/// none after that. A token on no publisher's key asks nothing. Turned red by a missed token that
+/// asks nothing, or by a get for each one missed.
+#[test]
+fn the_histories_of_missed_tokens_are_asked_for_by_one_get() {
+    let script = Script::new(1);
+    let (_subscriber, _delivered, _misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    let row = EntityRow::from_bits(script.columns.lock().unwrap()[0].0);
+    let missed = |keyexpr: &str| {
+        script.walk_column(
+            row,
+            Entry::TokenMissed(&LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr,
+                token_id: 1,
+            }),
+        );
+    };
+    missed("demo/other");
+    assert_eq!(script.get_count(), 1, "CONTROL: the startup get alone");
+    missed("demo/data/@adv/pub/2/7/_");
+    assert_eq!(script.get_count(), 2);
+    for at in 3..9 {
+        missed(&format!("demo/data/@adv/pub/{at}/7/_"));
+    }
+    assert_eq!(script.get_count(), 2, "one is out");
+    script.end_leg(1, 0);
+    assert_eq!(script.get_count(), 3, "one for the rest");
+    script.end_leg(2, 0);
+    assert_eq!(script.get_count(), 3, "nothing is owed any more");
+    assert_eq!(keys_asked(&script)[1..], ["demo/data/@adv/**"; 2]);
 }
 
 /// A source's job whose start its engine refuses is not taken as started: the next history end

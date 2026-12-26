@@ -53,6 +53,9 @@
 //! the values, so returning one ABI's constant from shared code would be a
 //! wrong-code bug in the other.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 /// The one cancellation token both C ABIs hand out: the port's (`wz_capi_port::cancellation`),
 /// where every engine that issues a get registers with it. Re-exported under its old path.
 pub use wz_capi_port::cancellation;
@@ -72,11 +75,8 @@ pub mod held_job;
 // This engine as the port's `SessionApi` (wz-capi-port): the face registry's own operations,
 // reached by an ABI that names no engine.
 mod engine_port;
-pub use engine_port::CoreDrive;
 pub mod faces;
 pub mod gossip;
-#[cfg(feature = "group")]
-pub mod group;
 mod handoff;
 pub mod listeners;
 pub mod node_auth;
@@ -84,8 +84,6 @@ pub mod node_policy;
 // What a zenoh config document means for an open: needs the runtime's zenoh config reader.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
-#[cfg(feature = "node-scouting")]
-pub mod scouting;
 #[cfg(feature = "node-scouting")]
 pub mod scouting_node;
 #[cfg(feature = "peer")]

@@ -4,7 +4,7 @@
 
 //! R311xk — wz<->wz session end to end over a real loopback QUIC link.
 //!
-//! The QUIC sibling of `tls_e2e`: a self-signed `localhost` cert (`rcgen`) is
+//! A self-signed `localhost` cert (`rcgen`) is
 //! loaded through the PRODUCTION `quic_config` builders (TLS-1.3 + ALPN
 //! `hq-29`), the acceptor binds a QUIC server `Endpoint` and accepts the single
 //! bidirectional stream, and the initiator dials a `quic/...` LOCATOR through
@@ -16,7 +16,7 @@
 //!
 //! ## Fully runnable (NO `#[ignore]`)
 //!
-//! Unlike `vsock_e2e`, QUIC loopback needs no special kernel support — it rides
+//! QUIC loopback needs no special kernel support — it rides
 //! ordinary UDP on 127.0.0.1, and the self-signed cert is generated in-process.
 //! So this is the fully-verified link round: the live (cid-free) QUIC dial /
 //! accept / handshake / data path all execute here.
@@ -28,6 +28,8 @@
 //! that are not). Both sides drive continuously (`None`) until the delivery is
 //! observed; the `select!` tears the drives down once it fires, bounded by a
 //! stall guard (`STALL`) that is no verdict.
+
+use wz_test_panics as _;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

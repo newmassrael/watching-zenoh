@@ -163,9 +163,14 @@ impl Drop for Connecting {
 /// host's clock and rest, so the wait for a node to come up is counted on the clock the survey
 /// runs on.
 pub(super) trait DialHost {
-    /// Open a face of the session to `locator`, for the node `node` names where it names one:
-    /// whether the session took the dial.
-    fn attach(&self, locator: &str, node: Option<NodeZid>) -> bool;
+    /// Open a face of the session to `locator`, for the node `node` names where it names one: the
+    /// number of the dial, `None` where the session took none.
+    fn attach(&self, locator: &str, node: Option<NodeZid>) -> Option<u64>;
+    /// Whether the dial `dial` has come to no end yet: its node not reached, nor its link lost.
+    fn under_way(&self, dial: u64) -> bool;
+    /// Whether a dial at `locator` would give the session a link to the node `zid` it holds none of
+    /// and dials none of itself.
+    fn wants(&self, zid: &[u8], locator: &str) -> bool;
     /// Whether the session holds an established peer of zid `zid`.
     fn reaches(&self, zid: &[u8]) -> bool;
     /// The host's clock, in microseconds.
@@ -193,12 +198,20 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    fn attach(&self, locator: &str, node: Option<NodeZid>) -> bool {
+    fn attach(&self, locator: &str, node: Option<NodeZid>) -> Option<u64> {
         match node {
             Some(node) => self.engine.attach_face_for(locator, node),
             None => self.engine.attach_face(locator),
         }
-        .is_ok()
+        .ok()
+    }
+
+    fn under_way(&self, dial: u64) -> bool {
+        self.engine.dial_under_way(dial)
+    }
+
+    fn wants(&self, zid: &[u8], locator: &str) -> bool {
+        self.engine.wants_link(zid, locator)
     }
 
     fn reaches(&self, zid: &[u8]) -> bool {
@@ -232,9 +245,12 @@ pub(super) fn connect_admitted(
 
 /// Open a face of `host`'s session to the node `hello` names, unless the session reaches it
 /// already or the Hello names no locator, which zenoh passes over too (`if hello.locators.is_empty() {`).
-/// Each locator is dialled in turn until the node is reached through one within `open_wait` of
-/// its dial on the host's clock; a dial the session refuses is passed over at once. Whether the
-/// session reaches the node once it returns.
+/// Each locator that would give the session a link to the node it holds none of is dialled in
+/// turn, waited for until its dial ends or `open_wait` of the host's clock passed: the first that
+/// reaches the node, and, in a session that holds more than one link to a peer, one for each pair of
+/// priorities and reliability after it (`Session::wants_link`). A dial the session refuses is
+/// passed over at once, and a stop ends the walk. Whether the session reaches the node once it
+/// returns.
 pub(super) fn connect(
     host: &impl DialHost,
     hello: &ScoutedHello,
@@ -253,21 +269,21 @@ pub(super) fn connect(
     // face, as upstream's dial of a scouted node (`open_transport_unicast_with_zid`).
     let node = zid_from_wire(zid);
     for locator in &hello.locators {
-        if !host.attach(locator, node) {
+        if !host.wants(zid, locator) {
             continue;
         }
+        let Some(dial) = host.attach(locator, node) else {
+            continue;
+        };
         let deadline_us = host.now_us().saturating_add(wait_us);
-        while host.now_us() < deadline_us {
-            if host.reaches(zid) {
-                return true;
-            }
+        while host.now_us() < deadline_us && host.under_way(dial) {
             if stop() {
-                return false;
+                return host.reaches(zid);
             }
             host.rest(DIAL_LOOK_MS);
         }
     }
-    false
+    host.reaches(zid)
 }
 
 #[cfg(test)]

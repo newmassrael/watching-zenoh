@@ -74,7 +74,7 @@ value). Its room is `N`, the build's bound, which is the room a region places to
 
 ### 3.3 Where a table's rows are: an associated constant
 
-Each table set that the region form lays out has a rows type already (`SessionRows<F, P>`,
+Each table set that the region form lays out has a rows type already (`SessionTableRows<F, P>`,
 `ObserverRegionRows<K, P>`, `DeclObserverRows`, `FaceRowRows`), and its description functions
 already compute each table's rows offset with `offset_of!` (`SessionTables::places` at
 `session_tables.rs` around `fn places`). D5.2 turns those offsets into associated constants of

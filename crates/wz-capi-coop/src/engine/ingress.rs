@@ -142,7 +142,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FacePeer for LinkActions<C, 
     // The zid is the peer's own bytes: one that is not a zid (empty, all zeros) names no peer, so
     // a rule naming a peer does not govern the face and a rule naming none still does.
     fn peer_zid_routing(&self) -> Option<Zid> {
-        self.peer_zid().and_then(|bytes| Zid::try_from(bytes).ok())
+        wz_router_core::face::zid_of_wire(self.peer_session_zid())
     }
 
     fn peer_username(&self) -> Option<String> {

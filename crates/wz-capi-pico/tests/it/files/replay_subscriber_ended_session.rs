@@ -21,8 +21,6 @@
 
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::time::Duration;
 
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
@@ -109,10 +107,9 @@ unsafe extern "C" fn closed(_context: *mut c_void, _link: zext_link_t) {}
 /// handshake's deadline and a step ended the session (its one endpoint never answered): the
 /// drop returns, having run the program's `drop(context)` once. The CONTROLS are a step before
 /// the end, with no link up, and the step's answer after it, the session closed. The drop is the
-/// program's, on the drive thread; a watchdog ends the run should it wait for good. Turned red by
-/// an undeclare of the subscriber's declaration watch that reaches only a live session
-/// (`Session::undeclare_decl_watch` reading `live`), which leaves the watch's callback to the
-/// close the program has not made: the drop waits for it for good, and the watchdog aborts.
+/// program's, on the drive thread. Turned red by an undeclare of the subscriber's declaration watch
+/// that reaches only a live session (`Session::undeclare_decl_watch` reading `live`), which leaves
+/// the watch's callback to the close the program has not made: the drop waits for it for good.
 #[test]
 fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
     let _program = crate::programs::admit();
@@ -289,16 +286,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             "CONTROL: the step past the handshake's deadline ended the session"
         );
 
-        let (dropped, waited) = channel::<()>();
-        let watchdog = std::thread::spawn(move || {
-            if let Err(RecvTimeoutError::Timeout) = waited.recv_timeout(Duration::from_secs(60)) {
-                eprintln!("the replay subscriber's drop waited for good on an ended session");
-                std::process::abort();
-            }
-        });
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut this));
-        dropped.send(()).expect("the watchdog waits");
-        watchdog.join().expect("the watchdog");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             1,

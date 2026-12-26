@@ -1,0 +1,16 @@
+title = "a put of a publisher declared for one node is kept as every other"
+design = "docs/design/put-link-choice.md"
+section = "12.8"
+status = "branch"
+branch = "fan-publisher-1225"
+change = "I35677fa1958b366b0d3944e0af734b7f6c49c9f1"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+after = ["LC-K10"]
+# Images MEASURED at 3e251007fc2 over main f843e6a4197: nostd -48, api -32, pdef -32, ship -80, RAM 0 in each.
+# put-gathered-fan-publisher-to MEASURED at the same two commits, instructions, threads and one thread: with neither
+# profile 71,723 to 19,227 and 70,118 to 18,022; with a key-id dictionary and write-filter-scope = link 131,861 to
+# 19,317 and 130,253 to 18,109; with each key declared and link 124,805 to 19,317 and 123,197 to 18,109. The
+# reference is 101,467 and 81,658. No other gathered put moved.
+deletes = ["the plain way refused to an addressed row at its declaration and as it is stated again", "the bit of a filter's word that said its row is addressed (NODE)"]

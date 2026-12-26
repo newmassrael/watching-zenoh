@@ -57,7 +57,8 @@ fn a_subscriber_withdrawn_by_its_origin_is_owed_its_retraction_while_it_stands()
         change_origin(&mut tables, row, Locality::Any),
         ToldChange::Again
     ));
-    tables.tell_again(row);
+    tables.untell(row);
+    owe(&mut tables, row);
     assert_eq!(
         said_to(&tables, 0),
         Some(Said::Entity(
@@ -92,7 +93,8 @@ fn a_queryable_told_another_completeness_is_owed_its_declaration_again() {
     let changed = tables.change_entity(row, complete).expect("a queryable");
     assert!(matches!(changed.told, ToldChange::Again));
     assert_eq!(changed.id, queryable.id);
-    tables.tell_again(row);
+    tables.untell(row);
+    owe(&mut tables, row);
     assert_eq!(
         said_to(&tables, 0),
         Some(Said::Entity(

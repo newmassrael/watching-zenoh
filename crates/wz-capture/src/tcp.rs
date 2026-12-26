@@ -340,6 +340,25 @@ pub enum PayloadAt {
     Container(usize),
 }
 
+/// Where bytes no message was read from yet came from
+/// ([`StreamAssembler::unread`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unread {
+    /// The capture packet that carried them; `None` when the run map no longer
+    /// says.
+    pub(crate) packet: Option<usize>,
+    /// The instant that packet stated.
+    pub(crate) at_ns: Option<u64>,
+}
+
+impl Unread {
+    /// Bytes nothing is known of any more.
+    const UNNAMED: Self = Self {
+        packet: None,
+        at_ns: None,
+    };
+}
+
 /// A segment held ahead of the stream, waiting for the bytes before it.
 #[derive(Debug)]
 struct HeldSegment {
@@ -1050,41 +1069,34 @@ impl StreamAssembler {
         self.run_at(stream_offset).and_then(|run| run.at_ns())
     }
 
-    /// The earliest instant a message not yet read off this direction can still
-    /// be stamped with, when nothing before stream offset `from` is left to
-    /// read: the least instant of the bytes `from..` the stream holds and of
-    /// every segment held ahead of a hole. `None` when there are none.
+    /// Where a message not yet read off this direction can still begin, when
+    /// nothing before stream offset `from` is left to read: the packet of every
+    /// run of the bytes `from..` the stream holds, and of every segment held
+    /// ahead of a hole.
     ///
-    /// A message is stamped by the run its first byte is in, and one may begin
-    /// at any of those bytes; a run that waited behind a hole can be older than
-    /// the one before it, so the least of them is the bound and the first is
-    /// not. A byte whose packet stated no instant, or that was trimmed, is
-    /// stamped by its reader's clock instead, which `clock` is.
-    pub(crate) fn earliest_unread_instant(&self, from: usize, clock: Option<u64>) -> Option<u64> {
-        let mut earliest: Option<u64> = None;
-        let mut offer = |at: Option<u64>| {
-            if let Some(at) = at.or(clock) {
-                earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
-            }
-        };
-        if from < self.end {
-            if from < self.discarded {
-                offer(None);
-            }
-            let first = self
-                .runs
-                .first_ending_after(from.max(self.discarded) as u64);
-            for run in self.runs.iter_from(first) {
-                if run.stream_offset as usize >= self.end {
-                    break;
-                }
-                offer(run.at_ns());
-            }
-        }
-        for held in &self.pending {
-            offer(held.at_ns);
-        }
-        earliest
+    /// A message is placed and stamped by the run its first byte is in, and one
+    /// may begin at any of those bytes; a run that waited behind a hole can be
+    /// older than the one before it, so a bound is the least of them and not the
+    /// first. A byte that was trimmed is of no packet this can name.
+    pub(crate) fn unread(&self, from: usize) -> impl Iterator<Item = Unread> + '_ {
+        let trimmed = (from < self.discarded && from < self.end).then_some(Unread::UNNAMED);
+        let first = self
+            .runs
+            .first_ending_after(from.max(self.discarded) as u64);
+        let streamed = (from < self.end)
+            .then(|| self.runs.iter_from(first))
+            .into_iter()
+            .flatten()
+            .take_while(|run| (run.stream_offset as usize) < self.end)
+            .map(|run| Unread {
+                packet: Some(run.packet_index as usize),
+                at_ns: run.at_ns(),
+            });
+        let waiting = self.pending.iter().map(|held| Unread {
+            packet: Some(held.packet_index),
+            at_ns: held.at_ns,
+        });
+        trimmed.into_iter().chain(streamed).chain(waiting)
     }
 
     /// How far the bytes `start..end` of the stream are known to be the ones

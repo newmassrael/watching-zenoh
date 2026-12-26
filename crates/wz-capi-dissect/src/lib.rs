@@ -67,6 +67,9 @@
 //! Freezing the shape would reintroduce exactly the coupling this design
 //! exists to avoid.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::ffi::{c_char, c_int, c_uint};
 use std::ffi::CString;
 
@@ -14542,6 +14545,53 @@ mod tests {
             .unwrap_or_else(|| panic!("no records array closing the document: {doc}"))
     }
 
+    /// A HANDLE AT ITS CEILING GOES ON: each call folds what arrived, and the
+    /// window says how many of its numbers are rows no longer held, a scouting
+    /// message's among them, the numbers of the flow's list and of the scouting
+    /// list lying among each other.
+    #[test]
+    fn the_values_window_of_a_full_handle_counts_the_rows_gone_and_folds_no_row_twice() {
+        let mut handle = live::LiveDissection::new(wz_capture::DissectionLimits {
+            frames_per_flow: Some(3),
+            ..wz_capture::DissectionLimits::default()
+        });
+        let any = wz_capture::filter::Filter::any();
+        let scout = scout_to_group([192, 168, 1, 5], 43210);
+        let mut stream = framed_init(&ZID_A);
+        let (mut seq, mut sent) = (1000u32, 0u64);
+        let mut cursor = 0;
+        for step in 0..12u64 {
+            for part in 0..2 {
+                let body = format!("{{\"temp\":{}}}", step * 2 + part);
+                stream.extend_from_slice(&declaring_put(5, body.as_bytes()));
+            }
+            handle.push(LINKTYPE_ETHERNET, sent, &tcp_packet(seq, &stream));
+            handle.push(LINKTYPE_ETHERNET, sent + 1, &scout);
+            seq += stream.len() as u32;
+            sent += 2;
+            stream.clear();
+            // Every third step only, so the cursor falls behind the front.
+            if step % 3 != 2 {
+                continue;
+            }
+            let doc = handle
+                .field_values_since("demo/sensor=json", "", &any, "$.temp", cursor)
+                .expect("a document");
+            let through = json_count(&doc, "through_seq") as u64;
+            // What the handle holds is the newest three of each list, and nine
+            // or ten rows were numbered since the last call.
+            assert_eq!(
+                json_count(&doc, "rows_trimmed") as u64,
+                through - cursor - 6,
+                "step {step}: {doc}"
+            );
+            assert_eq!(doc.matches("\"typed_value\":").count(), 3, "{doc}");
+            cursor = through;
+        }
+        assert_eq!(handle.values_work().restarts, 1);
+        assert!(handle.values_work().messages_folded <= cursor, "each once");
+    }
+
     /// (ABI 59) THE VALUES WINDOW WRITES EACH RECORD ONCE, A WINDOW AT A TIME,
     /// and hands back the cursor that starts the next.
     ///
@@ -14577,7 +14627,7 @@ mod tests {
                 .expect("the window answers");
             assert!(
                 doc.contains(&format!(
-                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{}}}",
+                    "\"window\":{{\"after_seq\":{after},\"through_seq\":{},\"rows_trimmed\":0,",
                     after + 1
                 )),
                 "a window of one number ends one past its cursor: {doc}"
@@ -14598,7 +14648,7 @@ mod tests {
             .expect("a window past the end answers");
         assert!(
             past.contains(&format!(
-                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last}}}"
+                "\"window\":{{\"after_seq\":{last},\"through_seq\":{last},\"rows_trimmed\":0,"
             )),
             "a window never passes the last number issued: {past}"
         );
@@ -25749,6 +25799,38 @@ mod tests {
             one_second > one_first,
             "with one memory the second round begins the planes again"
         );
+    }
+
+    /// Two readers of the values door, each its own paths and cursor: with a walk
+    /// for each the second round goes on, and with one it begins again and says so.
+    #[test]
+    fn two_selector_memories_stop_alternating_value_readers_from_beginning_again() {
+        let pcap = capture_declaring_many(&[
+            (5, br#"{"temp":1,"unit":"C"}"#.as_slice()),
+            (5, br#"{"temp":2,"unit":"C"}"#.as_slice()),
+        ]);
+        let rules = "demo/sensor=json";
+        for (n, went_on) in [(2, true), (1, false)] {
+            let h = replayed(&pcap);
+            assert_eq!(selector_memories_door(h, n), (WZ_DISSECT_OK, n));
+            let ask = |paths, after| call_field_values(h, rules, "", paths, after);
+            let first = ask("$.temp", 0);
+            assert!(first.contains("\"continued\":false}"), "{first}");
+            let last = json_count(&first, "through_seq") as u64;
+            // Ahead of the reader that follows, which is behind by one row.
+            let _ = ask("$.temp", last);
+            let behind = ask("$.unit", last - 1);
+            assert_eq!(values_records(&behind).matches("\"seq\":").count(), 1);
+            let _ = ask("$.temp", last);
+            let again = ask("$.unit", last - 1);
+            assert_eq!(
+                again.contains("\"continued\":true}"),
+                went_on,
+                "{n} walks: {again}"
+            );
+            assert_eq!(values_records(&again), values_records(&behind));
+            unsafe { wz_dissect_live_close(h) };
+        }
     }
 
     /// `wz_dissect_pcap_frame_bytes` the way C calls it. The buffer is filled

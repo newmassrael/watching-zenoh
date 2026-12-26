@@ -9,19 +9,14 @@
 
 use std::{
     future::{Future, IntoFuture},
-    sync::{Arc, Mutex, RwLock},
-    task::{Context, Poll, Wake, Waker},
+    sync::{Mutex, RwLock},
+    task::{Context, Poll, Waker},
 };
 
 /// Poll an already-ready future once, so what `into_future` of a closure gives can be seen without
 /// a runtime of either crate.
 fn ready<F: Future>(f: F) -> F::Output {
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
-    let waker = Waker::from(Arc::new(Noop));
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     match Box::pin(f).as_mut().poll(&mut cx) {
         Poll::Ready(v) => v,
         Poll::Pending => panic!("a ready future was pending"),
@@ -69,13 +64,15 @@ macro_rules! cases {
                 )
             }
 
+            /// The trait's method by its name: `Option` has one of its own, which a method call
+            /// takes in the trait's place.
             pub fn none_or() -> [bool; 4] {
                 use $core::polyfill::OptionExt;
                 [
-                    None::<u8>.is_none_or(|_| false),
-                    Some(1u8).is_none_or(|v| v == 1),
-                    Some(1u8).is_none_or(|v| v == 2),
-                    Some(0u8).is_none_or(|v| v > 0),
+                    OptionExt::is_none_or(None::<u8>, |_| false),
+                    OptionExt::is_none_or(Some(1u8), |v| v == 1),
+                    OptionExt::is_none_or(Some(1u8), |v| v == 2),
+                    OptionExt::is_none_or(Some(0u8), |v| v > 0),
                 ]
             }
 
@@ -102,6 +99,8 @@ macro_rules! cases {
                 (ok, bad, d1, d2)
             }
 
+            // A feature no crate has is what the macro is asked of.
+            #[allow(unexpected_cfgs)]
             pub fn feature_switch() -> &'static str {
                 $core::zcondfeat!("a-feature-this-crate-lacks", "on", "off")
             }
@@ -126,6 +125,8 @@ macro_rules! cases {
                 *A_DEFAULTED_CONSTANT
             }
 
+            // Upstream's `zasyncsend!` drops what its send answers, and so does wz's.
+            #[allow(unused_must_use)]
             pub async fn async_forms() -> (i32, i32, Option<u8>) {
                 let m = tokio::sync::Mutex::new(3);
                 let a = *$core::zasynclock!(m);

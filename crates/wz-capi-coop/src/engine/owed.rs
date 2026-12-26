@@ -111,6 +111,9 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
 /// spent. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
+///
+/// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
+#[repr(C)]
 pub(super) struct OwesMark {
     word: MarkCell,
     /// The Finals of the Requests the face's reads refused for want of a row, in the order
@@ -168,17 +171,26 @@ const ANSWER: MarkWord = 128;
 /// (`DirectFace::mark_owed`).
 #[cfg(wz_owes_answers)]
 const WAITS: MarkWord = 256;
-/// What a link's own bits are, which go as the row lets the link go: its session's end, and the
-/// answer its read owes.
+/// The bit of a face's mark set while the read of its link left the last fragment of a Request too
+/// long to keep in the stream (`parked::too_long`). No bit in a build that rejoins none so long.
+#[cfg(wz_owes_answers)]
+const LONG: Option<MarkWord> = if caps::REJOINS_PAST_A_STORE {
+    Some(512)
+} else {
+    None
+};
+/// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
+/// its read owes, and the Request it left in the link's stream.
 const LINKS_OWN: MarkWord = {
+    let own = OVER;
     #[cfg(feature = "interest-answer")]
-    {
-        OVER | ANSWER
-    }
-    #[cfg(not(feature = "interest-answer"))]
-    {
-        OVER
-    }
+    let own = own | ANSWER;
+    #[cfg(wz_owes_answers)]
+    let own = match LONG {
+        Some(long) => own | long,
+        None => own,
+    };
+    own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
 /// declarations it is owed, the Requests kept, the rest of an Interest's answer, and a wait for
@@ -200,15 +212,15 @@ const OWES: usize = FINAL | REPLIES | ROW;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 9;
+const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32;
 #[cfg(wz_owes_answers)]
-const TAIL_SHIFT: u32 = 12;
+const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
 #[cfg(wz_owes_answers)]
 const RING_BITS: usize = 0b111;
 /// Where the bits start that say which kept Finals are written, one a slot.
 #[cfg(wz_owes_answers)]
-const READY_SHIFT: u32 = 15;
+const READY_SHIFT: u32 = TAIL_SHIFT + 3;
 /// The ready bit of the ring's first slot; a slot's is this one shifted by the slot.
 #[cfg(wz_owes_answers)]
 const READY: usize = 1 << READY_SHIFT;
@@ -222,7 +234,11 @@ const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 #[cfg(wz_owes_answers)]
 const _: () = {
     assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
-    assert!(HEAD_SHIFT >= 9 && TAIL_SHIFT >= HEAD_SHIFT + 3 && READY_SHIFT >= TAIL_SHIFT + 3);
+    assert!(
+        (WAITS | LINKS_OWN) >> HEAD_SHIFT == 0
+            && TAIL_SHIFT >= HEAD_SHIFT + 3
+            && READY_SHIFT >= TAIL_SHIFT + 3
+    );
     assert!(DROPS_SHIFT + 4 <= usize::BITS);
 };
 
@@ -301,6 +317,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn keeps_requests(self) -> bool {
         self.0 & KEPT != 0
+    }
+
+    /// Whether the read left a Request too long to keep in the stream ([`OwesMark::tell_long`]).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn leaves_long(self) -> bool {
+        LONG.is_some_and(|long| self.0 & long != 0)
     }
 
     /// Whether the face was owed changes of the declarations ([`OwesMark::owes_told`]).
@@ -397,6 +420,20 @@ impl OwesMark {
     #[cfg(wz_owes_answers)]
     pub(super) fn keep_requests(&self) {
         self.note(KEPT);
+    }
+
+    /// Say whether the read left the last fragment of a Request too long to keep where its link holds
+    /// it: by the read, at each such fragment it comes to.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn tell_long(&self, left: bool) {
+        let Some(long) = LONG else {
+            return;
+        };
+        if left {
+            self.note(long);
+        } else if self.word().leaves_long() {
+            self.take(long);
+        }
     }
 
     /// Say the read keeps no Request of the face's link, `holds` asked after the bit is cleared
@@ -1202,6 +1239,31 @@ mod tests {
         assert!(mark.word().keeps_requests(), "and its bit set again");
         assert!(!mark.kept_none(|| false));
         assert!(!mark.word().keeps_requests(), "cleared with none held");
+    }
+
+    /// A Request left too long to keep is no answer owed, moves none of the Finals kept beside it, is
+    /// cleared by the read that takes it, and goes with the link that carried it. The CONTROL is a
+    /// new mark; a build that rejoins none so long holds no bit of it. Turned red by `LONG` laid over
+    /// the places of the Finals, or left out of `LINKS_OWN`.
+    #[test]
+    fn a_request_left_for_its_length_is_a_bit_of_its_own_and_its_links() {
+        use wz_session_core::caps::REJOINS_PAST_A_STORE;
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(!mark.word().leaves_long(), "CONTROL");
+        mark.tell_long(true);
+        assert_eq!(mark.word().leaves_long(), REJOINS_PAST_A_STORE);
+        assert!(!mark.word().owes() && !mark.word().keeps_requests());
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        assert_eq!(mark.word().leaves_long(), REJOINS_PAST_A_STORE);
+        mark.tell_long(false);
+        assert!(!mark.word().leaves_long(), "taken by its read");
+        mark.tell_long(true);
+        mark.ready_link();
+        assert!(!mark.word().leaves_long(), "gone with its link");
     }
 
     /// A mark beside what clears it, every schedule of the two threads and every stale read the

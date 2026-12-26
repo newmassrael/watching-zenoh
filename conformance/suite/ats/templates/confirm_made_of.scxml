@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The confirm of the command `seq` that made the entity of the handle `handle`.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="confirm_made_of"
+       sce:type="record:TmpUpper">
+  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+  <datamodel>
+    <data id="seq" sce:type="uint64" sce:direction="in"/>
+    <data id="handle" sce:type="uint64" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="confirm">
+      <sce:record-match>
+        <sce:specific field="sequence_number" param="seq"/>
+        <sce:specific field="result" value="ok"/>
+        <sce:specific field="handle" param="handle"/>
+        <sce:any-value-or-none field="detail"/>
+        <sce:any-value-or-none field="answer"/>
+        <sce:any-value-or-none field="timestamp_time"/>
+        <sce:any-value-or-none field="timestamp_id"/>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

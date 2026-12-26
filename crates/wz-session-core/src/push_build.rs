@@ -388,14 +388,9 @@ fn build_body_extensions<L: GrowableList<ExtEntryOwned>>(
     // bit applied below.
     #[cfg(feature = "pubsub-source-info")]
     if let Some(si) = source_info {
-        let prefix = si.zid_prefix();
-        if !prefix.is_empty() {
-            // The full-entry SSOT (header ENC_ZBUF|0x01 + ExtZbuf wrap). The
-            // empty-prefix skip stays here — a body that knows no source omits
-            // the ext. Z chain-continuation bit applied by apply_chain_z_bits
-            // below.
-            exts.push(encode_source_info_ext_entry(prefix, si.eid, si.sn)?);
-        }
+        // The full-entry SSOT (header ENC_ZBUF|0x01 + ExtZbuf wrap). Z
+        // chain-continuation bit applied by apply_chain_z_bits below.
+        exts.push(encode_source_info_ext_entry(si.zid(), si.eid(), si.sn())?);
     }
     #[cfg(not(feature = "pubsub-source-info"))]
     let _ = source_info;
@@ -756,7 +751,7 @@ pub fn build_push_literal_with_meta(
             value,
             meta.timestamp,
             meta.encoding,
-            meta.source_info.as_ref(),
+            meta.source_info,
             meta.attachment,
         )?),
     })
@@ -831,7 +826,7 @@ pub fn build_push_shm_literal(
             descriptor,
             meta.timestamp,
             meta.encoding,
-            meta.source_info.as_ref(),
+            meta.source_info,
             meta.attachment,
         )?),
     })
@@ -880,7 +875,7 @@ pub fn build_push_shm_aliased(
             descriptor,
             meta.timestamp,
             meta.encoding,
-            meta.source_info.as_ref(),
+            meta.source_info,
             meta.attachment,
         )?),
     })
@@ -917,7 +912,7 @@ pub fn build_push_aliased_with_meta(
             value,
             meta.timestamp,
             meta.encoding,
-            meta.source_info.as_ref(),
+            meta.source_info,
             meta.attachment,
         )?),
     })
@@ -945,7 +940,7 @@ pub fn build_push_del_literal_with_meta(
         extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgDel(build_msg_del_with_meta(
             meta.timestamp,
-            meta.source_info.as_ref(),
+            meta.source_info,
             meta.attachment,
         )?),
     })
@@ -979,7 +974,7 @@ pub fn build_push_del_aliased_with_meta(
         extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgDel(build_msg_del_with_meta(
             meta.timestamp,
-            meta.source_info.as_ref(),
+            meta.source_info,
             meta.attachment,
         )?),
     })
@@ -1893,10 +1888,11 @@ mod tests {
             packed_id: 5,
             schema: Some("text/plain".into()),
         };
+        let source = SourceInfo::new(&[0x01, 0x02, 0x03, 0x04], 7, 42);
         let meta = PushMetadata {
             timestamp: Some(&stamp),
             encoding: Some(encoded.view()),
-            source_info: Some(SourceInfo::new(&[0x01, 0x02, 0x03, 0x04], 7, 42)),
+            source_info: Some(&source),
             attachment: Some(b"attach"),
             qos: Some(QosLevel::from_raw(0b0001_1010)),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1946,10 +1942,10 @@ mod tests {
             // bytes resolve back to the original metadata.
             let si = crate::sample::extract_source_info(body_exts)
                 .expect("source_info round-trips through wire");
-            assert_eq!(si.zid_len, 4);
-            assert_eq!(si.zid_prefix(), &[0x01, 0x02, 0x03, 0x04][..]);
-            assert_eq!(si.eid, 7);
-            assert_eq!(si.sn, 42);
+            assert_eq!(
+                (si.zid(), si.eid(), si.sn()),
+                (&[0x01, 0x02, 0x03, 0x04][..], 7, 42)
+            );
             let att = crate::attachment::decode_attachment_ext(
                 body_exts,
                 crate::attachment::ATTACHMENT_EXT_ID_PUSH,
@@ -1982,10 +1978,11 @@ mod tests {
             packed_id: 99,
             schema: Some("ignored".into()),
         };
+        let source = SourceInfo::new(&[0xDE, 0xAD], 1, 2);
         let meta = PushMetadata {
             timestamp: Some(&stamp),
             encoding: Some(encoded.view()),
-            source_info: Some(SourceInfo::new(&[0xDE, 0xAD], 1, 2)),
+            source_info: Some(&source),
             attachment: Some(b"del-att"),
             qos: Some(QosLevel::from_raw(0x10)),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -2009,8 +2006,7 @@ mod tests {
             // Del bodies carry source_info + attachment but NOT encoding.
             assert_eq!(body_exts.len(), 2);
             let si = crate::sample::extract_source_info(body_exts).unwrap();
-            assert_eq!(si.eid, 1);
-            assert_eq!(si.sn, 2);
+            assert_eq!((si.eid(), si.sn()), (1, 2));
             // R2370 — decode at the DEL id. This test named
             // ATTACHMENT_EXT_ID_PUSH and PASSED, because the emit used the same
             // wrong id: a round trip is symmetric, so it cannot see an id that
