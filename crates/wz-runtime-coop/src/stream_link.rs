@@ -11371,6 +11371,30 @@ mod tests {
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
         }
 
+        /// A frame its stream takes nothing of on a link whose peer was told gone before the send
+        /// waited is answered the writer gone, as one told so inside its wait is: nothing makes room
+        /// for it again. The link's next frame, its Close, is still handed to the stream. CONTROL:
+        /// the send waited for nothing, and the same send on a link told a wait of nothing whose peer
+        /// is there answers no room. Turned red by a send that answers no room for a peer told gone.
+        #[test]
+        fn a_send_that_finds_no_room_once_its_peer_was_told_gone_is_answered_the_writer_gone() {
+            for (gone, cause) in [
+                (true, LinkDropCause::WriterGone),
+                (false, LinkDropCause::NoRoom),
+            ] {
+                let link = shaped(if gone { WAIT_US } else { 0 });
+                if gone {
+                    link.peer_gone();
+                }
+                assert_eq!(
+                    send_lent(&link, b"first", Some(0)),
+                    LinkSendOutcome::Dropped(cause)
+                );
+                assert_eq!(*link.pipe().room_waits.borrow(), [0], "CONTROL");
+                assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+            }
+        }
+
         /// A failure of the stream ends the link with the stream's own cause. Turned red by a write
         /// that reads a failure as a stream with no room.
         #[test]
