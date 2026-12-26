@@ -13793,6 +13793,27 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7931": {
+      "decision_summary": "The Rust API has one engine. The tokio session engine of the zenoh package, its router node, its feature and every forward of it are deleted, with zenoh-ext's; the default build runs on the cooperative engine, which every program that named no engine now gets. Four capabilities of wz's own that the tokio engine alone had are not carried across, by the owner's word of 2026-12-26, and are filed each as a capability the engine does not have yet, with a write given a time alone beside them; the queries of a session's lifetime move in a step of their own. Upstream's suite, the examples and the shipped set are measured on the one engine. The multicast group's put, the clock a session lends and the credentials of a router's configuration were settled before this step.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/session.rs: the module tokio_engine deleted (RouterEngine, RouterKeys, OpenScope, EngineClock, RouterAdminViews, AdminViews), and what it alone was told of a declared publisher.",
+        "crates/wz-zenoh, crates/wz-zenoh-ext: the feature engine-tokio and its forwards, admin_bytes_host.rs, tests/system/files/stamps.rs and tests link_gates.rs deleted.",
+        "crates/wz-runtime-tokio extauth_usrpwd_store: the change of a user while a session runs deleted.",
+        "crates/wz-ap-demo: the choice between two engines deleted.",
+        "scripts and tools/wz-verify: the engine pair of the suite, the bench tools and the gates deleted; Layers C1, C1cap and C2 take the two packages again and C1zen is gone.",
+        "docs/rounds/pending/coop-engine-has-not-yet.inventory.toml: five capabilities the cooperative engine does not have yet.",
+        "Seventy-four tests went with their engine: 26 of their promises are written anew on the simulated world or a host, 30 stood there already, and 18 judged deleted code. Two peers of a router, in six tests, are coop_engine::tests::routers::two_peers_of_a_router_reach_each_other_whichever_of_the_three_opens_first; a router on a group is wz-capi-coop tests::router_group::a_node_routes_between_its_group_and_a_client."
+      ],
+      "verification_bullets": [
+        "bx: zenoh --all-features --lib api:: 456 passed, 0 failed, and --test zenoh_system files:: 41 passed, 0 failed, 1 ignored; zenoh-ext --lib advanced_publisher:: 11 passed; wz-capi-coop --lib tests::router_role::becomes 12 passed; after the last merge of main, zenoh --lib coop_engine:: 121 passed. Clippy with every target and warnings denied: zenoh with every feature and with the cooperative engine on tcp and udp, zenoh-ext, wz-capi-coop, wz-ap-demo. A space put before the refused count in the admin tables turned the test of the router's admin bytes red. scripts/size-verdict.sh, the commit before the last merge against its merge base: nostd, pdef, api and ship +0 flash and +0 RAM."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The queries of a session's lifetime have no host node on the cooperative engine; they move next. The peers' link-state mode, the bound of load, the report of a stalled loop, the change of rules while running and a write given a time alone are filed as not on the engine yet. Five of the router's cells against upstream are unread and stay named debts. wz-runtime-tokio, wz-capi-core and the demo's tokio runs are left for the steps after. Correction to the round of the unread link: its record says no byte moved in the four images; measured, the shipped one grew 32 bytes of text and the other three none."
+      ]
     }
   },
   "inventory_entries": {
@@ -14604,6 +14625,31 @@
     "debt-coop-bare-drop-put-waits-other-builds": {
       "status": "deprecated",
       "reason": "PAID 2026-12-07 (register re-read on main 4c466326f4, tests run through bx the same day): a droppable bare put is dropped before anything of the session is taken in every threaded cooperative build: the build with a send place per face and the client-only build (6a427a0842) and the one-lock build, WZ_COOP_VALUE_LOCKS=off (45975019b5). Tests, wz-capi-coop lib under_the_pico_profile: default features (client-only, threads) 5 passed, with listen 6 passed, with WZ_COOP_VALUE_LOCKS=off and the one-lock leg's features (listen, app-transport, group, liveliness, local-subscriber, query, queryable) 8 passed. Was: a Drop put waiting behind a Block put up to wait_before_drop in the client-only and one-lock builds."
+    },
+    "debt-coop-engine-changes-no-rule-while-it-runs": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a write under a node's `config/` space changes the access rules and the downsampling of a router that is running (`WzConfig::reconfigure_interceptors`, the feature `config-mutate-runtime`). Upstream stores such a write and builds no interceptor from it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine. The storage manager's change of a running host is another thing: `wz-storage-host` has it over the Rust API, and it stays. DONE WHEN a permitted write to a simulated cooperative router denies the next sample of a key it let through, and one that is not permitted changes nothing."
+    },
+    "debt-coop-engine-does-not-bound-its-load": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a router told its share of a CPU (the demo's `--cpu-share` and `--max-data-wait`) admits no more sessions than that share serves, and one whose keepalives are served late closes its newest sessions and lowers what it admits until they are in time (`wz-runtime-tokio`'s `capacity_control` over `wz_session_core::capacity`). Upstream has none of it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine, where the rule in the session core is what a new body reads. DONE WHEN a simulated router whose keepalives are late closes its newest sessions, refuses the next one, and admits again once they are in time."
+    },
+    "debt-coop-engine-has-no-linkstate-peer-mode": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own extension: peers that route for one another over links that do not join them all, which `routing/peer/mode: linkstate` and the demo's `--peer-mode linkstate` ask of the tokio forwarder (`RouterForwarder::set_peer_region_full_linkstate`). Upstream reads the key and ignores it. The owner ruled on 2026-12-26 that it goes with the tokio engine and is built again on the cooperative one, not carried across. The graph the routers keep of each other is another thing: the cooperative router uses it and it stays. A cooperative open refuses the key by its path, and the demo's cooperative peer names this entry. DONE WHEN three cooperative peers in a line, the ends not linked, exchange a sample in the simulated world, and the refusal is gone."
+    },
+    "debt-coop-engine-reports-no-stalled-loop": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a loop that serves a node's faces and stays in one step past a bound is reported once from a thread outside it, with the step, what holds its tables and what each thread of the process waits on (`wz-runtime-tokio`'s `liveness`). Upstream has none of it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine, whose owners are the loops to watch. DONE WHEN an owner of the cooperative pool held in one step past the bound is reported with that step's name, one that rests is not, and closing the node ends the watcher's thread."
+    },
+    "debt-coop-engine-stamps-no-given-time": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a write or a queryable's reply given a time alone, the node's identity in its timestamp filled in by the session (the tokio engine's `put_at` and `delete_at` and `NodeStamp::reply_at`, which tests alone called). Upstream takes a whole timestamp from its caller, which both engines do. DONE WHEN a simulated put and a reply given a time on the cooperative engine reach their peer stamped with that time and the session's own identity."
     },
     "debt-coop-entity-link-restriction-tokio-only": {
       "status": "active",
