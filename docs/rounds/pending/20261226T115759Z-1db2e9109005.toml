@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A liveliness get of a session that answers its own gets and holds no liveliness token of its own costs what it cost before the session answered itself: the get owes the session no leg, makes no walk for tokens the session does not hold and takes the session's lock no second time, and a peer's answer to it looks for no key of the session's. The session's tables count the tokens standing, so every walk of them knows at its start that there is nothing to read. What a get is handed, and what it answers its caller, is as it was.
+'''
+changes = '''
+- crates/wz-session-core: SessionTables counts its own tokens where a row is written and where one ends; OwnTokens::len and is_empty read the count, iter stops at the last token and next_from reads no row where none stands
+- crates/wz-capi-coop: issue_get owes the session a leg only where one of its tokens stands as the get is decided; a token declared later never answered that get
+- a get the session answers itself is still counted as answered by it, whether or not it holds a token, so a link that refuses the request is no refusal of the get, as before
+- answered_by_tables takes whether a leg was issued, as the call's own answer is read, in place of asking for the session's leg by name
+- replies::own_answered asks the count before the get's row and the walk; a liveliness subscriber's history asks it too
+'''
+verification = '''
+- the engine with every feature: snapshot, liveliness, south_interest and token 132 passed; the session core's tables 321 passed with every feature
+- in the form of get-to-peer, listen, liveliness, liveliness-get, liveliness-to-self, local-queryable, query and queryable 77 passed, read before the count's last rewrite of eight lines in the session core
+- red first: the new test on the code before this work reads four takes of the session's lock where one is asked
+- clippy, all targets, warnings denied: exit 0 for wz-session-core by default and with every feature; for wz-capi-coop, whose text did not move after, read before that last rewrite
+- images against merge base e9f28af64ac, bytes of flash: nostd +0, pdef +192, api +48, ship +224; RAM +0 in each
+- land_preflight.py --tip: rc 0
+'''
+carry = '''
+- The official cells token-get, fan-token-get, stream-token-get and token-cancel are to be read again on this commit; no instruction count of them was taken here.
+- write_row carries most of the bytes (165 of pdef's 192) for one add; why the compiler lays it out so was not found.
+'''
