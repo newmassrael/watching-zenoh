@@ -7491,7 +7491,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     #[cfg(wz_ext_chains)]
     fn ext_chain_slot(&self, role: ExtChainRole) -> &R::Mutex<ExtChainBuf> {
-        &self.ext_chains[role as usize]
+        let [init_syn, init_ack, open_syn, open_ack] = &self.ext_chains;
+        match role {
+            ExtChainRole::InitSyn => init_syn,
+            ExtChainRole::InitAck => init_ack,
+            ExtChainRole::OpenSyn => open_syn,
+            ExtChainRole::OpenAck => open_ack,
+        }
     }
 
     /// R3b — install the configured Z_EXT_AUTH dispatch. The AP layer builds it
