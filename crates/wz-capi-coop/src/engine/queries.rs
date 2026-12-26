@@ -89,6 +89,29 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     }
 }
 
+/// A peer's query as each queryable it reaches is shown it, with the node at the far end of its
+/// face's link.
+struct PeerQuery<'a, 'q> {
+    query: &'a PinnedQuery<'q>,
+    #[cfg_attr(not(feature = "link-peer"), allow(dead_code))]
+    from: &'a QueryFrom,
+}
+
+impl wz_session_core::query_sink::ShownQuery for PeerQuery<'_, '_> {
+    // Out of line: an ABI's callback may show the record to its program and to its library, each in
+    // a frame of its own, and both are made by this one body.
+    #[inline(never)]
+    fn shown(&self) -> wz_session_core::query_sink::QueryRef<'_> {
+        #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
+        let mut record = self.query.record();
+        #[cfg(feature = "link-peer")]
+        {
+            record.link_peer = self.from.link_peer;
+        }
+        record
+    }
+}
+
 /// The queries of a face as its dispatch tells of their Finals. A Request its dispatch
 /// leaves owing ends there, as a walk's query ends at the walk's end
 /// (`RecordsLent::owe_query_final`): nothing of it was handed to a queryable, so no reply of it waits
@@ -196,6 +219,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &ReadRecords<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
+        #[cfg(test)]
+        self.takes
+            .projected_queries
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if let Some(request) = wz_session_core::query::pinned::project_request(record) {
             self.hand_owned_query(held, records, &request);
         }
@@ -238,8 +265,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`FinalHolds::calling`, `FinalHolds::raise`): it is let go of here, so no later call nor
     /// another query's reply waits behind it, and a reply made after this end lets go of its own.
     /// The caller ends the call.
-    // Out of line: what the callback's replies are built from lies in this frame through the call,
-    // and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
+    // Out of line: what the callback shows its program of the query lies in this frame through the
+    // call, and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
     // for it under a subscriber's callback.
     #[inline(never)]
     pub(super) fn run_peer_queryable(
@@ -248,13 +275,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         query: &PinnedQuery<'_>,
         from: &QueryFrom,
     ) {
-        #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
-        let mut record = query.record();
-        // Written into the one record, so this frame, which lies under the callback, holds no other.
-        #[cfg(feature = "link-peer")]
-        {
-            record.link_peer = from.link_peer;
-        }
         let rid = query.rid();
         // Only a build whose replies may wait for their Final raises the hold a call marks.
         const MARKS: bool = cfg!(feature = "query-replies-with-final");
@@ -262,7 +282,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane
                 .with_holds(|holds| holds.calling(from.generation, rid));
         }
-        self.ask_queryable(entity, &record, from.generation);
+        let row = wz_capi_port::QueryRow {
+            generation: from.generation,
+            rid,
+        };
+        self.ask_queryable(entity, &PeerQuery { query, from }, row);
         if MARKS
             && self
                 .plane

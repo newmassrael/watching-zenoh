@@ -6,6 +6,7 @@
 //! the take writes on either side of its slot, beside a mark of the places that keep one, which a
 //! hold of the session's lock clears.
 
+use core::borrow::Borrow;
 use core::mem::{size_of, MaybeUninit};
 use core::ptr::{slice_from_raw_parts_mut, NonNull};
 
@@ -210,11 +211,12 @@ struct Slot<const WORDS: usize> {
 ///
 /// A slot is written the first time a put is kept in it, and at zero no mark is set and the word is
 /// even, so the block a session's open takes zeroed holds puts of which none is kept and the open
-/// writes none of them (`crate::bounded::left_empty`). Laid out as declared (`repr(C)`), the marks
-/// and the word first and the slots last, so the pages of the slots are not touched until a put is
-/// kept.
+/// writes none of them (`crate::bounded::left_empty`). The slots lie in the puts, or where `S`
+/// reaches them ([`Self::over`]): apart, they are no hole among the fields an open writes. Laid out
+/// as declared (`repr(C)`), the marks and the word first, so slots that lie here are not touched
+/// until a put is kept.
 #[repr(C)]
-pub struct HeldPuts<const WORDS: usize> {
+pub struct HeldPuts<const WORDS: usize, S = PutSlots<WORDS>> {
     /// The places whose slot keeps a put. A place is marked once its slot was written.
     kept: Places,
     /// Odd while a slot is written, and two more after each keep.
@@ -222,11 +224,19 @@ pub struct HeldPuts<const WORDS: usize> {
     /// The places whose key the links name by no one id ([`Self::name_apart`]), read and written
     /// under the session's lock alone.
     apart: Places,
-    slots: [MaybeUninit<Slot<WORDS>>; FILTER_ROWS],
+    slots: S,
 }
 
+/// The slots of a session's prepared puts, one for each row of the write filters, none read before
+/// its place is marked ([`HeldPuts`]).
+#[repr(transparent)]
+pub struct PutSlots<const WORDS: usize>([MaybeUninit<Slot<WORDS>>; FILTER_ROWS]);
+
+// SAFETY: a slot's type allows any bytes, and none is read before a keep wrote it.
+unsafe impl<const WORDS: usize> ZeroEmpty for PutSlots<WORDS> {}
+
 // SAFETY: at zero no mark is set, so no slot is read, and the word is even, which is no keep under
-// way; a slot's type allows any bytes, and nothing of the puts is given back.
+// way; the slots are empty there too, and nothing of the puts is given back.
 unsafe impl<const WORDS: usize> ZeroEmpty for HeldPuts<WORDS> {}
 
 impl<const WORDS: usize> Default for HeldPuts<WORDS> {
@@ -236,19 +246,27 @@ impl<const WORDS: usize> Default for HeldPuts<WORDS> {
 }
 
 impl<const WORDS: usize> HeldPuts<WORDS> {
-    /// No put kept.
+    /// No put kept, over slots of its own.
     pub const fn new() -> Self {
+        // Zero and not left as they lie: the model checker reads what a word holds before the
+        // first store of it.
+        Self::over(PutSlots([const { MaybeUninit::zeroed() }; FILTER_ROWS]))
+    }
+}
+
+impl<const WORDS: usize, S> HeldPuts<WORDS, S> {
+    /// No put kept, over `slots`, which no other puts are kept in.
+    pub const fn over(slots: S) -> Self {
         Self {
             kept: Places::new(),
             turn: AtomicU32::new(0),
             apart: Places::new(),
-            // Zero and not left as they lie: the model checker reads what a word holds before the
-            // first store of it.
-            slots: [const { MaybeUninit::zeroed() }; FILTER_ROWS],
+            slots,
         }
     }
+}
 
-    ///
+impl<const WORDS: usize, S: Borrow<PutSlots<WORDS>>> HeldPuts<WORDS, S> {
     /// # Safety
     /// As for [`Self::keep`].
     unsafe fn put(
@@ -261,7 +279,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         reached: &FaceSlots<WORDS>,
     ) {
         let at = filter.place();
-        let Some(slot) = self.slots.get(at) else {
+        let PutSlots(slots) = self.slots.borrow();
+        let Some(slot) = slots.get(at) else {
             return;
         };
         // SAFETY: the slot lies in the puts, aligned and theirs. It is words that are stored to
@@ -392,7 +411,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         }
         // SAFETY: the place was marked with release after every word of its slot was stored, and
         // read marked with acquire, so each word loaded below was stored once at least.
-        let slot = unsafe { self.slots.get(at)?.assume_init_ref() };
+        let PutSlots(slots) = self.slots.borrow();
+        let slot = unsafe { slots.get(at)?.assume_init_ref() };
         let key = slot.key.load(Ordering::Relaxed);
         let key_len = slot.key_len.load(Ordering::Relaxed);
         let head = slot.head.load();
@@ -613,6 +633,35 @@ mod tests {
     fn a_slot_of_one_word_of_faces_is_seven_words() {
         assert_eq!(size_of::<Slot<1>>(), 56);
         assert_eq!(size_of::<Slot<2>>(), 56 + 8, "a word a word");
+    }
+
+    /// Puts over slots that lie apart are kept there and read back as those over their own are, and
+    /// take no byte for them but the handle they are reached by. Turned red by a keep or a read of
+    /// slots other than the ones the puts were made over (`HeldPuts::over`).
+    #[test]
+    fn puts_over_slots_apart_are_kept_there() {
+        use crate::placed::PlacedRef;
+        type Apart = HeldPuts<WORDS, PlacedRef<PutSlots<WORDS>>>;
+        let slots = PutSlots([const { MaybeUninit::zeroed() }; FILTER_ROWS]);
+        // SAFETY: the slots stand in this frame past every read of them, and nothing borrows them
+        // mutably.
+        let at = unsafe { PlacedRef::of_place(NonNull::from(&slots)) };
+        let puts = Apart::over(at);
+        let row = handle(3);
+        assert!(!puts.marked(row));
+        // SAFETY: one thread keeps, one put at a time, and the key outlives every read.
+        unsafe { puts.keep(row, "demo/apart", head(7), SEND, false, &reached(1, &[0])) };
+        let (kept, _) = puts.read(row, false).expect("the put kept is read");
+        // SAFETY: the key is a constant.
+        assert_eq!(unsafe { kept.text() }, "demo/apart");
+        let PutSlots(written) = &slots;
+        // SAFETY: the keep above wrote the slot of its row whole.
+        let slot = unsafe { written[row.place()].assume_init_ref() };
+        assert_eq!(slot.key_len.load(Ordering::Relaxed), "demo/apart".len());
+        assert_eq!(
+            size_of::<Apart>() + size_of::<PutSlots<WORDS>>(),
+            size_of::<HeldPuts<WORDS>>() + size_of::<usize>()
+        );
     }
 
     /// Puts at a place of zero bytes, written by nothing, hold none and keep one as those made do,

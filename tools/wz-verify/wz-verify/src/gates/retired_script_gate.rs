@@ -41,11 +41,7 @@ use crate::gates::python_selftest_layer_gate::is_main_guard;
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[
-        "scripts/lib",
-        "tools/wz-verify/retired-scripts.tsv",
-        "tools/wz-verify/wz-verify/src/gates",
-    ],
+    paths: &["scripts/lib", "tools/wz-verify/wz-verify/src/gates"],
     env: &[],
     outside: &[],
 };
@@ -58,8 +54,9 @@ pub const SELFTEST_READS: Reads = Reads {
     outside: &[],
 };
 
-/// The register of the scripts wired gates keep, from the root.
-pub const REGISTER: &str = "tools/wz-verify/retired-scripts.tsv";
+/// The register of the scripts wired gates keep, from the root. It is beside them and not in this tool's
+/// directory: the tool's binary is keyed by all that directory holds, and no build reads this.
+pub const REGISTER: &str = "scripts/lib/retired-scripts.tsv";
 const HEADER: [&str; 3] = ["script", "data", "digest"];
 const PORTS: &str = "tools/wz-verify/wz-verify/src/gates";
 

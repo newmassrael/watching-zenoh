@@ -560,6 +560,21 @@ declared and exported there too. No signature, layout or value changes.
 A change of meaning, approved by the owner's delegate, 2026-12-24: the doors name no unstable type, so a build that leaves zenoh-c's unstable API out has the binding too
 '''
 
+[[revision]]
+revision = 39
+major = 1
+records = ["timed-put-c"]
+summary = '''
+On a session whose policy `entity-timestamp-opt-in` is `on`, z_publisher_put and z_publisher_delete
+whose options state a timestamp are refused with Z_EUNAVAILABLE, and nothing is sent: zenoh-c
+declares no publisher to stamp. Until now such a write was sent with its timestamp. z_put, z_delete,
+and every session whose policy is `off`, its value where a program states none, are as they were.
+A change of meaning, approved by the owner, 2026-12-26: the policy states that a publisher that did not ask to stamp sends no time, and the door sent it:
+the refusal is what the policy already promised a program that turns it on. The approval is of
+correcting an existing public function to the right behaviour although a released library did
+otherwise, with this refusal named; it adds no function.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
