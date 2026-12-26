@@ -1811,6 +1811,10 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     out: KeyexprOut<'k>,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
+    // A whole key names no space, so its caller is answered with no call.
+    if id == 0 {
+        return Ok(suffix_opt);
+    }
     // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
     // of both spaces, built again at every caller, was most of each call's cost, and a part of the
     // pair lent apart from it kept the whole pair rebuilt in a place of the call's own. The space
@@ -1819,8 +1823,8 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     resolve_rows(arm, id, suffix_opt, &spaces.0, apart, out, home)
 }
 
-/// [`resolve_parts`] over the pair's rows and the rows of our own space apart from it:
-/// `installed`, the one the pair holds, read first, then `apart`.
+/// [`resolve_parts`] of an `id` other than `0`, over the pair's rows and the rows of our own space
+/// apart from it: `installed`, the one the pair holds, read first, then `apart`.
 // The one body every form of a wireexpr and every home of its key is resolved by, out of line and
 // over the rows of our own spaces and not their policies: the policies that keep one row (a lent
 // and a region table) share it.
@@ -1849,9 +1853,6 @@ where
     AK: KeyBacking,
     AL: crate::bounded::KeyLength,
 {
-    if id == 0 {
-        return Ok(suffix_opt);
-    }
     out.clear();
     // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
     // the own spaces.

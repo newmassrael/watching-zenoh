@@ -10950,7 +10950,7 @@ def selftest() -> int:
         expect("an example whose functions its package's config.h has on is not",
                config_off_findings(shipped_tree) == [])
         (shipped_tree / "README.md").write_text(
-            "See `examples/`, `zext.h`, `include/zenoh-pico/config.h`, `manual.md` and `docs/`.\n",
+            "See `examples/`, `zext.h`, `include/zenoh-pico/config.h`, `manual.md` and `guide/`.\n",
             encoding="utf-8")
         (shipped_tree / "RELEASE-NOTES.md").write_text("Read `include\\zext.h`.\n", encoding="utf-8")
         staged_whole = shipped_tree / "whole"
@@ -10969,7 +10969,7 @@ def selftest() -> int:
                reference_findings(staged_whole) == [])
         expect("the notes' names of files the package does not carry are found, and the rest are not",
                reference_findings(shipped_tree) == ["README.md names `manual.md`, which the package does not carry",
-                                                    "README.md names `docs/`, which the package does not carry"])
+                                                    "README.md names `guide/`, which the package does not carry"])
     # A package carries a configuration document only where its build has the capability a program
     # reads it through, so a build without the catalog carries no catalog sample nor its schema; its
     # notes list what it carries and its own check refuses a document its build has no door for.

@@ -1393,11 +1393,13 @@ impl Link {
     }
 
     /// Lower the `mark` of a link once a read left it nothing more to read: `empty`, which the
-    /// reader answers of the storage it read.
-    fn lower_if_read(&self, empty: bool, mark: Mark<'_>) {
-        if empty && !self.is_gone() {
+    /// reader answers of the storage it read. Whether the mark stands, more being there.
+    fn lower_if_read(&self, empty: bool, mark: Mark<'_>) -> bool {
+        let read = empty && !self.is_gone();
+        if read {
             mark.lower();
         }
+        !read
     }
 
     /// Whether the program would take bytes sent on the link now, or the link has ended, which the
@@ -2890,15 +2892,16 @@ impl HeldTable<'_> {
 
     /// The session reads no byte of `handle` it held ([`Self::hold_stream`]) any more, and read
     /// the oldest `read` of them. The room they lay in is free from here, which the program is
-    /// told of where it found none; the row of a link that ended meanwhile goes.
-    pub fn let_go_stream(&mut self, handle: LinkHandle, read: usize) -> Effects {
+    /// told of where it found none; the row of a link that ended meanwhile goes. Beside what is due,
+    /// whether the link holds more for the session to read now: its unread bytes, or its end.
+    pub fn let_go_stream(&mut self, handle: LinkHandle, read: usize) -> (Effects, bool) {
         let Some((link, mut dues)) = self.link_owed(handle) else {
-            return Effects::default();
+            return (Effects::default(), true);
         };
         link.let_go(read);
         link.queued = link.queued.saturating_sub(read);
         link.note_read(&mut dues);
-        link.lower_if_read(link.holds_nothing(), dues.mark);
+        let more = link.lower_if_read(link.holds_nothing(), dues.mark);
         let mut effects = Effects {
             due: link.drained_due,
         };
@@ -2906,7 +2909,7 @@ impl HeldTable<'_> {
         if link.is_done() {
             effects.absorb(self.free_if_done(handle));
         }
-        effects
+        (effects, more)
     }
 
     /// Lend the program's stack the place the next bytes of stream `handle` are received into: a
@@ -4726,14 +4729,14 @@ mod tests {
         );
         assert_eq!(held(&mut table, link), b"abc");
         assert_eq!(table.queued_bytes(link), 3, "held bytes are unread");
-        assert!(table.let_go_stream(link, 3).is_empty());
+        assert!(table.let_go_stream(link, 3).0.is_empty());
         assert_eq!(table.queued_bytes(link), 0);
         assert!(!word.marked(link));
         receive_into(next, b"de");
         let (again, _) = table.commit_place(link, next.loan, 2);
         let again = again.expect("out").expect("taken").expect("free");
         assert_eq!(held(&mut table, link), b"de");
-        let _ = table.let_go_stream(link, 2);
+        let _ = table.let_go_stream(link, 2).0;
         let _ = table.commit_place(link, again.loan, 0);
         let whole = table.lend_place(link).expect("free");
         assert_eq!((whole.at, whole.len), (first.at, 16), "read, so free");
@@ -4757,10 +4760,10 @@ mod tests {
         assert_eq!(table.commit_place(link, second.loan, 8).0, Some(Ok(None)));
         assert_eq!(table.lend_place(link), Err(InboundRefusal::Full));
         assert_eq!(held(&mut table, link), b"abcdefghijklmnop");
-        let effects = table.let_go_stream(link, 5);
+        let effects = table.let_go_stream(link, 5).0;
         assert!(effects.is_empty(), "more than half is unread");
         assert_eq!(held(&mut table, link), b"fghijklmnop");
-        let effects = table.let_go_stream(link, 3);
+        let effects = table.let_go_stream(link, 3).0;
         assert_eq!(perform(&mut table, effects).drained, [link]);
         let _ = table.drained_done(link);
         assert_eq!(table.lend_place(link).unwrap().at, first.at);
@@ -4910,7 +4913,7 @@ mod tests {
         let (next, _) = table.commit_place(link, front.loan, 13);
         assert_eq!(next, Some(Ok(None)), "three bytes are no quarter");
         assert_eq!(held(&mut table, link).len(), 13);
-        let effects = table.let_go_stream(link, 12);
+        let effects = table.let_go_stream(link, 12).0;
         assert_eq!(perform(&mut table, effects).drained, [link]);
         let _ = table.drained_done(link);
         let again = table.lend_place(link).expect("the front");
@@ -4921,12 +4924,12 @@ mod tests {
         assert_eq!(next.len, 10);
         let _ = table.commit_place(link, next.loan, 0);
         assert_eq!(held(&mut table, link), b"m");
-        let _ = table.let_go_stream(link, 1);
+        let _ = table.let_go_stream(link, 1).0;
         assert_eq!(held(&mut table, link), b"no");
         let rest = table.lend_place(link).expect("behind them");
         assert_eq!(rest.len, 14, "the storage's end is the ring's again");
         let _ = table.commit_place(link, rest.loan, 0);
-        let _ = table.let_go_stream(link, 2);
+        let _ = table.let_go_stream(link, 2).0;
         assert_eq!(table.hold_stream(link, None), StreamHold::Empty);
     }
 
@@ -4940,13 +4943,13 @@ mod tests {
         let _ = table.received(link, b"abcdef", None).unwrap();
         assert_eq!(held(&mut table, link), b"abcdef");
         let _ = table.received(link, b"gh", None).unwrap();
-        let _ = table.let_go_stream(link, 5);
+        let _ = table.let_go_stream(link, 5).0;
         let _ = table.received(link, b"ijk", None).unwrap();
         assert_eq!(table.queued_bytes(link), 6);
         let first = held(&mut table, link);
-        let _ = table.let_go_stream(link, first.len());
+        let _ = table.let_go_stream(link, first.len()).0;
         let second = held(&mut table, link);
-        let _ = table.let_go_stream(link, second.len());
+        let _ = table.let_go_stream(link, second.len()).0;
         assert_eq!([first, second].concat(), b"fghijk");
         assert_eq!(table.hold_stream(link, None), StreamHold::Empty);
     }
@@ -4971,7 +4974,7 @@ mod tests {
         let _ = table.close_done(link);
         table.withdraw(lender);
         assert_eq!(table.lent_rows(), 1, "the reader's");
-        let _ = table.let_go_stream(link, 7);
+        let _ = table.let_go_stream(link, 7).0;
         assert_eq!(table.lent_rows(), 0);
     }
 
@@ -4995,11 +4998,29 @@ mod tests {
             unsafe { core::slice::from_raw_parts(at.as_ptr(), len) },
             b"abcd"
         );
-        assert!(table.let_go_stream(link, 4).is_empty());
+        let (due, more) = table.let_go_stream(link, 4);
+        assert!(due.is_empty());
+        assert!(more, "what came in beside the hold");
         assert_eq!(held(&mut table, link), b"efgh");
-        let _ = table.let_go_stream(link, 4);
+        assert!(!table.let_go_stream(link, 4).1, "read to the last byte");
         assert_eq!(table.hold_stream(link, None), StreamHold::Empty);
         assert_eq!(table.queued_bytes(link), 0);
+    }
+
+    /// A let go tells of a link's end as of input, so its reader comes back for it, whether the row
+    /// stands yet or went with the end. Turned red by a let go that says nothing is left of a link
+    /// that is gone (`Link::lower_if_read`), and by one that says so of a handle no row has.
+    #[test]
+    fn a_let_go_of_a_link_that_ended_says_more_is_to_be_read() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::at_most(8));
+        let _ = table.received(link, b"abcd", None).unwrap();
+        assert_eq!(held(&mut table, link), b"abcd");
+        let _ = table.event(link, ProgramEvent::Closed);
+        assert!(table.let_go_stream(link, 4).1, "its end is unread");
+        assert_eq!(table.hold_stream(link, None), StreamHold::End);
+        assert!(table.let_go_stream(0, 0).1, "no link");
     }
 
     /// Bytes held count against the bound until they are let go of: a call refused beside them is
@@ -5016,15 +5037,15 @@ mod tests {
             table.received(link, b"i", None).unwrap_err(),
             InboundRefusal::Full
         );
-        let effects = table.let_go_stream(link, 3);
+        let effects = table.let_go_stream(link, 3).0;
         assert!(effects.is_empty(), "five are unread");
         assert_eq!(held(&mut table, link), b"defgh");
-        let effects = table.let_go_stream(link, 1);
+        let effects = table.let_go_stream(link, 1).0;
         assert_eq!(perform(&mut table, effects).drained, [link]);
         let _ = table.drained_done(link);
         let _ = table.received(link, b"ijkl", None).unwrap();
         assert_eq!(held(&mut table, link), b"efgh", "to the storage's end");
-        let _ = table.let_go_stream(link, 4);
+        let _ = table.let_go_stream(link, 4).0;
         assert_eq!(held(&mut table, link), b"ijkl", "and from its front");
     }
 

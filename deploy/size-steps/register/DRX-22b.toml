@@ -1,0 +1,13 @@
+title = "an undeclaration keeps what it let go of"
+design = "docs/size/steps/decl-untold.md"
+section = "2"
+status = "branch"
+branch = "drx-token-path-1226"
+change = "I674fe21ab81d290187b3d834d0172e3e35834402"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-22"]
+# A step for instructions.
+estimate = [0, 160]
+deletes = ["the owed walk of an undeclaration on a link with room"]
