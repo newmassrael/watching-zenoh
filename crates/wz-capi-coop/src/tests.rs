@@ -1800,9 +1800,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 if let Some((id, rest)) = gone
                                     .wire_expr
                                     .as_option()
-                                    .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
+                                    .map(wz_session_core::declare_ext_keyexpr::ExtKeyexpr::kept)
                                     .and_then(
-                                        wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,
+                                        wz_session_core::declare_ext_keyexpr::ExtKeyexpr::parts,
                                     )
                                 {
                                     let rest = Some(rest).filter(|rest| !rest.is_empty());

@@ -100,6 +100,8 @@ const TOKEN: DeclKind = DeclKind::Token;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 const BEFORE_EVERY_ROW: crate::wire_id::EntityId = 0;
 use crate::caps;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::declare_ext_keyexpr::ExtKeyexpr;
 #[cfg(feature = "storage-profile")]
 use crate::id_map::IdRead;
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
@@ -2095,14 +2097,14 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
-    /// (`exts` is its extension chain, `peer_keyexpr_table` the spaces it resolves against): the
+    /// (`named` is the key its extension names, `peer_keyexpr_table` the spaces it resolves in): the
     /// row's own text, taken out of the table, or `None` for an id the table never held.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn unbind_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn unbind_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        exts: Option<&'k [E]>,
+        named: Option<ExtKeyexpr<'k>>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
         composed: KeyexprOut<'k>,
     ) -> (u64, Option<crate::id_map::KeyText<P>>) {
@@ -2111,7 +2113,7 @@ impl<P: Storage> RemoteTokens<P> {
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
-                exts,
+                named,
                 peer_keyexpr_table,
                 composed,
             ) {
@@ -2124,20 +2126,20 @@ impl<P: Storage> RemoteTokens<P> {
         // Read only to find a token declared by its keyexpr, which a build without
         // `sourced-tokens` holds under the id it came by.
         #[cfg(not(feature = "sourced-tokens"))]
-        let _ = (exts, peer_keyexpr_table, composed);
+        let _ = (named, peer_keyexpr_table, composed);
         (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
     }
 
     /// The keyexpr a retraction is told under: the text `removed`, the row it unbound, held, or,
-    /// for an id the table never held, the one the retraction carries (`exts` against
+    /// for an id the table never held, the one the retraction carries (`named` against
     /// `peer_keyexpr_table`), composed in `composed`, where the build tells such a retraction
     /// (`unheld-token-retraction`). `None` when it carries none either, or the build tells none.
     /// `KeyText` is a `String` on the growable backing and a bounded buffer on the fixed one, so
     /// both are read as a `&str` and neither allocates here.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn retracted_key<'r, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn retracted_key<'r, PS: Storage, OS: Storage>(
         removed: Option<&'r crate::id_map::KeyText<P>>,
-        exts: Option<&'r [E]>,
+        named: Option<ExtKeyexpr<'r>>,
         peer_keyexpr_table: MappingSpaces<'r, PS, OS>,
         composed: KeyexprOut<'r>,
     ) -> Option<&'r str> {
@@ -2174,7 +2176,7 @@ impl<P: Storage> RemoteTokens<P> {
             // is what a PEER reaches with an id the table never held, and a
             // peer must not be able to make the registry build a `String`.
             None => crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
-                exts,
+                named,
                 peer_keyexpr_table,
                 composed,
             )
@@ -2266,7 +2268,7 @@ impl<P: Storage> RemoteTokens<P> {
                 let told = self.told_undeclared(
                     keys,
                     undecl.id,
-                    undecl.wire_expr.as_option().map(core::slice::from_ref),
+                    undecl.wire_expr.as_option().map(ExtKeyexpr::kept),
                     peer_keyexpr_table,
                     composed,
                     told,
@@ -2307,7 +2309,7 @@ impl<P: Storage> RemoteTokens<P> {
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
                 undecl.id,
-                crate::held_list::HeldList::entries(&undecl.extensions),
+                ExtKeyexpr::of_chain(crate::held_list::HeldList::entries(&undecl.extensions)),
                 peer_keyexpr_table,
                 (&mut KeyexprBuf::new()).into(),
                 told,
@@ -2368,27 +2370,27 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
     /// keyexpr the table held for the id or, for an id it never held, the one the retraction
-    /// carries (`exts` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
+    /// carries (`named` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
     /// names no key. A retraction of a token no table held changes no holder of its key
     /// ([`Holding::Unheld`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn told_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn told_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        exts: Option<&'k [E]>,
+        named: Option<ExtKeyexpr<'k>>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
         mut composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
     ) -> bool {
         let (id, removed) =
-            self.unbind_undeclared(keys, id, exts, peer_keyexpr_table, composed.lent());
+            self.unbind_undeclared(keys, id, named, peer_keyexpr_table, composed.lent());
         let holding = if removed.is_some() {
             Holding::Lost
         } else {
             Holding::Unheld
         };
-        Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, composed).is_some_and(
+        Self::retracted_key(removed.as_ref(), named, peer_keyexpr_table, composed).is_some_and(
             |key| {
                 told(
                     holding,

@@ -1959,8 +1959,7 @@ impl State {
 ///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
 fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
     if let Some(info) = sample.source_info() {
-        let (id, sn) = info.id_and_sn();
-        return Some((SourceKey::Sequenced(id), u64::from(sn)));
+        return Some((SourceKey::Sequenced(info.source_id()), u64::from(info.sn())));
     }
     sample
         .timestamp_hint()

@@ -770,7 +770,7 @@ impl SampleParts {
     /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema, its timestamp's id and
-    /// its source. A payload that lies in a counted receive buffer is not copied: the parts hold a share
+    /// its source's. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
     /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
@@ -806,7 +806,7 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::bytes),
+            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
         let lent = [
@@ -846,9 +846,9 @@ impl SampleParts {
                     (packed_id, held.map(|_| at(schema_at, schema.len())))
                 }),
                 timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
-                source_info: source_info.map(|source| {
-                    // Its bytes, as `laid` copied them.
-                    wz_session_core::sample::SourceRef::kept(at(source_at, source.bytes().len()))
+                source_info: source_info.map(|info| {
+                    let zid = at(source_at, source.len());
+                    wz_session_core::sample::SourceRef::of_parts(zid, info.eid(), info.sn())
                 }),
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
@@ -6707,15 +6707,14 @@ pub(crate) unsafe fn source_info_at(
     at: *mut z_source_info_t,
     info: wz_session_core::sample::SourceRef<'_>,
 ) {
-    let (eid, sn) = info.eid_and_sn();
     // SAFETY: the caller's.
     unsafe {
         at.write(z_source_info_t {
             _source_id: crate::entity::z_entity_global_id_t {
                 zid: crate::zid::z_id_t::from_wire(info.zid()),
-                eid,
+                eid: info.eid(),
             },
-            _source_sn: sn,
+            _source_sn: info.sn(),
         });
     }
 }
