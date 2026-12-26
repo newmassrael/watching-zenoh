@@ -198,8 +198,8 @@ impl<T, K> Change<T, K> {
 /// nothing of the walk under it.
 ///
 /// It gives at most its budget of changes written on the link, those the face holds with nothing
-/// written beside them ([`Wrote::Untold`]). An entity's retraction and that of the key it let go of are
-/// given as one where the build's links send them in one frame ([`KEY_BESIDE`]). A thing owed that
+/// written beside them ([`Wrote::Untold`]), as those it waits for its peer to be told
+/// ([`Wrote::Held`]). An entity's retraction and that of the key it let go of are given as one where the build's links send them in one frame ([`KEY_BESIDE`]). A thing owed that
 /// tells a link nothing, or names a key the tables name no more, is told to the face with nothing
 /// written. The walk ends where the link had no room or refused, where the budget is spent, or where
 /// the face is owed nothing, which the tables are told.
@@ -354,6 +354,7 @@ impl OwedWalk {
                 }
                 None
             }
+            Wrote::Held => None,
             // Not in one frame: the first is given again alone, and the walk comes to the other after it.
             Wrote::Apart if pair.is_some() => {
                 self.alone = true;

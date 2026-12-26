@@ -1547,7 +1547,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut from = 0_usize;
         // Whether the face holds the entity's own key: not where it was passed over for one.
-        let mut named = made.named;
+        let mut holds_key = made.named;
         let mut pairs = KEY_BESIDE;
         // The key the row at `from` declares, held as its message while the entity made on it is
         // read, which goes in the key's frame: one whole change is held at a time, and a key whose
@@ -1576,6 +1576,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             };
+            if key.is_none() && offer.passes_over(read, named, &change, answered) {
+                holds_key = false;
+                from = next;
+                continue;
+            }
             if key.is_none() && pairs {
                 match (&change, made.row(next)) {
                     (Delta::Keyexpr(id, text), Some(Owed::Declared(_))) => {
@@ -1598,7 +1603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Untold,
-                _ => offer.change(read, &change, key.as_ref()),
+                _ => offer.change(read, named, &change, key.as_ref(), holds_key),
             };
             key = None;
             match wrote {
@@ -2122,7 +2127,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             Some(_) => Wrote::Apart,
                             None => Wrote::Untold,
                         },
-                        Some(change) => offer.change(read, change, key.as_ref()),
+                        Some(change) if offer.passes_over(read, row, change, false) => Wrote::Held,
+                        Some(change) => offer.change(read, row, change, key.as_ref(), false),
                     };
                     let wrote = match wrote {
                         // A refusal of the row told ahead is the turn's to answer, and its telling
@@ -2152,7 +2158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 Wrote::Took
                             }
                         }
-                        Wrote::Untold | Wrote::NoRoom | Wrote::Apart => wrote,
+                        Wrote::Untold | Wrote::Held | Wrote::NoRoom | Wrote::Apart => wrote,
                     };
                     if let Some(end) = walk.wrote(tables, wrote) {
                         break end;
@@ -3812,7 +3818,8 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     Offer<'_, '_, C, L, Abi>
 {
-    /// Whether the face is told nothing of `change`, the declaration of the row `row` names: of a key expression told by match (`SessionTables::tells_by_match`), one the face was told
+    /// Whether the face is told nothing of `change`, the declaration of the row `row` names: of a
+    /// key expression told by match (`SessionTables::tells_by_match`), one the face was told
     /// already, or one its peer declared nothing for, which `answered` says it did.
     #[inline(always)]
     fn passes_over(
@@ -3836,8 +3843,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
-    /// `key` in its frame: what
-    /// the link did with it, [`Wrote::Apart`] where one frame does not hold the two.
+    /// `key` in its frame: what the link did with it, [`Wrote::Apart`] where one frame does not
+    /// hold the two.
     fn change(
         &mut self,
         read: &super::CoopTables<Abi>,
