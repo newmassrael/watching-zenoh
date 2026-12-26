@@ -25,8 +25,8 @@
 # Mbed TLS 3 (scripts/install-mbedtls.sh) in WZ_MBEDTLS_PREFIX, else under the artifact root.
 # zenoh-pico itself is built from the pinned submodule as the same build, by the runner, with cmake.
 #
-# Exit status: the runner's (0 every scenario passed, 1 one failed or was not measured, 2 a
-# refusal).
+# Exit status: the runner's (0 every scenario of the host passed, 1 the library failed one, 2 a
+# refusal, 3 none failed and one could not be measured).
 
 set -euo pipefail
 
