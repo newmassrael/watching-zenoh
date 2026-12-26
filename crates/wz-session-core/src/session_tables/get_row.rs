@@ -109,19 +109,6 @@ impl GetFate {
         matches!(self, Self::Standing | Self::Answered | Self::TimedOut)
     }
 
-    /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
-    /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
-    /// its rows go back with its retirement ([`super::SessionTables::cancel_get`]).
-    pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
-        !matches!(
-            (self, crate::policy_binding::in_build(at_deadline)),
-            (
-                GetFate::TimedOut,
-                crate::policy::HeldRepliesAtDeadline::Discard
-            )
-        )
-    }
-
     /// Whether a get of this fate may be given `next`: an answer or a deadline ends only a
     /// standing get, a stop ends any get not stopped already, and nothing makes a get stand again.
     const fn takes(self, next: Self) -> bool {

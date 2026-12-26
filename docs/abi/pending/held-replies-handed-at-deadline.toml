@@ -1,0 +1,14 @@
+summary = '''
+A get that keeps the latest reply of each key and is ended by its deadline hands its closure the
+replies it held and then drops it. It dropped the closure alone, and the replies that had come were
+lost with no word. z_get and z_querier_get are both such a get where their options state
+Z_CONSOLIDATION_MODE_LATEST, and where they state no consolidation and the parameters no time range.
+The deadline itself is told by no reply, as before, and a get ended by its last final, or of another
+consolidation, is called as before. The policy `held-replies-at-deadline`, which the build alone
+decided, is retired: a program that states it by name, through zext_config_set_policy or in a config
+document, is answered Z_ERR_CONFIG_INVALID_VALUE, as before, and its name is never given to another
+policy.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a reply that came is given to the program that asked for it, and zenoh gives it before the deadline is told.'''
+approved_by = "the owner, 2026-12-26"
