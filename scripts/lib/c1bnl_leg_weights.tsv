@@ -61,8 +61,6 @@ wz-capi-c:quic:::63e46b89 1  # wz-capi-c --features <5> quic::
 wz-capi-c:serde::tests:::7a87c73a 0  # wz-capi-c --features <1> serde::tests::
 wz-capi-c:serial:::203f4b11 0  # wz-capi-c --features <5> serial::
 wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a 0  # wz-capi-c --features <2> session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key
-wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a 0  # wz-capi-c --features <2> session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
-wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 0  # wz-capi-c --features <3> session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
 wz-capi-c:session::coop_engine::tests::admin_space:::46149011 0  # wz-capi-c --features <5> session::coop_engine::tests::admin_space::
 wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 0  # wz-capi-c --features <8> session::coop_engine::tests::admin_space::
 wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 2  # carried from wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa (the leg before it was renamed)
@@ -220,7 +218,11 @@ wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 0  # WZ_COOP_VALUE_LO
 wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf 1  # wz-capi-coop --features <4> tests::atomic_tx::through_the_gate::
 wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 0  # wz-capi-coop --features <4> tests::atomic_tx::through_the_gate::size::
 wz-capi-coop:tests::best_matching:::757ebee7 2  # wz-capi-coop --features <6> tests::best_matching::
+wz-capi-coop:tests::calls_beside_a_loss:::3de47024 41  # wz-capi-coop --features <4> tests::calls_beside_a_loss::
 wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 32  # wz-capi-coop --features <21> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 16  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <4> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 40  # wz-capi-coop --features <3> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf 16  # wz-capi-coop --features <1> tests::calls_beside_a_loss::
 wz-capi-coop:tests::compression:::259c0c9b 0  # wz-capi-coop --features <3> tests::compression::
 wz-capi-coop:tests::compression:::f1feef17 0  # wz-capi-coop --features <9> tests::compression::
 wz-capi-coop:tests::congestion:::21519900 18  # wz-capi-coop --features <1> tests::congestion::

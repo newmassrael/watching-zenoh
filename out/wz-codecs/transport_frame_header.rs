@@ -1,8 +1,16 @@
-// SCE-MAP: transport_frame_header:26 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 04593fd97b94e5519915efb7228cd26d8eec95f75f215f69e32917423c01b4ce
+// source: transport_frame_header.scxml
+// SCE-MAP: transport_frame_header.scxml:26 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x04593fd97b94e551;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -172,7 +180,7 @@ unsafe impl<S: TransportFrameHeaderStated> ::sce_forge_runtime::table::TableType
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x04593fd97b94e551,
                 codec: "transport_frame_header",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -730,7 +738,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFrameHeaderPa
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x04593fd97b94e551,
                 codec: "transport_frame_header",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -862,14 +870,15 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportFrameHeaderWalk {
 
 impl<'f, H: TransportFrameHeaderHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportFrameHeaderWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportFrameHeaderView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportFrameHeaderView::read_into_with(_r, _out, _h);
     }
 }
 
-/// How the scan of a chain of `TransportFrameHeader` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `TransportFrameHeader` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct TransportFrameHeaderHeldWalk;
 
@@ -889,8 +898,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportFrameHeaderHeldWalk {
 
 impl<'f, H: TransportFrameHeaderHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportFrameHeaderHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportFrameHeaderView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = TransportFrameHeaderView::read_with_inline(_r, _h);
     }
 }
 
@@ -969,20 +978,20 @@ impl<'a> TransportFrameHeaderView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns: the view its one
-    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
-    /// `Err`, `_out` holds what the reads made of the frame and is not to be
-    /// read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
         Self::read_with(cursor, &mut ())
     }
@@ -990,49 +999,15 @@ impl<'a> TransportFrameHeaderView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The view's default is read into by [`Self::read_into_with`], the one
+    /// body of a view that holds a body (docs/adr/0227, amendment of
+    /// 2026-12-13), so no second copy of the body is printed here.
     /// A body on the build's hot path reads the same body by
     /// [`Self::read_with_inline`], held in place (docs/adr/0140).
     pub fn read_with<H: TransportFrameHeaderHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
-        // Streaming decode (SSOT selection: `needs_streaming`).
-        // The positional `raw[byte_off]` path is valid only when every
-        // field's absolute offset is fixed at codegen time; this branch
-        // handles every codec where it is not — present-if-gated fields
-        // (runtime presence), VLE / repeat / TLV-chain / embed fields
-        // (runtime width), string fields (UTF-8 decode), and a fixed field
-        // after a variable-length payload (offset depends on the payload
-        // length). Each field reads its own bytes from the reader and
-        // consumes exactly what it read. Per-field `is_repeat` /
-        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
-        // every other field flows through `present_if_decode_stmt`, whose
-        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let header = {
-            let raw = cursor.take_array::<1>();
-            raw[0]
-        };
-        let sn = cursor.read_vle_u64();
-        #[allow(clippy::needless_late_init)]
-        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
-        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [::sce_forge_runtime::codec::Maybe::none()];
-        if (header & 0x80u8) != 0 {
-            let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
-            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
-        } else {
-            extensions = None;
-        }
-        let [_kept_qos] = _slots_extensions;
-        Self {
-            header,
-            sn,
-            extensions: extensions.into(),
-            qos: _kept_qos,
-        }
-
+        let mut _out = Self::default();
+        Self::read_into_with(cursor, &mut _out, _hook);
+        _out
     }
 
     /// [`Self::read_with`] held in place where it is called: the same body,
@@ -1057,18 +1032,18 @@ impl<'a> TransportFrameHeaderView<'a> {
             raw[0]
         };
         let sn = cursor.read_vle_u64_inline();
+        let mut _kept_qos: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>> = ::sce_forge_runtime::codec::Maybe::none();
+        let mut _slots_extensions: [&mut ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [&mut _kept_qos];
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
-        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
-            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryHeldWalk, _, 0>(_hook, cursor, TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE_RULE, &mut _keep);
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
-        let [_kept_qos] = _slots_extensions;
         Self {
             header,
             sn,
@@ -1085,16 +1060,55 @@ impl<'a> TransportFrameHeaderView<'a> {
     }
 
     /// [`Self::read_with`] into `_out`, the place the caller names
-    /// (docs/adr/0227): the view its one read builds, stored whole. On a
-    /// refusal `_out` holds what the reads made of the frame and is not to
-    /// be read.
-    ///
-    /// The view holds no body: it is a value of a few words, and its value read
-    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
     /// 2026-12-13).
-    #[inline(always)]
+    /// Each entry the view keeps of a chain is kept by the walk in its field
+    /// of `_out`, made none first (docs/adr/0227, amendment of 2026-12-22).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
     pub fn read_into_with<H: TransportFrameHeaderHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        *_out = Self::read_with(cursor, _hook);
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = cursor.take_array::<1>();
+            raw[0]
+        };
+        let sn = cursor.read_vle_u64();
+        _out.qos = ::sce_forge_runtime::codec::Maybe::none();
+        let mut _slots_extensions: [&mut ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [&mut _out.qos];
+        #[allow(clippy::needless_late_init)]
+        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        if (header & 0x80u8) != 0 {
+            let _rest = cursor.rest();
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_FRAME_HEADER_EXTENSIONS_SITE_RULE, &mut _keep);
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
+        } else {
+            extensions = None;
+        }
+        _out.header = header;
+        _out.sn = sn;
+        _out.extensions = extensions.into();
+
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
@@ -1211,7 +1225,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportFrameHeaderVi
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x04593fd97b94e551,
                 codec: "transport_frame_header",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

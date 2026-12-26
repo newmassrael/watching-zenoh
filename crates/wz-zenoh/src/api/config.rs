@@ -1307,9 +1307,7 @@ mod tests {
         let member = r#"{ dictionary: [ { id: 40, key: "lab/rig" }, { id: 41, key: "lab/rig/alpha" } ],
                           links: [ { locator: "tcp/192.0.2.7:7447", form: "literal" } ] }"#;
         let expected = KeyIdsAtOpen {
-            ids: Some(std::sync::Arc::new(
-                KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
-            )),
+            ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
             links: vec![("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Literal)],
         };
         let read = Config::from_json5(&format!(

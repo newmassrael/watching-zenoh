@@ -47,10 +47,21 @@ use crate::ffi::guarded;
 use crate::prelude::*;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_UNSUPPORTED;
-#[cfg(feature = "shared-key-ids")]
-use crate::result::Z_ERR_OVERFLOW;
 #[cfg(feature = "key-wire-forms")]
 use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
+#[cfg(feature = "shared-key-ids")]
+use crate::result::{Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+
+/// Where the block of a dictionary a document states is taken: its place in the process's pools,
+/// where the build has one.
+#[cfg(all(feature = "config-document", feature = "key-wire-forms"))]
+pub(crate) const DICTIONARY_DOOR: &wz_session_core::shared_key_ids::BlockDoor = {
+    #[cfg(all(feature = "shared-key-ids", feature = "os-host", any(unix, windows)))]
+    let door = crate::process_pool::DICTIONARY_DOOR;
+    #[cfg(not(all(feature = "shared-key-ids", feature = "os-host", any(unix, windows))))]
+    let door = wz_session_core::shared_key_ids::BlockDoor::HEAP;
+    door
+};
 
 /// The config behind a loaned handle, or `None` for a null one.
 ///
@@ -74,7 +85,8 @@ unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigS
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, a NULL array with entries, or a NULL key;
 /// `Z_EINVAL` for a key that is not UTF-8 or not a canonical key expression, an id of 0, and
-/// an id or a key named twice. A refused call leaves the config as it was. How many entries the
+/// an id or a key named twice; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has no room for the
+/// dictionary. A refused call leaves the config as it was. How many entries the
 /// session may hold is its `MAX_SHARED_KEY_IDS`, which the config's document may state, so
 /// `z_open` judges it (`admit_at_open`).
 ///
@@ -116,9 +128,10 @@ pub unsafe extern "C" fn zext_config_set_key_ids(
         }
         match KeyIds::new(entries) {
             Ok(dictionary) => {
-                state.beside_mut().key_ids.ids = Some(alloc::sync::Arc::new(dictionary));
+                state.beside_mut().key_ids.ids = Some(dictionary);
                 Z_OK
             }
+            Err(KeyIdsRefused::NoRoom) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
             Err(_) => Z_EINVAL,
         }
     })
@@ -198,12 +211,7 @@ pub(crate) fn admit_at_open(
         Some(beside) => beside.key_ids.over(document),
         None => document,
     };
-    at_open
-        .forms_under(policy)
-        .map_err(|refused| match refused {
-            KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
-            _ => Z_EINVAL,
-        })?;
+    at_open.forms_under(policy).map_err(form_refused)?;
     #[cfg(feature = "shared-key-ids")]
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
@@ -211,6 +219,21 @@ pub(crate) fn admit_at_open(
     #[cfg(not(feature = "shared-key-ids"))]
     let _ = limits;
     Ok(at_open)
+}
+
+/// [`admit_at_open`] of a config that states no key ids: the session's form alone is judged.
+#[cfg(feature = "key-wire-forms")]
+pub(crate) fn admit_none(policy: &SessionPolicy) -> Result<(), ZResult> {
+    wz_session_core::shared_key_ids::check_open(policy.key_wire_form(), false).map_err(form_refused)
+}
+
+/// The code of a key-wire form the open refuses.
+#[cfg(feature = "key-wire-forms")]
+fn form_refused(refused: KeyIdsRefused) -> ZResult {
+    match refused {
+        KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
+        _ => Z_EINVAL,
+    }
 }
 
 /// See the twin with the capability. A build without the forms names keys as upstream does and no other
@@ -267,7 +290,7 @@ mod tests {
         );
         let held = of(&state)
             .ids
-            .as_deref()
+            .as_ref()
             .expect("the config holds the dictionary");
         assert_eq!(held.key_of(41), Some("lab/rig/alpha"));
         assert_eq!(held.id_of("lab/rig"), Some(40));
@@ -345,7 +368,7 @@ mod tests {
             Z_ERR_NULL
         );
         assert_eq!(
-            of(&state).ids.as_deref().and_then(|held| held.key_of(41)),
+            of(&state).ids.as_ref().and_then(|held| held.key_of(41)),
             Some("lab/rig/alpha"),
             "a refused call leaves the dictionary handed before"
         );
@@ -372,9 +395,7 @@ mod tests {
             Err(Z_EINVAL),
             "an endpoint stated shared needs the dictionary too"
         );
-        state.beside_mut().key_ids.ids = Some(alloc::sync::Arc::new(
-            KeyIds::new([(40, "lab/rig")]).expect("valid"),
-        ));
+        state.beside_mut().key_ids.ids = Some(KeyIds::new([(40, "lab/rig")]).expect("valid"));
         assert_eq!(admits(&state, KeyWireForm::Shared), Ok(()));
         assert_eq!(admits(&state, KeyWireForm::Declared), Ok(()));
         assert_eq!(
@@ -388,14 +409,34 @@ mod tests {
         );
     }
 
+    /// A config that states no key ids is judged by the session's form alone, as its empty tables
+    /// are. Turned red by a form one judgement refuses and the other admits, or by another code.
+    #[test]
+    fn a_config_of_no_key_ids_is_judged_as_its_empty_tables_are() {
+        let state = ConfigState::default();
+        assert!(!state.states_tables());
+        for form in [
+            KeyWireForm::Declared,
+            KeyWireForm::Literal,
+            KeyWireForm::OnUse,
+            KeyWireForm::Shared,
+        ] {
+            assert_eq!(
+                admit_none(&policy_of(form)),
+                admits(&state, form),
+                "{form:?}"
+            );
+        }
+    }
+
     /// The dictionary is held to the session's `MAX_SHARED_KEY_IDS`: one entry past it is
     /// refused with the code `z_open` answers, and at it the open holds the dictionary.
     #[test]
     fn the_open_refuses_a_dictionary_past_the_sessions_limit_by_its_code() {
         let mut state = ConfigState::default();
-        state.beside_mut().key_ids.ids = Some(alloc::sync::Arc::new(
+        state.beside_mut().key_ids.ids = Some(
             KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha"), (42, "lab/beta")]).expect("valid"),
-        ));
+        );
         let declared = policy_of(KeyWireForm::Declared);
         let mut limits = SessionLimits::defaults();
         if limits.select_max_shared_key_ids(Quota::at_most(2)).is_err() {
@@ -425,9 +466,7 @@ mod tests {
     #[cfg(feature = "config-document")]
     fn document_key_ids() -> KeyIdsAtOpen {
         KeyIdsAtOpen {
-            ids: Some(alloc::sync::Arc::new(
-                KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
-            )),
+            ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
             links: alloc::vec![("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Literal)],
         }
     }
@@ -452,6 +491,26 @@ mod tests {
             ),
             Ok(document_key_ids()),
             "the document's dictionary makes the shared form admissible"
+        );
+    }
+
+    /// A document's dictionary takes nothing of the program's heap: it lies in its place in the
+    /// process's pools, so a config is handed one with every allocation refused. Turned red by a
+    /// dictionary read into memory of the heap.
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn a_documents_dictionary_takes_nothing_of_the_heap() {
+        const LISTED: &CStr = cr#"{ zext: { "key-ids": {
+            dictionary: [ { id: 7, key: "placed/one" }, { id: 5, key: "placed/two" } ] } } }"#;
+        let mut state = ConfigState::default();
+        // Another test's dictionary may hold the place for a moment.
+        let placed = (0..1 << 16)
+            .any(|_| crate::test_heap::refused(|| hand_document(&mut state, LISTED)) == Z_OK);
+        assert!(placed);
+        let read = state.policies.document_key_ids().expect("handed");
+        assert_eq!(
+            read.ids.as_ref().and_then(|ids| ids.key_of(5)),
+            Some("placed/two")
         );
     }
 
@@ -501,7 +560,7 @@ mod tests {
             &SessionLimits::defaults(),
         )
         .expect("the door's ids");
-        let held = at_open.ids.as_deref().expect("a dictionary");
+        let held = at_open.ids.as_ref().expect("a dictionary");
         assert_eq!(held.key_of(7), Some("lab/other"));
         assert_eq!(
             held.key_of(40),

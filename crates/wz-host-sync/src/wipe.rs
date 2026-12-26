@@ -14,11 +14,21 @@ pub fn wipe(bytes: &mut [u8]) {
     wipe_room(unsafe { core::slice::from_raw_parts_mut(at, len) });
 }
 
-/// Overwrite `room` with zeros, whatever of it was ever written.
+/// Overwrite `room` with zeros, whatever of it was ever written: a word at a time but for the bytes
+/// before the first whole one and past the last.
 pub fn wipe_room(room: &mut [MaybeUninit<u8>]) {
-    for byte in room {
-        // SAFETY: a live, writable byte; volatile, so the store is kept.
-        unsafe { core::ptr::write_volatile(byte, MaybeUninit::new(0)) };
+    // SAFETY: bytes that promise no value, seen as words that promise none.
+    let (before, words, after) = unsafe { room.align_to_mut::<MaybeUninit<usize>>() };
+    zero_each(before, 0);
+    zero_each(words, 0);
+    zero_each(after, 0);
+}
+
+/// Overwrite each of `cells` with `zero`.
+fn zero_each<T: Copy>(cells: &mut [MaybeUninit<T>], zero: T) {
+    for cell in cells {
+        // SAFETY: a live, writable cell; volatile, so the store is kept.
+        unsafe { core::ptr::write_volatile(cell, MaybeUninit::new(zero)) };
     }
 }
 
@@ -39,5 +49,26 @@ mod tests {
         wipe_room(&mut room);
         // SAFETY: every byte was written above.
         assert!(room.iter().all(|byte| unsafe { byte.assume_init() } == 0));
+    }
+
+    /// Wherever the bytes start and however many they are, each of them is a zero and none beside
+    /// them is touched. Turned red by a wipe that rounds either end to a word.
+    #[test]
+    fn a_wipe_ends_at_its_bytes_wherever_they_lie_in_a_word() {
+        const ROOM: usize = 3 * size_of::<usize>();
+        for start in 0..size_of::<usize>() {
+            for end in start..=ROOM {
+                let mut bytes = [0xa5u8; ROOM];
+                wipe(&mut bytes[start..end]);
+                for (at, byte) in bytes.iter().enumerate() {
+                    let wiped = (start..end).contains(&at);
+                    assert_eq!(
+                        *byte,
+                        if wiped { 0 } else { 0xa5 },
+                        "{start}..{end} at {at}"
+                    );
+                }
+            }
+        }
     }
 }

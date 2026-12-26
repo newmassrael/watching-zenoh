@@ -1,0 +1,24 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "reassembly_slot",
+  "source_hash": "4507e63c6181ac6af80d86ec5b78e3264c9b5b6635c6fbfbcc9c477e334ac073",
+  "states": [
+    "Empty",
+    "Receiving",
+    "Complete",
+    "TimedOut",
+    "Aborted"
+  ],
+  "events": [
+    "codec.error",
+    "fragment.drop",
+    "fragment.last",
+    "fragment.more",
+    "fragment.ooo",
+    "reassembly.timeout",
+    "slot.evict",
+    "slot.release",
+    ""
+  ]
+}

@@ -1637,13 +1637,14 @@ impl StreamSocket for AppStreamSocket {
         Ok(Some(unsafe { HeldInput::over(run) }))
     }
 
-    fn let_go_input(&self, read: usize) {
+    fn let_go_input(&self, read: usize) -> bool {
         let handle = self.held.handle;
-        let due = self
+        let (due, more) = self
             .held
             .transport
             .with(|table| table.let_go_stream(handle, read));
         self.held.transport.perform(due);
+        more
     }
 
     fn shutdown(&self) {
@@ -5344,7 +5345,6 @@ mod tests {
     /// A batch the program handed in is lent to the session where the link's queue holds it, and
     /// stays as it was while the callback hands the next in, which is read after it. Turned red by
     /// a read into the link's buffer, and by a queue let go of before the callback returned.
-    #[cfg(not(feature = "app-link-lend"))]
     #[test]
     fn a_batch_handed_in_is_read_where_the_queue_holds_it() {
         use crate::session_drive::SessionDatagramLink as _;
@@ -5381,7 +5381,6 @@ mod tests {
     /// are those the end of the queue's storage cuts. Turned red by a batch lost or read twice
     /// at the cut, by a buffer that reads on past the batch it was given (`StreamFlow::room_end`),
     /// and by a program told full and never told it drained.
-    #[cfg(not(feature = "app-link-lend"))]
     #[test]
     fn only_a_batch_cut_at_the_queues_end_is_copied() {
         use crate::session_drive::SessionDatagramLink as _;
@@ -5442,9 +5441,10 @@ mod tests {
         let links = AppLinks::new(session(&transport, 64));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let mut stack = Stack::of(&script, &transport);
-        let first = stack.place.unwrap().at;
+        let mut places = Vec::new();
         for n in 0..6u8 {
             let at = stack.place.expect("a place is free at every commit").at;
+            places.push(at.as_ptr() as usize);
             stack.receive(&framed(&[n; 9]));
             let mut lent = None;
             assert!(link
@@ -5455,20 +5455,49 @@ mod tests {
             assert_eq!(lent, Some((written, vec![n; 9])));
             assert!(!link.pump().recv_with(&mut |_| panic!("one was sent")));
         }
-        assert!(
-            stack.place.unwrap().at == first || stack.place.unwrap().len == 32,
-            "a front of the two"
-        );
+        let first = places[0];
+        assert_eq!(places[..5], [0, 11, 22, 33, 44].map(|at| first + at));
+        assert_eq!(places[5], first, "nine bytes behind are no quarter of 64");
     }
 
-    /// Receives that fill each place to its end, as a peer that never pauses makes them, are read
-    /// in order, each batch whole, and the only batches copied are those cut at a place's end: one
-    /// a place at the most. Turned red by a batch lost or read twice at a cut, by a buffer that
-    /// reads on past the batch it was given (`StreamFlow::room_end`), whose batches are then all
-    /// copied, and by a program told full and never told it drained.
+    /// A session done with a batch is told what its stack handed in while it read it, and hands on;
+    /// what comes in once none was left is the next receive's to find. Turned red by a table that
+    /// answers the let go of a link as it stood before the hold (`HeldTable::let_go_stream`), by a
+    /// socket that drops the answer (`AppStreamSocket::let_go_input`), and by a let go that leaves
+    /// the mark down over what came in behind it.
     #[cfg(feature = "app-link-lend")]
     #[test]
-    fn receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end() {
+    fn a_session_done_with_a_batch_is_told_what_came_in_meanwhile() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 256));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        stack.receive(&framed(&[1; 9]));
+        let first = link.pump().next_unit().expect("a batch came in");
+        stack.receive(&framed(&[2; 9]));
+        let second = link.pump().unit_after(first).expect("the second is held");
+        // SAFETY: the link stands, and the unit is over below.
+        assert_eq!(unsafe { second.bytes() }, [2; 9]);
+        assert_eq!(link.pump().unit_after(second).err(), Some(false));
+        assert!(!link.pump().holds_input());
+        stack.receive(&framed(&[3; 9]));
+        assert!(link.pump().holds_input(), "marked behind the let go");
+        let third = link.pump().next_unit().expect("the third came in");
+        // SAFETY: as above.
+        assert_eq!(unsafe { third.bytes() }, [3; 9]);
+        link.pump()
+            .unit_over(third, crate::session_drive::AfterUnit::Passed);
+    }
+
+    /// Receives that fill the queue to its storage's end, as a peer that never pauses makes them,
+    /// are read in order, each batch whole, and the only batches copied are those cut at that end.
+    /// Turned red by a batch lost or read twice at a cut, by a buffer that reads on past the batch
+    /// it was given (`StreamFlow::room_end`), whose batches are then all copied, and by a program
+    /// told full and never told it drained.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn receives_that_fill_the_queue_copy_only_the_batch_cut_at_its_end() {
         use crate::session_drive::SessionDatagramLink as _;
         const BOUND: usize = 1024;
         const BATCH: usize = 98;
@@ -5486,7 +5515,6 @@ mod tests {
             assert!(turns < BATCHES * 10, "stands still after {read}");
             stack.drained();
             sent += stack.receive(&wire[sent..]);
-            sent += stack.receive(&wire[sent..]);
             let mut next = link.pump().next_unit();
             while let Some(unit) = next {
                 // SAFETY: the link stands, and the unit is over below.
@@ -5496,24 +5524,62 @@ mod tests {
                     copied += 1;
                 }
                 read += 1;
-                next = link.pump().unit_after(unit);
+                next = match link.pump().unit_after(unit) {
+                    Ok(unit) => Some(unit),
+                    Err(more) => {
+                        assert_eq!(more, link.pump().holds_input(), "after {read}");
+                        None
+                    }
+                };
             }
         }
         assert_eq!(sent, wire.len());
         assert!(!link.pump().holds_input(), "read to the last byte");
-        let (place, unit) = (BOUND / 2, BATCH + 2);
-        let ends = (1..).map(|n| n * place).take_while(|end| *end < wire.len());
-        let cut = ends.filter(|end| end % unit != 0).count();
-        assert_eq!(cut, 94, "CONTROL: the places' ends that lie in a batch");
+        let ends = (1..).map(|n| n * BOUND).take_while(|end| *end < wire.len());
+        let cut = ends.filter(|end| end % (BATCH + 2) != 0).count();
+        assert_eq!(cut, 47, "CONTROL: the storage's ends that lie in a batch");
         assert_eq!(copied, cut);
     }
 
-    /// A batch longer than both places arrives over as many receives as it takes and is read whole
+    /// Receives of any length, each batch read as the stack goes on with the next, are read in
+    /// order wherever a run lent or the storage ends. Turned red by a run lent over bytes held, by
+    /// a rest passed over that is read, and by a batch cut between two runs that is lost.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn receives_cut_anywhere_are_read_in_order_while_the_stack_goes_on() {
+        use crate::session_drive::SessionDatagramLink as _;
+        const BATCHES: usize = 400;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 256));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        let batch_of =
+            |n: usize| -> Vec<u8> { (0..n % 53 + 1).map(|i| (n * 7 + i) as u8).collect() };
+        let wire: Vec<u8> = (0..BATCHES).flat_map(|n| framed(&batch_of(n))).collect();
+        let (mut sent, mut read, mut turns, mut full) = (0usize, 0usize, 0usize, 0usize);
+        while read < BATCHES {
+            turns += 1;
+            assert!(turns < BATCHES * 10, "stands still after {read}");
+            stack.drained();
+            let to = wire.len().min(sent + turns * 31 % 97 + 1);
+            sent += stack.receive(&wire[sent..to]);
+            full += usize::from(stack.place.is_none());
+            link.pump().recv_with(&mut |batch| {
+                assert_eq!(batch, batch_of(read), "batch {read}");
+                read += 1;
+            });
+        }
+        assert_eq!(sent, wire.len());
+        assert!(!link.pump().holds_input(), "read to the last byte");
+        assert!(full > 0, "CONTROL: the stack found none free");
+    }
+
+    /// A batch longer than the queue arrives over as many receives as it takes and is read whole
     /// from the link's buffer. Turned red by a cut part that holds its place while the rest finds
     /// none, which stands still.
     #[cfg(feature = "app-link-lend")]
     #[test]
-    fn a_batch_longer_than_every_place_is_collected_in_the_links_buffer() {
+    fn a_batch_longer_than_the_queue_is_collected_in_the_links_buffer() {
         use crate::session_drive::SessionDatagramLink as _;
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 7));
@@ -5547,8 +5613,8 @@ mod tests {
         // SAFETY: the link stands, and the unit is over below.
         lent.push(unsafe { unit.bytes() }.as_ptr());
         assert!(link.pump().unit_over(unit, AfterUnit::Keep));
-        assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "the other place");
-        assert!(stack.place.is_none(), "neither place is free");
+        assert_eq!(stack.receive(&framed(b"ghijkl")), 8, "behind it");
+        assert!(stack.place.is_none(), "none is free");
         assert!(link.pump().holds_input());
         assert!(link.pump().recv_with(&mut |unit| {
             assert_eq!(unit, b"abcdef");

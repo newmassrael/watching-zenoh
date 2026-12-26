@@ -6,8 +6,9 @@
 //! object pools (`zext_object_pool_*`) and a session's region of the program's memory
 //! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
-//! (`zext_encoding_get_parts`), a closed key set (`zext_config_set_key_set`) and the memory the TLS
-//! library starts on (`zext_tls_memory_*`), each with what the fuzzer writes.
+//! and name (`zext_encoding_get_parts`, `zext_encoding_name`), a closed key set
+//! (`zext_config_set_key_set`) and the memory the TLS library starts on (`zext_tls_memory_*`), each
+//! with what the fuzzer writes.
 //!
 //! Input: the operations, each a unit behind its two-byte little-endian length whose first byte
 //! chooses it and whose rest are its arguments:
@@ -625,6 +626,21 @@ fn encoding(text: &[u8]) {
         parts.schema_len,
         parts.schema
     );
+    // A text makes an encoding or none at all, and the door is not to be asked of none.
+    if rc == Z_OK {
+        // SAFETY: a live encoding.
+        let name = unsafe { zext_encoding_name(z_encoding_loan(&owned)) };
+        assert_eq!(name, parts.mime, "encoding_name");
+        if !name.is_null() {
+            // SAFETY: the door states a static C string.
+            let named = unsafe { core::ffi::CStr::from_ptr(name) };
+            assert_eq!(
+                named.count_bytes(),
+                parts.mime_len,
+                "encoding_name: its end"
+            );
+        }
+    }
     if !parts.mime.is_null() {
         // SAFETY: the door states the text's bytes, static.
         let mime = unsafe { core::slice::from_raw_parts(parts.mime.cast::<u8>(), parts.mime_len) };

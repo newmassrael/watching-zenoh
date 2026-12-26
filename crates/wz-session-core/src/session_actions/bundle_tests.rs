@@ -6075,8 +6075,8 @@ mod heap_past_the_budget {
 /// stop fragment (`tx-fragment-credit`) the chain ends with it, whatever the queue's policy, as
 /// zenoh's queue ends every chain it cuts; a build without it ends the chain at the fragment that
 /// did not leave, as zenoh-pico's does. A fragment no slot is lent for is not sent, nor is a stop
-/// in its place, and the next frame of the conduit carries its sequence number, so the reliable
-/// ring has no gap.
+/// in its place, and toward a peer that reads the markers of a chain the next frame of the conduit
+/// carries its sequence number, so the reliable ring has no gap.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "codec-push",
@@ -6200,10 +6200,35 @@ mod chain_cut_without_a_stop_fragment {
         session_crediting(link, false)
     }
 
-    /// An established session over `link`, whose queue credits its fragments as `credits` says.
+    /// An established session over `link`, whose queue credits its fragments as `credits` says and
+    /// whose peer reads the start and stop markers of a chain.
     fn session_crediting(
         link: &Arc<CuttingLink>,
         credits: bool,
+    ) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
+        established(link, credits, crate::extpatch::CURRENT_PATCH)
+    }
+
+    /// An established session over `link` with a peer of the patch level `patch`, whose queue does
+    /// not credit its fragments.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    fn session_at(
+        link: &Arc<CuttingLink>,
+        patch: u8,
+    ) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
+        established(link, false, patch)
+    }
+
+    /// An established session over `link` with a peer of the patch level `patch`, whose queue
+    /// credits its fragments as `credits` says.
+    fn established(
+        link: &Arc<CuttingLink>,
+        credits: bool,
+        patch: u8,
     ) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let mut params = params();
@@ -6211,6 +6236,7 @@ mod chain_cut_without_a_stop_fragment {
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
                 .expect("the heap has room");
+        actions.fact_negotiated_patch(|level| *level = Some(patch));
         actions.enter_established();
         actions
     }
@@ -6543,6 +6569,90 @@ mod chain_cut_without_a_stop_fragment {
         assert_eq!(
             records, 2,
             "the peer reads the frame's put and the second chain's, rejoined whole"
+        );
+    }
+
+    /// A chain cut once some of it left is never joined with the chain after it by a peer that reads
+    /// no start marker (patch level 0), which staged the first chain's part and appends whatever
+    /// fragment carries the next number, as zenoh does
+    /// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`) and
+    /// zenoh-pico (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`): two puts of one key and one length would read
+    /// as one of a value neither carries. The number of the fragment that did not leave is taken, so
+    /// the peer finds the cut. Where the build sends the stop fragment, on the number after it, that
+    /// fragment empties what the peer staged and the next chain is read whole; without it the peer
+    /// loses the next chain with the cut one, as it does behind a chain zenoh-pico cuts. Turned red by
+    /// a cut that gives the number back.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_peer_that_reads_no_start_marker_joins_no_two_chains() {
+        use wz_codecs::msg_put::MsgPutExtensionsHas0x12 as Inline;
+        use wz_codecs::push::PushViewVariant;
+
+        use crate::driver_loop::IterationEvent;
+
+        /// The longest message the peer's buffers take, past the two batches of a chain.
+        const CAP: usize = 1 << 13;
+
+        let link = CuttingLink::new(1, usize::MAX);
+        let actions = session_at(&link, crate::extpatch::NO_PATCH);
+        let long = chain_len(&actions);
+        let send = |fill: u8| {
+            let key = crate::named_key::NamedKey::literal("home/chain").expect("a key");
+            let send = super::super::SendAs {
+                reliable: true,
+                express: false,
+                priority: Priority::DEFAULT,
+            };
+            actions.send_plain_put_qos(key, &alloc::vec![fill; long], None, send)
+        };
+        assert_eq!(send(0x5a), Some(Ok(())), "a droppable chain, cut");
+        let cut = link.held();
+        assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
+        link.free();
+        assert_eq!(send(0xa5), Some(Ok(())), "the next chain leaves whole");
+        assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
+
+        let (peer, mut engine) = open_peer(&actions);
+        peer.kernel_peer().read_chains_at(crate::extpatch::NO_PATCH);
+        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
+        let mut face = crate::face_rejoin::FaceRejoin::<
+            2,
+            CAP,
+            crate::chain_staging::OwnStaging<2, CAP>,
+        >::new(crate::chain_staging::OwnStaging::over(&cells, 2));
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut read = Vec::new();
+        for unit in link.sent.lock().expect("the sends").iter() {
+            crate::drive::dispatch_datagram_in(
+                crate::drive::LentDatagram::bytes(unit),
+                crate::drive::ReadFor::new(&*peer, peer.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                &mut face,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if let IterationEvent::InPlace(record) = event {
+                        let push = record.push().expect("a push");
+                        let PushViewVariant::CodecZenohMsgPut(put) = &push.body else {
+                            panic!("a put");
+                        };
+                        let Inline::NotHas0x12 { payload, .. } = &put.extensions_has_0x12 else {
+                            panic!("a value in one piece");
+                        };
+                        read.push(payload.into_inner().to_vec());
+                    }
+                },
+            );
+        }
+        let whole = usize::from(cfg!(feature = "tx-fragment-credit"));
+        assert!(
+            read == alloc::vec![alloc::vec![0xa5; long]; whole],
+            "a value of the next chain alone, behind a stop fragment"
         );
     }
 
@@ -9942,7 +10052,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, KeyWire, LinkKeys};
         let (actions, _link) = bundle();
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
         let mut wire = KeyWire::Literal;
         let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
@@ -9984,7 +10094,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, LinkKeys};
         use core::sync::atomic::Ordering;
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
         actions.enter_established();
         actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
@@ -10048,7 +10158,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, LinkKeys};
         use core::sync::atomic::Ordering;
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
         actions.enter_established();
         actions.keep_no_keyexprs();

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The two linters Layer 0 runs: the release of each and the SHA-256 of its linux x86_64 archive. This
+# file is the one place either is written; every reader parses it and none keeps a copy:
+#
+#   * .github/workflows/nightly.yml   -- the job that runs Layer 0, through GITHUB_ENV
+#   * scripts/install-shellcheck.sh   -- the shellcheck of a host
+#   * bx.toml                         -- the same as a tool a machine has to hold
+#   * scripts/run-ci.sh               -- which release Layer 0 says a host differs from
+#   * scripts/lib/image_lock.py       -- both, for the build image
+#
+# No workflow, since bx makes a tool anew when a file its install reads moves, and a workflow moves
+# every day for reasons of its own. A line is KEY=VALUE with nothing after it. Expect new findings of
+# a moved release, in the scripts' lint and in actionlint's SC* checks, which run this shellcheck.
+ACTIONLINT_VERSION=1.7.12
+ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+SHELLCHECK_VERSION=0.11.0
+SHELLCHECK_SHA256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6

@@ -113,8 +113,8 @@ jobs:
         # R3009 — `libxml2-dev` is gone from this list. The SCE pin of that
         # round removed the XML toolchain from the forge runtime's build
         # script, so `libxml` is no longer in the `crates` workspace that
-        # `--workspace` builds, and this job does not run `xtask`, the one
-        # workspace that still reaches it. `pkg-config` stays, as on every job
+        # `--workspace` builds, and this job does not build SCE's generator,
+        # which alone still reaches it. `pkg-config` stays, as on every job
         # (`ci.yml`'s `ci` job gives the reason). `scripts/lib/apt_package_census.py`
         # reads this file too, in both directions: it reds if a job reaching
         # the probe loses either package, and if a job that does not reach it

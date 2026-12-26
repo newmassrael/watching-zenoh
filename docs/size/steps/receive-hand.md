@@ -17,9 +17,9 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
 | R1 | a batch read in its stream's place, by the receive that reads a buffer | 64 in the lent form (`placed-reads`) alone (M) | built (section 6) |
 | R2-1 | the copy of a program's stream bytes from its link's queue to the link's buffer, where nothing is lent | 58 (E, section 8) | built, not measured |
-| R2-2 | the two places of the lent form, which read as the queue does | - | not begun (section 8) |
+| R2-2 | the two places of the lent form, which read as the queue does, and the three bodies a batch handed in passed | 134, and 8 to 14 lines of L1 (E, section 8.4) | built, not measured |
 
-B2, B4-2 and R2-2 are what this table still owes. R1 and R2 change no body of a build without a program's
+B2 and B4-2 are what this table still owes. R1 and R2 change no body of a build without a program's
 transport, so none of the cells below moves by them.
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
@@ -186,9 +186,19 @@ line makes. The lent form has none of it.
 |---|---|---|
 | R2-1 | a build that lends nothing reads a bounded stream's queue in place: `HeldTable::hold_stream` answers the ring's oldest run, `let_go_stream` consumes what was read of it | the copy out of the queue for every batch but one the storage's end cuts |
 | R2-2 | the lent form hands its stack the free run of the same ring, and reads by the same two functions | `app_link_table/places.rs` whole, `Link::push_placed`, `admit_placed`, `half_of`, the second answer of `has_room_again` |
+| R2-3 | the let go of a run answers whether the link holds more, and the walk reads that answer | the asks of the link after a let go: `input_held` in `unit_after` and `receive_placed`, `holds_input` of the walk's two receives |
 
 - **What is held is unread.** The bytes under the session's hand count against the bound until they are let go
   of, so a program told full is told by the let go that makes the room, and no push writes over them.
+- **The window while a callback reads**, in the bytes the session keeps past the program's stack: 2,050 at the
+  zenoh-pico preset (`APP_LINK_QUEUE_BYTES`), what the callback reads counted, so 2,050 less that is free to the
+  program meanwhile. zenoh-pico keeps one buffer of a batch, 2,048
+  (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_zbuf_make(zbuf_size)`), and reads nothing more
+  from its socket until the callback returns. Before R2-1 the batch lay in the link's own buffer and the whole
+  bound was free. A program whose stack keeps nothing it is refused, and tells its peer at once, therefore holds a
+  blocking put of two fragments until the callback returns; one that keeps a batch, as a socket does, does not
+  (`puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends`). The link's buffer is idle while a
+  batch is read where it lies: giving the queue its storage would free the whole bound again at no RAM.
 - **A batch the storage's end cuts** is copied into the link's buffer whole, as each batch was. Of batches of b
   bytes one in C / b is.
 - **A stream with no bound** keeps the copy: its queue moves as it grows, under a reader's hand. Whether it is made
@@ -210,4 +220,66 @@ is 79 and the bytes (M, `link-reads-into-the-place.md` section 1); the hold and 
 | a stream with no bound, a datagram | nothing | 0 |
 
 The four images build no program's transport or hold its text at 0 growth; no session holds a byte more, and the
-queue's storage is what it was. The first measurement checks the 58, and R2-2 is not begun on the estimate.
+queue's storage is what it was. The first measurement checks the 58.
+
+### 8.4 R2-2: one ring, one free run, two doors
+
+A run of free bytes lies behind what the ring holds (`RxRing::behind`). The copying door writes the program's bytes
+there and the lending door hands the program's stack the run; both count the bound and the free storage by
+`Link::room`, and the reader takes the oldest run by `HeldTable::hold_stream` whichever door brought it.
+
+| rule | what holds it |
+|---|---|
+| a run lent is a quarter of the bound or more, as the header promises | `Link::lend_next`; the state walk of `a_run_lent_lies_behind_what_is_held_after_any_calls` |
+| where less is left behind, the storage's front is lent and the rest passed over until the reader comes by it | `RxRing::end`, the one word the ring gained |
+| a stream read down to half has such a run, so the drained of a refused program is told there and nowhere else is room asked for | `Link::note_read`; the model's `ReadDownHasRun` |
+| a call that copies is refused as it was: too long for the bound, beside a loan, or with no room now | `Link::take_in` |
+
+**What a batch handed in passes** (instructions and lines of L1, one thread, the deployment profile, at 7164e81da2b
+for the keys and fa15374d30a for the segments, M; the form after, E):
+
+| body | instructions | gathered-keys-4 | gathered-segments-ts |
+|---|---:|---:|---:|
+| `zext_transport_received` | 60 | 4.0 | 5.4 |
+| `HeldTable::received_meta` | 99 | 5.7 | 7.5 |
+| `Link::admit` | 34 | 3.6 | 4.0 |
+| `Link::push` | 51 | 4.9 | 6.0 |
+| `RxRing::push` | 65 | 4.5 | 5.1 |
+| sum | 309 | 22.7 | 28.0 |
+| after: the door and `received_meta`, the room and the copy in its own body | 175 | 14 | 14 to 16 |
+
+**What the ring costs where a stack is lent its receive.** With two places a reader that keeps up was lent the same
+two fronts. The ring lends behind the last byte, and a loan is out whenever the reader is done, so the ring does not
+start over: the receives of such a stack go through the whole storage, `C` / 64 lines a lap, one line and the bytes'
+own of L1 a batch where the two fronts were warm. A stack that hands its bytes in by the copying door starts over at
+each batch read to its end and stays at the front. The cells of the lent form read this in their L1 data misses; no
+official cell lends. Preferring the front once the head is past a quarter would bound the walk, and is not built.
+
+**State.** A link of a build that lends holds the ring's `end` and the loan's name and length where it held two
+places of two words each, their order and their loan; one that does not lend holds what it held.
+
+### 8.5 R2-3: the let go says what the link holds
+
+A batch that ends its place asked its link three times whether more is to be read: the link itself as it read on, the
+walk after the take, and each of them the table's word through the socket and the link's own buffer. The table knows it
+as it takes the bytes back, under the lock it holds: `HeldTable::let_go_stream` answers it beside what is due, the socket
+hands it on (`StreamSocket::let_go_input`), and `unit_after` and `LinkSession::take_input_now` carry it to the walk in what a take leaves (`TakeRest`).
+
+| what it answers | who says it |
+|---|---|
+| more is unread, or the link's end is | the mark the let go left standing (`Link::lower_if_read`) |
+| a link whose pool is dry reads none of it | `StreamFlow::reads_unread` |
+| a unit kept, a record left, a buffer read part-way | `unit_over`, whose answer the take dropped before |
+| a take that found nothing, a walk that serves the session's time and takes nothing | the link, asked once, as before |
+
+**What comes in behind the let go** is the next walk's. The mark is raised by whoever hands it in, so the step's report
+and the reader's wait find it as they find what comes in behind a walk. What the program hands in while a record of the take
+is with it lies before the let go, and the same walk reads it.
+
+| body, a batch in one thread at bf85ecadf2c (M) | instructions | lines of L1 run | after (E) |
+|---|---:|---:|---|
+| `StreamFlow::input_held` | 50, two asks | 4 | not run for a batch that ends its place |
+| `LinkBody::holds_input` | 2 | 1 | not run |
+| `AppStreamSocket::let_go_input` | 84 | 8 | stays, with one word more in its answer |
+
+The sum is 50 instructions and 5 lines a batch (E). The link's framing, the plain sockets and the datagram links ask as they did.

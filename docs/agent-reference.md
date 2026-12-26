@@ -69,7 +69,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   for main that reaches the host outside its crate's `tests/system` and did not on main (1g), the
   pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
-  as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
+  as its row of `scripts/lib/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
   no crate's tests waiting on the host outside the
@@ -113,11 +113,11 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
   back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
   reads, in the set
-  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first, in
-  one build a landing, whether what it put together of files its item and main never had in one
-  tree compiles (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
+  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
+  whether the C interface compiles with every feature a host holds at once, and what a landing put
+  together of files its item and main never had in one tree (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
-  line names each red gate. `[checks.postsubmit-legs]`
+  line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
   those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
   round the other lanes that the hosted night does not run, the longest unjudged first
@@ -482,8 +482,8 @@ building it again; both doors still grade its stamp against the tree. A
 entry to have it built again. `bx.toml`'s `[view] shared` names the
 `sce-codegen` part so the slots of a build machine share it. The landing's
 regeneration takes no program from a store and compiles none: bx makes each once
-for the fleet (`[actions.sce-codegen]`, `[actions.codec-gen]`, `[actions.xtask]`)
-and lays it in the copy.
+for the fleet (`[actions.sce-codegen]`, `[actions.xtask]`) and lays it in the
+copy.
 
 ### Attributing a kit image's size change
 

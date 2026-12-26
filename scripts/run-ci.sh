@@ -17,7 +17,7 @@
 #
 # R311y710 — the SC2317 half of this directive is RETIRED. R311y707 added it
 # because shellcheck 0.9.0 (a developer's apt) emits SC2317 across this file's
-# dispatch while 0.11.0 (the pin ci.yml installs) does not, and a permanently
+# dispatch while 0.11.0 (the pin CI installs) does not, and a permanently
 # red lane is a lane nobody reads. Measured at the pin this round: SC2317 fires
 # ZERO times here, so the directive was suppressing nothing and costing a live
 # check. What replaces it is `scripts/install-shellcheck.sh` plus the version
@@ -3007,15 +3007,13 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
-    # the pin, it suppressed exactly zero findings -- and a developer running
+    # the version out of scripts/lint-binaries.pins), the SC2317 directive is
+    # GONE -- measured at the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
-        pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
-            head -1 | grep -oE '"[^"]+"' | tr -d '"')"
+        pinned_sc="$(sed -n 's/^SHELLCHECK_VERSION=//p' "$repo_root/scripts/lint-binaries.pins")"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
             echo "  Layer0 NOTE: shellcheck $have_sc on PATH, CI installs $pinned_sc." \
@@ -3497,10 +3495,9 @@ layer_b_verify_codegen() {
 #
 # R3009 -- the clause is true now. The SCE pin of that round dropped the XML
 # toolchain from the forge runtime's build script, and the same `cargo tree`
-# finds no `libxml` in the `crates/` workspace at all. It survives in `xtask`,
-# the codegen driver, which is a workspace of its own, so libxml2 is needed to
-# RUN this layer and to regenerate `out/**`, and by nothing that only builds or
-# tests.
+# finds no `libxml` in the `crates/` workspace at all, nor in `xtask`'s: the
+# pinned `sce-codegen` this layer runs links it, so libxml2 is needed to build
+# that and to regenerate `out/**`, and by nothing that only builds or tests.
 #
 # This gate keeps the
 # committed tree honest: regenerate it via the xtask codegen SSOT, then
@@ -3510,17 +3507,15 @@ layer_b_verify_codegen() {
 # generated code behind a heavy generator.
 #
 # Skips gracefully (like Layer B) when the codegen toolchain is absent:
-# the xtask pulls sce-build -> libxml (native libxml2), so a dev box
-# without libxml2 cannot regenerate. CI Linux has libxml2 (it builds
-# sce-codegen for Layer B), so the gate runs there.
+# sce-codegen links libxml2, so a dev box without it cannot regenerate. CI
+# Linux has it, so the gate runs there.
 layer_b2_regen_diff() {
     if [[ $SKIP_CODEGEN -eq 1 ]]; then
         _runci_skip not-asked "Layer B2 SKIP (--skip-codegen)"
         return 0
     fi
-    # The statechart/buffer-pool regen leg shells the vendored sce-codegen
-    # binary (the codec leg uses sce-build in-process), so this lane's verdict
-    # is only as good as that binary's provenance.
+    # Every leg of the regeneration runs the vendored sce-codegen binary, so
+    # this lane's verdict is only as good as that binary's provenance.
     #
     # This used to read `[[ ! -x <bin> ]] && SKIP`, and outsource freshness with
     # the comment "In a full run-ci, Layer B builds + freshness-checks the
@@ -3537,26 +3532,13 @@ layer_b2_regen_diff() {
         2) _runci_skip environment "Layer B2 SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer B2 FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
-    # Build the xtask first; a libxml2-absent box fails here -> SKIP, not FAIL
-    # (the gate is a maintainer freshness check, not a consumer build step).
-    # R311y889 (open-debt item 362) — the SKIP says WHY. This discarded both
-    # streams, so "toolchain absent?" was a GUESS printed as a diagnosis, and a
-    # real break in the xtask read exactly like a box without libxml2. A
-    # should-run lane that skips is the burn; a skip whose reason is unreadable
-    # is that burn with the evidence removed.
-    local xtask_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-build.log"
-    mkdir -p "$(dirname "$xtask_log")"
-    if ! cargo build --manifest-path xtask/Cargo.toml --quiet >"$xtask_log" 2>&1; then
-        _runci_skip environment "Layer B2 SKIP (xtask build failed — libxml2/sce-build toolchain absent?)"
-        echo "  ── what the build said, so the guess above can be checked ──"
-        wz_build_evidence "$xtask_log" 20
-        return 0
-    fi
     # R311y756 — KEEP WHAT IT SAID. This discarded both streams and printed four
     # words, so a failure carried no evidence and learning anything meant running
     # it again — the shape guard rule F2 exists for, inside this repo's own gate.
     # MEASURED: on a build host B2 failed here and the log held nothing but
-    # `xtask regen errored`; the cause could not be read at all.
+    # `xtask regen errored`; the cause could not be read at all. The run
+    # compiles the xtask, which needs no libxml2, so a build that fails is a
+    # failure and never an absent toolchain.
     local regen_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-regen.log"
     mkdir -p "$(dirname "$regen_log")" 2>/dev/null || true
     if ! cargo run --manifest-path xtask/Cargo.toml --quiet -- regen \
@@ -4457,6 +4439,8 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The program that hands a lane the forms of those tables, over tables of its own.
+    _runci_leg lane_forms.selftest -- python3 scripts/lib/lane_forms.py --selftest
     # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
@@ -6121,11 +6105,12 @@ layer_c0_test_discipline() {
     _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --check
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
-    # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
-    # dissect_schema::RENAMED). Where origin/main is not in the clone the check says so. An item is
+    # the last landing before this commit holds that this tree lost or changed is refused (a moved field is
+    # renamed in dissect_schema::RENAMED). A clone that holds no landing is told so. origin/main is no such
+    # base: after a landing it is the commit judged, which lost nothing of its own. An item is
     # held to the main it lands on before it is submitted (land_preflight.py, gate `facts`).
     _runci_leg publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --selftest
-    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check origin/main
+    _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- bash scripts/wz-verify.sh publish_selector_paths --check "$(python3 scripts/lib/abi_register.py --landed-before)"
     # The stats golden's provenance line against the oracle's lock (round 3976 moved the pin and the
     # golden kept its old versions; Layer E17 is where that showed, hosted and a build later).
     _runci_leg zenoh_stats_golden.header-selftest -- bash scripts/wz-verify.sh zenoh_stats_golden --header-selftest
@@ -13603,13 +13588,20 @@ layer_c1ch_capi_c_config_surface() {
         "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
     # What the engine under the library carries is what the library names, which only a graph of the
     # library's own features says: Layer C1's workspace build turns the engine's features on for its
-    # other members, so these two are ignored there and run here, in the crate's default. A leg
-    # each: a leg fails when its name selects no test, and one leg of both would pass on either.
+    # other members, so these two are ignored there and run here: in the crate's default, which names
+    # neither, and in one build that names both. A leg each: a leg fails when its name selects no
+    # test, and one leg of both would pass on either.
     _runci_leg engine-carries-the-router-the-library-names -- _runci_guarded_test "C1ch the Router the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
         session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
     _runci_leg engine-closes-as-the-library-names -- _runci_guarded_test "C1ch the lease's Close the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
+    _runci_leg engine-carries-the-router-named -- _runci_guarded_test "C1ch the Router, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
+        session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
+    _runci_leg engine-closes-as-named -- _runci_guarded_test "C1ch the lease's Close, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
         session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
     local drop_in_forms form_name form_args
     drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""
@@ -16353,6 +16345,14 @@ layer_c1br_uring_fixed_buffers() {
         cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
         stream_link::ring_selection:: udp_pipeline::ring_selection::
+    # The datagram receive counted by the allocator with the dial half on the ring, and the control
+    # that counts the ring's worker: a leg of C1bnl compiles the ring in on a machine that may give
+    # none, where the dialed links are read through tokio and the control has no worker to count.
+    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
+    _runci_leg datagram-receive-allocation --after memlock-provision -- \
+        _runci_guarded_test "C1br datagram receive allocation" cargo test -p wz-runtime-tokio \
+        --features runtime-tokio-uring,transport-link-udp \
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
     # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
     # gates, and nothing selected a `reassembly`-without-transport build until
@@ -28488,8 +28488,9 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}an_open_announces_the_origin_its_original_does_on_wz_and_on_the_original"
+    _runci_leg router -- _runci_fixture zenohd
     wz_test_args wz-integration-tests link_lease_twice_and_diff
-    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
+    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original"
@@ -28497,7 +28498,7 @@ layer_c1cc_api_compat_c() {
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_member_leaves_its_group_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_member_leaving_tells_its_group_on_wz_and_on_the_original_that_does"
     wz_test_args wz-integration-tests droppable_twice_and_diff
     _runci_leg a-best-effort-put-is-dropped-as-its-original-drops-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a best-effort put is dropped as its original drops it" \
         cargo test -p wz-integration-tests \
@@ -30949,7 +30950,7 @@ layer_vcov_coverage() {
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg coverage_floor_gate.selftest -- bash scripts/wz-verify.sh coverage_floor_gate --selftest
     _runci_leg declared --after verify_plan.selftest,coverage_floor_gate.selftest -- bash scripts/wz-verify.sh coverage_floor_gate --declared
-    _runci_leg measure --after verify_plan.selftest -- bash scripts/verify.sh coverage
+    _runci_leg measure --after verify_plan.selftest -- bash scripts/verify-coverage.sh
     _runci_leg coverage_floor_gate --after coverage_floor_gate.selftest,declared,measure -- bash scripts/wz-verify.sh coverage_floor_gate --check "$out/export.json" --summary-out "$out/summary.json" --uncovered-out "$out/uncovered.txt"
     _runci_legs_close
 }

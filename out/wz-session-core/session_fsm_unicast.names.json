@@ -1,0 +1,41 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "session_fsm_unicast",
+  "source_hash": "537242bf31752c709992e6349bc0ffb728357747ba2d4313b0d3a579a8d02727",
+  "states": [
+    "Init",
+    "LinkOpening",
+    "Opening",
+    "SentInitSyn",
+    "GotInitAck",
+    "Accepting",
+    "AwaitingInitSyn",
+    "SentInitAck",
+    "Established",
+    "Closing",
+    "Closed"
+  ],
+  "events": [
+    "accepting.inactivity_timeout",
+    "closing.timeout",
+    "establishment.ext_rejected",
+    "framing.error",
+    "inbound.start",
+    "init_ack.received",
+    "init_ack.timeout",
+    "init_syn.received",
+    "link.failing",
+    "link.lost",
+    "link.open_timeout",
+    "link.opened",
+    "open_ack.received",
+    "open_ack.timeout",
+    "open_syn.received",
+    "outbound.start",
+    "peer.close",
+    "session.close",
+    "tx.congestion.exhaust",
+    ""
+  ]
+}

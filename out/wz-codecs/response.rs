@@ -1,8 +1,16 @@
-// SCE-MAP: response:83 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: f029b002eb248a6c34ce9a10ad0606dd8b8450aa2937732ed2315cd6279cb5a9
+// source: response.scxml
+// SCE-MAP: response.scxml:83 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xf029b002eb248a6c;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -1111,8 +1119,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ResponseWalk {
 
 impl<'f, H: ResponseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ResponseWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ResponseView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ResponseView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -1164,12 +1172,117 @@ pub const RESPONSE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sc
 #[allow(dead_code)]
 pub type ResponseExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
+/// The bodies of the chain `extensions`: those of its set, in a build whose set
+/// reads every body the view keeps as its view (docs/adr/0180, D6, amendment of
+/// 2026-12-25), so the chain is walked by the walk of every chain of the set.
+#[cfg(feature = "codec-response")]
+#[allow(dead_code)]
+pub type ResponseExtensionsBodies = super::shared_bodies::SetBodies;
+
+/// Where the view keeps those bodies: the places of its set, in such a build.
+#[cfg(feature = "codec-response")]
+#[allow(dead_code)]
+pub type ResponseExtensionsBodiesKept<'n, 'f> = super::shared_bodies::SetBodiesKept<'n, 'f>;
+
+/// The bodies of the chain `extensions` in a build whose set names no codec of
+/// some body the view keeps: the bodies it keeps read by their codecs here, and
+/// every other as its set reads it.
+#[cfg(not(feature = "codec-response"))]
+#[allow(dead_code)]
+pub enum ResponseExtensionsBodies {}
+
+/// Where the view keeps those bodies, in such a build.
+#[cfg(not(feature = "codec-response"))]
+#[allow(dead_code)]
+pub enum ResponseExtensionsBodiesKept<'n, 'f: 'n> {
+    /// A body read by `responder_ext`.
+    ResponderExt(&'n mut ::sce_forge_runtime::codec::Maybe<<super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>),
+}
+
+#[cfg(not(feature = "codec-response"))]
+impl<'n, 'f: 'n> ::sce_forge_runtime::codec::KeptPlace for ResponseExtensionsBodiesKept<'n, 'f> {
+    fn leave_none(&mut self) {
+        match self {
+            Self::ResponderExt(at) => **at = ::sce_forge_runtime::codec::Maybe::none(),
+        }
+    }
+}
+
+#[cfg(not(feature = "codec-response"))]
+impl ::sce_forge_runtime::codec::ChainBodies for ResponseExtensionsBodies {
+    const CODECS: &'static [&'static str] = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS;
+    const NUMBERS: &'static [u8] = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::NUMBERS;
+    const CHOSEN_BY_SETS: bool = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CHOSEN_BY_SETS;
+
+    type Keeps<'n, 'f: 'n> = ::sce_forge_runtime::codec::KeptBodies<'n, ResponseExtensionsBodiesKept<'n, 'f>>;
+
+    #[inline(always)]
+    fn judge<'n, 'f: 'n>(
+        number: u8,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> bool {
+        const KEPT_0: u8 = ::sce_forge_runtime::codec::codec_number(<super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS, "responder_ext");
+        match number {
+            KEPT_0 => ::sce_forge_runtime::codec::judge_body_in_place::<super::responder_ext::ResponderExtWalk>(
+                reader,
+                match place {
+                    Some(ResponseExtensionsBodiesKept::ResponderExt(at)) => Some(&mut **at),
+                    _ => None,
+                },
+                |reader, view| <<super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>::read_into_with(reader, view, &mut ()),
+            ),
+            _ => <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::judge(number, reader, None),
+        }
+    }
+}
+
+#[cfg(not(feature = "codec-response"))]
+impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesShown<'f, H> for ResponseExtensionsBodies {
+    const SHOWN: bool = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodiesShown<'f, H>>::SHOWN;
+
+    #[inline(always)]
+    fn read<'n>(
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        hook: &mut H,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        number: u8,
+        body: &'f [u8],
+        refuse_unread: bool,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> Result<(), ::sce_forge_runtime::codec::RefusedFor>
+    where
+        'f: 'n,
+    {
+        const KEPT_0: u8 = ::sce_forge_runtime::codec::codec_number(<super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS, "responder_ext");
+        match number {
+            KEPT_0 => ::sce_forge_runtime::codec::read_known_body::<super::responder_ext::ResponderExtWalk>(body, refuse_unread)
+                .map(|view| {
+                    #[cfg(feature = "codec-response")]
+                    ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body);
+                    if let Some(ResponseExtensionsBodiesKept::ResponderExt(at)) = place {
+                        at.set(view);
+                    }
+                }),
+            _ => <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodiesShown<'f, H>>::read(
+                reader,
+                hook,
+                entry_of,
+                number,
+                body,
+                refuse_unread,
+                None,
+            ),
+        }
+    }
+}
+
 
 /// The rule of the site of the chain `extensions` (docs/adr/0225, D7): the site
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const RESPONSE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&RESPONSE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_8EF318CAB46A01D7).placing(super::shared_bodies::SetChains::PLACES_106E578B5F72C42E, ::sce_forge_runtime::codec::NO_PLACES));
+const RESPONSE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, ResponseExtensionsBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&RESPONSE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_8EF318CAB46A01D7).placing(super::shared_bodies::SetChains::PLACES_69242841368CD4B3, ::sce_forge_runtime::codec::NO_PLACES));
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -1180,7 +1293,7 @@ pub struct ResponseView<'a> {
     pub keyexpr: WireexprView<'a>,
     pub extensions: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
     pub qos: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
-    pub responder: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
+    pub responder: ::sce_forge_runtime::codec::Maybe<super::responder_ext::ResponderExtView<'a>>,
     pub ts_stack: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
     pub body: ResponseViewVariant<'a>,
 }
@@ -1264,6 +1377,8 @@ impl<'a> ResponseView<'a> {
     /// made holding its body's default. So each body is read by one call, and
     /// this is the one body of the view (docs/adr/0227, amendment of
     /// 2026-12-13).
+    /// Each entry the view keeps of a chain is kept by the walk in its field
+    /// of `_out`, made none first (docs/adr/0227, amendment of 2026-12-22).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: ResponseHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
@@ -1280,18 +1395,21 @@ impl<'a> ResponseView<'a> {
         };
         let request_id = ::sce_forge_runtime::cold::read_vle_u32(cursor);
         WireexprView::read_into_with(cursor, &mut _out.keyexpr, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
+        _out.qos = ::sce_forge_runtime::codec::Maybe::none();
+        _out.responder = ::sce_forge_runtime::codec::Maybe::none();
+        _out.ts_stack = ::sce_forge_runtime::codec::Maybe::none();
+        let mut _slots_extensions: [&mut ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [&mut _out.qos, &mut _out.ts_stack];
+        let mut _bodies_extensions = [(0x43, ResponseExtensionsBodiesKept::ResponderExt(&mut _out.responder))];
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
-        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions));
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, RESPONSE_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
-        let [_kept_qos, _kept_responder, _kept_ts_stack] = _slots_extensions;
         let _peek = cursor.peek_u8();
         // Dispatch on the tag field; each arm makes `_out.body` hold its body's
         // view by one call (docs/adr/0227). A body whose view is read by its
@@ -1340,9 +1458,6 @@ impl<'a> ResponseView<'a> {
         _out.header = header;
         _out.request_id = request_id;
         _out.extensions = extensions.into();
-        _out.qos = _kept_qos;
-        _out.responder = _kept_responder;
-        _out.ts_stack = _kept_ts_stack;
 
     }
 

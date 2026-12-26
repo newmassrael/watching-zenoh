@@ -34,6 +34,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+mod codec_set;
 mod data;
 mod fixture;
 mod legs;
@@ -45,6 +46,7 @@ mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
+pub use codec_set::CodecBuild;
 pub use data::{data, data_dir, data_in, DataKind};
 pub use fixture::{
     ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,

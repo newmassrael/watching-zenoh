@@ -3,8 +3,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # R<landing> (no register item) -- verify-units.sh: how a lane of the measured verification reads,
-# runs and judges its test units (docs/verification.md). scripts/verify.sh, whose header says what each lane is, and
-# scripts/verify-miri.sh source it, each naming in `plan_py` the program that resolves its units.
+# runs and judges its test units (docs/verification.md). scripts/verify.sh, whose header says what each lane is,
+# scripts/verify-coverage.sh and scripts/verify-miri.sh source it, each naming in `plan_py` the program that
+# resolves its units.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
@@ -31,7 +32,8 @@ toolchain() {
     command -v rustup >/dev/null || { echo "verify.sh: no rustup on PATH (the lanes need its pinned nightly)" >&2; exit 2; }
     channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$repo_root/crates/wz-fuzz/rust-toolchain.toml")"
     [[ -n "$channel" ]] || { echo "verify.sh: crates/wz-fuzz/rust-toolchain.toml names no channel" >&2; exit 2; }
-    rustup toolchain install "$channel" --profile minimal >/dev/null
+    # Without rustup updating itself: a lane does not change the machine it runs on.
+    rustup toolchain install "$channel" --profile minimal --no-self-update >/dev/null
     if (($#)); then
         rustup component add --toolchain "$channel" "$@" >/dev/null
     fi

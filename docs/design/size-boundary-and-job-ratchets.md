@@ -208,7 +208,7 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
   closures in `api.c`) are `connectivity` and its `z_scout` and hello doors are `scouting`,
   where wz places the same work; wz's extension listener rows are `advanced` (section 4.2).
 - **Taken.** "A ceiling moved up fails, moved down passes": `--check` compares each ceiling with
-  the ledger at `WZ_SIZE_LEDGER_BASE` (`origin/main` when unset) and fails one raised, unfilled or
+  the ledger at `WZ_SIZE_LEDGER_BASE` (the last landing before HEAD when unset) and fails one raised, unfilled or
   dropped; a base git cannot read is printed and compares nothing.
 - **Taken, 2026-12-14.** Like work in like rows where the doors meet a plane. A line of another
   door module inlined into an advanced body is that module's family on wz, where zenoh-pico's call
