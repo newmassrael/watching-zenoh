@@ -1436,7 +1436,10 @@ the whole line is gone.
 - **OD-19, the assembly's two halves run one after the other.** The config's half makes the
   engine's input and the links' parts in the open's room and returns; the engine's half prepares
   the session and makes its handle. The open's deepest chain in one thread is 3,144 B (M) with
-  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E).
+  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E). Built:
+  `state_open` writes what the session is made of in the room (`OpenStated`), and
+  `assemble_stated` prepares the engine and makes the handle. `assemble_read` is gone. The room
+  is the open's own and lies where the first link's buffer will, so no memory is added.
 - **OD-20, one loop over the document's one table.** The table names what each member is read into,
   but eight members open their own object, find their own names and step over their own commas. A
   row of the table says the value's form and its place, and one loop writes it there. The document
