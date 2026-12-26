@@ -517,7 +517,10 @@ pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
         free_encoding(handle);
         packed_id
     };
-    owned.handle = handle_after_drop(packed_id);
+    *owned = z_owned_encoding_t {
+        handle: handle_after_drop(packed_id),
+        ..z_owned_encoding_t::null_value()
+    };
 }
 
 /// Write a live encoding into the zeroed block at `block`, for the test of the one rule after a

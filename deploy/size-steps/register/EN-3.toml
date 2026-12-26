@@ -1,0 +1,13 @@
+title = "where an encoding's text splits kept from its making, and its parts written where the program holds them"
+design = "docs/size/steps/encoding-in-place.md"
+section = "4"
+status = "branch"
+branch = "encoding-doors-1226"
+change = "Ief3fba6921d655490fa4654313768ae199613357"
+families = ["payload"]
+cases = ["*"]
+owner = "get-1222"
+deletes = [
+    "the splitting of a schema byte by byte in parts_of",
+    "the copy of an encoding's parts for a struct of this build's size",
+]
