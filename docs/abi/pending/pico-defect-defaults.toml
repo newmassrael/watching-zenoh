@@ -1,0 +1,18 @@
+summary = '''
+Four policies are, where a program states none of them, at the value that keeps what the protocol or
+zenoh-pico's own documentation promises, and no longer at zenoh-pico's own.
+`close-tells-peers` is `on`: z_close tells the peer of each link with a Close before it lets the link
+go, so the peer ends the session at once.
+`handshake-cookie` is `drawn`: a session that accepts sends a cookie drawn for the link and opens only
+to the peer that echoes it.
+`fragment-first-after-gap` is `restart`: a message whose first fragment follows a lost one is read,
+where it was dropped with the message the loss broke.
+`reply-ext-chain` is `read-past`: a Reply that carries an extension the library does not know, and
+that is not mandatory, is given to the query, where it was refused and its link closed.
+The profiles `standard` and `extended` state the same four values.
+'''
+change = "meaning"
+reason = '''
+the owner ruled that a defect of zenoh-pico is not to be followed, and each of the four values left is one. The approval is of what a session does where its program states no value, and of nothing else.
+'''
+approved_by = "the owner, 2026-12-24"
