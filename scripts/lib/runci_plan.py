@@ -457,8 +457,8 @@ FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
 CRATE_PARTED = lane_units.parted_by("crate")
-#: The lanes of `INPUT_PARTED` whose part is one leg of the table of legs they run
-#: (`row_table.leg_part`): its key reads the leg's package closure and the leg's rows alone, so a
+#: The lanes of `INPUT_PARTED` whose part is the legs of one build of the table of legs they run
+#: (`row_table.legs_by_part`): its key reads their package's closure and their rows alone, so a
 #: change runs the legs whose inputs it moved (docs/design/test-fixtures.md, "A form leg is a unit").
 LEG_TABLE_PARTED = lane_units.parted_by("table-leg")
 #: The lanes of `INPUT_PARTED` whose parts are the units of a product of bx.toml (bx docs/rfc/0105),

@@ -87,6 +87,8 @@ fn environment() -> Pixit {
         ("X-IUT-BATCH-UNICAST", "65480"),
         ("X-IUT-BATCH-MCAST", "8192"),
         ("X-IUT-LEASE", "10000"),
+        ("X-IUT-KA-PER-LEASE", "4"),
+        ("X-TIMER-TOLERANCE-MS", "500"),
     ]
     .map(|(item, answer)| (item.to_owned(), answer.to_owned()))
     .into()

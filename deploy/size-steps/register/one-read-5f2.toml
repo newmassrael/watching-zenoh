@@ -1,10 +1,16 @@
-title = "one read, step 5f2: the arms of a step that found no look go"
+title = "one read, step 5f2: a step that waits for nothing makes the one wait every read makes"
 design = "docs/design/one-read.md"
 section = "6.1"
-status = "not-started"
+status = "branch"
+branch = "rxs-5f2-1226"
+change = "Icad55354bb5a216a808d6a350ae63405fee69980"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
-# What goes: the arms 5e left beside the entries' walk, which grew engine/direct.rs by 88 lines net and are to be paid here.
-deletes = ["the pump's walk of every row on a step (Direct::walked beside Session::next_named)", "Session::pump_wait's look of its own on a step (looks_anew, told, stands)", "Session::links_tell", "ReadyRows on a step", "ReaderOwn::others", "the re-read of the look in Session::rows_named"]
+# A step of the replacement one-read, judged where that is complete (note 6.1). It pays 43 of the 88 lines 5e grew
+# engine/direct.rs by.
+# Estimated, not measured. A get with threads (counts-mt get/op): 5 L1 misses and 50 instructions fewer. Two sessions'
+# links opened at once, one thread: 6 lines read for the first time fewer, about 450 bytes of pump's code.
+deletes = ["Session::links_tell", "LinkWaits::holds", "LinkHolds", "ReaderOwn::asks_links", "SessionWaits::UNTOLD", "Session::pump_wait's arms told and looks_anew"]
+adds = ["Session::look_stands"]
 after = ["one-read-5f"]

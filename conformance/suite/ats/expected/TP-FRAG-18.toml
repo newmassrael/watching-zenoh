@@ -3,7 +3,7 @@ format_version = 1
 
 [libraries]
 zenoh-pico = "inconc"
-wz-pico = "inconc"
+wz-pico = "pass"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
@@ -20,20 +20,9 @@ sources = [
     '`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`',
 ]
 
-[[why]]
-libraries = ["wz-pico"]
-text = '''
-wz's library for zenoh-pico writes a put in its call as zenoh-pico does, and waits no longer than
-zenoh's wait_before_close, 5 s, for a link that takes nothing. A frame the link took in part ends
-the link then (`crates/wz-runtime-coop/src/stream_link/in_call.rs`): the put is refused and so is
-the next, and no message follows the one cut.
-'''
-sources = [
-    '`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`',
-]
-
 [faults]
 EndsCutMessage = "pass"
+EndsLinkAtCut = "pass"
 NamesWhole = "pass"
 RefusesCutMessage = "pass"
 JoinsCutMessage = "fail"

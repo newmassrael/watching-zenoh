@@ -1660,10 +1660,10 @@ fn an_operations_rows_are_kept_in_order_until_there_is_no_place_for_one() {
         [0, 1, 2, 3].map(|at| made.row(at)),
         [Some(made_of(1)), Some(made_of(2)), Some(made_of(3)), None]
     );
-    made.whole = Some(row(3));
+    made.whole = Some(made_of(3));
     made.take_rows();
     assert!(made.is_empty());
-    assert_eq!(made.whole, Some(row(3)));
+    assert_eq!(made.whole, Some(made_of(3)));
 }
 
 /// The faces marked owed are stepped through lowest first: a change of the declarations marks

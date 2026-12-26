@@ -11,8 +11,8 @@
 //! (`crate::world`), so what each side has said when a test looks is the order of its turns and no
 //! race, and a wait that ends nowhere fails at the same turn on every host.
 //!
-//! Layer C1co runs the file in the client's build with the answering end of a query, without it,
-//! and with the advanced plane (`scripts/run-ci.sh`): a feature set is one per build.
+//! Layer C1co runs the file in the client's build with the answering end of a query and the get's
+//! own destination, without either, and with the advanced plane (`scripts/run-ci.sh`): a feature set is one per build.
 #![cfg(all(
     feature = "link-tcp",
     not(feature = "peer"),
@@ -230,6 +230,49 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
     client.end();
 }
 
+/// What a matching listener of an entity is told.
+#[cfg(any(feature = "query", feature = "local-subscriber"))]
+mod told {
+    use super::*;
+    use wz_capi_pico::matching::{
+        z_closure_matching_status, z_matching_status_t, z_owned_closure_matching_status_t,
+    };
+
+    /// Each status a listener was told, and whether its closure has been dropped.
+    #[derive(Default)]
+    pub(super) struct Heard {
+        pub(super) told: Vec<bool>,
+        pub(super) dropped: bool,
+    }
+
+    unsafe extern "C" fn on_status(status: *const z_matching_status_t, ctx: *mut c_void) {
+        let heard = &*(ctx as *const Mutex<Heard>);
+        heard.lock().unwrap().told.push((*status).matching);
+    }
+
+    unsafe extern "C" fn on_status_drop(ctx: *mut c_void) {
+        let heard = Arc::from_raw(ctx as *const Mutex<Heard>);
+        heard.lock().unwrap().dropped = true;
+    }
+
+    /// Fill `closure` with a listener's: what it is told.
+    pub(super) unsafe fn told_to(
+        closure: &mut z_owned_closure_matching_status_t,
+    ) -> Arc<Mutex<Heard>> {
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        assert_eq!(
+            z_closure_matching_status(
+                closure,
+                Some(on_status),
+                Some(on_status_drop),
+                Arc::into_raw(heard.clone()) as *mut c_void
+            ),
+            Z_OK
+        );
+        heard
+    }
+}
+
 /// The answering end of a query in the build that cannot listen: the listener asks, the client's
 /// queryable answers at once and keeps the query, answers again later from the program's own
 /// call, and the query ends only when the program lets go of the copy it kept. The CONTROL is
@@ -349,10 +392,10 @@ mod answering {
 /// reply closure. The CONTROL is a key nobody answers: that get ends too, with no reply.
 #[cfg(feature = "query")]
 mod asking {
+    use super::told::{told_to, Heard};
     use super::*;
     use wz_capi_pico::matching::{
-        z_closure_matching_status, z_closure_matching_status_move, z_matching_status_t,
-        z_owned_closure_matching_status_t,
+        z_closure_matching_status_move, z_matching_status_t, z_owned_closure_matching_status_t,
     };
     use wz_capi_pico::{
         z_bytes_to_slice, z_closure_reply, z_closure_reply_move, z_declare_querier, z_get,
@@ -398,13 +441,10 @@ mod asking {
         asked.lock().unwrap().done = true;
     }
 
-    /// Issue a get through `issue`, which is handed the moved reply closure, and turn the
-    /// world until the get has ended: what it saw.
-    pub(super) unsafe fn asked(
-        client: &Client,
-        what: &str,
+    /// Issue a get through `issue`, which is handed the moved reply closure: what it sees.
+    unsafe fn issued(
         issue: impl FnOnce(*mut z_moved_closure_reply_t) -> ZResult,
-    ) -> Vec<String> {
+    ) -> Arc<Mutex<Asked>> {
         let asked = Arc::new(Mutex::new(Asked::default()));
         let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
         assert_eq!(
@@ -417,6 +457,16 @@ mod asking {
             Z_OK
         );
         assert_eq!(issue(z_closure_reply_move(&mut closure)), Z_OK);
+        asked
+    }
+
+    /// Issue a get through `issue` and turn the world until the get has ended: what it saw.
+    pub(super) unsafe fn asked(
+        client: &Client,
+        what: &str,
+        issue: impl FnOnce(*mut z_moved_closure_reply_t) -> ZResult,
+    ) -> Vec<String> {
+        let asked = issued(issue);
         client.until(&format!("the get {what} to end"), || {
             asked.lock().unwrap().done
         });
@@ -485,21 +535,18 @@ mod asking {
         status.matching
     }
 
-    /// What a matching listener was told, and whether its closure has been dropped.
-    #[derive(Default)]
-    struct Heard {
-        told: Vec<bool>,
-        dropped: bool,
-    }
-
-    unsafe extern "C" fn on_status(status: *const z_matching_status_t, ctx: *mut c_void) {
-        let heard = &*(ctx as *const Mutex<Heard>);
-        heard.lock().unwrap().told.push((*status).matching);
-    }
-
-    unsafe extern "C" fn on_status_drop(ctx: *mut c_void) {
-        let heard = Arc::from_raw(ctx as *const Mutex<Heard>);
-        heard.lock().unwrap().dropped = true;
+    /// Declare a matching listener that goes with `querier`: what it is told.
+    pub(super) unsafe fn listen(querier: &z_owned_querier_t) -> Arc<Mutex<Heard>> {
+        let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
+        let heard = told_to(&mut closure);
+        assert_eq!(
+            z_querier_declare_background_matching_listener(
+                z_querier_loan(querier),
+                z_closure_matching_status_move(&mut closure)
+            ),
+            Z_OK
+        );
+        heard
     }
 
     /// A querier asks the listener's queryable, which its write filter and its matching listener
@@ -516,27 +563,6 @@ mod asking {
             // declarations that reach the other have reached it too.
             let mut complete = querier(&client, c"demo/listener/a", Z_QUERY_TARGET_ALL_COMPLETE);
             let mut best = querier(&client, c"demo/listener/a", Z_QUERY_TARGET_BEST_MATCHING);
-            let listen = |querier: &z_owned_querier_t| {
-                let heard = Arc::new(Mutex::new(Heard::default()));
-                let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
-                assert_eq!(
-                    z_closure_matching_status(
-                        &mut closure,
-                        Some(on_status),
-                        Some(on_status_drop),
-                        Arc::into_raw(heard.clone()) as *mut c_void
-                    ),
-                    Z_OK
-                );
-                assert_eq!(
-                    z_querier_declare_background_matching_listener(
-                        z_querier_loan(querier),
-                        z_closure_matching_status_move(&mut closure)
-                    ),
-                    Z_OK
-                );
-                heard
-            };
             let heard_complete = listen(&complete);
             let heard = listen(&best);
 
@@ -586,20 +612,58 @@ mod asking {
         }
         client.end();
     }
+
+    /// The get's reply and its end are handed out in the turn whose read brings the Final, not in
+    /// a later one: a link that brings nothing more is looked at no sooner than its keep-alive is
+    /// due. The CONTROL is the get still open, handed nothing, once the node has sent both. Turned
+    /// red by a read that lets go of the session with the get it ended not handed out.
+    #[test]
+    fn a_client_only_builds_get_ends_in_the_turn_that_brings_its_final() {
+        let _program = crate::programs::admit();
+        let client = Client::open();
+        // SAFETY: the doors are called with the world's live session and handles of this frame.
+        unsafe {
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut ke, c"demo/listener/a".as_ptr()),
+                Z_OK
+            );
+            let asked = issued(|closure| {
+                z_get(
+                    client.loan(),
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null(),
+                    closure,
+                    std::ptr::null_mut(),
+                )
+            });
+            // The node answers as it hears the query, and the client is stepped only after this.
+            client.until_heard(&Said::Asked {
+                key: "demo/listener/a".to_owned(),
+            });
+            assert!(!asked.lock().unwrap().done, "CONTROL: nothing read yet");
+            assert!(asked.lock().unwrap().replies.is_empty());
+            client.world.turn();
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.replies, ["listened"], "one turn after the answer");
+            assert!(asked.done, "the turn that read the Final ended the get");
+        }
+        client.end();
+    }
 }
 
 /// Delivery of the session's own get to its own queryables in the build that cannot listen, its
 /// `local-queryable` policy on (`state_locality`, or the build's environment): a get made for the
 /// session alone is answered by the queryable the session declared, with no peer
-/// declaring any, and a querier matches while that queryable stands and no more once it is gone.
-/// The get names its destination, a field of the layout that lays it out.
+/// declaring any, and a querier matches while that queryable stands and no more once it is gone,
+/// its matching listener told of each. The get names its destination, a field of the layout that lays it out.
 #[cfg(all(
     feature = "query",
     feature = "queryable",
     feature = "locality-options-query"
 ))]
 mod local_query {
-    use super::asking::{asked, matches, querier};
+    use super::asking::{asked, listen, matches, querier};
     use super::*;
     use wz_capi_pico::locality::Z_LOCALITY_SESSION_LOCAL;
     use wz_capi_pico::{
@@ -649,6 +713,7 @@ mod local_query {
         // function returns.
         unsafe {
             let mut asker = querier(&client, c"lq/only/x", Z_QUERY_TARGET_BEST_MATCHING);
+            let heard = listen(&asker);
             assert!(
                 !matches(&asker),
                 "CONTROL: nothing answers the key yet, and no peer ever will"
@@ -681,6 +746,11 @@ mod local_query {
                 Z_OK
             );
             assert!(matches(&asker), "the session's own queryable matches");
+            assert_eq!(
+                heard.lock().unwrap().told,
+                [true],
+                "its declaration tells the querier's listener before it returns"
+            );
             assert_eq!(ask_locally(&client, c"lq/only/x"), vec!["mine"]);
 
             assert_eq!(
@@ -688,6 +758,7 @@ mod local_query {
                 Z_OK
             );
             assert!(!matches(&asker), "and matches no more once it is gone");
+            assert_eq!(heard.lock().unwrap().told, [true, false]);
             assert_eq!(
                 ask_locally(&client, c"lq/only/x"),
                 Vec::<String>::new(),
@@ -1334,16 +1405,72 @@ mod unstable {
 /// matches nothing and the put reaches nobody.
 #[cfg(feature = "local-subscriber")]
 mod local {
+    use super::told::told_to;
     use super::*;
-    use wz_capi_pico::matching::{z_matching_status_t, z_publisher_get_matching_status};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_pico::matching::{
+        z_closure_matching_status_move, z_matching_status_t, z_owned_closure_matching_status_t,
+        z_publisher_declare_background_matching_listener, z_publisher_get_matching_status,
+    };
     use wz_capi_pico::{
         z_declare_publisher, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
         z_publisher_put, z_undeclare_publisher,
     };
 
     unsafe extern "C" fn on_sample_count(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
-        let count = &*(ctx as *const std::sync::atomic::AtomicUsize);
-        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let count = &*(ctx as *const AtomicUsize);
+        count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Declare a publisher on a key the listener does not subscribe to: nothing remote matches it.
+    unsafe fn publisher(client: &Client) -> z_owned_publisher_t {
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut ke, c"local/only/x".as_ptr()),
+            Z_OK
+        );
+        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_publisher(
+                client.loan(),
+                &mut publisher,
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        publisher
+    }
+
+    /// Declare the session's own subscriber on the publisher's key, which counts in `count`.
+    unsafe fn own_subscriber(client: &Client, count: &'static AtomicUsize) -> z_owned_subscriber_t {
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_sample(
+                &mut closure,
+                Some(on_sample_count),
+                None,
+                count as *const AtomicUsize as *mut c_void
+            ),
+            Z_OK
+        );
+        let mut own: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut own, c"local/only/**".as_ptr()),
+            Z_OK
+        );
+        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                client.loan(),
+                &mut sub,
+                z_view_keyexpr_loan(&own),
+                z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        sub
     }
 
     /// Whether `publisher` matches.
@@ -1359,59 +1486,18 @@ mod local {
     #[test]
     fn a_client_only_build_delivers_a_put_to_its_own_subscriber() {
         let _program = crate::programs::admit();
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let client = Client::open();
         let count: &'static AtomicUsize = Box::leak(Box::default());
         // SAFETY: a fresh config and session, released before the function returns; the counter
         // is leaked, so it outlives every callback.
         unsafe {
-            // A key the listener does not subscribe to: nothing remote matches it.
-            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut ke, c"local/only/x".as_ptr()),
-                Z_OK
-            );
-            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
-            assert_eq!(
-                z_declare_publisher(
-                    client.loan(),
-                    &mut publisher,
-                    z_view_keyexpr_loan(&ke),
-                    std::ptr::null_mut()
-                ),
-                Z_OK
-            );
+            let mut publisher = publisher(&client);
             assert!(
                 !matches(&publisher),
                 "CONTROL: nothing subscribes to the key yet"
             );
 
-            let mut closure = std::mem::zeroed();
-            assert_eq!(
-                z_closure_sample(
-                    &mut closure,
-                    Some(on_sample_count),
-                    None,
-                    count as *const AtomicUsize as *mut c_void
-                ),
-                Z_OK
-            );
-            let mut own: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut own, c"local/only/**".as_ptr()),
-                Z_OK
-            );
-            let mut sub: z_owned_subscriber_t = std::mem::zeroed();
-            assert_eq!(
-                z_declare_subscriber(
-                    client.loan(),
-                    &mut sub,
-                    z_view_keyexpr_loan(&own),
-                    z_closure_sample_move(&mut closure),
-                    std::ptr::null(),
-                ),
-                Z_OK
-            );
+            let mut sub = own_subscriber(&client, count);
             assert!(matches(&publisher), "the session's own subscriber matches");
 
             let mut payload = std::mem::zeroed();
@@ -1448,6 +1534,51 @@ mod local {
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK
+            );
+        }
+        client.end();
+    }
+
+    /// A matching listener is told of the session's own subscriber by its declaration and by its
+    /// undeclaration, before either returns and with nobody asking for the status. The CONTROL is
+    /// the listener told nothing while no subscriber stands. Turned red by a declaration of the
+    /// session's own that reads no listener again.
+    #[test]
+    fn a_client_only_build_tells_a_matching_listener_of_its_own_subscriber() {
+        let _program = crate::programs::admit();
+        let client = Client::open();
+        let count: &'static AtomicUsize = Box::leak(Box::default());
+        // SAFETY: a publisher and a subscriber of this frame, undeclared before the function
+        // returns; the counter is leaked, so it outlives every callback.
+        unsafe {
+            let mut publisher = publisher(&client);
+            let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
+            let heard = told_to(&mut closure);
+            assert_eq!(
+                z_publisher_declare_background_matching_listener(
+                    z_publisher_loan(&publisher),
+                    z_closure_matching_status_move(&mut closure)
+                ),
+                Z_OK
+            );
+            client.settle();
+            assert!(
+                heard.lock().unwrap().told.is_empty(),
+                "CONTROL: nothing subscribes to the key yet"
+            );
+
+            let mut sub = own_subscriber(&client, count);
+            assert_eq!(heard.lock().unwrap().told, [true]);
+            assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
+            assert_eq!(heard.lock().unwrap().told, [true, false]);
+
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert!(
+                heard.lock().unwrap().dropped,
+                "the background listener goes with its publisher"
             );
         }
         client.end();

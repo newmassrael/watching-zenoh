@@ -6,9 +6,9 @@
 //! the least recently used let go. One let go, or one that cannot be written, costs the work again
 //! and changes no answer.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The variable that names the planner's store in place of the user cache's.
 const STORE_VARIABLE: &str = "WZ_PLAN_STORE";
@@ -17,6 +17,8 @@ const STORE: &str = "watching-zenoh/plan-store";
 /// How many records of one kind are kept, and how many a trim past that leaves.
 const MOST: usize = 2048;
 const LEFT: usize = 1536;
+/// How old the time of a record grows before a use moves it (`plan_store.py`'s `USED_FRESH`).
+const USED_FRESH: Duration = Duration::from_secs(86400);
 
 /// The records of one kind.
 pub struct Records {
@@ -46,10 +48,7 @@ impl Records {
     pub fn read(&self, key: &str) -> Option<String> {
         let path = self.dir.join(key);
         let kept = std::fs::read_to_string(&path).ok()?;
-        // Its age is since it was last used, which a trim goes by; one it lets go now was read.
-        if let Ok(file) = std::fs::File::options().append(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
-        }
+        mark_used(&path);
         Some(kept)
     }
 
@@ -90,10 +89,29 @@ impl Records {
     }
 }
 
+/// Move the time of the record at `path`, which a trim goes by, to now, where it is more than
+/// `USED_FRESH` old. A use within the day does not open it to write: where the records are laid
+/// under an overlay, that alone copies one. One a trim lets go meanwhile was read.
+fn mark_used(path: &Path) {
+    let now = SystemTime::now();
+    let aged = std::fs::metadata(path)
+        .and_then(|told| told.modified())
+        .is_ok_and(|used| {
+            now.duration_since(used)
+                .is_ok_and(|since| since > USED_FRESH)
+        });
+    if aged {
+        if let Ok(file) = std::fs::File::options().append(true).open(path) {
+            let _ = file.set_modified(now);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Records;
+    use super::{Records, USED_FRESH};
     use crate::scratch::TempDir;
+    use std::time::{Duration, SystemTime};
 
     #[test]
     fn past_the_most_the_least_recently_used_go() {
@@ -118,6 +136,27 @@ mod tests {
         records.trim(2, 1);
         assert!(dir.path.join("old").is_file());
         assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_use_moves_the_time_of_a_record_older_than_a_day_alone() {
+        let dir = TempDir::new("wz-records-").unwrap();
+        let records = Records::at(dir.path.clone());
+        let hour = Duration::from_secs(3600);
+        for (age, moved) in [(USED_FRESH - hour, false), (USED_FRESH + hour, true)] {
+            let path = dir.path.join("a");
+            std::fs::write(&path, "").unwrap();
+            std::fs::File::options()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::now() - age)
+                .unwrap();
+            let time = || std::fs::metadata(&path).unwrap().modified().unwrap();
+            let before = time();
+            assert_eq!(records.read("a").as_deref(), Some(""));
+            assert_eq!(time() != before, moved, "{age:?}");
+        }
     }
 
     #[test]

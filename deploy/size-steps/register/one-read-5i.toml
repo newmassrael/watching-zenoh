@@ -1,0 +1,14 @@
+title = "one read, step 5i: one body walks a read and takes its link's units, in one loop"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Read of one receive (bf85ecadf2c): Session::walk_read 11 lines and 99 instructions, RowRx::take_held 26 and 244.
+# Estimated, not measured. One receive: 8 L1 misses and 60 instructions fewer. A get with threads (counts-mt get/op),
+# where the take runs about 3.4 times: 20 L1 misses and 200 instructions, 0.83 of the sum. Two sessions' links opened
+# at once, one thread: 6 lines read for the first time, about 380 bytes.
+# It holds what one-read-5g asked: the receive loop of a get below the 1,430 instructions of the bodies it replaced.
+deletes = ["Session::walk_read's loop over RowRx::take_held", "RowRx::take_held for a link with nothing held", "the second let go of the state in a turn (CoreGuard::let_go)"]
+after = ["one-read-5f2"]

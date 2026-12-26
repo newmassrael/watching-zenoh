@@ -223,19 +223,62 @@ def books(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 # A record is a cache entry: reading it back saves the work of making it, and a record that is
 # not there is made again, to the same value. So a store keeps what was used last up to its limit
 # and lets go of the rest, the least recently used first. A record's modification time is when it
-# was last used: a write sets it and a read moves it (`read_text`); the access time is not read,
-# as a filesystem mounted noatime or relatime does not keep it. Every age is read against the
-# file system's own time, the modification time it just gave a write or a trim's lock, so the
-# times compared are of one clock, the one that dated the records.
+# was last used, to a day: a write sets it, and a use moves one more than a day old
+# (`mark_used`); the access time is not read, as a filesystem mounted noatime or relatime does not
+# keep it. A use within the day writes nothing, so a plan whose records are laid under it to be
+# read alone (an overlay copies a file whole to move its time) reads them where they lie. Every
+# age is read against the file system's own time, the modification time it just gave a write or a
+# store's lock, so the times compared are of one clock, the one that dated the records.
+
+#: How old the time of a record grows before a use moves it, in seconds.
+USED_FRESH = 86400
+#: The file system's time as this process first asked it at a store (`mark_used`): a process ends
+#: long before a day does. None where the store's lock cannot be touched.
+_NOW: dict[pathlib.Path, float | None] = {}
+
+
+def _touched(held: pathlib.Path) -> float:
+    """The file system's time, which it gives the lock `held` of a store."""
+    os.utime(held)
+    return os.stat(held).st_mtime
+
+
+def _now(root: pathlib.Path) -> float | None:
+    if root not in _NOW:
+        held = books(root)[0]
+        try:
+            held.parent.mkdir(parents=True, exist_ok=True)
+            held.touch()
+            _NOW[root] = _touched(held)
+        except OSError:
+            _NOW[root] = None
+    return _NOW[root]
+
+
+def _root_of(path: pathlib.Path) -> pathlib.Path | None:
+    """The store `path` is in; None for a file of no store this process named."""
+    return next((p for p in path.parents if p in _LIMITS), None)
+
+
+def mark_used(path: pathlib.Path) -> None:
+    """Marks the record at `path` used now, where its time is more than `USED_FRESH` old, or its
+    store is none this process named, which another may bound; FileNotFoundError where the store
+    has none or let it go."""
+    used, root = os.stat(path).st_mtime, _root_of(path)
+    if root is not None:
+        now = _now(root)
+        if now is None or now - used <= USED_FRESH:
+            return
+    os.utime(path)
 
 
 def read_text(path: pathlib.Path) -> str:
-    """The record at `path`, marked used now; raises as `Path.read_text` does, FileNotFoundError
+    """The record at `path`, marked used (`mark_used`); raises as `Path.read_text` does, FileNotFoundError
     where the store has none or let it go."""
     text = path.read_text(encoding="utf-8")
     _USED.add(path)
     try:
-        os.utime(path)
+        mark_used(path)
     except OSError:
         pass  # a record another process let go after this one read it
     return text
@@ -272,7 +315,7 @@ def write_text(path: pathlib.Path, text: str) -> None:
             pass
         raise
     _USED.add(path)
-    root = next((p for p in path.parents if p in _LIMITS), None)
+    root = _root_of(path)
     if root is not None:
         try:
             st = os.stat(path)
@@ -333,8 +376,7 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
             except OSError:
                 return None
         try:
-            os.utime(held)
-            now = os.stat(held).st_mtime
+            now = _touched(held)
         except OSError:
             return None
         records: list[tuple[int, int, str]] = []
@@ -416,8 +458,8 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
             expect(False, f"a limit {bad!r} was accepted")
         except ValueError:
             pass
-    old = time.time() - 3600
-    # Files another process kept, used an hour ago and older, oldest first.
+    old = time.time() - 2 * USED_FRESH
+    # Files another process kept, used two days ago, oldest first.
     others = []
     for i in range(6):
         path = root / "v" / f"o{i}.json"
@@ -518,13 +560,34 @@ def _elsewhere_selftest(base: pathlib.Path, expect) -> None:
     expect(bounded(root, "size-receipts", {LIMIT_ENV + "SIZE_RECEIPTS": "100K"}) == root
            and bounded(pathlib.Path(os.path.relpath(root)), "size-receipts", {LIMIT_ENV + "SIZE_RECEIPTS": "100K"}) == root,
            "a directory given relative to the working one is not the one it names")
-    old = time.time() - 3600
+    old = time.time() - 2 * USED_FRESH
     for i in range(3):
         path = root / f"t{i}" / "r"
         path.parent.mkdir(parents=True)
         path.write_text("x" * 40000, encoding="utf-8")
         os.utime(path, (old + i, old + i))
     read_text(root / "t0" / "r")
+    # Red if a use within the day writes to the record, which a plan that reads another's records
+    # through an overlay pays for with a copy of each, or if one of a record not there is passed over.
+    fresh = root / "t1" / "r"
+    aged = fresh.stat().st_mtime_ns
+    os.utime(fresh, (time.time() - USED_FRESH / 2,) * 2)
+    within = fresh.stat().st_mtime_ns
+    read_text(fresh)
+    expect(fresh.stat().st_mtime_ns == within, "a use within the day moves the record's time")
+    os.utime(fresh, ns=(aged, aged))
+    # Red if a record read by its path alone, in a process that did not name its store, is not marked:
+    # the process that bounds the store would let it go before one nobody read.
+    stray = base / "elsewhere" / "stray"
+    stray.write_text("x", encoding="utf-8")
+    os.utime(stray, ns=(within, within))
+    read_text(stray)
+    expect(stray.stat().st_mtime_ns != within, "a record of a store not named here is not marked used")
+    try:
+        mark_used(root / "none")
+        expect(False, "a record that is not there is marked used")
+    except FileNotFoundError:
+        pass
     used = _USED.copy()
     _USED.clear()
     try:
