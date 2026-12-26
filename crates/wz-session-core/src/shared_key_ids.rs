@@ -3972,7 +3972,7 @@ mod document_tests {
         assert!(!keeps(held.named(|_| None), &whole), "named before");
         let ids = lexed(&whole, 16).and_then(|read| read.ids);
         assert!(!keeps(ids.expect("entries"), &whole), "no place of its own");
-        let wide = format!("{}{whole}", " ".repeat(PLACE));
+        let wide = format!("{{ dictionary: {LIST}{} }}", " ".repeat(PLACE));
         let ids = placed_of(&wide);
         assert_eq!(ids.list(), Some(LIST), "the list alone");
         assert!(!keeps(ids, &wide), "wider than the place");

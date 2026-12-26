@@ -180,9 +180,13 @@ fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
         "kept/alone",
         &format!(", policies: {{ \"{stated}\": \"{value}\" }}"),
     );
-    let mut read = Config::new();
-    // One letter more, so it is read and not known.
-    assert_eq!(read.document(&format!("{text} ")), Z_OK);
+    // One letter more, so it is read and not known. Let go before the loop: the process has one
+    // place, and a dictionary beside it is kept with no document.
+    let read = {
+        let mut read = Config::new();
+        assert_eq!(read.document(&format!("{text} ")), Z_OK);
+        read.resolved().policy
+    };
     for told in [own, other] {
         let known = (0..1 << 16).any(|_| {
             let mut first = Config::new();
@@ -194,7 +198,7 @@ fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
             let mut again = Config::new();
             let known = kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok();
             if known {
-                assert_eq!(again.resolved().policy, read.resolved().policy);
+                assert_eq!(again.resolved().policy, read);
                 assert_eq!(again.state().policies.stated.of_doors().len(), 0);
             }
             known
@@ -256,6 +260,8 @@ fn a_document_known_again_is_refused_as_its_reading_is() {
         // A build that keeps the build's own bound takes no other.
         return;
     }
+    // The place it may hold is the one the loop below reads into.
+    drop(read);
     let narrow = text.replace("MAX_SHARED_KEY_IDS: 2", "MAX_SHARED_KEY_IDS: 1");
     let (_held, _again) = known_again(&text, |_| {});
     let mut refused = Config::new();
