@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One thread reads a stretch of repeats by one body and hands it once
+'''
+changes = '''
+- A stretch writes its first sample as it writes those behind it
+- A sink given a stretch asks for each sample before its call
+- The hand-out of one thread has one call, told if it is the outer one
+- A stretch begun with a let-go owed is handed by a cold body, one Push
+- A leg builds the test of that body, which no leg had built
+- The names' RAM row says what a shared list repays, and what is owed
+'''
+verification = '''
+- One thread with a list of ids: 32 tests of repeats and hand-outs pass
+- Threads with query and a read team: 50 tests of the same names pass
+- Each new cut taken out turns one test red, the owed one and the outer
+- Sizes: nostd 160 bytes less, the api and pdef images the same
+- Clippy passes on the engine in two forms, the pico library in one
+'''
+carry = '''
+- 32 bytes a link of one thread kept for names have no repaying step
+- The lines missed are measured by the measuring lane after landing
+'''
