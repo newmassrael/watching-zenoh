@@ -35,7 +35,9 @@ use wz_session_core::link::LostCause;
 use wz_session_core::link_admission::{held_link, TakesOver};
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
-use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole};
+#[cfg(feature = "listen")]
+use wz_session_core::link_life::LinkRead;
+use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRole};
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 #[cfg(feature = "listen")]
