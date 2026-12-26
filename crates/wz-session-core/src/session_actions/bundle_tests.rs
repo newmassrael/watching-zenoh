@@ -6847,13 +6847,12 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A receive over a lent stage takes it out for a fragment and for a dropped `Frame`'s channel
-    /// alone: a `Frame`'s record is handed with the stage still lent, the record of a message
-    /// rejoined from fragments with it taken out, a `Frame` the SN gate dropped ends the message its
-    /// channel has under way in it, and outside the lend nothing of a unit is read. Turned red by a
-    /// receive that takes the stage out for every unit, by one that tells the stage of no dropped
-    /// `Frame` (the replayed one leaves the message to be rejoined), or by one that reads a unit
-    /// with no stage lent.
+    /// A receive over a lent stage takes it out for a fragment alone: a `Frame`'s record is handed
+    /// with the stage still lent, the record of a message rejoined from fragments with it taken
+    /// out, a `Frame` the SN gate dropped leaves the message its channel has under way in it, and
+    /// outside the lend nothing of a unit is read. Turned red by a receive that takes the stage out
+    /// for every unit, by one that ends the message at a dropped `Frame`, or by one that reads a
+    /// unit with no stage lent.
     #[cfg(all(feature = "session-unicast", feature = "rx-in-place"))]
     #[test]
     fn a_lent_stage_is_taken_out_for_a_fragment_and_not_for_a_frame() {
@@ -6926,7 +6925,11 @@ mod chain_cut_without_a_stop_fragment {
         // The frame again, between the chain's first fragment and the rest of it.
         let replayed: Vec<usize> = [0, 1, 0].into_iter().chain(2..sent.len()).collect();
         let (handed, _) = read(&replayed, true);
-        assert_eq!(handed, [true], "the dropped frame ended the message");
+        assert_eq!(
+            handed,
+            [true, false],
+            "the dropped frame is dropped alone, and the message is whole"
+        );
 
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");
