@@ -37,3 +37,23 @@ pub enum ExtChainRole {
     OpenSyn,
     OpenAck,
 }
+
+impl ExtChainRole {
+    /// Every role, each at its own number: a session keeps the chain of a role at that index.
+    #[cfg(wz_ext_chains)]
+    pub(crate) const ALL: [Self; 4] = [Self::InitSyn, Self::InitAck, Self::OpenSyn, Self::OpenAck];
+}
+
+#[cfg(all(test, wz_ext_chains))]
+mod tests {
+    use super::ExtChainRole;
+
+    /// Each role lies in the list at its own number, so a chain read by a role is the one laid for
+    /// it. Turned red by a role added out of order or left out of the list.
+    #[test]
+    fn each_role_lies_at_its_own_number() {
+        for (at, role) in ExtChainRole::ALL.into_iter().enumerate() {
+            assert_eq!(role as usize, at);
+        }
+    }
+}
