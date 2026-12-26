@@ -3,6 +3,7 @@ design = "docs/design/one-read.md"
 section = "6.1"
 status = "branch"
 branch = "rxs-5i-1227"
+change = "I1b899b3a42886b6478ef36343e9608af65a1e020"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
