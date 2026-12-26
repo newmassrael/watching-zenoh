@@ -155,7 +155,7 @@ pub enum KeepAliveCheckOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{lease_from_wire, lease_to_wire};
+    use super::{lease_from_wire, lease_left_us, lease_to_wire};
 
     /// pico `make_*` parity: whole-second leases ride the seconds form
     /// (the default 10000ms compacts to T=1 + 10), fractional leases the
@@ -169,6 +169,19 @@ mod tests {
             let (t, wire) = lease_to_wire(ms);
             assert_eq!(lease_from_wire(t, wire), ms, "round trip {ms}");
         }
+    }
+
+    /// What a lease leaves past two of its intervals, in microseconds: nothing where they fill it,
+    /// and the largest wait where the lease has no end. Turned red by a count that does not read the
+    /// lease or its interval, or by one interval taken where two are owed.
+    #[test]
+    fn a_lease_leaves_what_two_intervals_do_not_fill() {
+        assert_eq!(lease_left_us(10_000, 3_333), 3_334_000);
+        assert_eq!(lease_left_us(10_000, 4_999), 2_000);
+        assert_eq!(lease_left_us(10_000, 5_000), 0);
+        assert_eq!(lease_left_us(10_000, 5_001), 0);
+        assert_eq!(lease_left_us(u64::MAX, 1), u64::MAX);
+        assert_eq!(lease_left_us(1, u64::MAX), 0);
     }
 
     /// A hostile near-MAX seconds VLE saturates instead of panicking.
