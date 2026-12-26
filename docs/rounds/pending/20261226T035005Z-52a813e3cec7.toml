@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two readers of the gates stopped at the file they were reading. The barrier gate gave each test file a scope of its own, so a wait declared in one test file and imported by another was called unseen: since the landing that moved eleven waits of six files behind such a function, nothing graded what they wait for, and the one declaration beside them was refused as stale. The reason gate knew a pattern position only of the port it read, so when the rule of the upstream citations moved to a crate of its own, two patterns the port still builds through that crate's constructor were read as prose, and their fragments as citations that resolve nowhere. Both now follow the import: a test file calls what it imports by the name it binds, through the module the corpus resolves, and a port's pattern positions include those of the file of these crates it imports from.
+'''
+changes = '''
+- The barrier gate reads a wait and a const a test file imports from another test file, by its name, an as name, its module or a glob.
+- The corpus answers which file the module path of a use opens, a declaration's path attribute included.
+- The reason gate carries pattern positions through the imports between the gate crates, to a fixed point, and grades the tables of the crate three of its rules moved to.
+'''
+verification = '''
+- The tests of the two gates and of the module path passed by name, and clippy refused nothing in the two crates.
+- The verdicts of the two gates over the tree were not taken here: they are the lane C0s and the gate unit of the landing.
+'''
+carry = '''
+- A wait that is a method of a type a test file imports is still not followed: the reader names functions, and no type.
+'''
