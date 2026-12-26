@@ -137,19 +137,17 @@ impl PeerPorts<DirectoryZid> for Ports<'_> {
     }
 
     fn retry_wait_ms(&mut self, peer: &DirectoryZid) -> u64 {
-        let at = match self.rounds.iter().position(|(held, _)| held == peer) {
-            Some(at) => at,
-            None => {
-                self.rounds.push((*peer, 0));
-                self.rounds.len() - 1
+        match self.rounds.iter_mut().find(|(held, _)| held == peer) {
+            Some((_, rounds)) => {
+                let wait_ms = (self.wait_ms)(*rounds);
+                *rounds = rounds.saturating_add(1);
+                wait_ms
             }
-        };
-        let Some((_, rounds)) = self.rounds.get_mut(at) else {
-            return (self.wait_ms)(0);
-        };
-        let wait_ms = (self.wait_ms)(*rounds);
-        *rounds = rounds.saturating_add(1);
-        wait_ms
+            None => {
+                self.rounds.push((*peer, 1));
+                (self.wait_ms)(0)
+            }
+        }
     }
 
     fn retry_restart(&mut self, peer: &DirectoryZid) {
@@ -360,10 +358,8 @@ impl HeldPeers {
                         });
                     }
                 }
-                PeerConnectionState::NoLocator => {
-                    if !host.locators_of(&peer).is_empty() {
-                        self.start(host, peer);
-                    }
+                PeerConnectionState::NoLocator if !host.locators_of(&peer).is_empty() => {
+                    self.start(host, peer);
                 }
                 _ => {}
             }
