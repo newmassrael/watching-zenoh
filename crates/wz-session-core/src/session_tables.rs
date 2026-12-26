@@ -5436,13 +5436,19 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    // The declaration of the entity's own key keeps the text already.
-    let own = named.map(|(_, at)| {
-        &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
-            .row()
-            .key
-    });
-    let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
+    // Where the policy's keys are shared ones and the declaration of the entity's own key keeps the
+    // text, the row takes that key, with no search of them.
+    let own = named
+        .map(|(_, at)| {
+            &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
+                .row()
+                .key
+        })
+        .filter(|own| own.held().is_some() && KeyBacking::as_str(*own) == text);
+    let key = match own {
+        Some(own) => own.clone(),
+        None => KeyMaker::key(keys, text).map_err(unkept)?,
+    };
     let id = match ids.as_ref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
