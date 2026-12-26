@@ -3,8 +3,7 @@
 
 //! What a node does with multicast scouting, as its document states it: the group, the
 //! interface, the hop limit, the windows and the roles it connects to and answers. The sockets and
-//! the windows are an engine's (`wz_capi_core::scouting_node`); what the document asks of them
-//! is read here.
+//! the windows are an engine's; what the document asks of them is read here.
 
 use std::net::IpAddr;
 use std::time::Duration;

@@ -109,10 +109,10 @@ and it is the one `Session::get_shm_provider` hands out.
 | auth segment and handoff counters | `wz_shm_host::shm_auth_segment` | the transport's own segment and the counters; their poll runs on the reactor of `shm_buffer` |
 | the engines' buffers | `wz_shm_host::shm_buffer` | the one send buffer over `zenoh-shm`'s `ShmBufInner` (`ShmBuffer`), the owner of a buffer a provider of the process issued (`IssuedBuffer`), which keeps that provider while a receiver still holds the buffer, and the transport's copy (`transport_copy`) |
 | the reader of the process | `wz_shm_host::shm_reader` (`ShmReaderResolver`) | `zenoh-shm`'s `ShmReader` over a `ShmClientStorage`, as the engine's `ShmResolver`: what every session reads a descriptor with, the engine's, the C ABI's (whose client storages are `ShmClientStorage`s of `ShmClient`s, as zenoh-c's are) and the top crate's |
-| the router's relay pass | `wz_runtime_tokio::shm_relay` | holds the chunks of a message while it is routed and re-expresses them per face |
+| the router's relay pass | `wz_router_core::shm_relay` | holds the chunks of a message while it is routed and re-expresses them per face |
 | `zenoh-shm` | `crates/wz-zenoh-shm` | upstream's crate, by its name and surface: the segments, metadata, watchdog, providers (the Rust API's and the C ABI's `z_shm_provider_*`), buffers, and the reader and client storage of the process |
 | the top crate's holder | `zenoh::api::shm::transport` (`crates/wz-zenoh/src/api/shm.rs`) | a `ZBytes` slice as the holder of the engine's `ShmBuffer`, handed back to a receiver of the session as itself, and `Promoter`, which asks for the engine's `transport_copy` of a put, a query value and a reply into the session's provider; its sessions read with the reader of the process, and a received buffer is handed to the application as the `ZShm` it is |
-| what a session applies itself | `wz_capi_core::session_defaults` | `ShmInit` (the subsystem made at the end of every open, a node's as well, `init_shared_memory`) and `ShmPromotion` (which payloads are copied, the one decision the top crate and the C ABI take) |
+| what a session applies itself | `wz_open_plan::session_defaults` | `ShmInit` (the subsystem made at the end of every open, a node's as well) and `ShmPromotion` (which payloads are copied, the one decision the top crate and the C ABI take) |
 
 What crosses a link without a copy, by path (registry = the registry of faces, node = a router node):
 
@@ -254,9 +254,9 @@ for that link.
 
 | crate | feature | what it carries |
 |---|---|---|
-| `zenoh` (wz-zenoh) | `shared-memory` | `zenoh-shm`, the adapter, the engine's handshake (`wz-capi-core/session-extshm`) |
+| `zenoh` (wz-zenoh) | `shared-memory` | `zenoh-shm`, the adapter, the engine's handshake (`wz-session-core/session-extshm`) |
 | `zenoh` (wz-zenoh) | `unstable` with `shared-memory` | the provider of the session (`get_shm_provider`) and `Promoter`; the two keys of the optimisation it acts on |
-| `wz-capi-core` | `transport-shm`, `session-extshm` | the data path, and the handshake with the reader of the host |
+| `wz-capi-coop` | `transport-shm` | the data path, and the handshake with the reader of the host |
 | `wz-runtime-tokio` | `transport-shm`, `session-extshm` | the relay pass, and the engine's use of the two crates below |
 | `wz-shm-host` | default, `session-extshm` | the buffers and the reader of the process; with the feature, the auth segment and counters |
 | `wz-session-core` | `transport-shm`, `session-extshm` | the descriptors and the receive state, and the establishment codec |

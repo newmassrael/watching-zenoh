@@ -59,7 +59,7 @@ transport_ws, transport_unixsock-stream, transport_multilink, auth_pubkey, trans
 auth_usrpwd, interceptors. zenoh-c's default build has each (`upstream_on` names `zenoh-c`), and
 each acts through the zenoh configuration key upstream reads with upstream's default (for example
 `timestamping/enabled`, `transport/unicast/compression/enabled`, `scouting/gossip/enabled`,
-`crates/wz-capi-core/src/open_plan.rs` 436 to 438). Nothing to do for this ruling.
+`crates/wz-open-plan/src/open_plan.rs`). Nothing to do for this ruling.
 
 ### 2.3 Input-gated (3)
 
@@ -87,8 +87,8 @@ same rule.
 ## 3. The behaviour capabilities
 
 Every one below is wz-own or a zenoh-pico switch that defaults off, carried by the pico ABI and
-the core (`abis = ["core", "pico"]`), so upstream for each is zenoh-pico. The tokio engine reads
-the policies 4.8 names, runs the five 4.7 names one way, and keeps its own behaviour for the rest.
+the core (`abis = ["core", "pico"]`), so upstream for each is zenoh-pico. The tokio engine
+keeps its own behaviour for each.
 
 "Policy" names what exists today. "Switchable" says whether the code can decide it per session
 (`scope`, `binding`) and what a peer sees of it (`wire`).
@@ -258,20 +258,6 @@ left the pico ABI with T2e of `docs/design/tokio-engine-exit.md`, and with it th
 `[policy.engine_fixed]` tables and the session core's `fixed-by-engine-tokio`: every pico build
 runs on the cooperative engine, which follows each policy. The zenoh-c ABI carries none of these
 capabilities, and its sessions read none of these policies.
-
-### 4.8 What the tokio engine reads by policy
-
-The tokio engine's scouting window (`crates/wz-capi-core/src/scouting.rs`) takes the ask both C
-ABIs make with `ScoutAsk::under` (`crates/wz-capi-port/src/scout_ask.rs`), the same value the
-cooperative engine's window takes. Off is zenoh-pico's window. The zenoh-c ABI carries none of
-these capabilities, so its scout holds each off.
-
-- scout-group-socket: the window joins the group beside its ask sockets only when on.
-- scout-rx-verdicts: the window classifies a datagram it does not take only when on.
-- scouting-ext-read-past: the window takes a Hello past an unknown mandatory extension only when
-  on. The engine's responder reads by the session core's defaults.
-- ext-body-rules: the window judges a Hello's chain by C33's rules only when on, as the engine's
-  sessions judge their transport chains.
 
 ## 6. Questions for the coordinator
 

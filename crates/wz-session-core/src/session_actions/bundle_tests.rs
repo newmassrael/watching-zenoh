@@ -717,6 +717,73 @@ fn the_place_of_the_parameters_is_taken_with_the_rest_of_the_kernel_zeroed() {
     }
 }
 
+/// A kernel made in a kept place that another was made in and let go of before starts as one made
+/// in new memory: its counters at their start and nothing said of its end, which `init_core` leaves
+/// as they lie. New memory is told from a place a kernel was made in. Turned red by a kept place
+/// not zeroed for its second kernel, or by a kernel whose making leaves no mark of it.
+#[test]
+fn a_kernel_made_where_another_was_starts_anew() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+    let mut place = core::mem::MaybeUninit::<Kernel>::zeroed();
+    let at = place.as_mut_ptr();
+    for made_before in [false, true] {
+        // SAFETY: the place is this test's, reached by nothing else, and its bytes are zero or as
+        // the kernel read out of it below left them.
+        let written = unsafe {
+            assert_eq!(Kernel::was_made_at(at), made_before);
+            Kernel::kept_params_place(at)
+        }
+        .write(params().held_by::<<PlainRuntime as SessionRuntime>::Settings>());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let mut half = core::mem::MaybeUninit::<super::LinkState<PlainRuntime>>::uninit();
+        let made = Actions::build_placed(
+            <PlainRuntime as SessionRuntime>::place_link(sink),
+            written,
+            StillClock,
+            |halves| {
+                // SAFETY: both places are this test's and apart; the kernel holds its parameters
+                // alone, laid there, and each half is read out once, whole.
+                let (half, kernel, started) = unsafe {
+                    halves.write(half.as_mut_ptr(), at);
+                    let started = (
+                        (*at)
+                            .next_outbound_request_id
+                            .fetch_add(1, Ordering::Relaxed),
+                        (*at).next_outbound_token_id.fetch_add(1, Ordering::Relaxed),
+                        (*at)
+                            .next_outbound_entity_id
+                            .fetch_add(1, Ordering::Relaxed),
+                        (*at).end_cause.fetch_add(1, Ordering::Relaxed),
+                    );
+                    (half.assume_init_read(), at.read(), started)
+                };
+                assert_eq!(started, (0, 1, 0, 0), "a kernel before: {made_before}");
+                Ok::<_, HeapRefused>((Actions::hold_link(half)?, Actions::hold_core(kernel)?))
+            },
+        );
+        assert!(made.is_ok(), "the heap has room");
+    }
+}
+
+/// A place said to be new memory that holds a byte of something else is caught where the build
+/// checks it. Turned red by a check that stops short of the kernel's last byte.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a place nothing was made in")]
+fn a_kept_place_that_holds_another_values_bytes_is_no_new_memory() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    let mut place = core::mem::MaybeUninit::<Kernel>::zeroed();
+    let at = place.as_mut_ptr();
+    // SAFETY: the place is this test's, and the byte lies in it.
+    unsafe {
+        at.cast::<u8>()
+            .add(core::mem::size_of::<Kernel>() - 1)
+            .write(1);
+        let _ = Kernel::kept_params_place(at);
+    }
+}
+
 /// A kernel made of its parameters as a value keeps what the value owned: the cookie's bytes, on
 /// the heap in a build without `session-fixed-storage`, and the key its cookies are signed with,
 /// which wipes itself as it goes. Turned red by `KernelParams::lay` of a value letting go of the
@@ -5503,8 +5570,9 @@ mod lent_frame_refusal {
     /// A Put sent from the head its link kept leaves as the frame its parts make, for every QoS
     /// byte, for a key's id of each length it is written in and for a payload of none, of one byte
     /// and past what a length of one byte counts; its parts' writer runs only for a Put its head's
-    /// word does not lay. Turned red by a kept put whose message rides, sizes or writes otherwise
-    /// than the one send of its parts (`KeptPut::of`), or one that writes the parts.
+    /// word does not lay, and once for each where the link judges it by its parts (an egress gate).
+    /// Turned red by a kept put whose message rides, sizes or writes otherwise than the one send of
+    /// its parts (`KeptPut::of`), or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5556,12 +5624,13 @@ mod lent_frame_refusal {
                 value.len()
             );
             // A head and a payload's length past a word, or a Put short of one, are the parts' to
-            // write (`PutHead::write`).
+            // write (`PutHead::write`), and so is every Put of a link that may judge it: its gate
+            // reads the parts and may set another QoS than the head's (`send_kept`).
             let laid = kept.0.len_with(&parts.value);
             let word = core::mem::size_of::<u64>();
             assert_eq!(
                 runs() - before,
-                usize::from(laid < word || laid - value.len() > word),
+                usize::from(cfg!(wz_egress_gate) || laid < word || laid - value.len() > word),
                 "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
                 value.len()
             );
@@ -5823,11 +5892,13 @@ mod lent_frame_refusal {
 
     /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
     /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
-    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames. A
+    /// link that judges the put (an egress gate) sends its parts, whose writer counts them past
+    /// the batch's end.
     #[cfg(all(
         feature = "storage-profile",
         feature = "transport-batching",
-        not(feature = "transport-stats")
+        not(any(wz_egress_gate, feature = "transport-stats"))
     ))]
     #[test]
     fn a_stream_of_long_puts_lays_each_of_them_once() {
@@ -6083,10 +6154,11 @@ mod heap_past_the_budget {
 
 /// A chain of fragments its link cuts once its first fragment left: where the build carries the
 /// stop fragment (`tx-fragment-credit`) the chain ends with it, whatever the queue's policy, as
-/// zenoh's queue ends every chain it cuts; a build without it ends the chain at the fragment that
-/// did not leave, as zenoh-pico's does. A fragment no slot is lent for is not sent, nor is a stop
-/// in its place, and toward a peer that reads the markers of a chain the next frame of the conduit
-/// carries its sequence number, so the reliable ring has no gap.
+/// zenoh's queue ends every chain it cuts, with one number left out before it; a build without it
+/// ends the chain at the fragment that did not leave, as zenoh-pico's does. A fragment no slot is
+/// lent for is not sent, nor is a stop in its place, and a frame that follows carries its sequence
+/// number, so the reliable ring has no gap; a chain that follows leaves one number out, and begins
+/// with a fragment that carries nothing.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "codec-push",
@@ -6211,7 +6283,7 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// An established session over `link`, whose queue credits its fragments as `credits` says and
-    /// whose peer reads the start and stop markers of a chain.
+    /// whose peer said it reads the start and stop markers of a chain.
     fn session_crediting(
         link: &Arc<CuttingLink>,
         credits: bool,
@@ -6311,8 +6383,8 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// The same cut ends the chain with its stop fragment on a queue that credits its fragments
-    /// and on one that does not, on the number the cut fragment would have had, and the next
-    /// frame takes the number after it. Turned red by a stop fragment owed only under the credit
+    /// and on one that does not, one number past the one the cut fragment would have had, and the
+    /// next frame takes the number after it. Turned red by a stop fragment owed only under the credit
     /// policy (one frame held after the cut, on the queue that does not credit).
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
@@ -6338,10 +6410,10 @@ mod chain_cut_without_a_stop_fragment {
             // The second byte of a frame or a fragment is its SN while it is below 128.
             assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
             assert_eq!(
-                sent[1][1], 1,
-                "the stop fragment carries the cut fragment's SN"
+                sent[1][1], 2,
+                "the stop fragment leaves the cut fragment's SN out"
             );
-            assert_eq!(sent[2][1], 2, "the next frame carries the SN after it");
+            assert_eq!(sent[2][1], 3, "the next frame carries the SN after it");
         }
     }
 
@@ -6384,7 +6456,7 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A budget that pays for a chain's first fragment alone ends the chain at its second, with
-    /// its stop fragment on the number that one would have had, written in the slot the second
+    /// its stop fragment one past the number that one would have had, written in the slot the second
     /// was lent and in no other, and the next frame takes the number after it. Turned red by a
     /// second fragment that leaves unpaid, a cut that owes no stop (one frame held after it), or a
     /// stop that asks the link for a slot past the one its fragment was lent (a third grant).
@@ -6409,7 +6481,7 @@ mod chain_cut_without_a_stop_fragment {
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 3);
         // The second byte of a frame or a fragment is its SN while it is below 128.
-        assert_eq!((sent[0][1], sent[1][1], sent[2][1]), (0, 1, 2));
+        assert_eq!((sent[0][1], sent[1][1], sent[2][1]), (0, 2, 3));
     }
 
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
@@ -6491,10 +6563,21 @@ mod chain_cut_without_a_stop_fragment {
         Arc<SessionLinkActions<PlainRuntime, StillClock>>,
         crate::drive::SessionEngine<PlainRuntime, StillClock>,
     ) {
+        opened(session(&CuttingLink::new(usize::MAX, usize::MAX)), sender)
+    }
+
+    /// `peer` as [`open_peer`] stands one.
+    #[cfg(feature = "session-unicast")]
+    fn opened(
+        peer: Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        sender: &SessionLinkActions<PlainRuntime, StillClock>,
+    ) -> (
+        Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        crate::drive::SessionEngine<PlainRuntime, StillClock>,
+    ) {
         use crate::session_fsm_unicast::{
             SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
         };
-        let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
         let mut engine =
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&peer, super::NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
@@ -6582,66 +6665,55 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A chain cut once some of it left is never joined with the chain after it by a peer that reads
-    /// no start marker (patch level 0), which staged the first chain's part and appends whatever
-    /// fragment carries the next number, as zenoh does
-    /// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`) and
-    /// zenoh-pico (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-    /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`): two puts of one key and one length would read
-    /// as one of a value neither carries. The number of the fragment that did not leave is taken, so
-    /// the peer finds the cut. Where the build sends the stop fragment, on the number after it, that
-    /// fragment empties what the peer staged and the next chain is read whole; without it the peer
-    /// loses the next chain with the cut one, as it does behind a chain zenoh-pico cuts. Turned red by
-    /// a cut that gives the number back.
+    /// The values of the puts `peer` reads of `units`, each unit read in turn by its receive.
     #[cfg(all(
         feature = "session-unicast",
         feature = "reassembly",
         feature = "rx-push"
     ))]
-    #[test]
-    fn a_peer_that_reads_no_start_marker_joins_no_two_chains() {
+    fn values_read<'u>(
+        peer: &Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        engine: &mut crate::drive::SessionEngine<PlainRuntime, StillClock>,
+        units: impl IntoIterator<Item = &'u Vec<u8>>,
+    ) -> Vec<Vec<u8>> {
+        let (read, held) = values_read_and_held(peer, engine, units);
+        assert_eq!(held, 0, "the buffers are given back");
+        read
+    }
+
+    /// [`values_read`], and how many buffers a message under way still holds.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    fn values_read_and_held<'u>(
+        peer: &Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        engine: &mut crate::drive::SessionEngine<PlainRuntime, StillClock>,
+        units: impl IntoIterator<Item = &'u Vec<u8>>,
+    ) -> (Vec<Vec<u8>>, usize) {
         use wz_codecs::msg_put::MsgPutExtensionsHas0x12 as Inline;
         use wz_codecs::push::PushViewVariant;
 
         use crate::driver_loop::IterationEvent;
+        use crate::sn::PEER_CHANNELS;
 
         /// The longest message the peer's buffers take, past the two batches of a chain.
         const CAP: usize = 1 << 13;
 
-        let link = CuttingLink::new(1, usize::MAX);
-        let actions = session_at(&link, crate::extpatch::NO_PATCH);
-        let long = chain_len(&actions);
-        let send = |fill: u8| {
-            let key = crate::named_key::NamedKey::literal("home/chain").expect("a key");
-            let send = super::super::SendAs {
-                reliable: true,
-                express: false,
-                priority: Priority::DEFAULT,
-            };
-            actions.send_plain_put_qos(key, &alloc::vec![fill; long], None, send)
-        };
-        assert_eq!(send(0x5a), Some(Ok(())), "a droppable chain, cut");
-        let cut = link.held();
-        assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
-        link.free();
-        assert_eq!(send(0xa5), Some(Ok(())), "the next chain leaves whole");
-        assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
-
-        let (peer, mut engine) = open_peer(&actions);
-        peer.kernel_peer().read_chains_at(crate::extpatch::NO_PATCH);
-        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
-        let mut face = crate::face_rejoin::FaceRejoin::<
-            2,
+        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, PEER_CHANNELS)
+            .expect("the peer's buffers");
+        let mut face = crate::face_rejoin::FaceRejoin::new(crate::chain_staging::OwnStaging::<
+            PEER_CHANNELS,
             CAP,
-            crate::chain_staging::OwnStaging<2, CAP>,
-        >::new(crate::chain_staging::OwnStaging::over(&cells, 2));
+        >::over(&cells, PEER_CHANNELS));
         let mut reader = crate::drive::DatagramReader::new();
         let mut read = Vec::new();
-        for unit in link.sent.lock().expect("the sends").iter() {
+        for unit in units {
             crate::drive::dispatch_datagram_in(
                 crate::drive::LentDatagram::bytes(unit),
-                crate::drive::ReadFor::new(&*peer, peer.kernel_peer()),
-                &mut engine,
+                crate::drive::ReadFor::new(&**peer, peer.kernel_peer()),
+                engine,
                 &mut reader,
                 &mut face,
                 0,
@@ -6659,10 +6731,221 @@ mod chain_cut_without_a_stop_fragment {
                 },
             );
         }
-        let whole = usize::from(cfg!(feature = "tx-fragment-credit"));
+        (read, cells.in_use())
+    }
+
+    /// A reliable, droppable put of `len` bytes of `fill` on `actions` at `priority`.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    fn put_filled(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+        fill: u8,
+        len: usize,
+        priority: Priority,
+    ) {
+        let key = crate::named_key::NamedKey::literal("home/chain").expect("a key");
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority,
+        };
+        assert_eq!(
+            actions.send_plain_put_qos(key, &alloc::vec![fill; len], None, send),
+            Some(Ok(()))
+        );
+    }
+
+    /// A chain cut once some of it left is never joined with the chain after it by a peer that reads
+    /// no start marker, which staged the first chain's part and appends whatever fragment carries the
+    /// next number, as zenoh does
+    /// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`) and
+    /// zenoh-pico (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`): two puts of one key and one length would read
+    /// as one of a value neither carries. A number is left out and a fragment that carries nothing
+    /// comes before the next chain, so the peer drops the part it staged on that one and reads the
+    /// next chain whole. What the peer said of itself decides nothing: a listening zenoh-pico answers
+    /// the patch level it was offered and reads its peer's fragments without the markers
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `iam._body._init._patch = tmsg._body._init._patch;`). CONTROL: a peer that reads the markers
+    /// reads the same value. Turned red by a cut that gives the number back, or gives it back toward
+    /// a peer that said it reads the markers.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_peer_that_reads_no_start_marker_joins_no_two_chains() {
+        use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
+
+        for (said, reads) in [
+            (NO_PATCH, NO_PATCH),
+            (CURRENT_PATCH, NO_PATCH),
+            (CURRENT_PATCH, CURRENT_PATCH),
+        ] {
+            let link = CuttingLink::new(1, usize::MAX);
+            let actions = session_at(&link, said);
+            let long = chain_len(&actions);
+            put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+            let cut = link.held();
+            assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
+            link.free();
+            put_filled(&actions, 0xa5, long, Priority::DEFAULT);
+            assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
+
+            let (peer, mut engine) = open_peer(&actions);
+            peer.kernel_peer().read_chains_at(reads);
+            let sent = link.sent.lock().expect("the sends").clone();
+            assert!(
+                values_read(&peer, &mut engine, &sent) == [alloc::vec![0xa5; long]],
+                "the next chain's value alone, said {said} and read at {reads}"
+            );
+        }
+    }
+
+    /// A chain its sender cut for want of room ends no link of a peer whose
+    /// `reliable-gap-reconnect` reacts to a gap, while the end of its sender's declarations has not
+    /// come: the number left out is its sender's own, told by a fragment that carries nothing, and the
+    /// peer reads the message before the cut and the one after it. CONTROL: any unit of the same run
+    /// lost by the link ends it, the empty fragment among them; the last is not asked, since nothing
+    /// comes behind it to show it missing. Turned red by a gate that ends the link at
+    /// every gap (`drive::refuse_frame` without `HeadOf::BareFragment`), by one that lets every gap
+    /// before an empty fragment pass, or by a cut that leaves two numbers out.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "codec-open-body",
+        feature = "reassembly",
+        feature = "rx-push",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_cut_chain_ends_no_link_that_reacts_to_a_reliable_gap() {
+        use crate::policy::ReliableGapReconnect as Mode;
+        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
+
+        let link = CuttingLink::new(2, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        put_filled(&actions, 0x11, 1, Priority::DEFAULT);
+        put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+        link.free();
+        put_filled(&actions, 0xa5, long, Priority::DEFAULT);
+        let sent = link.sent.lock().expect("the sends").clone();
+        // The second byte of a frame or a fragment is its SN while it is below 128.
+        let numbers: Vec<u8> = sent.iter().map(|unit| unit[1]).collect();
+        assert_eq!(
+            numbers[..4],
+            [0, 1, 3, 4],
+            "CONTROL: a frame, the cut chain's first, the empty fragment, the next chain"
+        );
+        let whole = [alloc::vec![0x11], alloc::vec![0xa5; long]];
+
+        for mode in [Mode::UntilDeclarationsSynced, Mode::Always] {
+            // What a peer under `mode` reads of the run but the unit `lost`, and whether its link
+            // still stands.
+            let read = |lost: Option<usize>| {
+                let (peer, _link) = super::bundle_gapping(mode, true)?;
+                peer.enter_established();
+                let (peer, mut engine) = opened(peer, &actions);
+                assert!(
+                    !peer.peer_declarations_settled(),
+                    "CONTROL: the end of the peer's declarations has not come"
+                );
+                let units = sent
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| Some(*at) != lost)
+                    .map(|(_, unit)| unit);
+                let (values, _held) = values_read_and_held(&peer, &mut engine, units);
+                Some((values, engine.get_current_state() == S::Established))
+            };
+            let Some((values, stands)) = read(None) else {
+                // A build whose domain leaves the mode out ends no link at a gap.
+                continue;
+            };
+            assert!(stands, "{mode:?}: the cut ends no link");
+            assert!(
+                values == whole,
+                "{mode:?}: the frame's value and the chain's"
+            );
+            for lost in 1..sent.len() - 1 {
+                let (_, stands) = read(Some(lost)).expect("the domain holds the mode");
+                assert!(!stands, "{mode:?}: unit {lost} was lost by the link");
+            }
+        }
+    }
+
+    /// A `Frame` or a `Fragment` whose number is behind its channel's is dropped alone: the message
+    /// under way on the channel is as it was, and the fragment that follows in order goes on
+    /// rejoining it, as zenoh drops either and touches no buffer
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if !self.verify_sn("Fragment", sn, &mut guard)? {`). CONTROL: the frame read once was taken
+    /// once. Turned red by a receive that gives the channel's buffer back where its gate drops a
+    /// head (`drive::fragment_in_face`, `drive::dispatch_unit`).
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_stale_head_leaves_the_message_under_way_on_its_channel() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        put_filled(&actions, 0x11, 1, Priority::DEFAULT);
+        assert_eq!(link.held(), 1, "CONTROL: a frame");
+        put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+        let sent = link.sent.lock().expect("the sends").clone();
+        let [frame, first, rest @ ..] = sent.as_slice() else {
+            panic!("a frame and a chain");
+        };
+        assert!(!rest.is_empty(), "CONTROL: a chain is of two fragments");
+
+        let (peer, mut engine) = open_peer(&actions);
+        let units = [frame, first, first, frame].into_iter().chain(rest);
         assert!(
-            read == alloc::vec![alloc::vec![0xa5; long]; whole],
-            "a value of the next chain alone, behind a stop fragment"
+            values_read(&peer, &mut engine, units) == [alloc::vec![0x11], alloc::vec![0x5a; long]],
+            "the frame's value once, and the chain's whole"
+        );
+    }
+
+    /// Two messages of two priorities whose fragments reach the peer interleaved, as a sender that
+    /// holds a conduit for each sends them, are both read whole: each fragment's own priority says
+    /// whose message it is of. Turned red by a face that reads every priority's fragments of a
+    /// reliability into one buffer (`PeerRejoin::channel_mut`).
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push",
+        feature = "transport-qos"
+    ))]
+    #[test]
+    fn interleaved_chains_of_two_priorities_are_both_read_whole() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        actions.fact_is_qos(|offered| *offered = true);
+        let long = chain_len(&actions);
+        let chains =
+            [(Priority::InteractiveHigh, 0x5a), (Priority::Data, 0xa5)].map(|(priority, fill)| {
+                let before = link.held();
+                put_filled(&actions, fill, long, priority);
+                before..link.held()
+            });
+        let sent = link.sent.lock().expect("the sends").clone();
+        let [first, second] = chains.map(|units| sent[units].to_vec());
+        assert!(first.len() > 1, "CONTROL: a chain is of two fragments");
+        assert_eq!(first.len(), second.len(), "CONTROL: fragment for fragment");
+
+        let (peer, mut engine) = open_peer(&actions);
+        peer.fact_is_qos(|offered| *offered = true);
+        let interleaved = first.iter().zip(&second).flat_map(|(a, b)| [a, b]);
+        assert!(
+            values_read(&peer, &mut engine, interleaved)
+                == [alloc::vec![0x5a; long], alloc::vec![0xa5; long]],
+            "each message's own value"
         );
     }
 
@@ -6757,13 +7040,12 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A receive over a lent stage takes it out for a fragment and for a dropped `Frame`'s channel
-    /// alone: a `Frame`'s record is handed with the stage still lent, the record of a message
-    /// rejoined from fragments with it taken out, a `Frame` the SN gate dropped ends the message its
-    /// channel has under way in it, and outside the lend nothing of a unit is read. Turned red by a
-    /// receive that takes the stage out for every unit, by one that tells the stage of no dropped
-    /// `Frame` (the replayed one leaves the message to be rejoined), or by one that reads a unit
-    /// with no stage lent.
+    /// A receive over a lent stage takes it out for a fragment alone: a `Frame`'s record is handed
+    /// with the stage still lent, the record of a message rejoined from fragments with it taken
+    /// out, a `Frame` the SN gate dropped leaves the message its channel has under way in it, and
+    /// outside the lend nothing of a unit is read. Turned red by a receive that takes the stage out
+    /// for every unit, by one that ends the message at a dropped `Frame`, or by one that reads a
+    /// unit with no stage lent.
     #[cfg(all(feature = "session-unicast", feature = "rx-in-place"))]
     #[test]
     fn a_lent_stage_is_taken_out_for_a_fragment_and_not_for_a_frame() {
@@ -6836,7 +7118,11 @@ mod chain_cut_without_a_stop_fragment {
         // The frame again, between the chain's first fragment and the rest of it.
         let replayed: Vec<usize> = [0, 1, 0].into_iter().chain(2..sent.len()).collect();
         let (handed, _) = read(&replayed, true);
-        assert_eq!(handed, [true], "the dropped frame ended the message");
+        assert_eq!(
+            handed,
+            [true, false],
+            "the dropped frame is dropped alone, and the message is whole"
+        );
 
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");
@@ -10289,6 +10575,92 @@ mod facts_lock {
             actions.install_link_keys(LinkKeys::of_form(form));
             assert_eq!(actions.known_on_link(key), Some(named), "{form:?}");
             assert_eq!(actions.named_on_link(key), named, "{form:?}");
+        }
+    }
+
+    /// Where the session keeps its declarations, a link notes what its peer was told only under
+    /// `on-use`, where a send reads it, and one with no row left to note another by names the key
+    /// whole and declares nothing. Turned red by a link of another form that fills a list nobody
+    /// reads, or by a declaration sent whose retraction the link would not know it owes.
+    #[cfg(all(
+        feature = "keyexpr-declare-on-use",
+        feature = "session-keeps-keyexprs",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_link_with_no_row_for_a_told_id_names_the_key_whole() {
+        use crate::caps::MAX_DECLARED_KEYEXPRS;
+        use crate::named_key::{NamedKey, Prefix};
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        use crate::wire_id::ExprId;
+        use core::sync::atomic::Ordering;
+        let rows = ExprId::try_from(MAX_DECLARED_KEYEXPRS).expect("the build's rows fit an id");
+        let last = crate::wire_key::MappedId::new(rows + 1).expect("not zero");
+        let key = NamedKey::under("lab/rig/a", Prefix::of(last, "lab/rig")).expect("under it");
+        let whole = NamedKey::literal("lab/rig/a").expect("a key");
+
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::Declared));
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert!(!actions.with_facts(|facts| facts.own_keyexprs.was_told(3)));
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::OnUse));
+        actions
+            .with_facts(|facts| (1..=rows).for_each(|id| facts.own_keyexprs.told_declaration(id)));
+        let before = link.written.load(Ordering::SeqCst);
+        assert_eq!(actions.named_on_link(key), whole);
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before,
+            "nothing declared"
+        );
+        actions.with_facts(|facts| facts.own_keyexprs.sent_retraction(1));
+        assert_eq!(actions.named_on_link(key), key, "CONTROL: a row was freed");
+        assert!(link.written.load(Ordering::SeqCst) > before);
+    }
+}
+
+/// A link of the shared form names a key by the session's own name of it where that is the
+/// dictionary's id, and by the longest entry that begins it where the session names it by a shorter
+/// one and a rest, by an id of its own, or whole. The CONTROL is the declared form, which keeps each
+/// name. Turned red by an id with a rest taken for the key's own
+/// (`SessionLinkActions::known_on_link`), or by an id of the session's own kept.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_link_of_the_shared_form_keeps_a_name_by_the_dictionarys_id() {
+    use crate::named_key::{NamedKey, Prefix};
+    use crate::policy::KeyWireForm;
+    use crate::shared_key_ids::{KeyIds, LinkKeys};
+    use crate::wire_key::MappedId;
+    let text = "lab/rig/alpha";
+    let under = |id, literal| {
+        let id = MappedId::new(id).expect("not zero");
+        NamedKey::under(text, Prefix::of(id, literal)).expect("a key under it")
+    };
+    let by_entry = under(41, text);
+    let names = [
+        by_entry,
+        under(40, "lab/rig"),
+        under(7, text),
+        NamedKey::literal(text).expect("a key"),
+    ];
+    let ids = KeyIds::new([(40, "lab/rig"), (41, text)]).expect("a valid dictionary");
+    for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+        let (actions, _link) = bundle();
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 1));
+        for name in names {
+            let expected = if form == KeyWireForm::Shared {
+                by_entry
+            } else {
+                name
+            };
+            assert_eq!(actions.known_on_link(name), Some(expected), "{form:?}");
         }
     }
 }

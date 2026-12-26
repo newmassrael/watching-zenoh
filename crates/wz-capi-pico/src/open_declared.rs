@@ -1259,10 +1259,10 @@ mod tests {
             // names.
             unsafe {
                 assert_eq!(
-                    crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()),
+                    crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain;s".as_ptr()),
                     Z_OK
                 );
-                assert!(!encoding.handle.is_null(), "CONTROL: it holds a value");
+                assert!(!crate::encoding::spent(&encoding), "CONTROL: it holds one");
                 let mut options: z_publisher_options_t = core::mem::zeroed();
                 crate::pubsub::z_publisher_options_default(&mut options);
                 options.encoding = core::ptr::from_mut(&mut encoding).cast();
@@ -1301,7 +1301,7 @@ mod tests {
                 );
             }
             assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
-            assert!(encoding.handle.is_null(), "the encoding");
+            assert!(crate::encoding::spent(&encoding), "the encoding");
         }
     }
 

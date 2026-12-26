@@ -48,6 +48,9 @@
 //! [`policy_document::Origin::Document`]: wz_session_core::policy_document::Origin::Document
 //! [`policy_document::Origin::Api`]: wz_session_core::policy_document::Origin::Api
 
+#[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+mod kept;
+
 #[cfg(feature = "config-policy")]
 use core::ffi::{c_char, CStr};
 
@@ -336,22 +339,25 @@ impl PolicyStatements {
     }
 
     /// The members of the document `text` that state a session's policies, read into the config,
-    /// which holds none, and every other into `keys` ([`read_document_text`]).
+    /// which holds none, and every other into `keys` ([`read_document_text`]), beside the dictionary
+    /// `live` the process holds.
     #[cfg(feature = "config-document")]
     fn read_document<'t>(
         &mut self,
         text: &'t str,
         keys: &mut DocumentKeys<'t>,
+        live: LiveIds<'_>,
     ) -> Result<(), ZResult> {
         debug_assert!(self.holds_no_document(), "the rows state one document");
-        let mut rows = RowsReader {
-            rows: &mut self.document,
-            of: DocumentOf::Session {
-                profile: self.profile,
-                stated: &mut self.stated,
-            },
+        let of = DocumentOf::Session {
+            profile: self.profile,
+            stated: &mut self.stated,
         };
-        read_document_text(text, Some(keys), &mut rows)
+        read_document_text(
+            text,
+            Some(keys),
+            RowsReader::of(&mut self.document, of, live),
+        )
     }
 
     /// The key ids the `zext/key-ids` of the document `zext_config_apply_document` was handed states,
@@ -509,11 +515,12 @@ impl PolicyStatements {
     }
 
     /// A statement no door takes, by its policy's id and its value's: a policy only the build
-    /// decides, or a value the build's domain leaves out; `None` in a build that refuses none.
+    /// decides, or a value the build's domain leaves out, and in a build that refuses none of its
+    /// own, a value no policy has.
     #[cfg(test)]
-    pub(crate) fn refused_statement() -> Option<(&'static str, &'static str)> {
+    pub(crate) fn refused_statement() -> (&'static str, &'static str) {
         use wz_session_core::policy_binding::Binding;
-        POLICIES.iter().find_map(|entry| {
+        let of_the_build = POLICIES.iter().find_map(|entry| {
             let value = if entry.binding() == Binding::Build {
                 entry.values().get(0)
             } else {
@@ -523,7 +530,8 @@ impl PolicyStatements {
                     .find(|value| !entry.domain().contains(value))
             }?;
             Some((entry.id(), value))
-        })
+        });
+        of_the_build.unwrap_or((POLICIES[0].id(), "no-such-value"))
     }
 }
 
@@ -1331,15 +1339,31 @@ impl DocumentRows {
 /// `zext` member is read into the rows; with `keys`, a config's, every other member is read
 /// into them, and without, a runtime's, stepped over and still checked.
 #[cfg(feature = "config-document")]
-fn read_document_text<'t>(
+fn read_document_text<'r, 't: 'r>(
     text: &'t str,
     keys: Option<&mut DocumentKeys<'t>>,
-    rows: &mut RowsReader<'_>,
+    mut rows: RowsReader<'r>,
 ) -> Result<(), ZResult> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    crate::config_members::read_document(&mut Lexer::new(text), keys, rows)
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    #[cfg(feature = "key-wire-forms")]
+    {
+        rows.document = text;
+    }
+    crate::config_members::read_document(&mut Lexer::new(text), keys, &mut rows)
         .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
 }
+
+/// The mark an editor may write before a document's text.
+#[cfg(feature = "config-document")]
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// The dictionary the process holds, which a document's list is known by: none in a build that
+/// reads none.
+#[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+type LiveIds<'l> = Option<&'l wz_session_core::shared_key_ids::KeyIds>;
+/// See the twin with the capability.
+#[cfg(all(feature = "config-document", not(feature = "shared-key-ids")))]
+type LiveIds<'l> = Option<&'l core::convert::Infallible>;
 
 /// Whose document a walk reads.
 #[cfg(feature = "config-document")]
@@ -1360,10 +1384,29 @@ enum DocumentOf<'r> {
 struct RowsReader<'r> {
     rows: &'r mut DocumentRows,
     of: DocumentOf<'r>,
+    /// The document, whose places the walk's lexer names.
+    #[cfg(feature = "key-wire-forms")]
+    document: &'r str,
+    #[cfg(feature = "shared-key-ids")]
+    live: LiveIds<'r>,
 }
 
 #[cfg(feature = "config-document")]
-impl RowsReader<'_> {
+impl<'r> RowsReader<'r> {
+    /// Into `rows`, of the document `of` says whose, beside the dictionary `live`.
+    fn of(rows: &'r mut DocumentRows, of: DocumentOf<'r>, live: LiveIds<'r>) -> Self {
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = live;
+        Self {
+            rows,
+            of,
+            #[cfg(feature = "key-wire-forms")]
+            document: "",
+            #[cfg(feature = "shared-key-ids")]
+            live,
+        }
+    }
+
     /// `zext/profile`: the id of a profile of the build, a session's statement. The policies read
     /// before it stay over it.
     fn read_profile(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
@@ -1425,10 +1468,16 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             // other ABIs read it with.
             #[cfg(feature = "key-wire-forms")]
             RowsForm::KeyIds => {
+                let reading = wz_session_core::shared_key_ids::DictionaryReading::of(
+                    self.document,
+                    crate::key_ids::DICTIONARY_DOOR,
+                );
+                #[cfg(feature = "shared-key-ids")]
+                let reading = reading.beside(self.live);
                 let key_ids = wz_session_core::shared_key_ids::read_member_in(
                     lex,
                     DocumentRows::EXT_MEMBER_DEPTH,
-                    crate::key_ids::DICTIONARY_DOOR,
+                    reading,
                     wz_session_core::shared_key_ids::form_in_domain,
                 )?;
                 self.rows.tables_mut().key_ids = key_ids;
@@ -1605,7 +1654,7 @@ pub unsafe extern "C" fn zext_config_apply_document(
         if config.is_null() || (*config).handle.is_null() {
             return Z_ERR_NULL;
         }
-        match text_of(json5) {
+        match bytes_of(json5) {
             Ok(text) => apply_document(&mut *((*config).handle as *mut ConfigState), text),
             Err(code) => code,
         }
@@ -1615,7 +1664,7 @@ pub unsafe extern "C" fn zext_config_apply_document(
 /// The document `text` applied to `state` whole or not at all: read where the config holds its
 /// document, which holds none before the first, and emptied again by a refusal.
 #[cfg(feature = "config-document")]
-fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
+fn apply_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
     if !state.policies.holds_no_document() {
         return replace_document(state, text);
     }
@@ -1631,7 +1680,7 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
 #[cfg(feature = "config-document")]
 #[cold]
 #[inline(never)]
-fn replace_document(state: &mut ConfigState, text: &str) -> ZResult {
+fn replace_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
     let stated = state.policies.stated;
     let document = core::mem::take(&mut state.policies.document);
     state.policies.leave_document();
@@ -1643,26 +1692,54 @@ fn replace_document(state: &mut ConfigState, text: &str) -> ZResult {
     code
 }
 
+/// The document `text` stated of `state`, which holds none: as the sessions of the process that
+/// were opened from it state it, where one holds it (`kept`), and read otherwise. Refused, the
+/// document's rows are left as far as they were written, for the caller to replace.
+#[cfg(feature = "config-document")]
+#[inline(never)]
+fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
+    #[cfg(feature = "shared-key-ids")]
+    let live = match kept::again(&mut state.policies, text) {
+        Ok(()) => return judge_document(&state.policies).err().unwrap_or(Z_OK),
+        Err(live) => live,
+    };
+    let Ok(text) = core::str::from_utf8(text) else {
+        return Z_ERR_CONFIG_INVALID_VALUE;
+    };
+    #[cfg(feature = "shared-key-ids")]
+    let read = read_document(state, text, live.as_ref());
+    #[cfg(not(feature = "shared-key-ids"))]
+    let read = read_document(state, text, None);
+    match read {
+        Ok(states_keys) => {
+            #[cfg(feature = "shared-key-ids")]
+            kept::name(&mut state.policies, states_keys);
+            #[cfg(not(feature = "shared-key-ids"))]
+            let _ = states_keys;
+            Z_OK
+        }
+        Err(code) => code,
+    }
+}
+
 /// The document `text` read into `state`, which holds none: its `zext` member into the document's
 /// rows, each statement judged as it is read, its other members into rows of keys, resolved for the
 /// session's mode, and the keys written, all of them or none; a document that states no key, only
-/// policies and limits, leaves them as they are. Refused, the document's rows are left as far as
-/// they were read, for the caller to replace. The write is a frame of its own, so what it holds
-/// while it works is not beside the reading's.
+/// policies and limits, leaves them as they are. The answer is whether it states one. The write is
+/// a frame of its own, so what it holds while it works is not beside the reading's.
 #[cfg(feature = "config-document")]
 #[inline(never)]
-fn take_document(state: &mut ConfigState, text: &str) -> ZResult {
+fn read_document(state: &mut ConfigState, text: &str, live: LiveIds<'_>) -> Result<bool, ZResult> {
     let mut keys = DocumentKeys::new();
-    if let Err(code) = state.policies.read_document(text, &mut keys) {
-        return code;
-    }
-    if let Err(code) = judge_document(&state.policies) {
-        return code;
-    }
+    state.policies.read_document(text, &mut keys, live)?;
+    judge_document(&state.policies)?;
     if keys.states_nothing() {
-        return Z_OK;
+        return Ok(false);
     }
-    write_document(state, &keys)
+    match write_document(state, &keys) {
+        Z_OK => Ok(true),
+        code => Err(code),
+    }
 }
 
 /// Whether `statements`, a document read into them, are ones the open composes, or the code it
@@ -1787,10 +1864,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
             Err(ReadRefused::PastBound) => return Z_ERR_CONFIG_INVALID_VALUE,
             Err(ReadRefused::NoMemory) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         };
-        let Ok(text) = core::str::from_utf8(&bytes) else {
-            return Z_ERR_CONFIG_INVALID_VALUE;
-        };
-        apply_document(&mut *((*config).handle as *mut ConfigState), text)
+        apply_document(&mut *((*config).handle as *mut ConfigState), &bytes)
     })
 }
 
@@ -1806,11 +1880,8 @@ pub unsafe extern "C" fn zext_config_apply_file(
 fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
     let mut document = DocumentRows::default();
     let mut runtime = RuntimeRows::new();
-    let mut rows = RowsReader {
-        rows: &mut document,
-        of: DocumentOf::Runtime(&mut runtime),
-    };
-    read_document_text(text, None, &mut rows)?;
+    let rows = RowsReader::of(&mut document, DocumentOf::Runtime(&mut runtime), None);
+    read_document_text(text, None, rows)?;
     if !document.states_nothing() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -2645,7 +2716,7 @@ mod tests {
         let mut policies = PolicyStatements::none();
         let mut keys = DocumentKeys::new();
         let config = policies
-            .read_document(text, &mut keys)
+            .read_document(text, &mut keys, None)
             .and_then(|()| {
                 let written = keys.written(None)?;
                 let mut said = stated_by(&policies.document, &policies.stated.of_document());
@@ -2672,11 +2743,8 @@ mod tests {
             .ok();
         let mut rows = DocumentRows::default();
         let mut stated = RuntimeRows::new();
-        let mut reader = RowsReader {
-            rows: &mut rows,
-            of: DocumentOf::Runtime(&mut stated),
-        };
-        let runtime = read_document_text(text, None, &mut reader)
+        let reader = RowsReader::of(&mut rows, DocumentOf::Runtime(&mut stated), None);
+        let runtime = read_document_text(text, None, reader)
             .map(|()| {
                 let mut said = stated_by(&rows, &PolicySet::new());
                 said.extend(
@@ -2771,10 +2839,7 @@ mod tests {
     /// a door that keeps a statement it did not judge.
     #[test]
     fn a_statement_the_build_refuses_reaches_no_open() {
-        // A build whose every value a door admits refuses no statement.
-        let Some((policy, value)) = PolicyStatements::refused_statement() else {
-            return;
-        };
+        let (policy, value) = PolicyStatements::refused_statement();
         let mut config = Config::new();
         assert_eq!(config.policy(policy, value), Z_ERR_CONFIG_INVALID_VALUE);
         #[cfg(feature = "config-document")]
@@ -2787,10 +2852,10 @@ mod tests {
     }
 
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
-    /// `reply-ext-chain` and `consolidation-numbering` are names no policy has: the policy door
-    /// refuses each with the code it gives any unknown policy and records nothing. The CONTROL is
-    /// the same of a name no policy ever had. Turned red by a policy brought back under one of the
-    /// names.
+    /// `reply-ext-chain`, `stale-sn-chain` and `consolidation-numbering` are names no policy has:
+    /// the policy door refuses each with the code it gives any unknown policy and records nothing.
+    /// The CONTROL is the same of a name no policy ever had. Turned red by a policy brought back
+    /// under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2798,6 +2863,7 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "stale-sn-chain",
             "consolidation-numbering",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
@@ -2806,10 +2872,19 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "stale-sn-chain",
             "consolidation-numbering",
             "no-such-policy",
         ] {
-            for value in ["on", "off", "read-past", "refuse", "none-at-zero"] {
+            for value in [
+                "on",
+                "off",
+                "read-past",
+                "refuse",
+                "end",
+                "keep",
+                "none-at-zero",
+            ] {
                 let mut config = Config::new();
                 assert_eq!(
                     config.policy(name, value),
@@ -3688,6 +3763,10 @@ mod tests {
             "and steps over the session's listen list"
         );
     }
+
+    // A document known by its text and stated again unread.
+    #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+    mod kept_documents;
 
     // The listen list of a build with `listen-set` and its `zext/listen-entries`.
     #[cfg(all(feature = "config-document", feature = "listen-set"))]

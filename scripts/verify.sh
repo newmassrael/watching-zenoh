@@ -46,8 +46,10 @@
 #
 # Every lane builds with the nightly crates/wz-fuzz/rust-toolchain.toml pins: branch coverage, the
 # sanitizers, -Zbuild-std and the interpreter are a nightly's alone, and one pinned nightly serves
-# every tool that needs one, moved in a commit of its own. The script installs it, and the
-# components a lane needs (llvm-tools, rust-src, miri), where they are missing.
+# every tool that needs one, moved in a commit of its own. The machine holds it, with the
+# components a lane needs (llvm-tools, rust-src, miri): bx.toml's `rust-nightly` on the fleet, a step of
+# the lane's job on a hosted runner, `rustup toolchain install <nightly> --component ...` elsewhere. A
+# lane on a machine without them says which are missing and exits 2.
 #
 # The sanitizer lanes build the standard library with the sanitizer too (-Zbuild-std): without it
 # ThreadSanitizer does not see std's own synchronisation and reads every lock as a race, and

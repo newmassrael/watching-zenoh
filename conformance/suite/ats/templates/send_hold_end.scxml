@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The hold of the link's reading ends: what the line held is handed on, and then what follows.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_hold_end"
+       sce:type="record:AcHoldReads">
+  <sce:import kind="event-schema" src="../../ac/ac_hold_reads.scxml" as="AcHoldReads"/>
+  <sce:record-match>
+    <sce:specific field="step" value="end"/>
+  </sce:record-match>
+</scxml>

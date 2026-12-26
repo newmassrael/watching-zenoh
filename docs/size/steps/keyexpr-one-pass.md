@@ -60,8 +60,8 @@ a refusal, in either dialect (`KeyexprDialect`), on any storage policy:
 
 The relations keep theirs too: `@` chunks are reached only by an equal chunk and `**` does not
 cross one; each wildcard switch makes its token a literal chunk; two keys of more than 63 chunks
-each with `**` on both sides are refused; on the fixed backing a key deeper than
-`MAX_KEYEXPR_CHUNKS` is refused.
+each with `**` on both sides are refused, until kx-M2 answers them; on the fixed backing a key deeper
+than `MAX_KEYEXPR_CHUNKS` is refused.
 
 ## 3. Step kx-C1: the canonical form in one pass over the text
 
@@ -219,12 +219,46 @@ bound-free programme would take; it is larger than the walk it would replace.
 
 Refusing more pairs to delete the walk is not taken (2026-12-10): a key of more than 63 chunks
 with a wildcard is a key upstream answers, so the refusal would take from the presets' contract.
-The walk and the programme become one only as a matcher that answers every pair in linear time
-with no bound and no buffer: the chunks before the first stretching `**` of either key matched from
-the front, those after the last from the back, the keys cut at their verbatim chunks, and the
-middle by a greedy search, which is what the zenoh-pico template above does. It is filed as its own
-step, not started: whether its body comes under the walk and the programme together is to be
-measured, not assumed.
+The walk and the programme become one as a walk that answers every pair, with no bound and no
+buffer.
+
+**The one fact it stands on.** Cut both keys at their verbatim chunks, which no `**` crosses. Where
+a segment of both keys holds a `**`, the two share a key exactly where their chunks before the first
+`**` of either meet one by one, and so do their chunks behind the last `**` of each, as many as the
+shorter has: whatever lies between is spelled inside the other key's `**`. So no search is made
+there, and a segment with a `**` in one key alone is the greedy walk's, which keeps one place to go
+back to. The walk therefore goes on, at a `**` of its second key:
+
+- where the first key holds one in the segment too (behind it, or ahead of it), in the last chunks of
+  both, as many as the shorter tail has (`keyexpr_tail` reads a tail, `keyexpr_chunks_on` steps the
+  longer one);
+- where it holds none, with the two keys in each other's place, from where it stood.
+
+The inclusion and the match keep one direction: the second key's `**` stretches in neither.
+
+| case | what is read | bodies |
+|---|---|---|
+| texts that part before a `*` | each byte up to there, once | `keyexpr_relation` |
+| one key with a wildcard | each chunk of both once, more behind a `**` that is gone back to | `keyexpr_walk`, `keyexpr_chunk_relate` |
+| `**` in both keys | the same, and each tail once more | and `keyexpr_tail`, `keyexpr_chunks_on` |
+| a build with a chunk bound | the facts of both keys before the walk | and `key_facts`, which the crate has |
+
+The chunks before the byte two texts part at are not walked again: the relation hands the walk the
+place its chunk begins. The walk answers a `*` by the two chunks' kinds, which it has read, so the
+chunk step (`keyexpr_chunk_relate`) holds the `$*` alone.
+
+**Bodies it deletes.** `keyexpr_relation_dp` (the table of the prefixes and its row of 63 chunks),
+`keyexpr_shape` with its record, the `*` arms of the chunk step, and the refusal of two keys of
+more than 63 chunks each. In the tests, the copy of the matcher from before kx-M1.
+
+**Target, an estimate.** 900 to 1,200 B less in each pico case, at least 32 B less in the nostd
+image, no byte more in the api and pdef images, RAM +0. A new key asked against a pattern: from 883
+instructions to 440 or fewer. The step is judged by the measured figures.
+
+**What it is held to.** A table of the prefixes written in the tests, which keeps every way a `**` is
+read, on every pair of one to three chunks over every kind of chunk, on malformed and over-deep
+keys under every setting of the switches, and on 40,500 generated pairs, 500 of them of up to 70
+chunks a side.
 
 ## 5. Tests
 

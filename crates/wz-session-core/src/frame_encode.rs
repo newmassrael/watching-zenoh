@@ -985,12 +985,12 @@ pub struct FragmentPlan {
     sn: crate::sn::Sn,
     sn_mask: crate::sn::Sn,
     done: bool,
+    /// The width of the spans past the one that measures the message (`Self::led`).
+    rest: usize,
 }
 
 /// One fragment of a [`FragmentPlan`]: its SN, the byte range of the message it
-/// carries, whether more follow, and whether it opens the chain. `drop_marker`
-/// is set only on the payload-less stop fragment that announces an abandoned
-/// chain ([`FragmentSpan::stop`]), which no plan yields.
+/// carries, whether more follow, and whether it opens the chain.
 #[cfg(feature = "transport-fragmentation")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FragmentSpan {
@@ -1004,33 +1004,10 @@ pub struct FragmentSpan {
     pub more: bool,
     /// It opens the chain (the `0x2 First` marker).
     pub first: bool,
-    /// It is the stop fragment (the `0x3 Drop` marker).
-    pub drop_marker: bool,
 }
 
 #[cfg(feature = "transport-fragmentation")]
 impl FragmentSpan {
-    /// The stop fragment at `sn`: no payload, M set, the `0x3 Drop` marker
-    /// (the shape `build_fragment_drop_wire` writes).
-    pub fn stop(sn: crate::sn::Sn) -> Self {
-        Self {
-            sn,
-            start: 0,
-            end: 0,
-            more: true,
-            first: false,
-            drop_marker: true,
-        }
-    }
-
-    /// The fragments that follow this one in the chain of a `len`-byte message,
-    /// each a chunk of this one's width but the last: what a chain measured by its
-    /// first fragment has left past it, asked before the plan is told `len`.
-    pub fn fragments_after(&self, len: usize) -> usize {
-        len.saturating_sub(self.end)
-            .div_ceil(self.end.saturating_sub(self.start).max(1))
-    }
-
     /// The most bytes this fragment can take on the wire: the conservative
     /// header budget, the two one-byte markers, a possible `ext_qos`, and the
     /// chunk. What a slot is asked for before the fragment is written into it.
@@ -1063,14 +1040,28 @@ impl FragmentPlan {
             let _ = ext_qos;
             false
         };
+        let chunk = fragment_chunk_size(mtu, qos);
         Self {
             len,
             off: 0,
-            chunk: fragment_chunk_size(mtu, qos),
+            chunk,
             sn: base_sn & sn_mask,
             sn_mask,
             done: false,
+            rest: chunk,
         }
+    }
+
+    /// A plan measured by its first fragment, that fragment carrying nothing where `led` says so:
+    /// a First on the next number, and the chain's own First behind it. What a peer that reads no
+    /// marker drops with the chain it holds, at the number missing before it, in place of the
+    /// message's first bytes.
+    pub fn led(mut self, led: bool) -> Self {
+        // A width and not a flag: a flag the loop reads and clears had it compiled twice over.
+        if led {
+            self.chunk = 0;
+        }
+        self
     }
 
     /// The plan of a message whose length its first fragment's write measures
@@ -1094,6 +1085,7 @@ impl FragmentPlan {
     /// that ends inside it.
     pub fn measure(&mut self, len: usize) {
         self.len = len;
+        self.chunk = self.rest;
     }
 
     /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
@@ -1150,7 +1142,6 @@ impl FragmentPlan {
             end,
             more,
             first: self.off == 0,
-            drop_marker: false,
         };
         self.off = end;
         // The SN advances past EVERY emitted fragment, the last one included,
@@ -1193,9 +1184,8 @@ pub type BodyEncoder<'f> = crate::tx_buf::WireWriter<'f>;
 /// Answers the length of the message the fragment was cut from: the encoder runs
 /// to its end whatever the fragment keeps, so a fragment's write measures the
 /// message, and a plan measured by its first fragment
-/// ([`FragmentPlan::measured_by_first`]) is told the length by it. A fragment that
-/// carries none of the message (the stop fragment) reads none of it and answers
-/// its span's end.
+/// ([`FragmentPlan::measured_by_first`]) is told the length by it, by a fragment that
+/// carries none of the message ([`FragmentPlan::led`]) as by any other.
 ///
 /// Whether the fragment fitted is the layout's to answer ([`Layout::stored`]); the caller gives a
 /// slot it did not fit back.
@@ -1213,12 +1203,9 @@ pub fn write_fragment(
         reliable,
         span.more,
         span.first,
-        span.drop_marker,
+        false,
         ext_qos,
     );
-    if span.start == span.end {
-        return Ok(span.end);
-    }
     let reached = match body {
         FragmentBody::Bytes(bytes) => {
             out.bytes(
@@ -1259,9 +1246,8 @@ pub fn write_fragment(
     Ok(reached)
 }
 
-/// Lay the stop fragment at `sn` ([`FragmentSpan::stop`]) out next in `out`: its head alone, as it
-/// carries none of the message, so the bytes [`write_fragment`] writes for that span without
-/// the message's writer.
+/// Lay the stop fragment at `sn` out next in `out`: a head alone, M set and the `0x3 Drop` marker,
+/// as it carries none of the message (the bytes [`build_fragment_drop_wire`] composes).
 #[cfg(feature = "transport-fragmentation")]
 pub fn write_stop_fragment(
     out: &mut Layout<'_>,
@@ -1269,14 +1255,13 @@ pub fn write_stop_fragment(
     reliable: bool,
     ext_qos: Option<Priority>,
 ) {
-    let span = FragmentSpan::stop(sn);
     write_fragment_head(
         out,
-        crate::sn::to_wire(span.sn),
+        crate::sn::to_wire(sn),
         reliable,
-        span.more,
-        span.first,
-        span.drop_marker,
+        true,
+        false,
+        true,
         ext_qos,
     );
 }
@@ -2263,7 +2248,7 @@ mod chain_frames_tests {
 mod fragment_tests {
     use super::{
         build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count,
-        write_fragment, write_stop_fragment, FragmentBody, FragmentChain, FragmentSpan,
+        write_stop_fragment, FragmentChain, FragmentSpan,
     };
     use crate::inbound::{parse_inbound, InboundFrame};
     use crate::qos::Priority;
@@ -2291,11 +2276,11 @@ mod fragment_tests {
         }
     }
 
-    /// The stop fragment's writer writes the bytes the fragment writer writes for the stop span,
-    /// on both channels, with and without `ext_qos`, at numbers that take one VLE byte and more.
-    /// Turned red by a stop fragment whose head differs from its span's in any marker or flag.
+    /// The stop fragment's writer writes the bytes the heap composes for one, on both channels,
+    /// with and without `ext_qos`, at numbers that take one VLE byte and more. Turned red by a
+    /// stop fragment whose head differs from the composed one's in any marker or flag.
     #[test]
-    fn the_stop_fragment_is_the_fragment_of_the_stop_span() {
+    fn a_stop_laid_out_is_the_stop_the_heap_composes() {
         for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
             for reliable in [false, true] {
                 for ext_qos in [None, Some(Priority::InteractiveHigh)] {
@@ -2305,18 +2290,7 @@ mod fragment_tests {
                         Ok(())
                     })
                     .expect("a stop fragment encodes");
-                    let mut want = Vec::new();
-                    crate::tx_buf::over_vec(&mut want, |out| {
-                        write_fragment(
-                            out,
-                            &FragmentSpan::stop(sn),
-                            FragmentBody::Bytes(&[]),
-                            reliable,
-                            ext_qos,
-                        )
-                        .map(drop)
-                    })
-                    .expect("the stop span encodes");
+                    let want = build_fragment_drop_wire(crate::sn::to_wire(sn), reliable, ext_qos);
                     assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
                 }
             }
@@ -3024,17 +2998,6 @@ mod qos_wire_tests {
                     lent.push(storage[..len].to_vec());
                 }
                 assert_eq!(lent, heap, "body of {len} bytes, ext_qos {ext_qos:?}");
-                let mut storage = [0u8; 64];
-                let stop = FragmentSpan::stop(3);
-                let len = over_slice(&mut storage, |out| {
-                    write_fragment(out, &stop, FragmentBody::Encoded(encode), true, ext_qos)
-                        .map(drop)
-                })
-                .expect("the stop fragment fits");
-                assert_eq!(
-                    &storage[..len],
-                    build_fragment_drop_wire(3, true, ext_qos).as_slice()
-                );
             }
         }
     }
@@ -3112,8 +3075,8 @@ mod qos_wire_tests {
     /// message of one chunk or less is no chain, and its first fragment, which says more follow,
     /// is refused. Turned red by a measured first span cut otherwise than one chunk with more to
     /// follow, by `write_fragment` answering the bytes it kept rather than the message's length,
-    /// by a fragment saying more follow written over a message that ends inside it, or by a first
-    /// span that counts the fragments after it otherwise than the plan cuts them.
+    /// by a fragment saying more follow written over a message that ends inside it, or by a
+    /// measured plan that counts the fragments left otherwise than it cuts them.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_plan_measured_by_its_first_fragment_is_the_plan_of_the_known_length() {
@@ -3157,19 +3120,60 @@ mod qos_wire_tests {
                     );
                     measured.measure(len);
                     assert!(!measured.awaits_measure(), "measured once told the length");
+                    let after = measured.remaining_fragments();
                     let rest: Vec<FragmentSpan> =
                         core::iter::from_fn(|| measured.next_span()).collect();
                     let want: Vec<FragmentSpan> =
                         core::iter::from_fn(|| known.next_span()).collect();
                     assert_eq!(rest, want, "the spans past the first of {len} bytes");
                     assert_eq!(
-                        first.fragments_after(len),
+                        after,
                         want.len(),
-                        "the fragments the first counts after it for {len} bytes"
+                        "the fragments after the first of {len} bytes"
                     );
                 }
             }
         }
+    }
+
+    /// A plan whose chain is led by a fragment that carries nothing (`FragmentPlan::led`) yields
+    /// that First on the next number, and behind it the chain the plan cuts without it, one number
+    /// on; the empty fragment's write measures the message as the first one's does, and the
+    /// fragments left are counted from there. Turned red by a leading span that carries some of the
+    /// message, or that takes its bytes out of the chain behind it.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_led_plan_is_the_plan_behind_an_empty_first() {
+        use crate::tx_buf::over_slice;
+        let (mtu, mask) = (40usize, crate::sn::mask_from_res(0x02));
+        let body = [0x5Au8; 100];
+        let encode = |out: &mut Layout<'_>| {
+            out.bytes(&body);
+            Ok(())
+        };
+        let encode: BodyEncoder<'_> = crate::tx_buf::WireWriter::new(&encode);
+        let mut led = FragmentPlan::measured_by_first(mtu, 9, mask, None).led(true);
+        let lead = led.next_span().expect("a leading span");
+        let mut storage = [0u8; 64];
+        let mut message = 0;
+        let len = over_slice(&mut storage, |out| {
+            message = write_fragment(out, &lead, FragmentBody::Encoded(encode), true, None)?;
+            Ok(())
+        })
+        .expect("a head fits its slot");
+        assert_eq!(
+            &storage[..len],
+            build_fragment_wire(9, &[], true, true, true, false, None).as_slice(),
+            "a First that carries nothing"
+        );
+        assert_eq!(message, body.len(), "its write measures the message");
+        led.measure(message);
+        let left = led.remaining_fragments();
+        let behind: Vec<FragmentSpan> = core::iter::from_fn(|| led.next_span()).collect();
+        let mut plain = FragmentPlan::new(body.len(), mtu, 10, mask, None);
+        let plain: Vec<FragmentSpan> = core::iter::from_fn(|| plain.next_span()).collect();
+        assert_eq!(behind, plain, "the chain behind it");
+        assert_eq!(left, plain.len(), "the fragments left behind it");
     }
 
     /// R311y215 regression (3-agent review finding) — re-fragmenting an OVERSIZE

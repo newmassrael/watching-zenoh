@@ -48,8 +48,15 @@
 //! A `split-next-write` on the link's adapter control port makes the next send on the link leave
 //! as two writes, cut after the octets it names and the gap it names apart
 //! ([`stream_link::Split`]). The adapter reads the split from the control port's value through
-//! [`adapter::AdapterControl::split_of`]; the values are the records the suite's SCE units of
+//! [`adapter::AdapterControl::asked_of`]; the values are the records the suite's SCE units of
 //! `conformance/suite/ac/` declare, and those documents are what the messages mean.
+//!
+//! # Holding the reading
+//!
+//! A `hold-reads` on the control port holds the link's reading, or ends the hold
+//! ([`stream_link::StreamLink::hold`]), so a component makes the implementation write to a link that
+//! takes nothing more. On a link whose end is `accepts-narrow` ([`pixit::ComponentEnd`]) little is
+//! written before that.
 //!
 //! # Observing the close
 //!

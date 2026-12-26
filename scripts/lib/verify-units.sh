@@ -26,19 +26,31 @@ unit_lines=()
 named=()
 picked=()
 
-# The pinned nightly and the host it builds for, with the components named added where missing.
+# The pinned nightly and the host it builds for, which the machine must hold with the components named.
+# Nothing is installed: a run of the fleet reads the place of a toolchain and cannot write there, so
+# bx.toml's `rust-nightly` puts it there first, and a hosted job a step of its own. A machine that
+# lacks one is said to by what it lacks, and the lane ends as one that measured nothing (exit 2).
 toolchain() {
-    command -v cargo >/dev/null || { echo "verify.sh: no cargo on PATH" >&2; exit 2; }
-    command -v rustup >/dev/null || { echo "verify.sh: no rustup on PATH (the lanes need its pinned nightly)" >&2; exit 2; }
+    local me="${0##*/}" component installed
+    local -a lacking=()
+    command -v cargo >/dev/null || { echo "$me: no cargo on PATH" >&2; exit 2; }
+    command -v rustup >/dev/null || { echo "$me: no rustup on PATH (the lanes need its pinned nightly)" >&2; exit 2; }
     channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$repo_root/crates/wz-fuzz/rust-toolchain.toml")"
-    [[ -n "$channel" ]] || { echo "verify.sh: crates/wz-fuzz/rust-toolchain.toml names no channel" >&2; exit 2; }
-    # Without rustup updating itself: a lane does not change the machine it runs on.
-    rustup toolchain install "$channel" --profile minimal --no-self-update >/dev/null
-    if (($#)); then
-        rustup component add --toolchain "$channel" "$@" >/dev/null
+    [[ -n "$channel" ]] || { echo "$me: crates/wz-fuzz/rust-toolchain.toml names no channel" >&2; exit 2; }
+    if ! installed="$(RUSTUP_AUTO_INSTALL=0 rustup component list --toolchain "$channel" --installed)"; then
+        echo "$me: NOT MEASURED -- this machine has no toolchain $channel" >&2
+        exit 2
     fi
     host="$(rustc "+$channel" -vV | sed -n 's/^host: //p')"
-    [[ -n "$host" ]] || { echo "verify.sh: rustc +$channel names no host target" >&2; exit 2; }
+    [[ -n "$host" ]] || { echo "$me: rustc +$channel names no host target" >&2; exit 2; }
+    # rustup prints a component of one host with the host after it.
+    for component in "$@"; do
+        grep -Fxq -e "$component" -e "$component-$host" <<<"$installed" || lacking+=("$component")
+    done
+    if ((${#lacking[@]})); then
+        echo "$me: NOT MEASURED -- the $channel of this machine lacks: ${lacking[*]}" >&2
+        exit 2
+    fi
 }
 
 # The units and tests a run names, from its arguments past the lane's: UNIT... before `--` into

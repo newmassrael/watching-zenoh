@@ -401,6 +401,9 @@ impl<L: RouterLocks> Drop for RelayPass<'_, L> {
     }
 }
 
+#[cfg(all(test, feature = "std", target_os = "linux"))]
+mod posix_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,14 +15,17 @@ use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t, z_owned_keyexpr_t};
 use crate::app_transport::{
     zext_link_result_t, ZEXT_LINK_CLOSED, ZEXT_LINK_FAILED, ZEXT_LINK_OK, ZEXT_LINK_WOULD_BLOCK,
 };
-use crate::keyexpr::{z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move};
+use crate::keyexpr::{
+    z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move, z_undeclare_keyexpr,
+};
 use crate::pubsub::{
     z_declare_publisher, z_delete, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
-    z_publisher_put,
+    z_publisher_put, z_undeclare_publisher, z_undeclare_subscriber,
 };
 use crate::querier::{
     z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_get,
     z_querier_get_options_default, z_querier_get_options_t, z_querier_loan, z_querier_move,
+    z_undeclare_querier,
 };
 use crate::result::{
     ZResult, Z_ERR_GENERIC, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
@@ -39,7 +42,7 @@ use crate::{
 };
 
 /// How the program's stack answers the send a write makes, or what it told the link before it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     /// `ZEXT_LINK_OK`, saying it took one byte more than it was handed.
     TookMore,
@@ -62,6 +65,21 @@ const FAILURES: [Failure; 5] = [
     Failure::Unnamed,
     Failure::ToldClosed,
 ];
+
+impl World {
+    /// The program's stack fails the next send of `node`'s, or its stream before it, as `failure`
+    /// says.
+    fn fail_next_write(&self, node: &Node, failure: Failure) {
+        let (answer, taken) = match failure {
+            Failure::ToldClosed => return self.fault(node, Fault::Closed),
+            Failure::TookMore => (ZEXT_LINK_OK, Taken::MoreThanGiven),
+            Failure::Closed => (ZEXT_LINK_CLOSED, Taken::All),
+            Failure::Failed => (ZEXT_LINK_FAILED, Taken::All),
+            Failure::Unnamed => (UNNAMED, Taken::All),
+        };
+        self.answer_next_send(node, answer, taken);
+    }
+}
 
 /// A send's answer that no `ZEXT_LINK_*` constant names.
 const UNNAMED: zext_link_result_t = 9;
@@ -301,15 +319,8 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
             assert_eq!(zp_batch_start(zs), Z_OK);
             assert_eq!(put(zs), Z_OK, "a put the open window holds");
         }
-        match failure {
-            None => {}
-            Some(Failure::ToldClosed) => world.fault(&client, Fault::Closed),
-            Some(Failure::TookMore) => {
-                world.answer_next_send(&client, ZEXT_LINK_OK, Taken::MoreThanGiven);
-            }
-            Some(Failure::Closed) => world.answer_next_send(&client, ZEXT_LINK_CLOSED, Taken::All),
-            Some(Failure::Failed) => world.answer_next_send(&client, ZEXT_LINK_FAILED, Taken::All),
-            Some(Failure::Unnamed) => world.answer_next_send(&client, UNNAMED, Taken::All),
+        if let Some(failure) = failure {
+            world.fail_next_write(&client, failure);
         }
         let code = make(write, zs, &writers, &dropped);
         if write == Write::BatchFlush {
@@ -359,6 +370,116 @@ fn a_write_whose_link_fails_its_send_answers_the_failed_send() {
         "{} of {} writes did not answer the failed send ({Z_ERR_TRANSPORT_TX_FAILED}):\n{}",
         differ.len(),
         FAILURES.len() * WRITES.len(),
+        differ.join("\n")
+    );
+}
+
+/// Counts each query a queryable of the client's own is asked, in the count `context` names.
+#[cfg(all(
+    feature = "local-queryable",
+    feature = "queryable",
+    feature = "config-policy"
+))]
+unsafe extern "C" fn count_query(
+    _query: *const crate::query::z_loaned_query_t,
+    context: *mut c_void,
+) {
+    (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
+}
+
+/// What a get answers on a client that has a queryable of its own on the key, under
+/// `local-queryable = on`, whose link fails the get's send as `failure` says or takes it
+/// (`None`); how often that queryable was asked, and how often the get's closure was dropped, both
+/// as the call returned.
+#[cfg(all(
+    feature = "local-queryable",
+    feature = "queryable",
+    feature = "config-policy"
+))]
+fn asked_beside_its_own(failure: Option<Failure>) -> (ZResult, usize, usize) {
+    use crate::query::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+        z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+    };
+    let world = World::new();
+    let (asked, dropped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go of before the world ends, and `asked` and `dropped`
+    // outlive both sessions.
+    unsafe {
+        let listening = world.listening();
+        world.configure_next_open(|config| {
+            let told = crate::config_policy::zext_config_set_policy(
+                config,
+                c"local-queryable".as_ptr(),
+                c"on".as_ptr(),
+            );
+            assert_eq!(told, Z_OK, "a build with local-queryable admits it on");
+        });
+        let client = world.dialling();
+        let zs = z_session_loan(client.place());
+        let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&asked).cast_mut().cast();
+        assert_eq!(
+            z_closure_query(&mut closure, Some(count_query), None, context),
+            Z_OK
+        );
+        let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_queryable(
+                zs,
+                &mut queryable,
+                &key(),
+                z_closure_query_move(&mut closure),
+                core::ptr::null(),
+            ),
+            Z_OK
+        );
+        let writers = Writers::declare(zs, Write::Get);
+        world.turns_to_rest();
+        if let Some(failure) = failure {
+            world.fail_next_write(&client, failure);
+        }
+        let code = make(Write::Get, zs, &writers, &dropped);
+        let told = (
+            code,
+            asked.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst),
+        );
+        writers.let_go();
+        z_queryable_drop(z_queryable_move(&mut queryable));
+        world.end([client, listening]);
+        told
+    }
+}
+
+/// A get whose link fails its send, by every answer of the program's stack the table holds, answers
+/// the failed send on a client that has a queryable of its own on the key too, and does not ask it,
+/// its closure dropped once in the call, as zenoh-pico asks the session's own only once its send
+/// succeeded (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && allow_local) {`). The CONTROL is the get its link takes, `Z_OK`, which
+/// asks that queryable. Turned red by a get that asks the session's own whatever its send came to
+/// (`Session::issue_order`), whose answer hides the failed send.
+#[cfg(all(
+    feature = "local-queryable",
+    feature = "queryable",
+    feature = "config-policy"
+))]
+#[test]
+fn a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session() {
+    let (code, asked, _) = asked_beside_its_own(None);
+    assert_eq!((code, asked), (Z_OK, 1), "CONTROL: a link that takes it");
+    let differ: Vec<String> = FAILURES
+        .into_iter()
+        .filter_map(|failure| {
+            let told = asked_beside_its_own(Some(failure));
+            (told != (Z_ERR_TRANSPORT_TX_FAILED, 0, 1)).then(|| format!("{failure:?}: {told:?}"))
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "the get's code, how often its own queryable was asked and its closure dropped, not \
+         ({Z_ERR_TRANSPORT_TX_FAILED}, 0, 1):\n{}",
         differ.join("\n")
     );
 }
@@ -681,6 +802,10 @@ enum Linked {
     Lost,
     /// Driven by the application, whose steps have not brought its link up yet.
     NeverUp,
+    /// Its link up, and failing the declaration's first send so.
+    Fails(Failure),
+    /// Its link up, and failing the first send of the undeclaration of what was declared so.
+    FailsAfter(Failure),
 }
 
 /// What zenoh-pico's client answers `declaration` once its link is lost and its transport
@@ -705,12 +830,45 @@ fn ruled_declaration(linked: Linked, declaration: Declaration, accept: bool) -> 
     if accept || linked != Linked::Lost {
         return Z_OK;
     }
+    match ruled_unsent(declaration) {
+        #[cfg(feature = "liveliness")]
+        unsent if declaration == Declaration::LivelinessSubscriberOnDeclared => unsent,
+        Z_ERR_TRANSPORT_TX_FAILED => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        ruled => ruled,
+    }
+}
+
+/// What zenoh-pico's client answers `declaration` whose first send its link fails: the failed send
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`), where the
+/// declaration sends one; the generic error where that send is a filter's Interest
+/// (`vendor/zenoh-pico/src/net/filtering.c` @ `_Z_ERROR_RETURN(_Z_ERR_GENERIC);`), its key
+/// declared whole before. On the text of the declared [`KEY`] the first send is the key's
+/// declaration, told again under the id its peer holds it by
+/// (`vendor/zenoh-pico/src/session/resource.c` @ `declaration of already declared resource`).
+fn ruled_unsent(declaration: Declaration) -> ZResult {
     match declaration {
         Declaration::KeyexprAgain => Z_OK,
         Declaration::PublisherOnDeclared | Declaration::QuerierOnDeclared => Z_ERR_GENERIC,
-        #[cfg(feature = "liveliness")]
-        Declaration::LivelinessSubscriberOnDeclared => Z_ERR_TRANSPORT_TX_FAILED,
-        _ => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
+    }
+}
+
+/// What zenoh-pico's client answers the undeclaration of `declaration`, made on `key`, whose first
+/// send its link fails: the failed send (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), but `Z_OK` for a publisher's and a querier's, which read no
+/// answer of their filter's end (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `_z_remove_interest(_Z_RC_IN_VAL(&s), filter->_interest_id);`), and for a key another
+/// declaration of the session still holds, which sends nothing
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `} else if (ret > 0) {`).
+fn ruled_undeclared(declaration: Declaration, key: &str) -> ZResult {
+    match declaration {
+        Declaration::Keyexpr if key == KEY => Z_OK,
+        Declaration::KeyexprAgain
+        | Declaration::Publisher
+        | Declaration::PublisherOnDeclared
+        | Declaration::Querier
+        | Declaration::QuerierOnDeclared => Z_OK,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -724,31 +882,35 @@ unsafe fn sample_closure() -> z_owned_closure_sample_t {
     closure
 }
 
-/// Make `declaration` on `zs` on the key `on`, what it answered, and the entity it declared let
-/// go of (a refused one is left null).
+/// Make `declaration` on `zs` on the key `on` and, past `between`, undeclare what it declared (a
+/// refused one is left null): what the two answered.
 unsafe fn declare(
     declaration: Declaration,
     zs: *const z_loaned_session_t,
     on: *const z_loaned_keyexpr_t,
-) -> ZResult {
+    between: &dyn Fn(),
+) -> [ZResult; 2] {
     match declaration {
         Declaration::Keyexpr | Declaration::KeyexprAgain => {
             let mut declared: z_owned_keyexpr_t = core::mem::zeroed();
             let code = z_declare_keyexpr(zs, &mut declared, on);
-            z_keyexpr_drop(z_keyexpr_move(&mut declared));
-            code
+            between();
+            [code, z_undeclare_keyexpr(zs, z_keyexpr_move(&mut declared))]
         }
         Declaration::Publisher | Declaration::PublisherOnDeclared => {
             let mut publisher: z_owned_publisher_t = core::mem::zeroed();
             let code = z_declare_publisher(zs, &mut publisher, on, core::ptr::null());
-            z_publisher_drop(z_publisher_move(&mut publisher));
-            code
+            between();
+            [
+                code,
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+            ]
         }
         Declaration::Querier | Declaration::QuerierOnDeclared => {
             let mut querier: z_owned_querier_t = core::mem::zeroed();
             let code = z_declare_querier(zs, &mut querier, on, core::ptr::null_mut());
-            z_querier_drop(z_querier_move(&mut querier));
-            code
+            between();
+            [code, z_undeclare_querier(z_querier_move(&mut querier))]
         }
         Declaration::Subscriber | Declaration::SubscriberOnDeclared => {
             let mut closure = sample_closure();
@@ -760,14 +922,18 @@ unsafe fn declare(
                 z_closure_sample_move(&mut closure),
                 core::ptr::null(),
             );
-            z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            code
+            between();
+            [
+                code,
+                z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),
+            ]
         }
         #[cfg(feature = "queryable")]
         Declaration::Queryable => {
             use crate::query::{
                 z_closure_query, z_closure_query_move, z_declare_queryable,
-                z_owned_closure_query_t, z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+                z_owned_closure_query_t, z_owned_queryable_t, z_queryable_move,
+                z_undeclare_queryable,
             };
             let mut answer: z_owned_closure_query_t = core::mem::zeroed();
             assert_eq!(
@@ -782,19 +948,25 @@ unsafe fn declare(
                 z_closure_query_move(&mut answer),
                 core::ptr::null(),
             );
-            z_queryable_drop(z_queryable_move(&mut queryable));
-            code
+            between();
+            [
+                code,
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+            ]
         }
         #[cfg(feature = "liveliness")]
         Declaration::Token => {
             use crate::liveliness::{
-                z_liveliness_declare_token, z_liveliness_token_drop, z_liveliness_token_move,
+                z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
                 z_owned_liveliness_token_t,
             };
             let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
             let code = z_liveliness_declare_token(zs, &mut token, on, core::ptr::null());
-            z_liveliness_token_drop(z_liveliness_token_move(&mut token));
-            code
+            between();
+            [
+                code,
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+            ]
         }
         #[cfg(feature = "liveliness")]
         Declaration::LivelinessSubscriber | Declaration::LivelinessSubscriberOnDeclared => {
@@ -807,15 +979,19 @@ unsafe fn declare(
                 z_closure_sample_move(&mut closure),
                 core::ptr::null_mut(),
             );
-            z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            code
+            between();
+            [
+                code,
+                z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),
+            ]
         }
     }
 }
 
 /// What `declaration` answers on a client of a new world that stands as `linked`, which declared
-/// [`KEY`] whole as it opened, under `send-without-link = accept` where `accept`.
-fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
+/// [`KEY`] whole as it opened, under `send-without-link = accept` where `accept`, and what the
+/// undeclaration after it answers. One not on the declared key names `text`.
+fn declared_on(linked: Linked, declaration: Declaration, accept: bool, text: &str) -> [ZResult; 2] {
     let world = World::new();
     // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
     // owned value starts null and is let go of before the world ends.
@@ -836,12 +1012,13 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
         assert!(!accept, "a build without config-policy states no policy");
         let client = match linked {
             Linked::NeverUp => world.driven(),
-            Linked::Up | Linked::Lost => world.dialling(),
+            Linked::Up | Linked::Lost | Linked::Fails(_) | Linked::FailsAfter(_) => {
+                world.dialling()
+            }
         };
         let zs = z_session_loan(client.place());
-        let view = key();
         let mut whole: z_owned_keyexpr_t = core::mem::zeroed();
-        assert_eq!(z_declare_keyexpr(zs, &mut whole, &view), Z_OK);
+        assert_eq!(z_declare_keyexpr(zs, &mut whole, &key()), Z_OK);
         if linked != Linked::NeverUp {
             world.turns_to_rest();
         }
@@ -850,18 +1027,31 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
             world.fault(&client, Fault::Closed);
             world.turns_until("the loss", || faces_up(&client) == 0);
         }
+        let view = z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
         let on: *const z_loaned_keyexpr_t = if declaration.on_declared() {
             z_keyexpr_loan(&whole)
         } else {
             &view
         };
-        let code = declare(declaration, zs, on);
+        if let Linked::Fails(failure) = linked {
+            world.fail_next_write(&client, failure);
+        }
+        let answers = declare(declaration, zs, on, &|| {
+            if let Linked::FailsAfter(failure) = linked {
+                world.fail_next_write(&client, failure);
+            }
+        });
         z_keyexpr_drop(z_keyexpr_move(&mut whole));
         world.end([client, listening]);
-        code
+        answers
     }
 }
 
+/// What `declaration` answers as [`declared_on`] makes it, on a view of [`KEY`].
+fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
+    let [code, _] = declared_on(linked, declaration, accept, KEY);
+    code
+}
 /// Every declaration of the table on a client whose link was lost, its dial again refused,
 /// answers what zenoh-pico's client answers it once its transport is cleared, the table of
 /// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
@@ -889,6 +1079,68 @@ fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {
         "{} of {} declarations did not answer as ruled:\n{}",
         differ.len(),
         3 * declarations().len(),
+        differ.join("\n")
+    );
+}
+
+/// A key no session of the world has declared.
+const FRESH: &str = "demo/fresh";
+
+/// Every declaration of the table whose first send its client's link fails, by every answer of the
+/// program's stack the table holds, answers what zenoh-pico's client answers the send it made in
+/// the call, and so does its undeclaration whose first send is failed
+/// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`): on a key the session
+/// has not declared, and on the text of one it has. The CONTROL is each on a link that takes both,
+/// `Z_OK` twice. Turned red by a send of the session's own whose link's failure is not its answer
+/// (`OutboundMessage::told`), which a key and the entity on it in one frame show, as no second
+/// send of the call meets the link's closed gate; by an operation that reads no refusal of the
+/// rows it tells once it has decided (`Session::planned_whole`); or by a filter's failed Interest
+/// answered as a table past its room (`refusal_code`).
+#[test]
+fn a_declaration_or_undeclaration_whose_link_fails_its_send_answers_the_failed_send() {
+    let on_keys = || {
+        declarations().into_iter().flat_map(|declaration| {
+            let texts: &[&str] = if declaration.on_declared() {
+                &[KEY]
+            } else {
+                &[FRESH, KEY]
+            };
+            texts.iter().map(move |text| (declaration, *text))
+        })
+    };
+    for (declaration, text) in on_keys() {
+        assert_eq!(
+            declared_on(Linked::Up, declaration, false, text),
+            [Z_OK; 2],
+            "CONTROL: {declaration:?} on {text} with a link that takes both"
+        );
+    }
+    let mut differ = Vec::<String>::new();
+    for failure in FAILURES {
+        for (declaration, text) in on_keys() {
+            let [declared, _] = declared_on(Linked::Fails(failure), declaration, false, text);
+            let [_, undeclared] =
+                declared_on(Linked::FailsAfter(failure), declaration, false, text);
+            for (what, code, want) in [
+                ("declared", declared, ruled_unsent(declaration)),
+                (
+                    "undeclared",
+                    undeclared,
+                    ruled_undeclared(declaration, text),
+                ),
+            ] {
+                if code != want {
+                    differ.push(format!(
+                        "{declaration:?} on {text} {what} after {failure:?}: {code} (want {want})"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} answers differ from zenoh-pico's:\n{}",
+        differ.len(),
         differ.join("\n")
     );
 }
@@ -980,7 +1232,7 @@ fn a_view_past_the_bound_is_kept_by_no_row_and_cut_by_no_message() {
             for declaration in declarations() {
                 if !declaration.on_declared() {
                     assert_eq!(
-                        declare(declaration, zs, on),
+                        declare(declaration, zs, on, &|| ())[0],
                         crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
                         "{declaration:?} on a key of {len} bytes"
                     );

@@ -94,12 +94,20 @@ struct Bound {
 enum Action {
     Assign(usize, Expression),
     Send(String, Bound),
-    StartTimer(String, i64),
+    StartTimer(String, Wait),
     StopTimer(String),
     SetVerdict(Verdict, Option<Expression>),
     If(Expression, Vec<Action>),
     /// The content for each item of a list, by the name it has there.
     Each(Place, String, Vec<Action>),
+}
+
+/// How long a timer is started for.
+#[derive(Debug)]
+enum Wait {
+    Microseconds(i64),
+    /// A number of seconds over the module parameters.
+    Seconds(Expression),
 }
 
 impl PortType {
@@ -370,6 +378,21 @@ impl Reading<'_> {
         })
     }
 
+    /// The number of seconds `text` is, over the integer module parameters.
+    fn seconds(&self, text: &str) -> Result<Expression, String> {
+        let (expression, _) = Expression::parse(text, &self.names())?;
+        let greatest = |at: usize| {
+            let (id, of) = &self.component.variables[at];
+            match (of, &self.component.starts[at]) {
+                (Type::Integer(greatest), Start::ModuleParameter) => Ok(*greatest),
+                _ => Err(format!("{id} is no integer module parameter")),
+            }
+        };
+        let is_seconds = expression.is_seconds(&greatest);
+        is_seconds.map_err(|why| format!("{text:?}: {why}"))?;
+        Ok(expression)
+    }
+
     fn content(&self, node: Node<'_>, names: &Names) -> Result<Vec<Action>, String> {
         let content = elements(node).map(|action| self.action(action, names));
         content.collect()
@@ -407,12 +430,20 @@ impl Reading<'_> {
                 Ok(Action::Send(port.id.clone(), bound))
             }
             "start-timer" => {
-                only(node, &["timer", "duration"])?;
+                only(node, &["timer", "duration", "durationexpr"])?;
                 let timer = self.timer(required(node, "timer")?)?;
                 let own = attribute(node, "duration").map(duration).transpose()?;
-                let duration = own.or(timer.duration);
-                let duration = duration.ok_or_else(|| format!("{} has no time", timer.id))?;
-                Ok(Action::StartTimer(timer.id.clone(), duration))
+                let wait = match (own, attribute(node, "durationexpr")) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("{} is started for two times", timer.id));
+                    }
+                    (None, Some(text)) => Wait::Seconds(self.seconds(text)?),
+                    (own, None) => {
+                        let duration = own.or(timer.duration).map(Wait::Microseconds);
+                        duration.ok_or_else(|| format!("{} has no time", timer.id))?
+                    }
+                };
+                Ok(Action::StartTimer(timer.id.clone(), wait))
             }
             "stop-timer" => {
                 only(node, &["timer"])?;
@@ -622,7 +653,13 @@ impl Machine {
                     let value = template.build(&bound.values(&self.variables))?;
                     context.send(port, message(&template.record, value));
                 }
-                Action::StartTimer(timer, duration) => context.start_timer(timer, *duration),
+                Action::StartTimer(timer, Wait::Microseconds(duration)) => {
+                    context.start_timer(timer, *duration);
+                }
+                Action::StartTimer(timer, Wait::Seconds(seconds)) => {
+                    let (numerator, denominator) = seconds.seconds(&self.variables)?;
+                    context.start_timer_seconds(timer, numerator, denominator);
+                }
                 Action::StopTimer(timer) => context.stop_timer(timer),
                 Action::SetVerdict(verdict, reason) => {
                     let reason = reason.as_ref();
@@ -860,6 +897,28 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_takes_its_time_from_the_module_parameters() {
+        let states = r#"
+            <state id="a">
+              <onentry><sce:start-timer timer="bare" durationexpr="(lease / count + 500) / 1000"/></onentry>
+              <transition sce:timeout="bare" target="b"><sce:setverdict value="pass"/></transition>
+            </state>
+            <final id="b"/>"#;
+        let data = r#"<data id="lease" sce:type="uint32" sce:module-parameter="true"/>
+                      <data id="count" sce:type="uint8" sce:module-parameter="true"/>"#;
+        let given = |count: &str| {
+            let text = |value: &str| Value::Text(value.to_string());
+            [("lease", text("10000")), ("count", text(count))]
+        };
+        let result = run(component(data, states).unwrap(), Vec::new(), &given("3"));
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.log);
+        assert_eq!(result.ended_at, 3_833_333, "rounded once, and down");
+        let result = run(component(data, states).unwrap(), Vec::new(), &given("0"));
+        assert_eq!(result.verdict, Verdict::Error, "{:?}", result.log);
+        assert!(reason(&result, LogKind::Error).contains("divides by zero"));
+    }
+
+    #[test]
     fn a_list_of_the_message_is_walked_item_by_item() {
         let body = r#"
             <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="Port"/>
@@ -1031,6 +1090,22 @@ mod tests {
             (
                 entry(r#"<sce:start-timer timer="t" duration="1h"/>"#),
                 "no duration",
+            ),
+            (
+                entry(r#"<sce:start-timer timer="t" duration="1s" durationexpr="1"/>"#),
+                "two times",
+            ),
+            (
+                entry(r#"<sce:start-timer timer="t" durationexpr="given / n"/>"#),
+                "n is no integer module parameter",
+            ),
+            (
+                entry(r#"<sce:start-timer timer="t" durationexpr="given / other"/>"#),
+                "is no expression",
+            ),
+            (
+                entry(r#"<sce:start-timer timer="t" durationexpr="given % 2"/>"#),
+                "no part of a duration",
             ),
             (
                 entry(r#"<sce:setverdict value="error"/>"#),

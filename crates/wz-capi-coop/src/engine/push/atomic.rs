@@ -52,7 +52,7 @@ pub(in crate::engine) type OwnedPushes = wz_session_core::lent_push::DeclinedPub
 /// link promised for the Push the link writes from the put's parts, which holds nothing of the
 /// Push; or, for a put the link is sent as an owned message, that message and its room, in a build
 /// that sends one ([`OwnedPushes`]). Kept past the send by a face whose link has more of the Push
-/// to take (`SendWait::to_the_end`), its room spent.
+/// to take (`SendWait::go_to_the_end`), its room spent.
 pub(in crate::engine) enum Promised {
     Parts(PushRoom),
     Owned(<OwnedPushes as Presence>::Record<Box<OwnedPush>>),

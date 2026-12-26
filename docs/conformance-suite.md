@@ -73,8 +73,12 @@ purpose quotes nor a row of that file has is refused.
      metadata and configuration included, and the test case tells the upper tester to open it; the
      second is the lower tester's own interface, by an address for an IPv4 group and by its index for
      an IPv6 one. Nobody else may be a member of the group during the run;
-   - `X-IUT-BATCH-UNICAST` and `X-IUT-LEASE`: what the implementation is configured with, where its
-     PICS says a value is read from its configuration.
+   - `X-IUT-BATCH-UNICAST`, `X-IUT-LEASE` and `X-IUT-KA-PER-LEASE`: what the implementation is
+     configured with, where its PICS says a value is read from its configuration;
+   - `X-TIMER-TOLERANCE-MS`: how far, in milliseconds, an instant the lower tester sees may be off
+     the one it expects, for a case that judges when something comes (`TP-KA-1`, `TP-LEASE-1`). It
+     holds the delays of the host the implementation runs on and of the test system's own, and is
+     1000 at most.
 4. **The check.** `prepare(id, &pics, &pixit)` opens nothing. It gives a `Prepared`, or a `Refused`
    that names the item that is missing, not valid or not selected.
 5. **The run.** `run(&prepared, over, clock, &mut log, &cancel)` holds the calling thread until the
@@ -125,7 +129,9 @@ every integer is written as text:
 
 The kinds between them are `message-sent`, `message-detected` and `message-received` with the decoded
 message, and those of the timers and the components. `octets` beside a line says which reads or writes
-of the link held the message, as the tap counts them.
+of the link held the message, as the tap counts them. No line says that the implementation ended a
+link whose configuration has no adapter control port, nor how it did: the tap is told
+(`crates/wz-conformance-lt/src/tap.rs` @ `fn ended(`).
 
 The lines after the first wait for the end because the pinned runtime gives its records with the
 result of a run (`crates/wz-conformance-run/src/execute.rs` @ `let result = TestCaseRun::new(`). A

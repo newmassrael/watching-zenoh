@@ -61,7 +61,7 @@ pub struct z_id_t {
 impl z_id_t {
     /// The all-zero id pico treats as "unset" (`_z_id_check` compares against
     /// `empty_id`).
-    pub(crate) fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self {
             id: [0u8; Z_ID_SIZE],
         }
@@ -81,6 +81,12 @@ impl z_id_t {
         Self { id }
     }
 }
+
+/// The all-zero id a program's own code compares an id with: zenoh-pico's header reads it in line
+/// (`vendor/zenoh-pico/include/zenoh-pico/protocol/core.h` @ `extern const _z_id_t empty_id;`).
+#[allow(non_upper_case_globals)]
+#[no_mangle]
+pub static empty_id: z_id_t = z_id_t::empty();
 
 /// pico `z_closure_zid_callback_t`: `void call(const z_id_t*, void*)`.
 pub type z_closure_zid_callback_t = Option<unsafe extern "C" fn(*const z_id_t, *mut c_void)>;
