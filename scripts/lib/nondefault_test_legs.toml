@@ -2124,14 +2124,43 @@
 "wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
-# The same calls where each face's send place is its own (`face-send-places`), beside a put whose
-# link is lost as it waits for room and one lost in the pause of its retry (`admission-retry`).
-# Scope `lane`: its tests ran 41 s (2026-12-26).
-"wz-capi-coop:tests::calls_beside_a_loss:::3de47024" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
-"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 admission-retry" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 face-send-places" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 listen" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 model" = ""
+# Those puts in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which wait for room with that lock let
+# go of. Scope `lane`: its tests ran 54 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7 atomic-tx" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7 model" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::0ccc67f7 publish-targets" = ""
+
+# Those puts where the faces share the send lock and a put waits for room with nothing held
+# (`reader-never-waits` without `face-send-places`). Scope `lane`: its tests ran 196 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 -default" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 atomic-tx" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 c-library-form" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 group-host" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 host-pages" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 host-sys" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 lease-expiry-close" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 liveliness" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 liveliness-get" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 lookup-walk" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 model" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 publish-targets" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 push" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 query" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 queryable" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 reader-never-waits" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 request-put-del" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 scout" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 std" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 threads" = ""
 
 # The program's calls beside the read that drops a lost link, under the model checker (`model`) in
 # the pico C library's form: a send takes that form's send lock and the link's place, which the
@@ -2158,20 +2187,16 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 std" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 threads" = ""
 
-# The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), whose puts wait for room with
-# that lock let go of. Scope `lane`: its tests ran 16 s (2026-12-26).
-"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
-"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 @env:WZ_COOP_VALUE_LOCKS=off" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 admission-retry" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 listen" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 model" = ""
-
-# The same calls where the faces share the send lock and a put waits for room by passes under it.
-# Scope `lane`: its tests ran 40 s (2026-12-26).
-"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
-"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 admission-retry" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 listen" = ""
-"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 model" = ""
+# The same calls where each face's send place is its own, as the default features name it, beside a
+# put whose link is lost as it waits for room, one lost in the pause of its retry (`admission-retry`),
+# and one sent under its links' promises: all-or-none (`atomic-tx`), or to a set of nodes
+# (`publish-targets`). Scope `lane`: its tests ran 102 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb model" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb publish-targets" = ""
 
 # The same calls where the dial role's face is the only one, whose put waits for room by passes of
 # that face's place. Scope `lane`: its tests ran 16 s (2026-12-26).
