@@ -86,9 +86,9 @@ use crate::json5_rows::{after_element, read_more_rows, Row};
 use crate::json5_rows::{
     after_member, first, open_object, read_rows, Refused, RowMember, RowValue,
 };
-#[cfg(feature = "shared-key-ids")]
-use crate::keyexpr_canon::validate_keyexpr;
 use crate::keyexpr_canon::KeyexprRefusal;
+#[cfg(feature = "shared-key-ids")]
+use crate::keyexpr_canon::{is_canon, validate_keyexpr};
 #[cfg(feature = "shared-key-ids")]
 use crate::keyexpr_match::is_wild;
 #[cfg(feature = "shared-key-ids")]
@@ -515,7 +515,7 @@ impl<'a> Placing<'a> {
         let text = self.list.unwrap_or(ids.text());
         let key = entry.key(text);
         if entry.id == 0
-            || validate_keyexpr(key).is_err()
+            || !is_canon(key)
             || against_the_build(entry.id, key).iter().any(Option::is_some)
         {
             return None;
