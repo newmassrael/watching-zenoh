@@ -214,6 +214,8 @@ LINE_TABLES = {
     "docs/deterministic-tests/python-system-layer.tsv": _COLUMNS,
     "docs/z8-examples-expected.tsv": _CELL,
     "docs/z8-expected.tsv": _CELL,
+    "scripts/lib/c1bnl_build_weights.tsv": _WORD,
+    "scripts/lib/c1bnl_leg_weights.tsv": _WORD,
     "scripts/lib/c1bzr_crate_weights.tsv": _WORD,
     "scripts/lib/c1cf_member_weights.tsv": _WORD,
     "scripts/lib/c1cn_census_weights.tsv": _WORD,
