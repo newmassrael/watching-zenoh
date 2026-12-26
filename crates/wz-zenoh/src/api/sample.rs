@@ -248,9 +248,9 @@ impl TimedWrites {
     /// Whether a write that states `time` is sent: one that states none always. The refusal is the
     /// policy's own text, as an error of the write that stated the time.
     pub(crate) fn admit(self, time: Option<&uhlc::Timestamp>) -> ZResult<()> {
-        match self {
+        match (self, time) {
             #[cfg(wz_engine)]
-            Self::Refused if time.is_some() => {
+            (Self::Refused, Some(_)) => {
                 Err(zerror!("{}", wz_capi_port::StatementNotHonoured::StampedPut).into())
             }
             _ => Ok(()),
