@@ -5177,33 +5177,52 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     })
             },
         );
+        if let (None, Some(through)) = (failed, &through) {
+            if !WRITES_IN_CALL || through.taken != Some(0) {
+                self.settle(&tx, through);
+                return if self.unwritable() {
+                    LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+                } else {
+                    LinkSendOutcome::Sent
+                };
+            }
+        }
+        self.not_handed(&tx, failed, through.is_some(), spoken)
+    }
+
+    /// What a hand-over is answered whose frame did not go to the ring's end (`Self::hand_over`):
+    /// the stream `failed`, or took no byte of a frame it `published` in a link that writes in its
+    /// call, or the ring took none, for a KeepAlive behind a frame that speaks for it (`spoken`) or
+    /// a reservation it refused.
+    // Out of line and cold: the ring takes what it reserved, and the stream some of it.
+    #[cold]
+    #[inline(never)]
+    fn not_handed(
+        &self,
+        tx: &TxHold<'_, C>,
+        failed: Option<SocketFault>,
+        published: bool,
+        spoken: bool,
+    ) -> LinkSendOutcome {
         if let Some(e) = failed {
-            self.fail(&tx, e);
+            self.fail(tx, e);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        let Some(through) = through else {
-            if spoken {
-                // What was parked speaks the line in its place, so it may not wait longer.
-                if ring.parked() {
-                    self.write_owed(&tx);
-                }
-                return LinkSendOutcome::Sent;
-            }
-            // A reservation refused here is let go, and may have led the ring: what was published
-            // behind it leads now, and is written with the rest.
-            self.write_owed(&tx);
-            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
-        };
-        if WRITES_IN_CALL && through.taken == Some(0) {
+        if published {
             // What was published behind it would wait on the stream again.
-            self.discard(&tx);
+            self.discard(tx);
             return self.took_nothing();
         }
-        self.settle(&tx, &through);
-        if self.unwritable() {
-            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
-        } else {
+        // What was parked speaks the line in the KeepAlive's place, so it may not wait longer. A
+        // reservation refused is let go, and may have led the ring: what was published behind it
+        // leads now, and is written with the rest.
+        if !spoken || tx.ring_moves().parked() {
+            self.write_owed(tx);
+        }
+        if spoken {
             LinkSendOutcome::Sent
+        } else {
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize)
         }
     }
 
