@@ -11411,6 +11411,24 @@
         "5f of one-read: a step with nothing to do reads one line of the session",
         "the images' bytes of 5d (nostd 192, pdef 304, api 304, ship 288) and 5a (pdef 96, api 144), paid at the sum of 5e and 5f"
       ]
+    },
+    "Round 7817": {
+      "decision_summary": "Seven router tests run where their peers have an address to tell\n\nSeven tests of the zenoh crate put two peers on either side of one router, or a peer in a group\non the loopback. A router does not carry between peers of the default mode: each learns from\ngossip where the other listens and dials it, and gossip leaves the loopback out, as upstream's\ndoes. In the stack a lane runs a test in, which has the loopback alone and no multicast on it, no\npeer had an address to tell and no group could be joined, so the seven failed there every time.\nEach now enters the multicast-loopback network, which has a device with an address and a group.\nThe door runs the test in a child and fails when the child fails, skips or runs no test.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/session.rs: seven tests of router_session enter the multicast-loopback network before their body runs; no body, wait or bound is changed."
+      ],
+      "verification_bullets": [
+        "cargo test -p zenoh --lib in the features of the forms row c1-zenoh, the seven by name: 7 ran and passed, among them the peer subscriber in each of the six start orders.",
+        "The same commit with only the network's name changed to isolated, the lane's own: 7 ran and 7 failed, with the lane's messages (heard 0 of 50, LinkFailed on the group).",
+        "cargo clippy -p zenoh --all-targets with -D warnings: the plain build, all features, and advanced-host.",
+        "Not run: the dependents' forms (wz-ap-demo all, wz ap-c), which compile none of these tests, and the whole C1zen lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The seven leave with the tokio engine's session module; their pairs are the simulated world's tests."
+      ]
     }
   },
   "inventory_entries": {
