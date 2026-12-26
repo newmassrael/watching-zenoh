@@ -1186,9 +1186,9 @@ class Slot:
             argv = ["cargo", *doc_argv(leg)]
             env = self.env_with(leg.env)
             status, output = self.told(test_legs.leg_argv(argv, False), self.crates, env)
-            built.docs[leg.idx] = (status, output, self.listed(test_legs.leg_argv(argv, True), self.crates, env), argv)
+            built.docs[leg.idx] = (status, output, self.list_tests(test_legs.leg_argv(argv, True), self.crates, env), argv)
 
-    def listed(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
+    def list_tests(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
         """What the harness of a leg lists, by `argv` (`listing_told`)."""
         done = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                               check=False, pass_fds=self.pass_fds)
@@ -1217,7 +1217,7 @@ class Slot:
                    str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
         env = self.env_with(leg.env)
         status, output = self.told(run, self.crates, env)
-        return read_leg([(status, output, self.listed(listing, self.crates, env), argv)])
+        return read_leg([(status, output, self.list_tests(listing, self.crates, env), argv)])
 
     def exec_leg(self, leg: Leg, built: Built, manifest) -> Reading:
         exes, out_dirs, linked = manifest
@@ -1235,7 +1235,7 @@ class Slot:
             at, env = Path(pkg["manifest_path"]).parent, exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib, self.facts.cargo)
             # Once one has failed the rest are listed and not run: the leg's names are all of them.
             status, output = (0, "") if ended else self.told(test_legs.leg_argv(argv, False), at, env)
-            parts.append((status, output, self.listed(test_legs.leg_argv(argv, True), at, env), argv))
+            parts.append((status, output, self.list_tests(test_legs.leg_argv(argv, True), at, env), argv))
             ended = ended or status != 0
         if leg.idx in built.docs:
             parts.append(built.docs[leg.idx])
