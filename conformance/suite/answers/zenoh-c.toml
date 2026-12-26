@@ -116,6 +116,16 @@ cites = [
 why = "A session of the zenoh crate the library links states patch 1, the patch that marks the first and the dropped fragments."
 
 [[answer]]
+item = "T-QOS"
+answer = "yes"
+cites = [
+    '`zenoh-c/src/session.rs` @ `match zenoh::open(config).wait() {`',
+    '`commons/zenoh-config/src/defaults.rs` @ `qos: QoSUnicastConf::default(),`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `self = self.qos(*config.transport().unicast().qos().enabled());`',
+]
+why = "The session z_open opens offers the QoS of a unicast session unless its configuration turns it off, which the default one does not."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [
@@ -141,6 +151,15 @@ cites = [
     "`zenoh/src/api/liveliness.rs` @ `pub fn declare_token<'b, TryIntoKeyExpr>(`",
 ]
 why = "z_liveliness_declare_token declares a liveliness token of the session."
+
+[[answer]]
+item = "N-INTEREST"
+answer = "yes"
+cites = [
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_subscribers(`',
+    '`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].register_interest(ctx.reborrow(), msg, res);`',
+]
+why = "z_open opens the zenoh crate's session, whose gateway answers an Interest in what is declared and keeps one in what follows."
 
 [[answer]]
 item = "T-VERSION"

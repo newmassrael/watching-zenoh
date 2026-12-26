@@ -25,8 +25,8 @@ use wz_capi_port::{
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 use wz_runtime_coop::session_drive::{
-    AfterUnit, OnUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks,
-    SessionRole, SharedPump,
+    AfterUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
+    SharedPump,
 };
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
@@ -479,6 +479,14 @@ enum Command {
     /// it. Sent where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
+    /// Two Pushes naming id `.0` of the router's space, the place of each its payload, and behind them
+    /// what each of `.1` says of that id, a key it declares or that it undeclares it, in one batch window,
+    /// so that one frame carries them all. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushThenName(
+        wz_session_core::wire_id::ExprId,
+        &'static [Option<&'static str>],
+    ),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -654,9 +662,10 @@ enum Command {
     /// Hold a queryable on the key that answers each query with the payload, on the query's key.
     #[cfg(feature = "query")]
     Answer(&'static str, &'static [u8]),
-    /// [`Command::Answer`] with each reply stamped by the router's clock.
+    /// Hold a queryable on the key `.0` that answers each query, on the query's key, once with each
+    /// payload of `.1`, stamped by the router's clock so many ticks past its first stamp.
     #[cfg(all(feature = "push", feature = "query"))]
-    AnswerStamped(&'static str, &'static [u8]),
+    AnswerStamped(&'static str, &'static [(u64, &'static [u8])]),
     /// Hold a queryable on the key `.0` that answers each query once on each of the keys `.1`,
     /// each with the payload `.2`, as a get on a wildcard is answered by a key of each.
     #[cfg(feature = "query")]
@@ -1431,7 +1440,8 @@ fn first_datagram(
 ) -> bool {
     loop {
         link.service();
-        if link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)) {
+        if let Some(unit) = link.next_unit() {
+            link.unit_over(unit, AfterUnit::Keep);
             return true;
         }
         loop {
@@ -2391,6 +2401,32 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(wz_push_runs)]
+            Command::PushThenName(id, says) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for place in 0..2u8 {
+                    let push = wz_session_core::push_build::build_push_aliased(id, None, &[place])
+                        .expect("a Push naming an id");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                for said in says {
+                    let declare = match said {
+                        Some(key) => fx::declare(fx::decl_kexpr(id.into(), key)),
+                        None => fx::declare(fx::undecl_kexpr(id.into())),
+                    };
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(fx::stamped(declare))),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "push")]
             Command::PushReceiverAlias(id, value) => {
                 let _ =
@@ -2694,8 +2730,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.seen.lock().unwrap().settled = true;
             }
             #[cfg(all(feature = "push", feature = "query"))]
-            Command::AnswerStamped(key, value) => {
-                let stamp = router_stamp(self.zid);
+            Command::AnswerStamped(key, values) => {
+                let first = router_stamp(self.zid);
                 self.observer
                     .borrow_mut()
                     .with_app(|app| {
@@ -2705,12 +2741,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                                    let _ = out.send(AnswerParts::keyed_stamped(
-                                        query.keyexpr,
-                                        value,
-                                        None,
-                                        (&stamp).into(),
-                                    ));
+                                    for (later, value) in values {
+                                        let mut stamp = first.clone();
+                                        stamp.time += later;
+                                        let _ = out.send(AnswerParts::keyed_stamped(
+                                            query.keyexpr,
+                                            value,
+                                            None,
+                                            (&stamp).into(),
+                                        ));
+                                    }
                                 },
                             ),
                         )
@@ -3254,6 +3294,7 @@ pub(crate) fn client_config() -> Stated {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     })
 }
@@ -6372,12 +6413,18 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
     );
 }
 
-/// The places of an ABI over the engine in these tests: a table of one place for the session and
-/// one of a place for each publisher the session keeps, lent at the open.
+/// The places of an ABI over the engine in these tests: one place of the session's, and a table of
+/// a place for each publisher the session keeps, lent at the open.
 struct TwoPlaces {
-    lent: [wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>; 2],
+    session: core::ptr::NonNull<[u8]>,
+    lent: wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>,
     counts: [usize; 2],
 }
+
+// SAFETY: the session's place is an address in its arena, which these tests read and never write.
+unsafe impl Send for TwoPlaces {}
+// SAFETY: as `Send`.
+unsafe impl Sync for TwoPlaces {}
 
 /// The rows of [`TwoPlaces`].
 const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
@@ -6391,13 +6438,24 @@ const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
 impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
+    type Own = core::ptr::NonNull<[u8]>;
+
+    fn own(
+        laid: &wz_session_core::bounded::Laid,
+        mut at: wz_session_core::bounded::At,
+    ) -> Self::Own {
+        TWO_PLACES[0].place(laid, &mut at, &wz_capi_port::KindRows::NONE)
+    }
+
     fn laid(
+        own: Self::Own,
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
-            lent: TWO_PLACES.map(|row| row.lend(laid, &mut at, rows)),
+            session: own,
+            lent: TWO_PLACES[1].lend(laid, &mut at, rows),
             counts: TWO_PLACES.map(|row| row.count(rows)),
         }
     }
@@ -6443,13 +6501,13 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
     .expect("the session opens")
 }
 
-/// An open over an ABI whose places state rows lends their tables from the session's own arena,
-/// after every other row: a table of one place for the session and one of a place for each
+/// An open over an ABI whose places state rows lays them out in the session's own arena, apart
+/// from every other row: one place for the session, with no record, and a table of a place for each
 /// publisher the session's limit admits, the arena of an open over the port's callbacks, which
-/// keep none, larger by those tables exactly; and the ABI reaches them through the session alone,
-/// a place claimed lying in the arena. Turned red by the ABI's rows left out of
-/// the plan the open reserves by, a row counted by another kind or limit, tables lent from
-/// anywhere else, or a lend whose tables the ABI never receives.
+/// keep none, larger by those exactly; and the ABI reaches them through the session alone, the
+/// session's place and one claimed of the table each lying in the arena, apart. Turned red by the
+/// ABI's rows left out of the plan the open reserves by, a row counted by another kind or limit,
+/// places lent from anywhere else, or a lend whose places the ABI never receives.
 #[test]
 fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
     use wz_session_core::session_tables::EntityKind;
@@ -6463,30 +6521,34 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
     assert!(publishers > 0, "the session keeps rows of publishers");
     let place_bytes = {
         use wz_session_core::bounded::Arena;
-        let body = |size, count| Arena::cells_body_bytes(size, count).and_then(Arena::span);
-        // Each table's links and places in the body, and its record in a slot of the head's.
-        body(40, 1)
-            .zip(body(24, publishers))
-            .map(|(session, rows)| 2 * crate::arena::RECORD_SLOT + session + rows)
+        // The session's place in the body; the table's links and places there, and its record in a
+        // slot of the head's.
+        Arena::span(40)
+            .zip(Arena::cells_body_bytes(24, publishers).and_then(Arena::span))
+            .map(|(session, rows)| crate::arena::RECORD_SLOT + session + rows)
     };
     assert_eq!(
         Some(placed.arena_bytes()),
         place_bytes.map(|bytes| without.arena_bytes() + bytes),
-        "the ABI's tables are rows of the arena"
+        "the ABI's places are rows of the arena"
     );
 
-    let (counts, lent) = placed.with_places((), |places, ()| {
-        (places.counts, places.lent.map(|table| table.capacity()))
-    });
+    let (counts, lent) =
+        placed.with_places((), |places, ()| (places.counts, places.lent.capacity()));
     assert_eq!(counts, [1, publishers]);
-    assert_eq!(lent, [1, publishers]);
+    assert_eq!(lent, publishers);
 
-    // The arena's place for the session, claimed through the session, is a place of its arena.
-    let at = placed.with_places((), |places, ()| {
-        let place = places.lent[0].claim().expect("its one place");
-        place.raw().0.cast_const()
+    let (own, at) = placed.with_places((), |places, ()| {
+        let place = places.lent.claim().expect("a publisher's place");
+        (places.session, place.raw().0.cast_const())
     });
+    assert_eq!(own.len(), 40);
+    assert!(placed.arena_holds(own.cast::<u8>().as_ptr().cast_const()));
     assert!(placed.arena_holds(at), "the place lies in the arena");
+    assert!(
+        !(own.addr().get()..own.addr().get() + 40).contains(&at.addr()),
+        "a publisher's place lies on the session's"
+    );
 }
 
 /// The ABI's places are reached under the session's lock: a reach made on the thread that holds it
@@ -6539,7 +6601,12 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
+    type Own = ();
+
+    fn own(_: &wz_session_core::bounded::Laid, _: wz_session_core::bounded::At) {}
+
     fn laid(
+        (): (),
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
@@ -6650,7 +6717,12 @@ impl Drop for HoldPlaces {
 impl wz_capi_port::AbiPlaces for HoldPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
+    type Own = ();
+
+    fn own(_: &wz_session_core::bounded::Laid, _: wz_session_core::bounded::At) {}
+
     fn laid(
+        (): (),
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
@@ -8418,6 +8490,10 @@ mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(all(feature = "push", wz_one_lock))]
 mod one_lock;
+// The program's calls beside a read that takes the session's lost link apart, on two threads of the
+// model checker's run.
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
+mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;

@@ -1900,6 +1900,13 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
             Self::Del(del) => {
+                // A build that keeps none of a DEL's parts reads nothing of it.
+                #[cfg(not(any(
+                    feature = "pubsub-timestamp",
+                    feature = "pubsub-attachment",
+                    wz_lent_source_info
+                )))]
+                let _ = del;
                 #[cfg(feature = "pubsub-timestamp")]
                 let timestamp = del.timestamp.as_option().map(timestamp_parts);
                 #[cfg(not(feature = "pubsub-timestamp"))]
@@ -7520,10 +7527,7 @@ mod mandatory_extension_rule_tests {
             response.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Response(Box::new(response))
         });
-        // A Reply's own chain is read by the build's `reply-ext-chain`, whose `refuse` refuses
-        // every entry of it.
-        let rules = crate::ext_admit::ChainRules::BUILD;
-        for header in headers() {
+        every_header("reply envelope", &[], |header| {
             let mut response = reply();
             match &mut response.body {
                 crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => {
@@ -7531,16 +7535,8 @@ mod mandatory_extension_rule_tests {
                 }
                 other => panic!("a reply carries a Reply, got {other:?}"),
             }
-            assert_eq!(
-                NetworkMessage::Response(Box::new(response)).ext_admission(rules),
-                match rules.reply() {
-                    crate::policy::ReplyExtChain::Refuse =>
-                        ExtAdmission::UnknownMandatory { eid: header },
-                    crate::policy::ReplyExtChain::ReadPast => expected(&[], header),
-                },
-                "reply envelope: {header:#04x}"
-            );
-        }
+            NetworkMessage::Response(Box::new(response))
+        });
         every_header("reply put body", SHM, |header| {
             let mut response = reply();
             match &mut response.body {

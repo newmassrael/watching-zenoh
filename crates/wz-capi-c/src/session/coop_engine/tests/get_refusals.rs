@@ -143,10 +143,11 @@ unsafe fn tokens_get(
     )
 }
 
-/// A liveliness get is the engine's get of the tokens, refused as a query's is: under a token
-/// whose cancel has started `Z_EGENERIC`, on a closed session `Z_ESESSION_CLOSED`, each closure let
-/// go of before the call returns. The CONTROL is a liveliness get on the open session, under no
-/// token, which is taken and ends with its closure let go of. Turned red by a door that asks the
+/// A liveliness get is the engine's get of the tokens: under a token whose cancel has started it is
+/// refused as a query's is, `Z_EGENERIC`, and on a closed session with the same code, which zenoh-c
+/// answers for each refusal of this get; each closure is let go of before the call returns. The
+/// CONTROL is a liveliness get on the open session, under no token, which is taken and ends with its
+/// closure let go of. Turned red by a door that asks the
 /// tokens past the engine's refusal, or answers it `Z_OK` (`liveliness::liveliness_get_on`).
 #[cfg(feature = "liveliness-get")]
 #[test]
@@ -193,7 +194,7 @@ fn a_liveliness_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go
         assert_eq!(world.close(&mut session), Z_OK);
         assert_eq!(
             tokens_get(&session, std::ptr::null_mut()),
-            Z_ESESSION_CLOSED,
+            Z_EGENERIC,
             "a closed session"
         );
         assert_eq!(

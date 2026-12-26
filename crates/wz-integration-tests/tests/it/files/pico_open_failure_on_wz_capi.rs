@@ -19,9 +19,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun, BASE_NETWORK};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, PicoHeaderArm,
+    PicoLibraryForm,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
@@ -267,4 +269,63 @@ fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
             },
         );
     }
+}
+
+/// `z_scout` of every interface on a host that has none up asks nobody: wz answers
+/// `_Z_ERR_TRANSPORT_OPEN_FAILED`, which zenoh-pico's own scout answers inside and its door drops,
+/// so the real library answers `Z_OK`, the cell `z_scout 0 scene-no-interface-to-ask-by`. One whose
+/// locator names an interface the host has not is refused for its locator,
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID`, the cell `z_scout 0 scene-interface-the-host-has-not`. The host
+/// is a network stack of the probe's own, made inside the test's, whose loopback is down. Turned
+/// red by a wz that says such a scout was triggered.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let code = |exe: &Path, locator: &str| {
+        let out = Command::new("unshare")
+            .arg("--net")
+            .arg(exe)
+            .args(["z_scout", "locator", locator])
+            .output_bounded()
+            .unwrap_or_else(|e| panic!("cannot run {} in a stack: {e}", exe.display()));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    each_its_own(
+        &[JudgedCell::named("z_scout 0 scene-no-interface-to-ask-by")],
+        Answer {
+            said: code(&real, "udp/224.0.0.224:7446"),
+            own: "rc=0\n".to_owned(),
+        },
+        Answer {
+            said: code(&wz, "udp/224.0.0.224:7446"),
+            own: "rc=-102\n".to_owned(),
+        },
+    );
+    each_its_own(
+        &[JudgedCell::named(
+            "z_scout 0 scene-interface-the-host-has-not",
+        )],
+        Answer {
+            said: code(&real, "udp/224.0.0.224:7446#iface=wz-none"),
+            own: "rc=0\n".to_owned(),
+        },
+        Answer {
+            said: code(&wz, "udp/224.0.0.224:7446#iface=wz-none"),
+            own: "rc=-91\n".to_owned(),
+        },
+    );
 }

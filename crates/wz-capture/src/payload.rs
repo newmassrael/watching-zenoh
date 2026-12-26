@@ -2285,23 +2285,6 @@ impl PayloadFold {
         self.spaces.fix_key_ids(bindings);
     }
 
-    /// The key ids this fold knows, for one that begins over the same lists
-    /// ([`Self::know`]), which `moves` says the places of now.
-    #[cfg(feature = "dissect")]
-    pub(crate) fn known(&self, moves: &crate::list_moves::ListMoves) -> crate::agg::KeyexprSpaces {
-        let mut known = self.spaces.clone();
-        known.relist(moves);
-        known
-    }
-
-    /// Begin knowing the ids `known` declares, each from the packet that declared
-    /// it on: the declarations whose rows a ceiling took are in no list this fold
-    /// will read. Before [`Self::fix_key_ids`], whose ids it replaces.
-    #[cfg(feature = "dissect")]
-    pub(crate) fn know(&mut self, known: crate::agg::KeyexprSpaces) {
-        self.spaces = known;
-    }
-
     /// The census as it stands, for a caller that keeps folding.
     pub(crate) fn census(&self) -> PayloadCensus {
         self.census.clone()
@@ -2345,6 +2328,10 @@ impl PayloadFold {
 
 #[cfg(feature = "network-codecs")]
 impl crate::ordered_fold::OrderedFold for PayloadFold {
+    fn key_ids_mut(&mut self) -> Vec<&mut crate::agg::KeyexprSpaces> {
+        alloc::vec![&mut self.spaces]
+    }
+
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self {
             census,

@@ -43,6 +43,20 @@ pub const HIDES: bool =
     <crate::policy::EntityTimestampOptIn as crate::policy_binding::PolicyValue>::DOMAIN
         .contains_index(crate::policy::EntityTimestampOptIn::On as usize);
 
+/// Whether a reply that states no timestamp is stamped by the node's clock on a session whose
+/// snapshot is `policy`, by a queryable that states no choice of its own: the
+/// `reply-auto-timestamp` policy, for an entity that takes part in timestamps ([`exposed_by`]).
+pub const fn stamps_replies(policy: &crate::policy::SessionPolicy) -> bool {
+    policy.reply_auto_timestamp() && exposed_by(policy)
+}
+
+/// Whether a session of the build may stamp a reply its queryable left bare: the build's domain
+/// of `reply-auto-timestamp` holds `on`. An engine that keeps [`stamps_replies`] asks this first,
+/// so a build fixed at `off` keeps no byte of it and links no code that stamps a reply.
+pub const STAMPS_REPLIES: bool =
+    <crate::policy::ReplyAutoTimestamp as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::ReplyAutoTimestamp::On as usize);
+
 /// What an entity's declaration says about seeing the timestamps it is handed: the choice it
 /// made, or that it takes the `entity-timestamp-opt-in` value of the session it is declared on.
 ///
@@ -162,6 +176,28 @@ mod tests {
             assert_eq!(StampTimestamp::Chosen(choice).chosen(), Some(choice));
             assert_eq!(ExposeTimestamp::Chosen(choice).resolve(&defaults), choice);
             assert_eq!(StampTimestamp::Chosen(choice).resolve(&defaults), choice);
+        }
+    }
+
+    /// A bare reply is stamped where the policy asks it and an entity that says nothing takes part
+    /// in timestamps, and in no other case; the build's domain says whether it can be at all.
+    #[test]
+    fn a_bare_reply_is_stamped_where_both_policies_say_so() {
+        use crate::policy::{EntityTimestampOptIn, ReplyAutoTimestamp, SessionPolicy};
+        for (auto, opt_in, stamps) in [
+            (ReplyAutoTimestamp::On, EntityTimestampOptIn::Off, true),
+            (ReplyAutoTimestamp::On, EntityTimestampOptIn::On, false),
+            (ReplyAutoTimestamp::Off, EntityTimestampOptIn::Off, false),
+            (ReplyAutoTimestamp::Off, EntityTimestampOptIn::On, false),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            let admitted = policy.select_reply_auto_timestamp(auto).is_ok();
+            if auto == ReplyAutoTimestamp::On {
+                assert_eq!(admitted, STAMPS_REPLIES);
+            }
+            if admitted && policy.select_entity_timestamp_opt_in(opt_in).is_ok() {
+                assert_eq!(stamps_replies(&policy), stamps, "{auto:?} {opt_in:?}");
+            }
         }
     }
 

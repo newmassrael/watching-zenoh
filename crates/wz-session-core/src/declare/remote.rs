@@ -680,25 +680,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map(|(id, row)| (id, row.keyexpr.as_ref()))
     }
 
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-        kind: DeclKind,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        Self::declared_ref(&self.declared, keys, kind)
-            .into_entries()
-            .map(|(id, row)| {
-                (
-                    id,
-                    row.keyexpr.as_ref(),
-                    crate::bounded::KeyBacking::held(&row.keyexpr),
-                )
-            })
-    }
-
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn iter_declared_info<'a>(
@@ -1000,7 +981,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`: a declaration of
-    /// an id already held replaces it, as zenoh-pico's does, but a token's: the first declaration
+    /// an id already held replaces it, as zenoh's session does
+    /// (`zenoh/src/api/session.rs` @ `state.remote_subscribers.insert(m.id, expr.clone());`), but a
+    /// token's: the first declaration
     /// of a token's id wins, as zenoh's session keeps it
     /// (`zenoh/src/api/session.rs` @ `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`),
     /// so its retraction, which carries the id alone, names the key it was declared on; a token's
@@ -1625,7 +1608,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             peer.count_refused(keys, kind);
             return self.missed(kind, peer, keys, local_matching);
         }
-        // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
+        // A declaration of an id already held replaces it (`RemoteDeclPeer::bind`). Past the room
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds; the rows then miss it.
         let met = watches.meets(resolved);
@@ -1633,6 +1616,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
             return self.missed(kind, peer, keys, local_matching);
         };
+        // An id held already let go of the key it named before, whose filters counted it.
+        let moved = met | bound.held;
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "declaration-repeats-once")]
@@ -1640,7 +1625,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             if told != id {
                 peer.alias_insert(keys, kind, id, told);
             }
-            return met;
+            return moved;
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
         // its block rather than copy it.
@@ -1661,7 +1646,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // The rows changed: flip-fire the matching watches.
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
-        met
+        moved
     }
 
     /// What an undeclaration does, whichever form carried it: drop the row first (so a poll fired

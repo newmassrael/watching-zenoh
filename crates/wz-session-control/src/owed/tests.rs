@@ -38,7 +38,7 @@ impl RowCallbacks for Kept {
     type LivelinessPresence = Absent;
     type FilterPresence = Present;
     type GetPresence = Absent;
-    type Told<K> = ToldRows<K, 1>;
+    type Told = ToldRows<1>;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = Unpublished;
 }

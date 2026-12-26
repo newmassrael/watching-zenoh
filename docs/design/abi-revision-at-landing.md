@@ -226,9 +226,10 @@ verification to minutes):
 2. **generated**: the generated files of section 5 but the baselines are, all of them, byte for
    byte what `generate` writes from the register, or all of them what it writes from the register
    and the pending records (section 6.1); the register is in the one form the filer writes;
-3. **register append-only**: against the merge base with `origin/main`, every row the base holds
-   is unchanged, the new revision rows are consecutive, every new id is the next free one, and a
-   retired id never returns;
+3. **register append-only**: against the base, the last landing the commit judged holds before
+   itself (`landed_before`; no ref of the clone, which is as old as its last fetch), every row the
+   base holds is unchanged, the new revision rows are consecutive, every new id is the next free
+   one, and a retired id never returns;
 4. **catalog**: the pico capabilities of `deploy/wz-config.toml` are exactly the ids of the
    register that are not retired, less the `retires` of the pending records, plus their `adds`;
 5. **tokens**: each `@abi-revision(<record>)` token names a record a revision of the family lists,
@@ -261,7 +262,18 @@ verification to minutes):
    exports it, since their headers are not in this repository. A name with a part left open
    (`zext_X_options_default`, `z_ring_channel_*_new`) is held to be the shape of one that is there;
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
-   refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
+   refuses a push to `main` whose commit holds a file under `docs/abi/pending/`;
+8. **policies**: a program states a policy, its value and a profile by text, so no header and no
+   baseline holds them, and a name retired without a record showed in neither. Against the
+   base's declaration (`deploy/wz-config.toml`), a policy or a profile that is gone, a value the
+   library no longer takes, in a build with the policy's capability or in one without it, and another
+   value where a program states none, are refused unless an approved record (a `"meaning"`, or the
+   `"break"` of a retired capability) says the name and the value in backticks in its summary, or
+   says that the name is retired. The base is that declaration and no second list of it, so there is
+   nothing to bring up to date. A value of zenoh-pico's own that a cell of the pico differential judges its defect (the policy's
+   `defect`) is left, where a program states none, by the owner's standing ruling of 2026-12-24,
+   which the record cites in `approved_by`; a stated value no longer taken, a name that goes and
+   every other change are the owner's to approve by themselves, and the refusal says which.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
 majors from the generated file through `pico_windows_package.py`'s readers, as today from `revision.rs`.
@@ -338,6 +350,10 @@ directory) or a named test, which the step that implements it adds:
   change of the surface, an addition and a meaning landing together, and a change of the
   landing's numbers alone. `abi_register.py --selftest` holds that a meaning keeps a released
   major and that the revision's line carries the approval.
+- **AC11** `abi_register.py --selftest` refuses a policy gone, a policy the build alone comes to
+  decide, a value no longer taken, an unstated value moved and a profile gone or moved, each under
+  an approved record that names it and under no other text, and passes a new policy, a new value and
+  the tree that filed the record.
 
 ## 10. Decisions (2026-12-05)
 

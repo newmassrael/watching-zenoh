@@ -348,6 +348,10 @@ impl GetsOwner {
     fn of_place<T: ?Sized>(_place: *const T) -> Self {
         Self
     }
+
+    fn of_querier<T: ?Sized>(_place: *const T) -> Self {
+        Self
+    }
 }
 
 /// What the declaration of a querier asks of the engine, in the types of this crate: the key as
@@ -3474,7 +3478,7 @@ struct OwnerPlace {
 
 impl OwnerPlace {
     fn owner(&self) -> GetsOwner {
-        GetsOwner::of_place(self)
+        GetsOwner::of_querier(self)
     }
 }
 
@@ -7549,7 +7553,9 @@ mod tests {
     }
 
     /// The first three nodes of upstream's second regions scenario: peers of one region on a
-    /// group of their own each, the second and third told where the earlier ones listen.
+    /// group of their own each, the second and third told where the earlier ones listen. Each
+    /// listens on two addresses named by the test, so what it says it listens on does not turn on
+    /// the interfaces of the host, whose loopback a wildcard's locators leave out.
     #[cfg(feature = "unstable")]
     // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
@@ -7560,7 +7566,10 @@ mod tests {
             for (key, value) in [
                 ("mode", r#""peer""#.to_owned()),
                 ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
+                (
+                    "listen/endpoints",
+                    r#"["tcp/127.0.0.1:0", "tcp/127.0.0.1:0"]"#.to_owned(),
+                ),
                 ("scouting/multicast/enabled", "true".to_owned()),
                 ("scouting/multicast/address", format!("{group:?}")),
                 ("adminspace/enabled", "true".to_owned()),
@@ -7580,26 +7589,21 @@ mod tests {
             }
             config
         };
-        let locator = |session: &Session| {
-            session
-                .info()
-                .locators()
-                .wait()
-                .into_iter()
-                .find(|locator| !locator.as_str().contains('['))
-                .expect("a listener")
-                .to_string()
+        let locators = |session: &Session| -> Vec<String> {
+            let said = session.info().locators().wait();
+            assert_eq!(said.len(), 2, "each address it listens on: {said:?}");
+            said.iter().map(|locator| locator.to_string()).collect()
         };
         let first = open(node("21aa9100", "224.2.1.1:9100", &[]))
             .wait()
             .expect("the first peer");
-        let second = open(node("21aa9200", "224.2.1.1:9200", &[locator(&first)]))
+        let second = open(node("21aa9200", "224.2.1.1:9200", &locators(&first)))
             .wait()
             .expect("the second peer, told where the first listens");
         let _third = open(node(
             "21aa9300",
             "224.2.1.1:9300",
-            &[locator(&first), locator(&second)],
+            &[locators(&first), locators(&second)].concat(),
         ))
         .wait()
         .expect("the third peer, told where the two listen");
@@ -7610,7 +7614,7 @@ mod tests {
             for (key, value) in [
                 ("mode", r#""peer""#.to_owned()),
                 ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/0.0.0.0:0"]"#.to_owned()),
+                ("listen/endpoints", r#"["tcp/127.0.0.1:0"]"#.to_owned()),
                 ("scouting/multicast/enabled", "true".to_owned()),
                 ("scouting/multicast/address", format!("{group:?}")),
                 ("adminspace/enabled", "true".to_owned()),
@@ -15707,6 +15711,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn two_peers_of_one_router_exchange_publications_through_it() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    two_peers_of_one_router_exchange_publications_through_it
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let node_of = |id: &str, mode: &str, gossip: bool, port: u16| {
@@ -15788,6 +15802,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn two_peers_of_one_router_query_each_other_whoever_comes_first() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    two_peers_of_one_router_query_each_other_whoever_comes_first
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let peer_of = |id: &str, port: u16| {
@@ -15851,6 +15875,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn an_asker_that_began_before_the_router_and_the_queryable_is_answered() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    an_asker_that_began_before_the_router_and_the_queryable_is_answered
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let port = unautoselected_port();
@@ -15929,6 +15963,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_publisher_is_heard_fifty_times_in_every_start_order() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    a_publisher_is_heard_fifty_times_in_every_start_order
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let orders = [
@@ -16051,6 +16095,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn peers_of_a_router_are_answered_fifty_times_in_every_start_order() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    peers_of_a_router_are_answered_fifty_times_in_every_start_order
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let orders = [
@@ -16198,6 +16252,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_queryable_declared_before_its_router_exists_answers_when_the_link_comes() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    a_queryable_declared_before_its_router_exists_answers_when_the_link_comes
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let port = unautoselected_port();
@@ -17012,6 +17076,14 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn a_router_node_listens_on_a_multicast_group() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(a_router_node_listens_on_a_multicast_group),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             let router = open(
                 Config::from_json5(
                     r#"{ id: "a1b2f1", mode: "router",
