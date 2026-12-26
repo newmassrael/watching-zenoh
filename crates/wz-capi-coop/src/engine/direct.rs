@@ -1492,6 +1492,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// End a take of units whose step is made under the session's lock and goes on under it. The
+    /// step's end lets go of that hold without telling, so where the take's declarations moved
+    /// what the filters are judged by, or left a listener owed, the hold is let go of here, its
+    /// listeners told (`Self::let_go`), and taken again; any other take keeps it, no longer one of
+    /// a run of declarations.
+    #[cfg(wz_one_lock)]
+    fn tell_moved(&mut self) {
+        let Some(held) = self.held.as_ref() else {
+            return;
+        };
+        if !held.0.verdicts_stand() || held.0.matching.owed() {
+            self.let_go();
+            self.take_again();
+        } else {
+            self.tells_run(false);
+        }
+    }
+
     /// Whether this is a link's sink whose step is made under the session's lock, which holds it
     /// again after each record and event (`Self::take_again`): nothing of a link's walk asks for
     /// the lock where it reaches what the lock keeps, as a group's does (`EventSink::hold`).
@@ -2971,12 +2989,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !begun {
                 #[cfg(not(wz_one_lock))]
                 self.let_go();
-                // What the step does under the hold from here is no run of declarations, and the
-                // step's end lets go of it without telling (`Self::take_held`).
                 #[cfg(wz_one_lock)]
-                if self.held.is_some() {
-                    self.tells_run(false);
-                }
+                self.tell_moved();
             }
         }
         #[cfg(not(feature = "threads"))]
@@ -4029,7 +4043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
 
     /// The place a link's pump is written in, and what its receive stages its fragments in: where
     /// the face holds a Router, the handle on the cell the receive looks for it in, else buffers of
-    /// the link's own, one for each reliability, claimed of the session's chain buffers `chains`.
+    /// the link's own, one for each channel, claimed of the session's chain buffers `chains`.
     /// The row lies where it was made for the session's life, so the cell does too, longer than
     /// any pump it is handed to; the pump is dropped by the holder of the row's read slot
     /// (`DirectFace::drop_pump`), never inside a lend.
@@ -4047,13 +4061,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         } else {
             ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore<
                 crate::arena::LinkCellFlag,
-            >>::chains(chains)))
+            >>::own_chains(chains)))
         };
         (self.link_place(), stage)
     }
 
     /// The place a link's pump is written in, and the buffers its receive rejoins the link's
-    /// messages in, one for each reliability, claimed of the session's chain buffers `chains` as
+    /// messages in, one for each channel, claimed of the session's chain buffers `chains` as
     /// each message's first fragment comes and given back as it ends or the pump goes.
     #[cfg(not(feature = "reassembly-router"))]
     fn placing(
@@ -4062,7 +4076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
-        >>::chains(chains));
+        >>::own_chains(chains));
         (self.link_place(), stage)
     }
 

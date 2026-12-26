@@ -17280,7 +17280,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return told.then_some(crate::shared_key_ids::KeyWire::Declared);
             }
             let to_router = facts.handshake.peer_whatami == Some(0);
-            let named = key.wire().id();
+            // An id with a rest names a prefix of the key, which a longer entry may name instead.
+            let whole = key.wire().suffix().is_none();
+            let named = if whole { key.wire().id() } else { 0 };
             Some(facts.link_keys.key_wire_under(text, named, to_router))
         })?;
         Some(match wire {

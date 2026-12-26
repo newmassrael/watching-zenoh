@@ -14576,6 +14576,192 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7967": {
+      "decision_summary": "A build whose environment states a name that begins with WZ_LIMIT_ and that no limit is stated by now fails and says the name, as one of WZ_POLICY_ does. Such a name, misspelt or invented, was read by nothing: the build took the default and said so nowhere. A retired limit's name keeps the refusal that says why it went.",
+      "changes_bullets": [
+        "the session core's build script asks one door for both kinds of names, against the three generated declarations",
+        "the limits a crate below the session core sizes its tables by, and the domain rule, are among the names declared"
+      ],
+      "verification_bullets": [
+        "3 named tests of wz-session-core; clippy: 1 form (default); forms not run: the others of this crate",
+        "two builds: a misspelt limit and a misspelt policy refused together and named, a declared limit built"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "cargo has no word for any name, so a build already made is not judged again when an undeclared name alone is added"
+      ]
+    },
+    "Round 7968": {
+      "decision_summary": "A program that names a symbol a pico header declares links only where the library exports it, and the test that holds the exports of the default library read those under one prefix alone. So 53 encoding constants and one empty id, which zenoh-pico exports as data, were missing from the library with every gate green. The test now takes the declared set from the headers themselves and the exported set from the library, and holds them equal both ways: nothing declared is missing, nothing exported is undeclared. No name is listed. A name is let pass only where zenoh-pico's own library departs from its own headers in the same way, which is read from that library. One name of the Rust runtime, which the standard library's own link line exports, is the test's one constant.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs: the default library's exports held equal to what its headers declare, against zenoh-pico's own library",
+        "docs/design/ext-feature-census.md: the row says what the test holds"
+      ],
+      "verification_bullets": [
+        "the test before the exports were added: red, naming 54 names, the 53 encodings and the empty id",
+        "the same test with the exports merged: 1 passed",
+        "clippy of wz-integration-tests, all targets: rc 0",
+        "the fourteen static gates a lane runs, and the four of tools/wz-verify: rc 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: the other builds of the library, and the Windows package's own check, which still reads by prefix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows package check (scripts/lib/pico_windows_package.py) still reads the exports by prefix and functions alone."
+      ]
+    },
+    "Round 7969": {
+      "decision_summary": "A step that takes a link's units under the session's one lock let go of that lock at the step's end without telling. Where a peer's declaration in the take moved a write filter's verdict, its matching listener was left owed, and the session's own entry ran at the end of the same pass to tell it. The end of the take now looks at the hold: where the filters are judged by what moved, or a listener is owed, the lock is let go of with its listeners told and taken again; any other take keeps its hold as before. Builds of more than one lock were right already and are not changed.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: `DirectSink::tell_moved` ends a take of units under the session's lock, built in the one-lock form alone",
+        "crates/wz-capi-coop/src/tests/listen.rs: the test that found it names the new body among what turns it red"
+      ],
+      "verification_bullets": [
+        "On c2f22c0be03, before the change: cargo test -p wz-capi-coop --lib of the one failing test, WZ_COOP_VALUE_LOCKS=off with app-transport,group,listen,liveliness,local-subscriber,query,queryable,ws-link-tests: 1 ran, failed at the session's own entry",
+        "On 4be1fe396f8, the same form: the listener, filter, replay, group, liveliness and shared-key tests, 470 ran, none failed, that test among them",
+        "On 4be1fe396f8: the same tests under WZ_COOP_VALUE_LOCKS=off with default features, 149 ran, none failed; with default features and locks, 153 ran, none failed",
+        "On 4be1fe396f8: clippy --all-targets of wz-capi-coop with warnings denied, exit 0: default features, and the same under WZ_COOP_VALUE_LOCKS=off",
+        "On 4be1fe396f8: the static gates and the landing preflight, exit 0",
+        "Not run: the whole suites, the instructions of a take"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cost of the look at the end of a take in the one-lock form is not measured",
+        "The four images were still being sized when this landed; the numbers go into the next round of this lane"
+      ]
+    },
+    "Round 7970": {
+      "decision_summary": "A link that names keys by the dictionary every node holds looked, for each entity it told, at how the key goes on the wire, although the session already named that key by the dictionary's own id. It read the entry of the id back and compared its text with the key's, and the name was then built again with the text compared once more. A node declares no other key under an id of the dictionary, so the id now stands as the name, and the body that read the entry back is deleted. An id with a rest after it names a prefix and is still set against the longest entry by its text.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/shared_key_ids.rs: a key named by an id of the dictionary keeps that name; `shared_wire_under` is deleted",
+        "crates/wz-session-core/src/session_actions.rs: an id with a rest after it is still set against the longest entry by its text",
+        "crates/wz-session-core/src/session_actions/bundle_tests.rs: a link of the shared form keeps a name by the dictionary's id",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 27 and the row of the step"
+      ],
+      "verification_bullets": [
+        "On 3a083e0ec1d: cargo test -p wz-session-core --lib, all features, 1167 ran, none failed; the lent-send form (tx-lend-only), 1125 ran, none failed; the form of a link that keeps no keys, 90 ran, none failed",
+        "On 3a083e0ec1d: cargo test -p wz-capi-coop --lib, all features, 1145 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 309 ran, none failed",
+        "On 3a083e0ec1d: clippy --all-targets of wz-session-core with warnings denied, default and all features, exit 0",
+        "On 3a083e0ec1d: the static gates and the landing preflight, exit 0",
+        "Not run: the instructions and the cache misses of the step alone; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the step are not measured",
+        "The four images were still being sized when this landed; the numbers go into the next round of this lane"
+      ]
+    },
+    "Round 7971": {
+      "decision_summary": "The two tests that put a stock router between two clients of the pico C ABI hold no bound of the host's time. Their router took a port the test had let go of, and their links ended at the default bounds, so a host that stood still could fail them. The port is now kept for as long as the test runs, the router is known to listen by its own dial back, and each bound of a link is an hour. A lost put is told by a last put sent behind the rest, never by a wait that ran out.",
+      "changes_bullets": [
+        "wz-capi-pico zenohd_relays_fragments: from the it target to the system target; each test has its own router and a port the kernel chose",
+        "wz-host-test-support kept_port: built on Windows too; its test's listener states the option that shares the port",
+        "run-ci.sh: C1pc runs the two tests in a leg of their own behind the router's; C1p32 builds the profile's tests with link-times",
+        "platform.yml: the Windows step names the system target and the link-times feature"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico, system target, link-times and config-policy: files::zenohd_relays_fragments, 2 passed, both at once",
+        "wz-host-test-support, system target: kept_port, 1 passed",
+        "the sequence gate drops a frame one number past the next: both router tests red, puts missing",
+        "the kept port bound without the option that shares it: its test red",
+        "cargo clippy, warnings denied, all targets: wz-host-test-support; wz-capi-pico in its default form, with link-times,config-policy, and with object-pool,link-times: exit 0",
+        "land_preflight.py --tip on this tip: exit 0",
+        "not run: anything on Windows; Layers C1pc and C1p32"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the kept port is unproven on Windows: no run there yet",
+        "the clocks of the pico C ABI's tests that meet a listener of the host, and of the three that share a session between threads, are still the host's"
+      ]
+    },
+    "Round 7972": {
+      "decision_summary": "The get's message and the hold of its own queryables' leg have names of their own, so the coop engine compiles again in the form of one thread with local-queryable.\n\ndfba2d4eb468 bound the get's message as own in a body that already held own, the hold of the leg its own queryables owe. Only the forms that bind the message in that body and compile local-queryable met the clash, so the default form stayed green. No code of any form changes but the name.",
+      "changes_bullets": [
+        "The message a get hands its links is named message in the get's body, apart from own, the hold of its own queryables' leg."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, leg 8dc7a778's form, tests::local_query:: 24 passed, 0 failed.",
+        "wz-capi-coop, default form, clippy --all-targets with -D warnings: green.",
+        "The same form failed to compile before it, with five errors in the get's body."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7973": {
+      "decision_summary": "A link rejoined every priority's fragments of one reliability in one buffer. A peer that interleaves two\nfragmented messages of two priorities, as zenoh's sender does, had the second message's First take the\nbuffer of the first, and one of the two was lost. A session that agreed to QoS now rejoins each\n(reliability, priority) in a buffer of its own; one that did not keeps the one buffer a reliability it had.\n\nA Frame or a Fragment whose number is behind its channel's last ended the message that channel was\nrejoining, by the policy stale-sn-chain, whose default followed zenoh-pico. One duplicate took a whole\nmessage. The stale one is now dropped alone, as zenoh drops it, and the policy is gone with every body that\nended a chain by it.\n\nA chain that ended short is kept as broken until its last fragment leaves, and the next chain on it is led\nby an empty First where the peer reads no start marker, so a peer below patch level 1 loses the cut message\nand not the one after it.",
+      "changes_bullets": [
+        "face_rejoin.rs: PeerRejoin keeps a buffer per reliability and priority where QoS was agreed",
+        "unicast_rx.rs, multicast_rx.rs, session_glue.rs: a stale head is dropped and its channel's chain stands",
+        "send_place.rs, frame_encode.rs: a chain behind one that ended short is led by an empty First",
+        "the policy stale-sn-chain, abort_rejected_channel, frame_dropped, clear_channel and FrameOutOfOrder are deleted",
+        "cells.toml: zenoh-pico ending a message at a stale head is a pico-defect cell"
+      ],
+      "verification_bullets": [
+        "wz-session-core's fragment, policy and receive tests: 853 passed in one form and 886 in another",
+        "wz-capi-coop 31, wz-runtime-tokio 12, wz-capi-pico 4, wz-ap-demo 5, wz-capi-c 1 named tests passed",
+        "size against the merge base: nostd -128, pdef -496, api -496, ship -244 bytes of flash, RAM +0 in all four",
+        "the scene test against the originals was compiled by clippy and not run here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a face whose fragments the Router's pool stages has two chains, whatever the priorities (docs/design/reassembly-pool.md)",
+        "comments of wz-runtime-tokio's multicast_glue.rs still name FrameOutOfOrder"
+      ]
+    },
+    "Round 7974": {
+      "decision_summary": "The codec engine moves from 0c8f36b6b00 to d4389ae22f6, which carries the three commits on the role of a whole-field tag: each flag of such a tag has the tag's role, a flag derived in a carrier that is a length whole is refused, and a C11 group's gate reads the tag its decode derived. No image, RAM, stack or cell can move, since what the images are built of is the same in every byte. What moves for the tree is the engine's mesh crate, which the images do not hold: its session pool, outbox, committer, health and HTTPS server. The tree calls its inbox and its conformance kit, and neither they nor the hand-written modules they use changed.",
+      "changes_bullets": [
+        "vendor/sce: SCE d4389ae22f6"
+      ],
+      "verification_bullets": [
+        "The generated tree made again at the new pin: 263 files, the same in every byte, as are the engine's forge-runtime, runtime and portable-bytes crates and the lock",
+        "The tree of dependencies of every workspace member with all features: wz-mesh-client and wz-integration-tests alone use the mesh crate, and no crate an image or a library is built of does",
+        "Between the two pins the mesh crate's commit, health, https/server, outbox and pool changed; endpoint, link, inbox, inbound, outbound, reconnect, router and conformance did not",
+        "Clippy with warnings denied on 22f8754abd0: wz-mesh-client in its default form and with all features",
+        "Lane E7m on 22f8754abd0, the mesh client held to the kit against a real router: pass, 15 tests run, none failed",
+        "Not run: images, stack and cells, whose inputs are the same bytes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The mesh crate's own generated code is made in its build by the new engine and was not compared; the lane of the mesh client runs it"
+      ]
+    },
+    "Round 7975": {
+      "decision_summary": "The conformance suite expects of wz's library for zenoh-pico's API that a get's consolidation goes out as the base numbers it. The suite's file said that the library fails TP-QUERY-3, as zenoh-pico does, from the time when it wrote zenoh-pico's own number, one lower. The change that numbers every get as the protocol does closed that failure and left the file, so the live run of the suite's cases was red on main: it holds each verdict to the file, a pass where a failure is expected too. Which known failure of a test a change of the product closes is for a machine to know and not for the one who makes the change: nothing named this file to that change, and its own tests passed.",
+      "changes_bullets": [
+        "TP-QUERY-3 is expected to pass on wz's library for zenoh-pico's API; zenoh-pico is still expected to fail it, for the reason and by the sources the file already gave"
+      ],
+      "verification_bullets": [
+        "the cases of the suite on zenoh-pico and on wz's library for its API, live in a network namespace: TP-QUERY-3 ends as its file now says, in each of two runs",
+        "one other case differed in one of the two runs: TP-JOIN-2 on zenoh-pico was inconclusive on a host short of cores, its sample never indicated, and passed in the other",
+        "the suite's own tests of its expectations pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "why TP-JOIN-2 on zenoh-pico gave no sample in that run is not known yet",
+        "a change of the product is not told which expected failures of the live runs it closes: the red is seen only where the live runs are made, after the change landed"
+      ]
     }
   },
   "inventory_entries": {

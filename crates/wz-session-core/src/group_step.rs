@@ -306,7 +306,7 @@ where
     }
 }
 
-/// The members' fragments rejoined in each member's own buffers, one for each reliability, which
+/// The members' fragments rejoined in each member's own buffers, one for each channel, which
 /// lie in the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
 /// deadline.
@@ -315,7 +315,7 @@ impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
     GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     G: TableGrowth,
-    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<S::Chain>>,
+    W: MemberRow<Chains = crate::face_rejoin::PeerRejoin<S::Chain>>,
     S: crate::chain_staging::ReclaimsChains<SLOTS, CAP>,
 {
     type Resume = crate::multicast_rx::GroupResume;
@@ -400,7 +400,7 @@ impl<
     >
 where
     G: TableGrowth,
-    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<O::Chain>>,
+    W: MemberRow<Chains = crate::face_rejoin::PeerRejoin<O::Chain>>,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     O: crate::chain_staging::ReclaimsChains<OWN_SLOTS, OWN_CAP>,
