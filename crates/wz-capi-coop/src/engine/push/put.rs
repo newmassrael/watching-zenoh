@@ -1789,8 +1789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Err(error) = self.route_own_put(
                 router,
                 keyexpr,
-                put.payload,
-                put.shm,
+                put,
                 opts,
                 #[cfg(feature = "publish-target")]
                 node,

@@ -32,6 +32,7 @@
 
 mod becomes;
 
+use super::push::PutOn;
 use super::*;
 use alloc::sync::Arc;
 use core::convert::Infallible;
@@ -1426,9 +1427,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
+    /// Send the session's own `put` on `keyexpr` by `opts` to the faces, through
     /// its `router`, which routes it as a put of its local face: to each face whose peer declared
-    /// its key. A payload that lies in the buffer of shared memory `shm` is routed as the buffer
+    /// its key. A payload that lies in a buffer of shared memory is routed as the buffer
     /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
     /// descriptor, any other its bytes, as the session's own legs send it without the router. The
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
@@ -1440,12 +1441,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         router: &CoopRouter<L, C, Abi>,
         keyexpr: &str,
-        payload: &[u8],
-        shm: InShm<'_>,
+        put: &PutOn<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
         #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
     ) -> Result<(), FanoutError> {
+        let payload = put.payload;
+        #[cfg(feature = "transport-shm")]
+        let shm = put.shm;
         let remote = opts.clone().with_locality(Locality::Remote);
         // A gated publisher's put goes to the faces its gates admit alone, asked as the router
         // picks each.
@@ -1488,8 +1491,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .publish_shm_with(keyexpr, buffer.clone(), &remote)
                 .map_err(|_| FanoutError::ExceedsCapacity);
         }
-        #[cfg(not(feature = "transport-shm"))]
-        let _ = shm;
         router
             .publish_with(keyexpr, payload, &remote)
             .map_err(|_| FanoutError::ExceedsCapacity)
