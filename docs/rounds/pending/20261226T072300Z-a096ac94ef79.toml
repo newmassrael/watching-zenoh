@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A dictionary's first reading compares lengths, whole words and rows alike
+'''
+changes = '''
+- shared_key_ids orders its keys by (length, bytes); key_rank, the one body that reads the order, compares the length held in the row and reads a text only where the lengths are one (KI-5)
+- place judges a key with is_canon, a word at a time; validate_keyexpr is asked only to name the fault of a refused list (KEY)
+- json5_rows::read_more_rows steps over the text around a row's values where it is the last row's, and reads any other row token by token from its brace (OD-10)
+'''
+verification = '''
+- cargo test -p wz-session-core --features shared-key-ids --lib key_ids:: 67 passed, json5_rows:: 10 passed
+- cargo clippy -p wz-session-core rc 0 in the default form, --all-features and shared-key-ids
+- every three of eighteen row shapes read together answer as each alone, and a list cut at any byte is refused
+'''
+carry = '''
+- the instructions saved are estimates until the official cells are read on this commit
+- the frame of read_more_rows holds 112 bytes more on a 64-bit machine
+'''
