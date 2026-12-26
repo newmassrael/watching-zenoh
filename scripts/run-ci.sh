@@ -858,7 +858,9 @@ _runci_unreached_report() {
 #     call still holds. It is for a lane whose legs are programs that read the
 #     tree and write nothing another leg reads: a leg that is a function sees
 #     the lane's variables as the close finds them, and what it assigns stays in
-#     its subshell.
+#     its subshell. Where `WZ_RUNCI_LEGS_SPENT` names a file, each such leg adds
+#     a line to it: its lane, its name, and the user and system time of the
+#     processes it waited for, as `times` prints them.
 #
 # `run_layer` reads the ledger after the lane returns: a lane that returned with
 # its ledger open, closed it with failures and still returned 0, or ran a leg
@@ -1400,7 +1402,7 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he _rl_spent
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
@@ -1477,6 +1479,9 @@ _runci_legs_run_held() {
                     [[ -z "$_rl_p" ]] || exec {_rl_p}>&-
                 done
                 _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/${_RUNCI_LEGS_HELD[_rl_i]}"
+                # A ledger the leg itself opens adds nothing to this one's file.
+                _rl_spent="${WZ_RUNCI_LEGS_SPENT:-}"
+                unset WZ_RUNCI_LEGS_SPENT
                 # What a stream its own call did not send elsewhere carries is read as at a
                 # width of one, into the file the close shows.
                 _rl_ho=1
@@ -1487,6 +1492,13 @@ _runci_legs_run_held() {
                     "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 _rl_word=$?
                 [[ -z "$_RUNCI_LEG_READ" ]] || _rl_word="${_RUNCI_LEG_READ}:${_rl_word}"
+                if [[ -n "$_rl_spent" ]]; then
+                    # The children's line is the second. No pipe reads it: one would run `times` in a
+                    # shell that waited for nothing.
+                    times >"$_rl_dir/$_rl_i.spent"
+                    { read -r _; read -r _rl_said; } <"$_rl_dir/$_rl_i.spent"
+                    echo "$_rl_lane ${_RUNCI_LEGS_HELD[_rl_i]} $_rl_said" >>"$_rl_spent"
+                fi
                 echo "$_rl_word" >"$_rl_dir/$_rl_i.rc"
             ) &
             _rl_p=$!
@@ -1925,6 +1937,23 @@ _runci_legs_selftest() {
     _rl_expect "a held leg's words reach its command as given" '<a b><*><>' "$_rl_out"
     # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
     _rl_expect "a dollar and two blanks among them" $'<$HOME>\n<two  blanks>' "$_rl_out"
+
+    # What each leg used is left where the caller asks, and a leg is not told of the place.
+    _rl_left="$(mktemp)" || return 1
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        export WZ_RUNCI_LEGS_SPENT="$_rl_left"
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        # shellcheck disable=SC2016  # the leg's own shell is the one to expand it
+        _runci_leg first -- bash -c 'echo "told:${WZ_RUNCI_LEGS_SPENT:-nothing}"'
+        _runci_leg second -- false
+        _runci_legs_close
+    } 2>&1 )"
+    _rl_expect "a leg is not told where its time is written" "told:nothing" "$_rl_out"
+    _rl_out="$(sed -E 's/ [0-9]+m[0-9]+[.,][0-9]+s/ time/g' "$_rl_left" | sort)"
+    rm -f "$_rl_left"
+    _rl_expect "each leg's time is a line, a red one's too" $'FX first time time\nFX second time time' "$_rl_out"
 
     # A width of one is the order written, and a width that is no count, or one
     # given after a leg, fails the lane rather than run its legs some other way.
@@ -4531,6 +4560,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # What the landing derives of an item made apart from its submission, which then ends with it, on a
+    # fixture repository with a bx that says how each preview ends.
+    _runci_leg land_making.selftest -- python3 scripts/lib/land_making.py --selftest
     # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
     # a compiler refuses, over a fleet that stands in for the machines.
     _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
@@ -4862,6 +4894,9 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # What a landing puts together for the first time (scripts/lib/land_compiles.py): which one build of a merged tree is
+    # asked for, and how the queue's set is started, over a fixture repository; nothing is compiled.
+    _runci_leg land_compiles.selftest -- python3 scripts/lib/land_compiles.py --selftest
     # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
     # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
     # fixture repository with a fleet that stands in for the machines.
@@ -11828,7 +11863,7 @@ layer_c1bm_cargo_test_pico_failfast() {
         if [[ -n "$suite" ]]; then
             wz_test_args wz-capi-pico "$suite"
             _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
-                --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+                --features "${link_features[i]},object-pool,time-base" "${WZ_TEST_ARGS[@]}" --quiet
         else
             _runci_leg "listen-${links[i]}" -- _c1bm_no_suite "${links[i]}"
         fi
@@ -14224,7 +14259,7 @@ layer_c1co_pico_client_dials_a_listener() {
         --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
-    # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
+    # of L6, `crates/wz-capi-pico/tests/system/files/tls_coop_roundtrip.rs`, every test of the file as
     # `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens a
     # session that carries a put each way, by the inline keys and by the path keys whose files the
     # library's host layer reads; a dial that trusts another certificate, or names an empty roots
@@ -14237,7 +14272,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-os-host -- _runci_guarded_test "C1co tls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
+        --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool,time-base" \
         "${WZ_TEST_ARGS[@]}"
     # The same tests over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
@@ -14246,19 +14281,18 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-rustls-os-host -- _runci_guarded_test "C1co tls rustls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
+        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool,time-base" \
         "${WZ_TEST_ARGS[@]}"
     # The same listener tells the node's event log when it ends a connection without a stream
-    # (`crates/wz-capi-pico/tests/tls_handshake_drop_event.rs`): a client that is not speaking TLS
+    # (`crates/wz-capi-pico/tests/system/tls_handshake_drop_event.rs`): a client that is not speaking TLS
     # is dropped and a library event, source 0xFF01, follows with the channel's own code, and a
     # client that connects and says nothing is dropped as a stall with the code 0. With the
     # telling left out of the listener's accept the connection is still dropped and the first
     # test fails for want of the event (measured).
-    wz_test_args wz-capi-pico tls_handshake_drop_event
     _runci_leg tls-handshake-drop-event -- _runci_guarded_test "C1co tls handshake drop event" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring,time-base" \
+        --test wz_capi_pico_tls_handshake_drop_event
     # The memory the TLS library starts on, which starts once for a process, so each door that says
     # whose it is has a test of its own: the memory a program places (`tls_memory_door`) and the
     # memory it provides (`memory_provider_tls_door`).
@@ -15970,6 +16004,9 @@ layer_c1r_mcu_multicast_e2e() {
 # tested here the day it is excluded there. The three with dedicated lanes run
 # again at their defaults, which is the price of not keeping a second list.
 #
+# A member with no test target (the C library of a crate that is itself tested here) has no leg, and
+# the lane names it: a guarded leg that lists no test is red.
+#
 # Guarded for the one member no other lane reaches: its lib holds 24 tests
 # (3 at R2948, plus the three const-parse tests the board-argument macros
 # brought at R3081, plus the two station-address tests and the four stack
@@ -15979,7 +16016,21 @@ layer_c1r_mcu_multicast_e2e() {
 layer_c1ns_nostd_members_isolated() {
     local nostd="" member
     _c1ns_members() {
-        nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)"
+        local found tested
+        found="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+        tested="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys
+print(*(p["name"] for p in json.load(sys.stdin)["packages"] if any(t["test"] for t in p["targets"])), sep="\n")')" || return 1
+        for member in $found; do
+            if grep -qx -- "$member" <<<"$tested"; then
+                nostd+="$member "
+            else
+                echo "  C1ns $member has no test target, so it has no leg"
+            fi
+        done
+        if [[ -n "$found" && -z "$nostd" ]]; then
+            echo "  C1ns FAIL: no member of the set has a test target" >&2
+            return 1
+        fi
     }
     _runci_legs_open C1ns || return 1
     _runci_leg nostd-members -- _c1ns_members
@@ -16195,13 +16246,10 @@ layer_c1bf_cargo_clippy_all_features() {
 # Only after both does an absence become a verdict, and the three exit codes keep
 # "no io_uring" (provisioning) apart from "ENOMEM" (provisioning) and apart from
 # any other errno (a defect, which is a FAIL everywhere and never a SKIP).
-# R2163 — the raising, the dims and the probe MOVED to
-# `scripts/lib/uring-memlock.sh`, unchanged in behaviour, because this lane
-# stopped being their only caller: `nondefault-tests-gate.sh`'s wide
-# `wz-runtime-tokio` leg names `runtime-tokio-uring` too, and ran the same two
-# registering tests with none of this provisioning. That file's header carries
-# the measurement. What stays here is this lane's own VERDICT POLICY, which is
-# the part that is genuinely C1br's.
+# The raising, the dims and the probe are `scripts/lib/uring-memlock.sh`; what
+# stays here is this lane's own VERDICT POLICY. Every test that starts a ring is
+# this lane's: `nondefault-tests-gate.sh`'s wide `wz-runtime-tokio` leg builds
+# them too and names them in SKIPS, because it asks its machine for nothing.
 # shellcheck source=scripts/lib/uring-memlock.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/uring-memlock.sh"
 
@@ -16304,7 +16352,7 @@ layer_c1br_uring_fixed_buffers() {
     # witnesses are a fourth module path, `udp_pipeline::ring_selection::`,
     # named here for the reason the third one is.
     _runci_leg uring --after memlock-provision -- _runci_guarded_test "C1br uring" \
-        cargo test -p wz-runtime-tokio --features runtime-tokio-uring \
+        cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
         stream_link::ring_selection:: udp_pipeline::ring_selection::
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
@@ -23459,10 +23507,11 @@ PY
     # The pico C ABI's default build on the cooperative engine joins the group a connect locator
     # names as its one transport, as pico's client does: a client that connects to a group beside a
     # peer that listens on it, and two clients that both connect to it, exchange puts through the
-    # exported symbols. Serial, for the group space.
+    # exported symbols, and the addresses a member's link gives open its group again. Serial, for
+    # the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
-        cargo test -p wz-capi-pico --features connect-joins-group,config-policy "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connect-joins-group,config-policy,connectivity "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }
@@ -28487,10 +28536,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
-    _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is handed over as its original does" \
+    _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is refused by zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_reply_carrying_an_extension_is_handed_over_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests empty_batch_twice_and_diff
     _runci_leg an-empty-batch-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an empty batch is read as its original reads it" \
         cargo test -p wz-integration-tests \

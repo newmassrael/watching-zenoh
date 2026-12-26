@@ -186,8 +186,8 @@ impl<T> PublicationBuilder<PublisherBuilder<'_, '_>, T> {
         self
     }
 
-    /// States that the publication reaches every link it may use or none of them: a link with
-    /// no room ends the publication before any link was sent it.
+    /// States that the publication reaches every link it may use, a multicast group among them, or
+    /// none of them: a link with no room ends the publication before any link was sent it.
     ///
     /// A build whose `multi-route-atomic-tx` policy is off refuses the statement when the
     /// publication is made, and a router session refuses it always.
@@ -547,8 +547,8 @@ impl PublisherBuilder<'_, '_> {
         self
     }
 
-    /// States that the data reaches every link it may use or none of them: a link with no room
-    /// ends the publication before any link was sent it.
+    /// States that the data reaches every link it may use, a multicast group among them, or none
+    /// of them: a link with no room ends the publication before any link was sent it.
     ///
     /// A build whose `multi-route-atomic-tx` policy is off refuses the statement when the
     /// publisher is declared, and a router session refuses it always.

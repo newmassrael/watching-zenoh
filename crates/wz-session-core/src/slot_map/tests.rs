@@ -503,79 +503,32 @@ fn a_pinned_row_removed_leaves_every_lookup_and_comes_back_at_its_last_unpin() {
     assert_eq!(map.get(h), None);
 }
 
-/// A kept slot hands its row back as any removal does, and no row takes it while it is kept: its
-/// handle names no row, the table counts it, and a table it fills refuses the next row, until it
-/// is let go of, which frees it at a generation the old handle does not name. A row pinned as it
-/// goes is handed back by its last unpin, its slot kept. The CONTROL is the row's removal handing
-/// it back. Turned red by a kept slot put on the free list (the next insert takes it), by a
-/// let-go that leaves it off the list, or by a pinned row's slot freed at its last unpin.
+/// A place of a table names the row its slot holds, live or retired while a pin holds it, with its
+/// handle, and none once the slot is free or where none was made. The CONTROL is the live row
+/// beside it. Turned red by `SlotsRef::held_at` passing a retired row over, or answering a slot that
+/// was freed.
 #[test]
-fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
-    let mut map = Map::<2>::new();
-    map.limit_to(1);
-    let h = map.insert(7).unwrap();
-    map.entry(h).expect("the row").keep();
-    assert_eq!(map.remove(h), Some(Removal::Taken(7)), "CONTROL");
-    assert_eq!(map.get(h), None);
-    assert!(!map.holds_slot(h), "no row is in it");
-    assert_eq!(map.len(), 1, "the table counts it");
-    assert!(map.insert(8).is_err(), "the table is full to the next row");
-    assert!(map.raw().let_go_kept(h.erase()));
-    assert!(!map.raw().let_go_kept(h.erase()), "let go of once");
-    assert_eq!(map.len(), 0);
-    let next = map.insert(8).unwrap();
-    assert_eq!(next.place(), h.place());
-    assert_ne!(next, h, "a new generation");
-
-    let pinned = map.pin(next).unwrap();
-    map.entry(next).expect("the row").keep();
-    assert_eq!(map.remove(next), Some(Removal::AfterCalls));
-    assert_eq!(map.unpin(pinned), Some(8), "its last unpin hands it back");
-    assert!(map.insert(9).is_err(), "its slot is kept");
-    assert!(map.raw().let_go_kept(next.erase()));
-    assert!(map.insert(9).is_ok());
-}
-
-/// A table lets go of a kept slot in one call as its raw slots do, where its set lends it its rows
-/// and where it keeps them itself. The CONTROL is the slot freed with nothing kept. Turned red by an
-/// entry that keeps no slot, or by a let-go that leaves it kept.
-#[test]
-fn a_slot_is_held_in_one_call_of_its_table() {
-    let mut lent: RegionMap<u32, 2> = placed();
-    let h = lent.insert(7).expect("room");
-    lent.entry(h).expect("the row").keep();
-    assert_eq!(lent.remove(h), Some(Removal::Taken(7)));
-    assert_eq!(lent.len(), 1, "the slot is kept");
-    let lend = lent.lend();
-    lent.table_mut().let_go_kept(lend, h.erase());
-    assert_eq!(lent.len(), 0, "and let go of");
-    let next = lent.insert(8).expect("room");
-    assert_eq!(lent.remove(next), Some(Removal::Taken(8)));
-    assert_eq!(lent.len(), 0, "CONTROL");
-
-    let mut own = Map::<2>::new();
-    let h = own.insert(7).expect("room");
-    own.entry(h).expect("the row").keep();
-    assert_eq!(own.remove(h), Some(Removal::Taken(7)));
-    assert_eq!(own.len(), 1, "the slot is kept");
-    own.let_go_kept((), h.erase());
-    assert_eq!(own.len(), 0, "and let go of");
-}
-
-/// A slot let go of while its row stands is freed by the row's removal as any slot is. The CONTROL
-/// is the keep taken. Turned red by a let-go of a live row's slot that frees it under the row, or
-/// that leaves it kept.
-#[test]
-fn a_slot_let_go_of_while_its_row_stands_is_freed_by_its_removal() {
-    let mut map = Map::<2>::new();
-    map.limit_to(1);
-    let h = map.insert(7).unwrap();
-    map.entry(h).expect("the row").keep();
-    assert!(map.raw().let_go_kept(h.erase()), "CONTROL");
-    assert_eq!(map.get(h), Some(&7), "the row stands");
-    assert_eq!(map.remove(h), Some(Removal::Taken(7)));
-    assert_eq!(map.len(), 0);
-    assert!(map.insert(8).is_ok(), "the slot was freed");
+fn a_place_names_the_row_its_slot_holds_until_its_last_pin() {
+    let mut map = Map::<4>::new();
+    let live = map.insert(7).unwrap();
+    let gone = map.insert(8).unwrap();
+    let held = |map: &Map<4>, at: usize| {
+        map.lend_ref(())
+            .held_at(at)
+            .map(|(handle, row, _)| (handle, *row))
+    };
+    assert_eq!(held(&map, gone.place()), Some((gone, 8)));
+    assert_eq!(held(&map, 2), None, "no slot made");
+    let mut entry = map.entry(gone).expect("the row");
+    assert!(entry.pin() && entry.pin());
+    assert_eq!(entry.remove(), Some(Removal::AfterCalls));
+    assert_eq!(map.get(gone), None, "gone from every lookup");
+    assert_eq!(held(&map, gone.place()), Some((gone, 8)), "held still");
+    assert_eq!(map.release(gone), None, "one pin left");
+    assert_eq!(held(&map, gone.place()), Some((gone, 8)));
+    assert_eq!(map.release(gone), Some(8));
+    assert_eq!(held(&map, gone.place()), None, "its slot is free");
+    assert_eq!(held(&map, live.place()), Some((live, 7)), "CONTROL");
 }
 
 #[test]
@@ -2161,6 +2114,38 @@ fn a_change_finds_its_slot_once_and_an_empty_walk_none() {
     assert!(map.remove(row).is_none(), "nor is it there again");
 }
 
+/// A live row is found by its place and its whole generation in one look, in a table whose set lends
+/// it its rows as in one that keeps them: a generation that differs above the half a handle names, a
+/// place past the slots made and a row that went name none. The CONTROL is the row's own generation.
+/// Turned red by `standing_in_slots` comparing the low half alone or reading a slot's state as any.
+#[test]
+fn a_row_is_found_by_its_place_and_its_whole_generation() {
+    const SEED: u32 = 0xABCD_0007;
+    let mut lent: RegionMap<u32, 2> = placed();
+    assert!(lent.table_mut().seed_generations(SEED));
+    let row = lent.insert(7).expect("room");
+    let place = row.place();
+    let at = |map: &RegionMap<u32, 2>, place, generation| {
+        map.table()
+            .standing_in(map.lend(), place, generation)
+            .copied()
+    };
+    let (looks, found) = finds::of(|| at(&lent, place, SEED));
+    assert_eq!((looks, found), (1, Some(7)), "CONTROL");
+    assert_eq!(at(&lent, place, SEED & 0xFFFF), None, "the low half alone");
+    assert_eq!(at(&lent, 1, SEED), None, "a slot not made");
+    assert!(lent.remove(row).is_some());
+    assert_eq!(at(&lent, place, SEED), None, "a row gone");
+
+    let mut kept: Map<2> = Map::new();
+    assert!(kept.seed_generations(SEED));
+    let row = kept.insert(9).expect("room");
+    let place = row.place();
+    let found = |generation| kept.standing_in((), place, generation).copied();
+    assert_eq!(found(SEED), Some(9), "CONTROL");
+    assert_eq!(found(SEED & 0xFFFF), None, "the low half alone");
+}
+
 /// A chain table whose slots lie down from its first finds each at its place, a stride wider than its
 /// slot apart, and writes nothing between them. Turned red by a chain table that steps by its own
 /// slot, or up from the first.
@@ -3091,100 +3076,6 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
         assert!(!refused.room_for_one());
         assert!(matches!(refused.push(7), Err(CapacityFull(7))));
     }
-}
-
-/// What a slot keeps past its row for a test: a part wider than the row, which a drop of the cell
-/// counts.
-struct TestTail {
-    words: [u64; 3],
-    held: Option<std::rc::Rc<()>>,
-}
-
-impl SlotHead for TestTail {
-    fn fresh() -> Self {
-        Self {
-            words: [5; 3],
-            held: None,
-        }
-    }
-}
-
-/// A view of a table whose slots keep a part past their rows finds each row at its place, though it
-/// names no type of that part, and the part keeps its bytes through every row its slot holds: made
-/// with the slot, changed by the table by the slot's place, read after the row went and with the next
-/// row in, one a slot, none of a slot not made, and dropped with the table. The CONTROL is the rows'
-/// own values, of slots past the first. Turned red by a view that reads the rows at the bytes of a
-/// cell it can name (`RowLayout::cell_bytes`), by a part made again as its slot is taken again, or by
-/// one written over the row before it.
-fn a_part_past_the_row_is_the_slots<P: Storage>()
-where
-    P::SlotColumns<RowCell<(), u8, TestTail>, 4>:
-        SlotColumns<RowCell<(), u8, TestTail>, Lend = (), Layout = P::Layout>,
-{
-    let mut map = SlotMap::<Test, u8, 4, P, (), TestTail>::new();
-    assert!(map.tail_in(Default::default(), 0).is_none(), "no slot made");
-    let made: std::vec::Vec<_> = [10_u8, 20, 30]
-        .into_iter()
-        .map(|value| {
-            map.lend_for_insert(Default::default())
-                .insert(value)
-                .expect("a slot")
-        })
-        .collect();
-    let counted = std::rc::Rc::new(());
-    for (at, handle) in made.iter().enumerate() {
-        let tail = map
-            .tail_mut_in(Default::default(), handle.place())
-            .expect("a slot made");
-        assert_eq!(tail.words, [5; 3], "made with the slot");
-        tail.words = [at as u64; 3];
-        tail.held = Some(counted.clone());
-    }
-    assert!(map.tail_in(Default::default(), 3).is_none(), "not made");
-    let rows = |map: &SlotMap<Test, u8, 4, P, (), TestTail>| -> std::vec::Vec<u8> {
-        map.lend_ref(Default::default())
-            .iter()
-            .map(|(_, row)| *row)
-            .collect()
-    };
-    assert_eq!(rows(&map), [10, 20, 30], "CONTROL");
-    for (handle, value) in made.iter().zip([10_u8, 20, 30]) {
-        let row = map.lend_ref(Default::default()).get(*handle).expect("live");
-        assert_eq!(*row, value);
-        let over = map.lend_ref(Default::default()).row_over(row);
-        assert_eq!(over.map(|(found, _)| found), Some(*handle));
-    }
-    assert!(matches!(
-        map.lend(Default::default()).remove(made[1]),
-        Some(Removal::Taken(20))
-    ));
-    let kept = |map: &SlotMap<Test, u8, 4, P, (), TestTail>, at: usize| {
-        map.tail_in(Default::default(), at).map(|tail| tail.words)
-    };
-    assert_eq!(kept(&map, made[1].place()), Some([1; 3]), "its row went");
-    let again = map
-        .lend_for_insert(Default::default())
-        .insert(40)
-        .expect("the slot");
-    assert_eq!(again.place(), made[1].place(), "the same slot");
-    assert_eq!(kept(&map, again.place()), Some([1; 3]), "its next row");
-    assert_eq!(rows(&map), [10, 40, 30]);
-    assert_eq!(std::rc::Rc::strong_count(&counted), 4);
-    drop(map);
-    assert_eq!(std::rc::Rc::strong_count(&counted), 1, "dropped with it");
-}
-
-/// [`a_part_past_the_row_is_the_slots`], of a table whose rows follow one another.
-#[test]
-fn a_part_past_the_row_is_the_slots_of_a_flat_table() {
-    a_part_past_the_row_is_the_slots::<Static>();
-}
-
-/// [`a_part_past_the_row_is_the_slots`], of a table whose rows lie in pages.
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-#[test]
-fn a_part_past_the_row_is_the_slots_of_a_paged_table() {
-    a_part_past_the_row_is_the_slots::<crate::bounded::Heap>();
 }
 
 /// What a slot keeps beside its row for a test ([`SlotHead`]): a word a holder of the slot's

@@ -16,8 +16,8 @@ reading of the text for one data model.
                          linkage (also with no argument)
     --write [--reason R] rewrite the baselines from the headers (the landing's act; see below)
     --against REV        with --check: judge the committed baselines' own change since REV
-                         (default: the merge base with origin/main), so a hand-edited baseline is
-                         judged as the headers are
+                         (default: the last landing before HEAD, abi_register.landed_before), so a
+                         hand-edited baseline is judged as the headers are
     --check --profile-file PATH --baselines DIR [--target T]...
                          compare the arm of a profile kept outside this tree with the baselines its
                          keeper holds in DIR (section A profile kept outside this tree)
@@ -121,7 +121,7 @@ of HEAD declares and that BASE has not left so already, is refused.
 The default build of the pico C library, the one a build that names nothing makes, is a surface
 too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
 states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
-pin is held here against the last recorded baseline by the same rules, whatever the merge base
+pin is held here against the last recorded baseline by the same rules, whatever the base
 pins: a break that landed with no record is still one, and can be recorded late, and a break a
 landing has written into the baselines is no change, so it cannot be recorded twice. A capability
 it stated on and states off, a key gone or another value moved is a break; one turned on or a key
@@ -2171,10 +2171,14 @@ def committed(path: pathlib.Path, rev: str) -> dict | None:
     return json.loads(done.stdout) if done.returncode == 0 else None
 
 
-def merge_base() -> str | None:
-    done = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT,
-                          capture_output=True, text=True)
-    return done.stdout.strip() if done.returncode == 0 else None
+def grew_from() -> str | None:
+    """The landing HEAD grew from, read off its own history (abi_register.py, section Check)."""
+    import abi_register
+
+    try:
+        return abi_register.landed_before("HEAD", abi_register.landing_message())
+    except abi_register.Refusal as err:
+        raise Refusal(str(err)) from err
 
 
 def compiler() -> str | None:
@@ -2243,7 +2247,7 @@ def cmd_check(against: str | None) -> int:
     major, rev, released = source_version()
     findings, deferred, expected = [], [], set()
     why_not = compiler()
-    since = against or merge_base()
+    since = against or grew_from()
     records = declared()
     seen_adds: list[str] = []
     seen_breaks: list[str] = []
@@ -2785,14 +2789,32 @@ def input_findings(reads: set[str], started: set[str], inputs: list[str],
         if may_overlap(i, out) and not any(covers(out, path) for path in reads)]
 
 
+def filing_python() -> pathlib.Path:
+    """The interpreter FILING_SCRIPT files with: that of the pinned kconfiglib in bx's tool store."""
+    import wz_config
+
+    prefix = wz_config.kconfig_tool_prefix()
+    if prefix is None:
+        raise Refusal("bx.toml declares no kconfiglib, which the filing runs with")
+    return prefix / "bin" / "python"
+
+
 def filing_findings() -> list[str]:
     """input_findings of this checkout, the reads those of FILING_PROGRAM run under the audit of
     changed_gate_selftests.py, of the script that starts it and of the compiler."""
     import changed_gate_selftests as audit
+    import tool_memory
     import wz_config
 
+    python = filing_python()
+    if not python.is_file():
+        return [f"what a filing reads could not be read: {python} is absent, the pinned Kconfig interpreter "
+                f"{FILING_SCRIPT} files with (scripts/provision-kconfiglib.sh)"]
     tree = audit.checkout_at(ROOT)
-    status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads")
+    # As bx runs the action: with the filing's own interpreter, since another finds kconfiglib through bx.toml, and
+    # with the action's name, by which a tool holds itself to no budget and reads no table of them.
+    status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads", str(python),
+                                                   {tool_memory.ACTION_ENV: FILING_ACTION}, looks=True)
     if status != 0:
         return [f"what a filing reads could not be read: {said.strip()[-400:]}"]
     script = "\n".join(line for line in (ROOT / FILING_SCRIPT).read_text(encoding="utf-8").splitlines()
@@ -3277,7 +3299,7 @@ def kind_arms(expect) -> None:
 
     off = {**stated, "unstable_api": False}
     on_record = recorded_stamp({"stamp": stated}, unasked)
-    expect("stamp: one the merge base pins as the checkout does, shrunk against what the last "
+    expect("stamp: one the base pins as the checkout does, shrunk against what the last "
            "baseline records, is a break",
            stamp_change(off, dict(off)) == ([], []) and stamp_against([on_record], off) == shrunk)
     expect("stamp: a baseline written before baselines recorded it reads the pin when written",

@@ -89,8 +89,9 @@ pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
 fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
-    match push.body().lent() {
-        Ok(body) => Ok(body),
+    let mut body = LentBody::plain(&[], None);
+    match push.body().lent(&mut body) {
+        Ok(said) => Ok(said.then_some(body)),
         #[cfg(feature = "pubsub-put")]
         Err(()) => Err(Fallback::Sliced),
         // Only a Put is sliced, and a Push of this build reads none.
@@ -152,10 +153,7 @@ fn sample_of<'s, E>(
     #[cfg(feature = "pubsub-source-info")]
     let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
     #[cfg(not(feature = "pubsub-source-info"))]
-    let source_info: Option<crate::sample::SourceRef<'s>> = {
-        let _ = body.source_info;
-        None
-    };
+    let source_info: Option<crate::sample::SourceRef<'s>> = None;
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.
     if let (Some(own), Some(info)) = (own, source_info) {
@@ -1543,7 +1541,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
-        type Told<K> = crate::session_tables::told::Untold<K>;
+        type Told = crate::session_tables::told::Untold;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
         type Published<Row> = crate::session_tables::Unpublished;
     }

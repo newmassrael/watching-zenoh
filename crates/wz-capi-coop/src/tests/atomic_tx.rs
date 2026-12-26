@@ -21,10 +21,16 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    beside_the_next_withheld_room, each_seed, HandedSession, IpEngine, Sim, SESSION_HOST,
+    beside_the_next_withheld_room, each_seed, HandedSession, SetClock, Sim, SESSION_HOST,
 };
 use super::{client_config, config_zid, longer_than_a_ring, CatchAll, SHORT_BATCH};
-use crate::CoopConfig;
+use crate::{CoopConfig, CoopLinks, Session};
+
+#[cfg(all(
+    feature = "group",
+    any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+))]
+mod on_a_group;
 
 /// The policies of a build's defaults, with `multi-route-atomic-tx` on.
 fn atomic_policy() -> wz_session_core::policy::SessionPolicy {
@@ -131,7 +137,7 @@ fn writing_each_put_on(sim: &Sim, endpoints: Vec<String>) -> (HandedSession, Vec
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
+fn counting<L: CoopLinks + 'static>(session: &Session<L, SetClock>, key: &str) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -151,7 +157,11 @@ fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
 }
 
 /// A subscriber on `key` of `session`, and how many samples of the bytes `payload` it has heard.
-fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
+fn hearing<L: CoopLinks + 'static>(
+    session: &Session<L, SetClock>,
+    key: &str,
+    payload: &[u8],
+) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let (count, payload) = (heard.clone(), payload.to_vec());
     session
@@ -174,9 +184,9 @@ fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
 
 /// A client on the host `10.0.0.host` that dialled `endpoint` of `listener`'s, whose `faces`th
 /// face it is, up.
-fn client_on(
+fn client_on<L: CoopLinks + 'static>(
     sim: &Sim,
-    listener: &HandedSession,
+    listener: &Session<L, SetClock>,
     endpoint: &str,
     host: u8,
     faces: usize,
@@ -231,22 +241,22 @@ fn beside_a_wait_past(clock: impl ClockSource + 'static, at_us: u64, act: impl F
     });
 }
 
+/// The options of an all-or-none put, blocking where it is sent.
+fn all_or_none() -> PublishOptions<'static> {
+    PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block)
+        .with_atomic_tx()
+}
+
 /// An all-or-none put of `listener`'s of `payload` on `key`, blocking where it is sent, and its
 /// answer.
-fn put_all_or_none(
-    listener: &HandedSession,
+fn put_all_or_none<L: CoopLinks + 'static>(
+    listener: &Session<L, SetClock>,
     key: &str,
     payload: &[u8],
 ) -> Result<usize, FanoutError> {
-    listener.publish_on_wire_all(
-        key,
-        &WireKey::literal(),
-        payload,
-        &PublishOptions::put()
-            .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Block)
-            .with_atomic_tx(),
-    )
+    listener.publish_on_wire_all(key, &WireKey::literal(), payload, &all_or_none())
 }
 
 /// An all-or-none put to two faces, one of whose links holds as many frames as its ring takes and

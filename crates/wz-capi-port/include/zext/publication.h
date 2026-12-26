@@ -56,9 +56,8 @@ extern "C" {
  * interleave. A split callback runs on the calling thread, inside that lock, so
  * it must not call its own sender.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile, another sender's put among them, is a second call at once
- * (session.h).
+ * A call of a session's functions on another thread meanwhile, another
+ * sender's put among them, is a second call at once (session.h).
  * @arm-end
  */
 

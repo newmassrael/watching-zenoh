@@ -1,0 +1,19 @@
+title = "what the faces were told of a row lies in the row, and a retraction is read off it"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.16"
+status = "branch"
+branch = "ao-told-row-1226"
+change = "I4bdc78681feca23799c20c97893c5b56a4ec5754"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place, and what AO-told-tail owes: the slots' part of 16 B a key, 88 an entity and 24
+# a filter goes, and no row grows in its place in the library's form, whatever its faces. A row that
+# went stays in its slot, pinned, until its retraction was taken. Measured, in images that keep no told
+# set: nostd +60 B, pdef +1,320, api +1,140, RAM +0 in each. The release of a row held past its callback was
+# read by a feature where the image's own state holds no such row; since it is a type of no value there
+# (`OutlivedKind`), pdef is back at +0 and api at -16; nostd's +60 is owed at the finished
+# replacement, by `PlainWay::of`, which a second caller keeps out of line, and `SessionTables::admit`.
+estimate = [0, 0]
+deletes = ["the part of a slot past its row", "the record of what a retraction owed says", "the state of a slot kept with no row, and its three bodies", "the drop of the debts as the tables end", "the traits by which the state reached its slots' parts"]
+after = ["AO-told-tail"]

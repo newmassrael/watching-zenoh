@@ -499,6 +499,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// under `id` by another than this store: it is not told it again and is withdrawn it by that
     /// id, and no id given it from here on is `id`. With no `reply_ke` the id alone is kept from
     /// being given.
+    #[cfg(feature = "router")]
     pub(crate) fn told_before(
         &mut self,
         keys: &mut KeyTree,

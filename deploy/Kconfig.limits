@@ -197,14 +197,15 @@ config WZ_LIMIT_MAX_PENDING_QUERIES
 
 config WZ_LIMIT_LINK_NOTED_REQUESTS
 	int "LINK_NOTED_REQUESTS"
-	range 1 4294967295
+	range 1 1024
 	default 16
 	help
 	  How many queries a peer sent over one link the node remembers the key form of
 	  at once, so that its replies name the key as the query did, when the link names
 	  keys by the shared key ids. A query never ended gives way to the newest, so a
 	  peer cannot grow the table. It sizes a memory, not a bound: a query past it is
-	  still answered.
+	  still answered. A link holds the memory from its making, eight bytes a query; a
+	  run-time document may only lower the build's value.
 
 config WZ_LIMIT_MAX_DECL_OBSERVERS
 	int "MAX_DECL_OBSERVERS"
@@ -1106,8 +1107,8 @@ config WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES
 	  deadline passes, or its handle is unregistered. The bound is per querier,
 	  not per session, so one busy querier cannot starve another. 0 is no bound,
 	  which is upstream's behaviour. Unlike the other limits this one sizes no
-	  table: it only refuses the one more. It binds the queriers of the Rust session
-	  API and the replay subscriber of the zenoh-pico interface.
+	  table: it only refuses the one more. It binds the queriers of every interface
+	  and the replay subscriber of the zenoh-pico interface.
 
 config WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US
 	int "TX_NO_PROGRESS_WINDOW_US"
