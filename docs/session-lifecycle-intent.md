@@ -1707,7 +1707,7 @@ link it came over, as a query's does.
 
 The heap profile reads its grants from the node's declaration. `--node-declaration <file>`
 names the declaration a fixed node of the same policy is built from, and its `[[endpoint]]`
-rows whose `role` is `commander` are the grants (`crates/wz-runtime-tokio/src/node_declaration.rs`
+rows whose `role` is `commander` are the grants (`crates/wz-open-plan/src/node_declaration.rs`
 @ `pub fn commander_grants(text: &str) -> Result<HeapGrants, DeclarationError> {`), so one
 declaration states the policy of both profiles. `--session-commander` is gone: no test needs
 it, since the end-to-end tests write a declaration.
@@ -1725,7 +1725,7 @@ with no declaration stand beside it.
 case is witnessed over the wire through a stock zenohd whose own key no grant names.
 
 The heap profile's verifier is `HeapSeal`, `SealedCommands<RingEs256, HEAP_SEALED_COMMANDERS>`
-(`crates/wz-runtime-tokio/src/lifecycle_seal.rs` @ `pub fn lifecycle_seal_from_os_entropy(`):
+(`crates/wz-open-plan/src/lifecycle_seal.rs` @ `pub fn lifecycle_seal_from_os_entropy(`):
 the node's zid, ES256 by `ring`, which the TLS links the verbs need already link, and an echo of
 sixteen bytes drawn from the OS when the node starts. It comes with `session-close-ingress`,
 which now turns on `wz-session-core/sealed-commands` and `wz-command-seal`, so a heap node that

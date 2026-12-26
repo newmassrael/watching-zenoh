@@ -515,6 +515,7 @@ mod face_watch_tests;
 use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
 use face_table::{Face, FaceRowRef, FaceTable};
+mod held_back;
 mod held_route;
 use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, NamedAlias, SharedCarrier};
 
@@ -589,14 +590,15 @@ const PEERS_REGION: Region = Region::default_south(WhatAmI::Peer);
 const LOCAL_FACE: FaceId = ReservedFace::Local.id();
 
 /// How a data message leaves this node: the reliability of the frame that carries
-/// it, the band that frame is sent in, and whether it is sent express. The three
-/// travel together through every data egress, so they are one value and not three
-/// arguments (item 751, step 6, which added the third).
+/// it, the band that frame is sent in, whether it is sent express, and the faces it is
+/// held back from. They travel together through every data egress, so they are one value
+/// and not four arguments.
 #[derive(Clone, Copy)]
-struct Egress {
+struct Egress<'a> {
     reliable: bool,
     priority: Priority,
     express: bool,
+    held_back: held_back::HeldBack<'a>,
 }
 
 /// A declaration that names no key (the close of an interest's answer, a retraction by id), as
@@ -3835,6 +3837,9 @@ pub struct HeldRecord {
     accept: wz_session_core::reply_acceptance::ReplyKeyExpr,
     reliable: bool,
     holds: std::sync::atomic::AtomicUsize,
+    /// The face that asked.
+    #[cfg(feature = "link-history-gate")]
+    inbound: FaceId,
 }
 
 /// The call of a hosted queryable that a route owes ([`local_publish::DeliveryScope`]): the
@@ -3879,6 +3884,15 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> HeldRouterQuery<F,
     /// with nothing.
     pub fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         self.forwarder.reply_held(&self.record, answer);
+    }
+
+    /// What `read` answers of the face that asked; `None` for the node's own session, for a
+    /// multicast group and for a face the router holds no more. Asked with the tables let go.
+    #[cfg(feature = "link-history-gate")]
+    pub fn read_asker<R>(&self, read: impl FnOnce(&F) -> R) -> Option<R> {
+        let on = self.forwarder.on_tables();
+        let face = on.tables.faces.get(&self.record.inbound)?;
+        Some(read(&face.runtime.actions))
     }
 }
 
@@ -5568,6 +5582,36 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         options: &PublishOptions,
     ) -> Result<(), CodecError> {
         self.publishing(|on| on.publish_shm_with(keyexpr, payload, options))
+    }
+
+    /// [`Self::publish_with`], or [`Self::publish_to`] where `to` names a node, of a publisher
+    /// whose history gates its links: sent to the faces `goes` admits alone. `goes` is asked with
+    /// the tables read.
+    #[cfg(feature = "link-history-gate")]
+    pub fn publish_gated(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions,
+        to: Option<&[u8]>,
+        goes: &dyn Fn(FaceId) -> bool,
+    ) -> Result<(), PublishError> {
+        let held_back = held_back::HeldBack::unless(goes);
+        self.publishing(|on| on.publish_own(keyexpr, payload, options, to, held_back))
+    }
+
+    /// [`Self::publish_gated`] for a payload that is a chunk of shared memory its owner holds.
+    #[cfg(all(feature = "link-history-gate", feature = "transport-shm"))]
+    pub fn publish_shm_gated(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        options: &PublishOptions,
+        to: Option<&[u8]>,
+        goes: &dyn Fn(FaceId) -> bool,
+    ) -> Result<(), CodecError> {
+        let held_back = held_back::HeldBack::unless(goes);
+        self.publishing(|on| on.publish_shm_own(keyexpr, payload, options, to, held_back))
     }
 
     /// The router's `publish_qos`, with the sends it must wait for made after its tables are
@@ -10726,6 +10770,7 @@ impl<
                 reliable,
                 priority,
                 express: false,
+                held_back: held_back::HeldBack::from_none(),
             },
             &stamp,
             RoutedKey {
@@ -10758,6 +10803,7 @@ impl<
                     reliable,
                     priority,
                     express: false,
+                    held_back: held_back::HeldBack::from_none(),
                 },
                 &stamp,
                 &keyexpr,
@@ -11243,6 +11289,7 @@ impl<
                     reliable,
                     priority,
                     express: false,
+                    held_back: held_back::HeldBack::from_none(),
                 },
                 stamp,
                 keyexpr,
@@ -11377,6 +11424,7 @@ impl<
             reliable,
             priority,
             express,
+            held_back,
         } = egress;
         let keyexpr = key.text;
         // Deliver to each Client-tier face subscribing a keyexpr that INTERSECTS
@@ -11466,7 +11514,7 @@ impl<
             // SAFETY: the route is of the tables `self` holds, which it was read from above.
             let _ = unsafe {
                 self.fan_out_to_held_faces(region, &clients, reliable, priority, express, |id| {
-                    (id != inbound).then_some(carrier)
+                    (id != inbound && held_back.admits(id)).then_some(carrier)
                 })
             };
         }
@@ -11556,6 +11604,7 @@ impl<
             reliable,
             priority,
             express,
+            held_back,
         } = egress;
         let Some(hat) = self.mesh_hat(tier) else {
             return;
@@ -11596,7 +11645,9 @@ impl<
         // One send per FACE: a gateway that also declared a matching subscriber is a child too,
         // and is reached once.
         let goes = |id: FaceId, zid: Option<Zid>| {
-            gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z))
+            let picked =
+                gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z));
+            picked && held_back.admits(id)
         };
         if tier != NORTH_REGION {
             self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, goes);
@@ -11637,7 +11688,10 @@ impl<
                 gateway,
                 beside: beside.clone(),
                 msg: message.into_message(),
-                egress,
+                egress: Egress {
+                    held_back: held_back::HeldBack::from_none(),
+                    ..egress
+                },
             });
         }
     }
@@ -14080,7 +14134,13 @@ impl<
         payload: &[u8],
         options: &PublishOptions,
     ) -> Result<(), PublishError> {
-        self.publish_own(keyexpr, payload, options, None)
+        self.publish_own(
+            keyexpr,
+            payload,
+            options,
+            None,
+            held_back::HeldBack::from_none(),
+        )
     }
 
     /// [`Self::publish_with`] addressed to the one node `node` names (the session's
@@ -14099,7 +14159,13 @@ impl<
         options: &PublishOptions,
         node: &[u8],
     ) -> Result<(), PublishError> {
-        self.publish_own(keyexpr, payload, options, Some(node))
+        self.publish_own(
+            keyexpr,
+            payload,
+            options,
+            Some(node),
+            held_back::HeldBack::from_none(),
+        )
     }
 
     /// [`Self::publish_with`], or [`Self::publish_to`] where `to` names a node.
@@ -14109,6 +14175,7 @@ impl<
         payload: &[u8],
         options: &PublishOptions,
         to: Option<&[u8]>,
+        held_back: held_back::HeldBack<'_>,
     ) -> Result<(), PublishError> {
         #[cfg(feature = "pubsub-delete")]
         use wz_session_core::push_build::{
@@ -14134,6 +14201,7 @@ impl<
             reliable: options.reliable_bool(),
             priority: options.priority_band(),
             express: options.qos.is_some_and(|qos| qos.is_express()),
+            held_back,
         };
         if let Some(node) = to {
             if options.allowed_destination.allows_remote() {
@@ -14170,7 +14238,13 @@ impl<
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
     ) -> Result<(), CodecError> {
-        self.publish_shm_own(keyexpr, payload, options, None)
+        self.publish_shm_own(
+            keyexpr,
+            payload,
+            options,
+            None,
+            held_back::HeldBack::from_none(),
+        )
     }
 
     /// [`Self::publish_to`] for a payload that is a chunk of shared memory its owner holds, as
@@ -14184,7 +14258,13 @@ impl<
         options: &PublishOptions,
         node: &[u8],
     ) -> Result<(), CodecError> {
-        self.publish_shm_own(keyexpr, payload, options, Some(node))
+        self.publish_shm_own(
+            keyexpr,
+            payload,
+            options,
+            Some(node),
+            held_back::HeldBack::from_none(),
+        )
     }
 
     /// [`Self::publish_shm_with`], or [`Self::publish_shm_to`] where `to` names a node.
@@ -14195,6 +14275,7 @@ impl<
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
         to: Option<&[u8]>,
+        held_back: held_back::HeldBack<'_>,
     ) -> Result<(), CodecError> {
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and each face is sent a reference of its own.
@@ -14207,6 +14288,7 @@ impl<
             reliable: options.reliable_bool(),
             priority: options.priority_band(),
             express: options.qos.is_some_and(|qos| qos.is_express()),
+            held_back,
         };
         if let Some(node) = to {
             if options.allowed_destination.allows_remote() {
@@ -14348,8 +14430,11 @@ impl<
             reliable,
             priority,
             express,
+            held_back,
         } = egress;
-        self.egress_shared(face, state, &carrier, reliable, express, priority);
+        if held_back.admits(face) {
+            self.egress_shared(face, state, &carrier, reliable, express, priority);
+        }
     }
 
     /// The face whose peer is the node `node` names, compared as
@@ -14584,6 +14669,8 @@ impl<
                 reliable,
                 // The handler's own call.
                 holds: std::sync::atomic::AtomicUsize::new(1),
+                #[cfg(feature = "link-history-gate")]
+                inbound,
             });
             // The queryable is the program's callback, and a callback may use the session: declare
             // on the node, publish, ask. The call is owed to the span of the route and made once

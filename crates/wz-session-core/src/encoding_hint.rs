@@ -118,18 +118,28 @@ pub fn ref_from_bytes(s: &[u8]) -> EncodingRef<'_> {
 
 /// [`ref_from_bytes`], and where the schema first has a separator when the split of the text met it:
 /// that of a text kept whole. No byte of any other schema was looked at.
-#[inline(always)]
 pub fn ref_and_split_from_bytes(s: &[u8]) -> (EncodingRef<'_>, SchemaSplit) {
-    let at = separator_at(s);
-    let (name, schema) = match at.and_then(|at| s.split_at_checked(at)) {
-        Some((name, rest)) => (name, rest.get(1..).unwrap_or_default()),
-        None => (s, &[][..]),
-    };
-    match lookup_id(name) {
-        Some(id) => (ref_from_schema_bytes(id, schema), SchemaSplit::UNKNOWN),
+    let end = name_end(s);
+    ref_and_split_at(s, end, s.get(..end).and_then(lookup_id))
+}
+
+/// How many bytes of `s` are its name: those before its first separator, or all of them.
+#[inline(always)]
+pub fn name_end(s: &[u8]) -> usize {
+    separator_at(s).unwrap_or(s.len())
+}
+
+/// [`ref_and_split_from_bytes`] of a text whose name ends at `end` ([`name_end`]) and has the id
+/// `id`, `None` for one the table does not name.
+pub fn ref_and_split_at(s: &[u8], end: usize, id: Option<u16>) -> (EncodingRef<'_>, SchemaSplit) {
+    match id {
+        Some(id) => {
+            let schema = s.get(end.wrapping_add(1)..).unwrap_or_default();
+            (ref_from_schema_bytes(id, schema), SchemaSplit::UNKNOWN)
+        }
         None => (
             ref_from_schema_bytes(ENCODING_ID_DEFAULT, s),
-            SchemaSplit::at(at.unwrap_or(s.len())),
+            SchemaSplit::at(end),
         ),
     }
 }
@@ -145,7 +155,7 @@ impl SchemaSplit {
 
     /// The split of `schema`, looked for.
     pub fn of(schema: &[u8]) -> Self {
-        Self::at(separator_at(schema).unwrap_or(schema.len()))
+        Self::at(name_end(schema))
     }
 
     /// The split at `place`, a place in a text or its length, so one past it does not wrap.
@@ -174,6 +184,7 @@ impl SchemaSplit {
 
 /// Where the first separator of `s` is, a word of bytes asked at once: an encoding is made of a text
 /// at each put that states one, and a name is up to 35 bytes long.
+#[inline(always)]
 fn separator_at(s: &[u8]) -> Option<usize> {
     const WORD: usize = core::mem::size_of::<usize>();
     /// One in each byte, and the high bit of each.

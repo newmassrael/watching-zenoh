@@ -1402,8 +1402,8 @@ CASES: tuple[Case, ...] = (
                  CONFIG_LIMITS, POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
                  PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, TRANSFER),
-         # 443 exports: `zext_callbacks_refused` (d80d315d1).
-         exports=443,
+         # 442 exports, the C ABI's own: `rust_eh_personality` is hidden (`wz-cdylib-runtime`).
+         exports=442,
          ledger=True,
          note="Linked with its relative relocations packed, as pico-client-coop is, and so is "
               "its zenoh-pico reference: 1,590 relative relocations (38,160 bytes of "
@@ -1415,8 +1415,8 @@ CASES: tuple[Case, ...] = (
               "pico-client-coop's capabilities and its 441 C exports, and `rust_eh_personality`: "
               "the prebuilt `core`'s unwind tables name it and LTO keeps the reference "
               "(measured: undefined in the first build, so no C program linked), so the library "
-              "defines it, as an abort that nothing reaches (`wz-cdylib-runtime`), and a "
-              "`#[no_mangle]` item of a cdylib is exported. `_Unwind_Resume`, which the prebuilt "
+              "defines it, as an abort that nothing reaches (`wz-cdylib-runtime`), hidden and so "
+              "not exported. `_Unwind_Resume`, which the prebuilt "
               "crates' cleanup paths call, is defined too, local to the library and so not "
               "exported: left undefined, the C compiler's as-needed link mapped `libgcc_s` into "
               "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
@@ -1780,7 +1780,7 @@ CASES: tuple[Case, ...] = (
                  POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
                  HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
-         exports=612,
+         exports=611,
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
               "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
               "first reading is a loss, 1.2828 times zenoh-pico's text, held as a ratchet under "
@@ -1811,9 +1811,8 @@ CASES: tuple[Case, ...] = (
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS,
                   HANDSHAKE_SIEVE),
          **NOSTD_FORM,
-         # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
-         # `scout-storage` (9b30ea9718, an addition), 1225 before.
-         exports=1227, features_from="host-peer-all", features_off=PEER_ALL_APART,
+         # 1226 exports, the C ABI's own: `rust_eh_personality` is hidden (`wz-cdylib-runtime`).
+         exports=1226, features_from="host-peer-all", features_off=PEER_ALL_APART,
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,

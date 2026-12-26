@@ -1180,6 +1180,25 @@ fn a_connection_of_a_host_told_to_close_at_expiry_answers_what_is_left_of_its_pe
     }
 }
 
+/// A connection names the zid of the key its peer's end certificate carries, whether it carries
+/// streams or datagrams alone; the accepted end, whose client presented no chain, names none.
+/// Turned red by a connection that leaves the question at the provided `None`.
+#[test]
+fn a_connection_names_the_zid_of_the_key_its_peer_proved() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let server: &Identity = (*pki.server).as_ref();
+    let server = server.zid().expect("the server's key");
+    for carriage in [
+        QuicCarriage::from(QuicStreams::DEFAULT),
+        QuicCarriage::Datagrams,
+    ] {
+        let (dial, accepted, _listening) = meet(&host, &host, carriage);
+        assert_eq!(dial.peer_credential_zid(), Some(server));
+        assert_eq!(accepted.peer_credential_zid(), None);
+    }
+}
+
 /// A server whose chain the dial's roots do not reach is refused, and the listener yields no
 /// connection. Turned red by a dial that takes a server it cannot verify.
 #[test]

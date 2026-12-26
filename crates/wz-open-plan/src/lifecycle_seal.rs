@@ -3,7 +3,7 @@
 
 //! The sealed lifecycle commands of a node of the heap profile (decision D17 of
 //! `docs/session-lifecycle-intent.md`, the format `docs/command-seal.md`): the node's zid, ES256 by
-//! `ring`, which the TLS links of this runtime already link, the freshness of each commander,
+//! `ring`, which the TLS links of a host already link, the freshness of each commander,
 //! started with an echo drawn from the OS when the node starts, and the key of the node's zid,
 //! which seals every reply to a command whose signature verified (decision D21).
 //!
@@ -19,9 +19,12 @@
 
 use std::fmt;
 
+use rustls_pki_types::pem::{Error as PemError, PemObject};
+use rustls_pki_types::PrivateKeyDer;
 use wz_command_seal::{RingEs256, RingSigner};
 use wz_session_core::credential_identity::zid_from_key_text;
 use wz_session_core::lifecycle_monitor::HeapGrants;
+use wz_session_core::reset_generations::MapSeed;
 use wz_session_core::sealed_command::seal::{Echo, Freshness, ReplayWindow, Slot, Zid, ECHO_LEN};
 use wz_session_core::sealed_command::SealedCommands;
 
@@ -42,7 +45,7 @@ pub enum LifecycleSealError {
     /// commanders take (decision D21).
     KeyOfAnotherZid,
     /// The PEM of the node's key holds no private key.
-    KeyPem(std::io::Error),
+    KeyPem(PemError),
     /// The node's key is not a P-256 key in a PKCS#8 document, which is the key `ring` signs
     /// ES256 with.
     NotAP256Key,
@@ -71,10 +74,18 @@ impl fmt::Display for LifecycleSealError {
 
 /// The key a PEM private key holds (`BEGIN PRIVATE KEY`, PKCS#8), as the node's TLS identity
 /// is read: the key a node seals its replies with when its zid is that key's.
-#[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
 pub fn node_key_from_pem(pem: &[u8]) -> Result<NodeKey, LifecycleSealError> {
-    let key = crate::tls_config::private_key_from_pem(pem).map_err(LifecycleSealError::KeyPem)?;
+    let key = PrivateKeyDer::from_pem_slice(pem).map_err(LifecycleSealError::KeyPem)?;
     RingSigner::from_pkcs8(key.secret_der()).map_err(|_| LifecycleSealError::NotAP256Key)
+}
+
+/// The seed of a lifecycle node's table of reset generations (`LifecycleQueries::new`), drawn from
+/// OS-backed entropy: sixteen bytes from `getrandom`, so a peer cannot choose zids that crowd one
+/// chain of that table. A sandbox without entropy sees the typed error rather than a fixed seed.
+pub fn lifecycle_reset_seed_from_os_entropy() -> Result<MapSeed, getrandom::Error> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes)?;
+    Ok(MapSeed::new(bytes))
 }
 
 /// The sealed commands of the node `zid_hex` (zenoh's spelling, as the node's lifecycle keys
@@ -323,6 +334,24 @@ mod tests {
                 Err(LifecycleSealError::NotAZid)
             ));
         }
+    }
+
+    /// A node's key is read out of the PEM its TLS identity is written in, and a text that holds no
+    /// key, or a key `ring` signs no ES256 with, is refused by name. Turned red by a reading that
+    /// takes a certificate for a key or a refusal under the other's name.
+    #[test]
+    fn a_nodes_key_is_read_from_its_pem_and_another_text_is_refused_by_name() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let read = node_key_from_pem(key.serialize_pem().as_bytes()).expect("the key's PEM");
+        assert_eq!(read.point().as_slice(), key.public_key_raw());
+        assert!(matches!(
+            node_key_from_pem(b"no key"),
+            Err(LifecycleSealError::KeyPem(PemError::NoItemsFound))
+        ));
+        assert!(matches!(
+            node_key_from_pem(b"-----BEGIN PRIVATE KEY-----\nMAA=\n-----END PRIVATE KEY-----\n"),
+            Err(LifecycleSealError::NotAP256Key)
+        ));
     }
 
     /// Two starts draw two echoes from the OS, so a command sealed for one start carries no echo
