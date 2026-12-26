@@ -125,6 +125,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-switchboard-codegen` | S10 | |
 | `wz-switchboard-example` | excluded: example | An example of the switchboard. |
 | `wz-switchboard-schema` | S10 | |
+| `wz-test-clock` | excluded: test | The clock a test runs a real program on: its keeper, and the C library that answers the program's reads of the time; it holds none of the protocol. |
 | `wz-test-panics` | excluded: test | The panic hook that ends a test process when a thread that is no test's panics. |
 | `wz-tls-mbedtls` | S9 | |
 | `wz-tls-pem` | S9 | |
