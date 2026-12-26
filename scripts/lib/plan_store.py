@@ -226,20 +226,50 @@ def books(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 # was last used, to a day: a write sets it, and a use moves one more than a day old
 # (`mark_used`); the access time is not read, as a filesystem mounted noatime or relatime does not
 # keep it. A use within the day writes nothing, so a plan whose records are laid under it to be
-# read alone (an overlay copies a file whole to move its time) reads them where they lie. A trim's
-# ages are read against the file system's own time, the modification time it just gave a write or a
-# trim's lock, so the times it compares are of one clock, the one that dated the records.
+# read alone (an overlay copies a file whole to move its time) reads them where they lie. Every
+# age is read against the file system's own time, the modification time it just gave a write or a
+# store's lock, so the times compared are of one clock, the one that dated the records.
 
-#: How old the time of a record grows before a use moves it, in seconds. Against a day the skew of
-#: this process's clock from the file system's says nothing.
+#: How old the time of a record grows before a use moves it, in seconds.
 USED_FRESH = 86400
+#: The file system's time as this process first asked it at a store (`mark_used`): a process ends
+#: long before a day does. None where the store's lock cannot be touched.
+_NOW: dict[pathlib.Path, float | None] = {}
+
+
+def _touched(held: pathlib.Path) -> float:
+    """The file system's time, which it gives the lock `held` of a store."""
+    os.utime(held)
+    return os.stat(held).st_mtime
+
+
+def _now(root: pathlib.Path) -> float | None:
+    if root not in _NOW:
+        held = books(root)[0]
+        try:
+            held.parent.mkdir(parents=True, exist_ok=True)
+            held.touch()
+            _NOW[root] = _touched(held)
+        except OSError:
+            _NOW[root] = None
+    return _NOW[root]
+
+
+def _root_of(path: pathlib.Path) -> pathlib.Path | None:
+    """The store `path` is in; None for a file of no store this process named."""
+    return next((p for p in path.parents if p in _LIMITS), None)
 
 
 def mark_used(path: pathlib.Path) -> None:
-    """Marks the record at `path` used now, where its time is more than `USED_FRESH` old;
-    FileNotFoundError where the store has none or let it go."""
-    if time.time() - os.stat(path).st_mtime > USED_FRESH:
-        os.utime(path)
+    """Marks the record at `path` used now, where its time is more than `USED_FRESH` old, or its
+    store is none this process named, which another may bound; FileNotFoundError where the store
+    has none or let it go."""
+    used, root = os.stat(path).st_mtime, _root_of(path)
+    if root is not None:
+        now = _now(root)
+        if now is None or now - used <= USED_FRESH:
+            return
+    os.utime(path)
 
 
 def read_text(path: pathlib.Path) -> str:
@@ -285,7 +315,7 @@ def write_text(path: pathlib.Path, text: str) -> None:
             pass
         raise
     _USED.add(path)
-    root = next((p for p in path.parents if p in _LIMITS), None)
+    root = _root_of(path)
     if root is not None:
         try:
             st = os.stat(path)
@@ -346,8 +376,7 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
             except OSError:
                 return None
         try:
-            os.utime(held)
-            now = os.stat(held).st_mtime
+            now = _touched(held)
         except OSError:
             return None
         records: list[tuple[int, int, str]] = []
@@ -547,6 +576,13 @@ def _elsewhere_selftest(base: pathlib.Path, expect) -> None:
     read_text(fresh)
     expect(fresh.stat().st_mtime_ns == within, "a use within the day moves the record's time")
     os.utime(fresh, ns=(aged, aged))
+    # Red if a record read by its path alone, in a process that did not name its store, is not marked:
+    # the process that bounds the store would let it go before one nobody read.
+    stray = base / "elsewhere" / "stray"
+    stray.write_text("x", encoding="utf-8")
+    os.utime(stray, ns=(within, within))
+    read_text(stray)
+    expect(stray.stat().st_mtime_ns != within, "a record of a store not named here is not marked used")
     try:
         mark_used(root / "none")
         expect(False, "a record that is not there is marked used")
