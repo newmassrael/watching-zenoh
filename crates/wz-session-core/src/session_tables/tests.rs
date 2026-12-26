@@ -4673,7 +4673,7 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
 fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
-        pending_queries: 1,
+        pending_gets: 1,
         ..rows()
     });
     let ask = || PendingGetAsk {
