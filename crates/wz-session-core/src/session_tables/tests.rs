@@ -15473,7 +15473,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
 /// group's count.
 #[test]
 fn a_faces_loss_ends_its_legs_and_no_others() {
-    use crate::get_legs::{LegColumn, LegOwes};
+    use crate::get_legs::LegOwes;
     let mut tables = of_build::<Calls>();
     let one = begun_get(&mut tables, GetKind::Query, 1);
     let two = begun_get(&mut tables, GetKind::Query, 2);
