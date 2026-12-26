@@ -397,6 +397,18 @@ when = "The LT sends nothing more."
 then = "The implementation closes the link once 2000 milliseconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
+id = "TP-LEASE-2"
+asks = [
+    { of = "B-OPEN-1", words = ["T (bit 6, the lease is in seconds)", "lease as a variable-length integer, in seconds when T is set"] },
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated the lease 2 with flag T set."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once 2 seconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
 id = "TP-SN-1"
 asks = [
     { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... is not zero"] },
@@ -724,13 +736,14 @@ then = "The UT indicates the sample of the first Push and then that of the secon
 [[purpose]]
 id = "TP-FRAG-18"
 asks = [
-    { of = "B-FRAG-6", words = ["On a session whose receiver takes no account ... comes first."] },
+    { of = "B-FRAG-6", words = ["On a session whose receiver takes no account ... the link carries no more."] },
 ]
 configuration = "CF-UC-IUT-DIALS-NARROW"
+selection = "T-GIVES-UP"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established whose InitAck states no patch, sequence numbers of 8 bits and a batch size of 256 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The LT reads the Fragments of a put of 2000 bytes on a/b, then nothing, while the UT makes the same put again and again with congestion control drop, up to one that is refused; then it reads on, and the UT makes the put once more, with congestion control block, and one that a Frame holds."
-then = "A message is given up between two of its Fragments, the last put comes whole, and no Fragments of consecutive sequence numbers up to one whose M is clear hold more bytes than the first put."
+then = "A message is given up between two of its Fragments, the last put comes whole or the link ends with no end of the message given up, and no Fragments of consecutive sequence numbers up to one whose M is clear hold more bytes than the first put."
 
 [[purpose]]
 id = "TP-JOIN-1"

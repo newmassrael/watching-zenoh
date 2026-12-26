@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
+    admitted_faces, admitted_handshakes, AllocatorMemory, AnyMemory, OpenStorage, PlanFrom,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
@@ -275,7 +275,7 @@ pub fn read(data: &[u8]) {
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
-            memory: &AllocatorMemory,
+            memory: AnyMemory::of(&AllocatorMemory),
             plan: PlanFrom::config(),
         },
     )

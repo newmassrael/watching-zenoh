@@ -133,7 +133,7 @@ pub enum Encoding<'a> {
 
 impl<'a> Encoding<'a> {
     /// Read the WIRE WORD — `(id << 1) | has_schema`, the packing
-    /// `wz_capi_core::encoding_ids` documents — plus the schema it points at.
+    /// `wz_session_core::encoding_hint` documents — plus the schema it points at.
     pub fn from_packed(packed_id: u32, schema: Option<&'a [u8]>) -> Self {
         let id = (packed_id >> 1) as u16;
         match ENCODING_ID_TO_STR.get(id as usize) {

@@ -1029,7 +1029,7 @@ cadence = "nightly"
 cadence_reason = "its job, ci.yml pico-i686, reached its 90 min timeout in the CI nights 48318019751 and 48433023537, past the 60 min a change run's job may take"
 reason = "it builds 32-bit programs with the machine's C compiler mode (gcc-multilib), which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = [".:wz-abi-stamp", ".:wz-app-frame", ".:wz-app-schema", ".:wz-capi-coop", ".:wz-capi-core", ".:wz-capi-pico", ".:wz-capi-port", ".:wz-codecs", ".:wz-ext-pubsub", ".:wz-host-net", ".:wz-node-time", ".:wz-platform", ".:wz-routing-graph", ".:wz-runtime-coop", ".:wz-runtime-core", ".:wz-runtime-posix", ".:wz-runtime-tokio", ".:wz-session-core", ".:wz-session-mcu", ".:wz-storage", ".:wz-workload"]
+packages = [".:wz-abi-stamp", ".:wz-app-frame", ".:wz-app-schema", ".:wz-capi-coop", ".:wz-capi-pico", ".:wz-capi-port", ".:wz-codecs", ".:wz-ext-pubsub", ".:wz-host-net", ".:wz-node-time", ".:wz-platform", ".:wz-routing-graph", ".:wz-runtime-coop", ".:wz-runtime-core", ".:wz-runtime-posix", ".:wz-runtime-tokio", ".:wz-session-core", ".:wz-session-mcu", ".:wz-storage", ".:wz-workload"]
 
 [[lane]]
 id = "C1nh"
@@ -1256,7 +1256,7 @@ cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "it runs the C ABI tests under the machine's valgrind, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-core", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
 
 [[lane]]
 id = "C1ut"

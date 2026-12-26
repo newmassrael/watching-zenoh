@@ -441,6 +441,10 @@ pub mod key_allowance;
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
 
+// What a reader keeps of a text it read, for a holder of the process to know the text by.
+#[cfg(feature = "process-runtime")]
+pub mod kept_text;
+
 // How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
 #[cfg(feature = "key-wire-forms")]
@@ -1377,8 +1381,7 @@ pub mod source_info;
 pub mod message_name;
 
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
-// rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
-// reaches it (see the module's own header).
+// rule for the wire id (see the module's own header).
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 

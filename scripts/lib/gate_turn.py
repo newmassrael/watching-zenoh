@@ -121,7 +121,7 @@ APART: dict[str, Bundle] = {
     # tree of every file `MACRO_TREE_RE` of the gate names.
     f"{UNIT}:baselines": Bundle(
         ("capi_abi_baseline_gate", "capi_abi_baseline_gate.selftest"),
-        ("Cargo.toml", "**/Cargo.toml", "scripts/lib/*.py", "scripts/lib/*.toml", "crates/wz-capi-core/src/lib.rs",
+        ("Cargo.toml", "**/Cargo.toml", "scripts/lib/*.py", "scripts/lib/*.toml",
          "crates/wz-capi-c/src/lib.rs", "docs/abi/**", "crates/wz-capi-*/include/**", "crates/wz-capi-pico/Cargo.toml", "crates/wz-capi-pico/examples/c/**",
          "crates/wz-capi-pico/src/lib.rs", "crates/wz-capi-pico/src/revision_generated.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5",
          "configs/**", "deploy/Kconfig*", "deploy/wz-config.toml", "vendor/zenoh-pico", "bx.toml", "scripts/abi-file.sh",

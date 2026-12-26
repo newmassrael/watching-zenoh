@@ -1,11 +1,16 @@
 title = "a document with no dictionary is known by its config's place"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.11"
-status = "not-started"
+status = "branch"
+branch = "open-plain-document-1227"
+change = "I3d1814b34d1cf36ebbee687dd973bbfcbc63e33e"
 families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"
-# About 1,900 instructions of a second session's prepare in the plain cell, estimated.
+# About 2,070 instructions of a second session's prepare in the plain cell, estimated.
 estimate = [0, 250]
-deletes = ["the second reading of a document the config before it was handed"]
+deletes = [
+  "the second reading of a document the config before it was handed",
+  "BesideList and ReadBesideList of the dictionary's block, whose work is kept_text's",
+]
 after = ["OD-7"]

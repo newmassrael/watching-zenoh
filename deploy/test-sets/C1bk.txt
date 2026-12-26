@@ -3,8 +3,6 @@
 # Filed by the landing queue's test-sets action; a name leaves only by a row of
 # removed.toml.
 
-"C1bk consolidation-resolution OFF :: wz-runtime-tokio|src/lib.rs|session::tests::a_default_get_does_not_consolidate_without_the_query_consolidation_feature" = ""
-"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_target_pub_field_cannot_bypass_the_query_target_gate" = ""
-"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::query_consolidation_pub_field_cannot_bypass_the_gate" = ""
-"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::query_target_pub_field_cannot_bypass_the_query_target_gate" = ""
-"C1bk pub_field :: wz-runtime-tokio|src/lib.rs|session::tests::query_timeout_pub_field_cannot_bypass_the_query_timeout_gate" = ""
+"C1bk slots off :: wz-session-core|src/lib.rs|query_options::tests::a_consolidation_is_put_on_the_wire_only_where_the_build_carries_the_slot" = ""
+"C1bk slots off :: wz-session-core|src/lib.rs|query_options::tests::a_pinned_target_is_read_only_where_the_build_carries_the_slot" = ""
+"C1bk slots off :: wz-session-core|src/lib.rs|query_options::tests::a_timeout_is_resolved_and_carried_only_where_the_build_carries_the_slot" = ""

@@ -1,0 +1,13 @@
+title = "the zenoh-c ABI's payload is the pico ABI's body: one payload, over one block reserved at open"
+design = "docs/c-abi-migration/capi-c-payload-pool.md"
+status = "not-started"
+families = ["payload"]
+cases = ["*"]
+owner = "za-capi-c-payload-1225"
+# The replacement of the zenoh-c ABI's payload, a box and a list of the process's allocator for each.
+# Finished where the families of heap_after_open.rs its note names read 0, a message takes no more
+# instructions than now, and the pico ABI's libraries are no larger. PB-2 to PB-4 are the note's
+# section 4; what a payload the held block has no room for does is decided before PB-2.
+estimate = [0, 0]
+deletes = ["BytesState", "Payload", "Bounds", "LentBytes", "ExternalBuf", "SPARE_STATE"]
+after = ["PB-1"]
