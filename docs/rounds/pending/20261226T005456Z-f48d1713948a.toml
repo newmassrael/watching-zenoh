@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The gate that holds the counted instructions of the pico C library to their table compared it with the table at the clone's origin/main, which is as old as the clone's last fetch, so one commit could pass on one machine and fail on another. It now takes the last landing before the commit from the commit's own history, by the function the ABI registers' gate has for it, and where the clone holds no landing before the commit it says that nothing was compared.
+'''
+changes = '''
+- scripts/lib/opcount_ratchet.py: grew_from, by abi_register.landed_before; held_before takes the landing and its tables
+'''
+verification = '''
+- opcount_ratchet.py --selftest: 107 passed; --check: OK, against the landing before the commit
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+'''
+carry = '''
+- two gates still read the clone's origin/main for their verdict: publish_selector_paths --check and size_ledger_gate --check
+'''
