@@ -424,7 +424,6 @@ fn a_buffer_put_on_the_group_under_the_namespace_goes_as_its_descriptor() {
 #[cfg(wz_atomic_tx)]
 #[test]
 fn a_put_to_all_or_none_reaches_the_group_under_the_namespace() {
-    use wz_capi_port::SessionApi;
     use wz_session_core::policy::{MultiRouteAtomicTx, SessionPolicy};
     use wz_session_core::publish_options::PublishOptions;
 
