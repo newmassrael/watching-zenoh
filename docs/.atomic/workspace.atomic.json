@@ -13757,6 +13757,21 @@
         "What the order is worth in misses is not measured",
         "A build with gossip writes its three tables of nodes, faces and owed links whole at each session's open: twelve pages a session, read by the page test and not repaired"
       ]
+    },
+    "Round 7929": {
+      "decision_summary": "A program that sends protobuf messages may build them in steps through the dissection C ABI: read a schema once, judge the values of a message once, and write the message into a buffer of its own. A bytes value may name bytes the caller lends in place of base64; they are read where they lie, so a large body is copied once. The bounds are two and the refusal says which was passed: 4,194,304 bytes of what the values text gives, 71,303,168 of the message with what is lent. Five functions and two kinds of handle, each released by its own close, make ABI revision 75; the functions and the memory rule are the owner's approval. The one-call door keeps its promise and its answers and calls the new steps inside, so there is one writer. The counting of a nested message, whose cost doubled at every level, is paid in the same step.",
+      "changes_bullets": [
+        "crates/wz-capture/src/proto_encode.rs and proto_judged.rs: EncodeSchema and Plan, with lent runs. crates/wz-app-schema/src/proto_schema.rs: a read schema borrows nothing of its files. crates/wz-app-frame/src/message_payload.rs and proto_write.rs: a counted value is taken by its length. crates/wz-capi-dissect: the five doors in include/wz_dissect.h and src/lib.rs, tests, and the C consumer. scripts/lib/capi_abi_pin.py: revision 75 and its symbols. crates/wz-fuzz and scripts/lib/fuzz_seeds.py: the proto target makes and writes plans. tools/wz-verify analysis_surface_parity: the doors named."
+      ],
+      "verification_bullets": [
+        "Red first: the walks of a nested payload doubled at each level. On the change, main merged: 77 tests of wz-app-frame, 328 of the wz-capi-dissect library and 2,256 of wz-capture passed, clippy is clean in the forms run. Measured before the merge on one machine: a message of 20 fields and 145 bytes takes 16.2 us to read its schema, 6.3 us to plan and under 0.1 us to write; 1.6 MB lent takes 0.7 us to plan and 50.0 us to write, where filling that buffer takes 20.3 us. The C consumer, the header as C++ and a fuzz run belong to the lanes of the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None from this step. The JSON text of the values is judged whole before it is read; a reader that judges it piece by piece is a later item."
+      ]
     }
   },
   "inventory_entries": {
