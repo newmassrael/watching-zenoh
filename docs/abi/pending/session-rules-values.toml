@@ -1,0 +1,12 @@
+summary = '''
+A build without the capability `zenoh-session-rules` refuses two values it took when they were its
+defaults: `drop` of the policy `fragment-first-after-gap` and `refuse` of `reply-ext-chain`. Stated by
+name, through zext_config_set_policy or in a config document, each is answered
+Z_ERR_CONFIG_INVALID_VALUE, and the config is left as it was. A build with the capability takes `drop`
+of `fragment-first-after-gap` as before.
+'''
+change = "meaning"
+reason = '''
+the owner approved that a build without the session rules refuses drop and refuse, and that alone. Such a build holds one value of each rule, which is its default, and the default left zenoh-pico's own.
+'''
+approved_by = "the owner, 2026-12-26"

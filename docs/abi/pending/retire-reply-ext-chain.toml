@@ -1,0 +1,12 @@
+summary = '''
+The session policy `reply-ext-chain` is retired, and its values `read-past` and `refuse` with it: every
+session reads past an extension of a Reply that is not mandatory. A program that states the policy by
+name, through zext_config_set_policy or in a config document, is answered as for any policy the library
+does not know, Z_ERR_CONFIG_INVALID_VALUE, whichever value it states, and the config is left as it was.
+Its name is never given to another policy.
+'''
+change = "meaning"
+reason = '''
+the owner approved taking the policy reply-ext-chain and its value refuse out of the public C interface, and that alone: a session that refused such a Reply closed a link the protocol keeps, and the one value left chooses nothing.
+'''
+approved_by = "the owner, 2026-12-26"
