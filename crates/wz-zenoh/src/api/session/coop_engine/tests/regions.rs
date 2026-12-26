@@ -21,9 +21,12 @@
 //! of its own region from the gateway's gossip and dials them, and none of another region. The nodes
 //! meet in the simulated world (`crate::api::sim_world`).
 
+use std::sync::Arc;
+
 use zenoh_core::Wait;
 
 use super::heard;
+use super::queries::{answering, answers};
 use crate::api::sim_world::{Node, World};
 
 /// The zids of the nodes `session` holds a transport to, in order.
@@ -108,6 +111,44 @@ fn the_peers_of_a_region_reach_each_other_and_none_of_another() {
 #[test]
 fn a_peer_south_of_a_client_gateway_tells_it_its_subscriber_unasked() {
     let world = World::new();
+    let [router, _gateway, peer] = behind_a_client(&world);
+    let (told, data) = heard();
+    let _subscriber = peer
+        .declare_subscriber("gateway/data")
+        .callback(told)
+        .wait()
+        .expect("the subscriber stands");
+    world.turns_to_rest();
+    router
+        .put("gateway/data", "north")
+        .wait()
+        .expect("the put is taken");
+    world.turns_to_rest();
+    assert_eq!(
+        data.try_iter().collect::<Vec<_>>(),
+        ["gateway/data Put north"]
+    );
+}
+
+/// A get of a peer south of a client that keeps a south apart is asked of that client and answered by
+/// a queryable north of it, though the client told the peer of none: it tells what its north holds
+/// only where a querier asks for it, so its silence says nothing. The CONTROL is that get before the
+/// queryable stands, which ends with no reply. Turned red by a client read as one that told all it
+/// holds whichever end stands south (`told_whole`).
+#[test]
+fn a_get_south_of_a_client_gateway_is_answered_from_north_of_it() {
+    let world = World::new();
+    let [router, _gateway, peer] = behind_a_client(&world);
+    let nobody: [&str; 0] = [];
+    assert_eq!(answers(&world, &peer, "gateway/data"), nobody, "CONTROL");
+    let _queryable = answering(&router, "gateway/data", "north");
+    world.turns_to_rest();
+    assert_eq!(answers(&world, &peer, "gateway/data"), ["north"]);
+}
+
+/// A router, a client that dials it and keeps a south apart, and a peer that dials the client from
+/// that south: the world rests, and the client holds the two others.
+fn behind_a_client(world: &Arc<World>) -> [Node; 3] {
     let at = |n: u16| format!("{:?}", World::locator(n));
     let router = world.opened(
         &format!(
@@ -138,22 +179,7 @@ fn a_peer_south_of_a_client_gateway_tells_it_its_subscriber_unasked() {
         zids_of([&router, &peer]),
         "CONTROL: the gateway holds the router north and the peer south"
     );
-    let (told, data) = heard();
-    let _subscriber = peer
-        .declare_subscriber("gateway/data")
-        .callback(told)
-        .wait()
-        .expect("the subscriber stands");
-    world.turns_to_rest();
-    router
-        .put("gateway/data", "north")
-        .wait()
-        .expect("the put is taken");
-    world.turns_to_rest();
-    assert_eq!(
-        data.try_iter().collect::<Vec<_>>(),
-        ["gateway/data Put north"]
-    );
+    [router, gateway, peer]
 }
 
 /// A put a peer makes as its transport to a gateway opens crosses to the north once, though two
