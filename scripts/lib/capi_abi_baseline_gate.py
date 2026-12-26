@@ -347,7 +347,8 @@ TARGETS["x86-windows"] = dict(TARGETS["x86_64-windows"],
 # API asks of its callers. Adding a value keeps the enum's size (int on every target); the gate
 # refuses one that changes it. The set only grows: --check refuses a baseline that closes one.
 OPEN_ENUMS = frozenset({
-    "_z_link_cap_flow_t", "_z_link_cap_transport_t", "_z_reply_tag_t", "_z_res_t", "z_congestion_control_t", "z_consolidation_mode_t",
+    "_z_link_cap_flow_t", "_z_link_cap_transport_t", "_z_reply_tag_t", "_z_res_t", "_z_write_filter_state_t",
+    "_ze_advanced_publisher_sequencing_t", "z_congestion_control_t", "z_consolidation_mode_t",
     "z_keyexpr_intersection_level_t", "z_locality_t", "z_priority_t", "z_query_target_t",
     "z_reliability_t", "z_reply_keyexpr_t", "z_sample_kind_t", "z_what_t", "z_whatami_t",
     "ze_advanced_publisher_heartbeat_mode_t", "zp_keyexpr_canon_status_t",
