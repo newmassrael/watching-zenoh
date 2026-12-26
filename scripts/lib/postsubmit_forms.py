@@ -33,8 +33,8 @@ do not wait for each other: these six (`--plan-compiles`, `--plan-gates`, `--pla
 
 Of what a landing changed, the library that ships and the packages that changed are compiled before it (pre-push gate 1p;
 `land_compiles.py` says which). What that asks for only after the landing has a set of its own (`--plan-compiles`), so that it
-waits for no hours of forms: the C interface with every feature a host holds at once, no more often than `WIDE_SECS`, and a
-build that stands red or got no answer. Its reds head what `--show` says, each with the item it came in with and the items that
+waits for no hours of forms: the C interface with every feature a host holds at once, no more often than `WIDE_SECS`, the
+session core with none, and a build that stands red or got no answer. Its reds head what `--show` says, each with the item it came in with and the items that
 one met on main.
 
 The static gates (Layer C0) are judged at every turn of a set of their own (`--plan-gates`), in the few units of
@@ -857,8 +857,8 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
 
 def plan_compiles(root: Path, tip: str, known: dict[str, Last], tell: Callable[[str], None] = lambda _: None,
                   whole: set[str] | None = None, now: float = 0.0) -> list[dict]:
-    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the widest, and those that are red
-    or got no answer, each where what it is built of moved since its last answer. What the landings changed was compiled before
+    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the widest, the barest, and those
+    that are red or got no answer, each where what it is built of moved since its last answer. What the landings changed was compiled before
     they landed and is not asked for. Unless it is red, the widest is asked for no sooner than `WIDE_SECS` after that: called for by
     what moved and not by the range, so that what a turn put off is asked for by a later one. `whole` is given every
     build the set can ask for."""
@@ -866,7 +866,7 @@ def plan_compiles(root: Path, tip: str, known: dict[str, Last], tell: Callable[[
     builds, wide = asked.every(), asked.wide.unit_id()
     if whole is not None:
         whole.update(builds)
-    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, [wide],
+    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, [wide, asked.bare.unit_id()],
                                            lambda units: {u: asked.stamps[builds[u].key] for u in units}, 0)]
     last = known.get(wide, Last())
     if wide in judged and last.at and not last.red and now - last.at < WIDE_SECS:
@@ -2110,16 +2110,16 @@ def selftest() -> int:
         start = land_compiles.fixture_tree()
         base = fx.commit(start)
         tip = fx.commit({"engine/src/lib.rs": "//! one\n", "app/src/lib.rs": "//! two\n"})
-        wide, library = "compile:wz-capi-pico.host", f"compile:{land_compiles.LIBRARY}"
+        wide, library, bare = "compile:wz-capi-pico.host", f"compile:{land_compiles.LIBRARY}", "compile:wz-session-core.bare"
         lines = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, tip, {})}
         # Red if what was compiled before the landing is compiled again after it.
-        expect("a turn asks for the widest build alone", list(lines) == [wide], lines)
+        expect("a turn asks for the widest build and the barest alone", list(lines) == [wide, bare], lines)
         builds = land_compiles.asked_of(fx.root, "", tip)
         stamp, wide_at = builds.stamps[builds.every()["compile:app"].key], Last(lines[wide], 5.0)
 
         def planned(at: str, known: dict[str, Last], now: float = 5.0 + WIDE_SECS) -> list[str]:
-            """What a turn asks for, the widest build answered of the files of `tip` unless `known` says else."""
-            return [unit["name"] for unit in plan_compiles(fx.root, at, {wide: wide_at, **known}, now=now)]
+            """What a turn asks for, the widest build and the barest answered of the files of `tip` unless `known` says else."""
+            return [unit["name"] for unit in plan_compiles(fx.root, at, {wide: wide_at, bare: Last(lines[bare], 5.0), **known}, now=now)]
 
         expect("and not again for the same files", planned(tip, {}) == [])
         # Red if the widest is asked for at every landing.
@@ -2127,6 +2127,8 @@ def selftest() -> int:
         expect("it is asked for once what it is made of moved", planned(tip, stale) == [wide])
         expect("and not before its time is over since its last answer", planned(tip, stale, 4.0 + WIDE_SECS) == [])
         expect("a red one does not wait for that", planned(tip, {wide: Last("s", 5.0, red=True)}, 6.0) == [wide])
+        # Red if the barest, which no landing waits for, is asked for by no turn or waits as the widest does.
+        expect("the barest is asked for by the next turn once what it is made of moved", planned(tip, {bare: Last("s", 5.0)}, 6.0) == [bare])
         told: list[str] = []
         plan_compiles(fx.root, tip, stale, told.append, now=65.0)
         expect("and what it waits for is said", told == [f"{wide} was answered 1 min ago and is asked for once {_span(WIDE_SECS)} are over"], told)
@@ -2143,7 +2145,7 @@ def selftest() -> int:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), FIELDS_ENV: GONE})
         printed = [json.loads(text) for text in out.getvalue().splitlines()]
         expect("the plan is printed as the other sets' are, with the unit whose package is gone", code == EXIT_OK
-               and [x.get("name", x.get(GONE)) for x in printed] == [wide, ["compile:gone"]], (printed, err.getvalue()))
+               and [x.get("name", x.get(GONE)) for x in printed] == [wide, bare, ["compile:gone"]], (printed, err.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: "compile:tool"})
         expect("a question of one build gives that one", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, ["compile:tool"]))
