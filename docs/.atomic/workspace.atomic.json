@@ -11605,6 +11605,26 @@
       "carry_forward_bullets": [
         "The stop came of two items that each compiled alone, and only a form built on the merged tree shows such a one."
       ]
+    },
+    "Round 7827": {
+      "decision_summary": "Three static gates of main were red. The one that asks for a decided arm and a witness for each cause a link drops a write for had lost its witnesses with the old engine's session tests: it still read their file. The four causes now have one test beside the transmit state that decides them, run by a leg in a form another leg builds already, and the gate reads that file. A module of the cooperative engine's tests was documented both at its declaration and in its file, which rustdoc reads as one text; its file says it. The selftest of the upstream programs held that a Linux machine shows a socket's default receive buffer, which one in a network namespace of its own may not; the words are now made of given numbers.",
+      "changes_bullets": [
+        "bundle_tests.rs: a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone, over a link that drops every write for one cause",
+        "link_drop_disposition_gate reads the witnesses in the session core's bundle tests",
+        "removed.toml: the two gate tests that left name the test that holds what they held",
+        "pico_upstream_programs.py: machine_gives says the numbers it is given; the run alone reads them"
+      ],
+      "verification_bullets": [
+        "The witness runs in its leg's form, 1 passed; it ran nothing in the form first tried, which hands no frame as bytes, so it has a leg",
+        "The gate's own tests: 6 passed, 1 ignored; pico_upstream_programs.py --selftest passes 495 arms",
+        "clippy with -D warnings passes for the crates touched, in the forms touched"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Another test named by removed.toml, a send through a stale handle, is named by no recorded run; its lane is asked to pair it again"
+      ]
     }
   },
   "inventory_entries": {
