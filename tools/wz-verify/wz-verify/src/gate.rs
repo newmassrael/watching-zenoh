@@ -445,6 +445,12 @@ impl Context {
         self
     }
 
+    /// Where `gate` keeps what each file gave it, of this tree and of another a run reads.
+    pub fn parts(&self, gate: &'static str) -> Parts<'_> {
+        let kept = self.of_files.as_ref();
+        kept.map_or_else(Parts::none, |kept| kept.parts(gate))
+    }
+
     /// What `of` makes of each of `paths` by the file alone, in their order. Of a file whose bytes
     /// `gate` was given before by the same sources, it is told again where this context keeps it. The
     /// error names a path the tree holds no readable file at.
@@ -455,9 +461,9 @@ impl Context {
         of: impl Fn(&SourceFile) -> T + Sync,
     ) -> Result<Vec<T>, String> {
         let corpus = self.corpus().map_err(|e| e.to_string())?;
-        let kept = self.of_files.as_ref();
-        let parts = kept.map_or_else(Parts::none, |kept| kept.parts(gate));
-        let made = parts.of_files(corpus, paths, |file| Some(of(file)));
+        let made = self
+            .parts(gate)
+            .of_files(corpus, paths, |file| Some(of(file)));
         let mut made: BTreeMap<String, T> = made.into_iter().collect();
         let unread = |path: &String| match corpus.text(path) {
             Err(e) => format!("{path}: {e}"),

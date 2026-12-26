@@ -196,7 +196,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let group = reading.group;
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
-    let scouting = if reading.open.connect.is_empty() && reading.open.listen.is_none() {
+    let scouting = if reading.open.dials == 0 && reading.open.listen.is_none() {
         Scouting::OnlyWay
     } else {
         Scouting::Off

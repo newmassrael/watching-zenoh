@@ -8744,7 +8744,7 @@ mod reader_room;
 #[cfg(all(feature = "push", feature = "listen", feature = "threads"))]
 mod mutual_room;
 // One program thread's declaration and put reach the wire in its order beside another thread.
-#[cfg(all(feature = "push", feature = "threads"))]
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
 mod program_order;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]
