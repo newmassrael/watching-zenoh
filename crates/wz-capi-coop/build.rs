@@ -468,7 +468,8 @@ fn main() {
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread
     // holds beside the session's lock as zenoh-pico's transmit lock.
-    if pushes && (face_places || send_lock) {
+    let prepared_puts = pushes && (face_places || send_lock);
+    if prepared_puts {
         println!("cargo:rustc-cfg=wz_prepared_puts");
         // Such a put may name the nodes it goes to and ask what became of it on each link, both
         // read off what each face tells with no lock: its node, which a face tells in a build that
@@ -863,18 +864,26 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_set_reads");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the
-    // marks of the faces' owners.
+    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans, the
+    // marks of the faces' owners and the slots of the prepared puts.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    let engine_tables = plans
+    // Those of them that are tables of rows, made of `UnmadeRows`: the marks and the slots are not.
+    println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
+    let row_tables = plans
         || pushes_apart
         || owes_answers
-        || owners
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
+    if row_tables {
+        println!("cargo:rustc-cfg=wz_row_tables");
+    }
+    let engine_tables = row_tables
+        || owners
+        // Only where their rows lie apart: elsewhere the puts hold their slots themselves.
+        || (prepared_puts && set("CARGO_FEATURE_HOST_PAGES"));
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if set("CARGO_FEATURE_HOST_PAGES") {

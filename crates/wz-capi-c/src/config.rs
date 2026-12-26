@@ -3283,9 +3283,7 @@ mod tests {
             use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
             KeyIdsAtOpen {
-                ids: Some(std::sync::Arc::new(
-                    KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
-                )),
+                ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
                 links: vec![("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Literal)],
             }
         }

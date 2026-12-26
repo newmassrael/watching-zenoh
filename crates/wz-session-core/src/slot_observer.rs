@@ -1216,7 +1216,7 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
     fn hold_to(&mut self, _limits: &crate::limits::SessionLimits) {}
 
     fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
-        self.write_filters_meet(kind, key)
+        self.write_filters_meet(kind, key) || self.held_back_reached(kind, key)
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {

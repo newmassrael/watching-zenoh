@@ -896,6 +896,20 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
                                                size_t *out);
 
 /* ------------------------------------------------------------------ *
+ * A timestamp stated by a publisher's write (revision
+ * @abi-revision(timed-put-c)).
+ *
+ * On a session whose policy entity-timestamp-opt-in is on, a
+ * z_publisher_put or z_publisher_delete whose options state a timestamp
+ * is refused with Z_EUNAVAILABLE BEFORE anything leaves: the policy lets
+ * a publisher write with a time only where it was declared to stamp, and
+ * zenoh-c declares none that is. One that states no timestamp is sent,
+ * and z_put and z_delete of the session are not asked. The policy is off
+ * where nothing turns it on, and then the time stated is the one sent,
+ * as zenoh-c sends it.
+ * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ *
  * Group membership: zenoh-ext's Group / Member / GroupEvent. Revision
  * @abi-revision(group-membership). Present only where
  * Z_FEATURE_UNSTABLE_API is, as every ze_ function is: upstream marks zenoh-ext's group unstable; and only in a

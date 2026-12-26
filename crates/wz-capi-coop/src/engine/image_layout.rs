@@ -503,6 +503,8 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         ),
         #[cfg(wz_plans)]
         ("plans", size_of::<plan::PlanRoom>()),
+        #[cfg(wz_prepared_puts)]
+        ("prepared puts", size_of::<PreparedPuts>()),
     ];
     for (name, bytes) in heads {
         std::println!("engine-table: {name} {bytes}");
@@ -510,7 +512,7 @@ fn the_engines_own_tables_keep_their_heads_alone() {
     }
 }
 
-/// The tables of a row for each write filter, which the open does not write, end the engine one
+/// The tables of a row for each write filter, whose rows the open does not write, end the engine one
 /// right after another, so no field the open writes lies past the first of them: only the engine's
 /// padding does. Turned red by a field declared after or between them.
 #[test]
