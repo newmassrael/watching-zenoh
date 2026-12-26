@@ -1,0 +1,14 @@
+title = "what a look does under the session's lock has returned before its replay"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.7"
+status = "branch"
+branch = "open-look-apart-1226"
+change = "Ib9f74e881aa9f56d793c5b22452003cfb88ab580"
+families = ["open-close", "read-turn"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the stack of the two sessions, not for the images: the call and the value it hands back.
+estimate = [-250, 0]
+measured = ["nostd=+144", "pdef=+224", "api=+176", "ship=+284"]
+deletes = ["the part of Session::look made under the session's lock, out of the frame its replay runs over"]
+adds = ["Session::look_held"]

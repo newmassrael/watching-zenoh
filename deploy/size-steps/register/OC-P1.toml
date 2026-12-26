@@ -1,0 +1,14 @@
+title = "a lane writes each of its faces over one write"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "lane-one-face-1226"
+change = "Icc085f1cbb834c769293a6c821c8a21cb6965e7b"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "one-drive-1220"
+# Bytes alone: the calls of a put stay as many. It pays what the steps of OC added to the images.
+estimate = [-330, 0]
+measured = ["nostd=+0", "pdef=-528", "api=-560", "ship=-356"]
+deletes = ["two of the three copies of Session::write_face in Session::write_lane"]
+adds = []

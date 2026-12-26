@@ -1392,6 +1392,13 @@ pub enum KeyIdsReason<'a> {
         /// The entry's place in the dictionary.
         at: usize,
     },
+    /// A dictionary entry names a key longer than a message can state: `u16::MAX` bytes.
+    KeyTooLong {
+        /// The entry's place in the dictionary.
+        at: usize,
+        /// How many bytes the key is.
+        bytes: usize,
+    },
     /// Two dictionary entries name the same id.
     DuplicateId {
         /// The id.
@@ -1411,6 +1418,8 @@ pub enum KeyIdsReason<'a> {
         /// Where and why the text stops being one.
         refusal: KeyexprRefusal,
     },
+    /// No memory was given for the dictionary.
+    NoRoom,
     /// The dictionary has more entries than the `MAX_SHARED_KEY_IDS` the document resolves to:
     /// the one it states, or the build's.
     TooMany {
@@ -1499,6 +1508,12 @@ impl fmt::Display for KeyIdsReason<'_> {
                 f,
                 "states id 0 in entry {at} of `{DICTIONARY}`, and no key may have it"
             ),
+            Self::KeyTooLong { at, bytes } => write!(
+                f,
+                "states a key of {bytes} bytes in entry {at} of `{DICTIONARY}`, more than the {} a \
+                 message can state",
+                u16::MAX
+            ),
             Self::DuplicateId { id } => {
                 write!(f, "states the id {id} more than once in `{DICTIONARY}`")
             }
@@ -1511,6 +1526,7 @@ impl fmt::Display for KeyIdsReason<'_> {
                  expression ({:?} at byte {})",
                 refusal.fault, refusal.offset
             ),
+            Self::NoRoom => write!(f, "was given no memory for `{DICTIONARY}`"),
             Self::TooMany { stated, limit } => write!(
                 f,
                 "states {stated} entries in `{DICTIONARY}`, and the session's limit admits \

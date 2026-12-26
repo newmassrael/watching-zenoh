@@ -69,7 +69,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   for main that reaches the host outside its crate's `tests/system` and did not on main (1g), the
   pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
-  as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
+  as its row of `scripts/lib/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
   no crate's tests waiting on the host outside the
@@ -113,9 +113,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
   back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
   reads, in the set
-  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first, in
-  one build a landing, whether what it put together of files its item and main never had in one
-  tree compiles (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
+  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
+  whether the C interface compiles with every feature a host holds at once, and what a landing put
+  together of files its item and main never had in one tree (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
