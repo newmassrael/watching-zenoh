@@ -95,6 +95,7 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::locality::Locality;
 use wz_session_core::observer::ApplicationLayerObserver;
+use wz_session_core::policy::{HandshakeCookie, SessionPolicy};
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
@@ -654,11 +655,16 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
             }
         }
     });
-    // An acceptor that mints a stateless cookie builds it on the heap profile's heap; one that
-    // answers with its configured cookie (a held `handshake-cookie`, zenoh-pico's own) mints
-    // none, and its handshake then costs the heap nothing on either profile.
+    // A cookie of any bytes is on the heap profile's heap: the one a stateless acceptor builds, and
+    // the InitAck's and the OpenSyn's, which each end keeps for the handshake (`SessionBytes`). A
+    // held accept that answers with the session's configured cookie, empty here, puts none on the
+    // wire, and its handshake costs the heap nothing on either profile.
     let what = "handshake, InitSyn to OpenAck";
-    if acceptor.actions.fixed_cookie() {
+    let drawn = matches!(
+        SessionPolicy::defaults().handshake_cookie(),
+        HandshakeCookie::Drawn
+    );
+    if acceptor.actions.fixed_cookie() && !drawn {
         costs.check_free(what, n);
     } else {
         costs.check(what, n);
