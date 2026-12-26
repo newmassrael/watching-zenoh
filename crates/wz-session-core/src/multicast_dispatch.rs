@@ -5351,62 +5351,21 @@ mod tests {
         assert_eq!(d.active_peers(), 0);
     }
 
-    /// R311ks — the local config bound caps the hold window: a peer
-    /// advertising an absurd lease (u64::MAX) cannot pin its bounded
-    /// pool slot past the cap (the deadline-model equivalent of pico's
-    /// group-min sweep cadence).
+    /// A member is held for the lease its Join advertised, past the group's own; one that
+    /// advertised the longest a wire can say is not let go by a sweep. Turned red by a walk that
+    /// bounds a member by the group's lease, or a lapse whose sum wraps.
     #[test]
-    fn sweep_caps_advertised_lease_at_local_bound() {
+    fn a_member_is_held_for_the_lease_its_join_said() {
         let mut d = running_dispatcher::<4>(5_000);
-        d.ingest_join(
-            ZID_A,
-            SRC_A,
-            JoinBaseline {
-                lease_ms: u64::MAX,
-                ..sn0()
-            },
-            0,
-        );
+        let of = |lease_ms| JoinBaseline { lease_ms, ..sn0() };
+        d.ingest_join(ZID_A, SRC_A, of(8_000), 0);
+        d.ingest_join(ZID_B, SRC_B, of(u64::MAX), 0);
         assert_eq!(d.sweep(0), 0, "the admissions' walk");
-        let (held, lost) = (5_000, 5_001);
-        assert_eq!(d.sweep_with(held, |_| {}, |_| {}), 0, "inside the cap");
-        assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1, "cap bounds the hold");
-    }
-
-    /// Under `link-lease` = `peers` a member is held for the lease its Join advertised past the
-    /// group's own, and under `dialler-adopts` for the group's. Turned red by a
-    /// `member_lease_cap` that bounds a member by the group's lease under `peers`.
-    #[test]
-    fn a_member_is_held_for_the_lease_its_link_lease_says() {
-        use crate::policy::LinkLease;
-        use crate::policy_binding::Bound;
-        let mut read = 0;
-        for (value, held, lost) in [
-            (LinkLease::Peers, 8_000, 8_001),
-            (LinkLease::DiallerAdopts, 5_000, 5_001),
-        ] {
-            let Ok(link_lease) = Bound::select(value) else {
-                continue;
-            };
-            read += 1;
-            let mut d = running_with::<4>(MulticastConfig {
-                link_lease,
-                ..MulticastConfig::new(5_000)
-            });
-            d.ingest_join(
-                ZID_A,
-                SRC_A,
-                JoinBaseline {
-                    lease_ms: 8_000,
-                    ..sn0()
-                },
-                0,
-            );
-            assert_eq!(d.sweep(0), 0, "{value:?}: the admission's walk");
-            assert_eq!(d.sweep(held), 0, "{value:?}: held at {held}");
-            assert_eq!(d.sweep(lost), 1, "{value:?}: let go at {lost}");
-        }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
+        assert_eq!(d.sweep(8_000), 0, "held for its own lease");
+        assert_eq!(d.sweep(8_001), 1, "and let go once it passed");
+        assert_eq!(d.peer_state(&ZID_A), None);
+        assert_eq!(d.sweep(u64::MAX / 2), 0);
+        assert_eq!(d.peer_state(&ZID_B), Some(MulticastPeerState::Active));
     }
 
     /// R311ks — a re-JOIN re-stores the advertised lease (zenoh-pico
