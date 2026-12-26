@@ -1538,3 +1538,19 @@ A leg may be left with nothing told of it: a face with no room when the wait was
 a session closed while the request waited. It is noted lost before the try that may be its last. A
 build that sends the request under its take, or under the session's send lock, notes every face
 lost before the first is asked, and each link that takes the request clears its own.
+
+### 9.25 S2W-9: a get's row is written once
+
+The row of a get written after its take was begun owing nothing, and found again by its handle in
+the same hold to be told which faces owe it a Final. The faces are now read before the row is
+reserved, which nothing of the row is needed for, and the row is begun owing them.
+
+| what | before | after |
+|---|---|---|
+| the faces a get is asked of | read after its row is begun | read before its row is reserved |
+| the legs it owes | `SessionTables::owe_legs`, a second look-up of the row | an argument of `GetSlot::fill` |
+| the deadline told to the ledger | an `Option` made of `u64::MAX` | the deadline itself |
+
+A get refused for want of a row, or begun under a token that is cancelling, has read its faces by
+then and is written to none of them: the write after the take asks whether the get stands. A build
+that sends under its take still owes each leg as its link takes it, by `owe_legs`.
