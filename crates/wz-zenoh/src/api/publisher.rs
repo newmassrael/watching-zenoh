@@ -54,7 +54,7 @@ use crate::api::{
     handlers::DefaultHandler,
     key_expr::KeyExpr,
     matching::{MatchingStatus, MatchingStatusType},
-    sample::{Atomic, Links, Locality, Retry, Sample, SampleFields},
+    sample::{LinkTerms, Locality, Sample, SampleFields, TimedWrites},
     session::{UndeclarableSealed, WeakSession},
     Id,
 };
@@ -106,16 +106,11 @@ pub struct Publisher<'a> {
     pub(crate) priority: Priority,
     pub(crate) is_express: bool,
     pub(crate) destination: Locality,
-    pub(crate) links: Links,
-    pub(crate) retry: Retry,
-    pub(crate) atomic: Atomic,
-    /// Whether its writes may state a time, settled when it was declared: as its session's policy
-    /// says (`crate::api::sample::takes_time`), or always for one declared to stamp
-    /// (`advanced_host::declare_stamping`).
-    pub(crate) takes_time: bool,
+    pub(crate) terms: LinkTerms,
     #[cfg(feature = "unstable")]
     pub(crate) reliability: Reliability,
     pub(crate) undeclare_on_drop: bool,
+    pub(crate) timed_writes: TimedWrites,
     pub(crate) matching_listeners: Arc<Mutex<HashSet<Id>>>,
     pub(crate) sync_group: SyncGroup,
 }
@@ -506,9 +501,7 @@ impl Sink<Sample> for Publisher<'_> {
             self.priority,
             self.is_express,
             self.destination,
-            self.links,
-            self.retry,
-            self.atomic,
+            self.terms,
             #[cfg(feature = "link-history-gate")]
             Some(self.id),
             #[cfg(feature = "unstable")]

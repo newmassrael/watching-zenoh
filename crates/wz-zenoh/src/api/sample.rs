@@ -186,36 +186,76 @@ pub(crate) fn admit_atomic(_atomic: Atomic, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
 
-/// Whether a publisher that was not declared to stamp, on the session whose snapshot is `policy`,
-/// may be given a time by its writes: while the session's `entity-timestamp-opt-in` policy is off.
-/// The policy is bound to the publisher at its declaration, so this is asked there, once.
-#[cfg(wz_engine)]
-pub(crate) fn takes_time(policy: &Policy) -> bool {
-    use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
-    !HIDES || exposed_by(policy)
+/// What a publication states of the links it goes on, each member wz's own: the ones it may use, the
+/// retry for the case where none had room, and whether it reaches every one or none. A publisher
+/// keeps what its declaration stated, for every write of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkTerms {
+    pub(crate) links: Links,
+    pub(crate) retry: Retry,
+    pub(crate) atomic: Atomic,
 }
 
-/// A build with no engine sends no write, so there is nothing to give a time.
-#[cfg(not(wz_engine))]
-pub(crate) fn takes_time(_policy: &Policy) -> bool {
-    true
-}
+impl LinkTerms {
+    /// What a publication that states nothing has, as upstream's does.
+    pub(crate) const UNSTATED: Self = Self {
+        links: ANY_LINKS,
+        retry: NO_RETRY,
+        atomic: NOT_ATOMIC,
+    };
 
-/// Whether a publisher whose writes may state a time as `takes` says may write what states `time`:
-/// a write that states none always. The refusal is the policy's own text, as an error of the write
-/// that stated the time.
-#[cfg(wz_engine)]
-pub(crate) fn admit_time(time: Option<&uhlc::Timestamp>, takes: bool) -> ZResult<()> {
-    if takes || time.is_none() {
-        return Ok(());
+    /// These terms, where the session whose snapshot is `policy` lets a publication state each: the
+    /// refusal is the first policy's own that does not.
+    pub(crate) fn admitted(self, policy: &Policy) -> ZResult<Self> {
+        admit_links(self.links, policy)?;
+        admit_retry(self.retry, policy)?;
+        admit_atomic(self.atomic, policy)?;
+        Ok(self)
     }
-    Err(zerror!("{}", wz_capi_port::StatementNotHonoured::StampedPut).into())
 }
 
-/// A build with no engine sends no write, so there is nothing to refuse.
-#[cfg(not(wz_engine))]
-pub(crate) fn admit_time(_time: Option<&uhlc::Timestamp>, _takes: bool) -> ZResult<()> {
-    Ok(())
+/// What becomes of the writes of a publisher that state a time of their own, settled when the
+/// publisher is declared: the `entity-timestamp-opt-in` policy is bound to it there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TimedWrites {
+    /// Each is sent with the time it states: the policy is off, or the publisher was declared to
+    /// stamp (`advanced_host::declare_stamping`).
+    Sent,
+    /// Each is refused: the policy is on, and the publisher was not declared to stamp.
+    #[cfg(wz_engine)]
+    Refused,
+}
+
+impl TimedWrites {
+    /// Those of a publisher that is not declared to stamp, on the session whose snapshot is
+    /// `policy`.
+    #[cfg(wz_engine)]
+    pub(crate) fn unasked(policy: &Policy) -> Self {
+        use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
+        if HIDES && !exposed_by(policy) {
+            Self::Refused
+        } else {
+            Self::Sent
+        }
+    }
+
+    /// A build with no engine opens no session, so no publisher is declared.
+    #[cfg(not(wz_engine))]
+    pub(crate) fn unasked(_policy: &Policy) -> Self {
+        Self::Sent
+    }
+
+    /// Whether a write that states `time` is sent: one that states none always. The refusal is the
+    /// policy's own text, as an error of the write that stated the time.
+    pub(crate) fn admit(self, time: Option<&uhlc::Timestamp>) -> ZResult<()> {
+        match self {
+            #[cfg(wz_engine)]
+            Self::Refused if time.is_some() => {
+                Err(zerror!("{}", wz_capi_port::StatementNotHonoured::StampedPut).into())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The identity the engine names the node `zid` by, at the size it has.

@@ -48,7 +48,7 @@ use crate::api::{
     encoding::Encoding,
     key_expr::KeyExpr,
     publisher::{Priority, Publisher},
-    sample::{Locality, Sample, SourceInfo},
+    sample::{Locality, Sample, SourceInfo, TimedWrites},
     subscriber::{HostRetraction, Subscriber, SubscriberInner, SubscriberKind},
     timestamp_stack::TimestampSource,
 };
@@ -246,7 +246,7 @@ pub fn timestamp_hint(timestamp: &uhlc::Timestamp) -> TimestampHint {
 /// once, by the declaration, and internal: a program that declares a publisher has no such door.
 pub fn declare_stamping<'b>(declaration: PublisherBuilder<'_, 'b>) -> ZResult<Publisher<'b>> {
     let mut publisher = declaration.wait()?;
-    publisher.takes_time = true;
+    publisher.timed_writes = TimedWrites::Sent;
     Ok(publisher)
 }
 
