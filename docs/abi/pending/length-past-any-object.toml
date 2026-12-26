@@ -1,0 +1,17 @@
+summary = '''
+A length no object has, one past half the address space (PTRDIFF_MAX), is refused where it is given, and
+every length up to it is kept whole. z_bytes_from_buf, z_bytes_from_static_buf and z_slice_from_buf answer
+Z_EINVAL, leave the value null and call the deleter they were handed once; until now they answered Z_OK
+with a value of another length, and the bytes past the caller's were read by whoever read it.
+ze_serialize_buf and ze_serialize_substr answer _Z_ERR_SYSTEM_OUT_OF_MEMORY and leave the value null, where
+they answered Z_OK with a payload nothing could be read from. z_keyexpr_canonize, z_keyexpr_from_substr,
+z_keyexpr_from_substr_autocanonize, z_view_keyexpr_from_substr and z_view_keyexpr_from_substr_autocanonize
+answer Z_EINVAL, read nothing and leave the length they were lent as it was. A z_owned_bytes_writer_t whose
+bytes would come past that length, which pieces that share one buffer can, refuses the write or the append
+with _Z_ERR_SYSTEM_OUT_OF_MEMORY and keeps what it held.
+'''
+change = "meaning"
+reason = '''
+the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: such a length is a caller's error whose value read memory that is not the caller's, and the refusal names it where it is made.
+'''
+approved_by = "the owner, 2026-12-26"
