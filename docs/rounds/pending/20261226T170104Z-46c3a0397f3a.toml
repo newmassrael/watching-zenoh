@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Stating the share of a session's history caches in a build that lays out no row for them now answers from the session's closed mark alone, and its tables ask no share where a queryable finds no room. The door took the session's lock and read tables that such a build never gives a row; every image of the size table is such a build. What each case answers is as it was, and a build that lays rows out reads its tables as before.
+'''
+changes = '''
+- whether a build lays out rows for history caches is a constant of the session's tables, which the engine's door and the tables' own reading ask
+'''
+verification = '''
+- 1 named test of wz-capi-coop in 2 builds (no kept row, 2 kept rows) with the queryable feature; 3 named tests of wz-session-core
+- clippy: 2 forms (wz-capi-coop with queryable, wz-session-core default); forms not run: the others of both crates
+'''
+carry = '''
+- None.
+'''
