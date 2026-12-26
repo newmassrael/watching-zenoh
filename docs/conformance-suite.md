@@ -61,7 +61,8 @@ purpose quotes nor a row of that file has is refused.
    answer for each item of `conformance/suite/pics.toml`.
 2. **The list.** `cases(&pics)` gives every test case in the suite's order: its id (`TP-OPEN-1`), its
    configuration, its time limit, its links with the end the lower tester takes, the environment's
-   items it reads (`needs`), and whether the PICS selects it or which answers keep it out.
+   items it reads (`needs`), whether the PICS selects it or which answers keep it out, and what a
+   `fail` of it says (`fail_says`).
 3. **The environment (PIXIT).** A map from an item of `conformance/suite/pixit.toml` to its answer as
    text. A test case reads the ones in its `needs`, and an item it does not read may be left out:
    - `X-LT-LOCATORS`: where the lower tester listens, for a case whose link has the end `Accepts`;
@@ -107,6 +108,12 @@ executor's own version is not in it: that is the revision of this repository it 
 | `inconc` | the run did not get to what the purpose judges, as when a session was not opened |
 | `none` | the test case ended without a verdict |
 | `error` | `error` says why: a message a codec refused, the time limit, or a defect of the test case |
+
+A `fail` breaks a requirement, or it does not follow a recommendation, which leaves the
+implementation conforming. `CaseEntry::fail_says` tells the two apart before the run, by the strength
+of what the purpose asks, and a report counts them apart: `RequirementBroken` or
+`RecommendationNotFollowed`. No purpose asks a recommendation beside another procedure that binds, so
+a `fail` is of one of them alone.
 
 A test case the PICS does not select has no run and so no verdict: `cases` lists it as not selected.
 

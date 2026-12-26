@@ -117,6 +117,14 @@ cites = [
 why = "A session offers the QoS of a unicast session unless its configuration turns it off, which the default one does not."
 
 [[answer]]
+item = "T-GIVES-UP"
+answer = "yes"
+cites = [
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`',
+]
+why = "A message to drop waits for a batch no longer than its configuration says, and is dropped after the Fragments that left."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [
