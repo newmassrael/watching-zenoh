@@ -1,0 +1,4 @@
+[[inventory_set]]
+id         = "liveliness-get"
+reason_old = '''and LivelinessGetRegistry::next_deadline_ms, and the C ABI's own drive calls the sweep (wz-capi-core/src/faces.rs:1217). R311y533's own doc'''
+reason_new = '''and LivelinessGetRegistry::next_deadline_ms. R311y533's own doc'''

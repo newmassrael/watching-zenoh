@@ -12,11 +12,8 @@
 //! wire format is the shape that drifts silently: the copies stay green against their own decoders
 //! while diverging from upstream, which is precisely the failure a round-trip test cannot see.
 //!
-//! It lived in `wz-capi-core`, the session model both C ABIs share, and moved down here for the
-//! reason the encoding id table did (R311y617, [`crate::encoding_ids`]): that crate sits on the
-//! tokio engine, and the pico ABI over the cooperative engine
-//! (`docs/capi-pico-on-coop-engine.md`) has to reach the codec without it. `wz-capi-core`
-//! re-exports this module, so every caller reads the one implementation. Nothing here is
+//! It is here for the reason the encoding id table is ([`crate::encoding_ids`]): both ABIs reach
+//! this crate without an engine's, so every caller reads the one implementation. Nothing here is
 //! ABI-shaped — no `z_` name, no `#[no_mangle]`, no result code. The pico ABI's `_z_zint_len` /
 //! `_z_zint64_encode_buf` EXPORTS stay in that crate, because an exported C symbol is ABI surface
 //! even when its body is one line.

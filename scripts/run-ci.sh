@@ -8769,11 +8769,11 @@ layer_c0d_doclink_dependents() {
                 "qualified one" >&2
             rc=1
         }
-        # R311y795 — RE-EXPORT hop. wz-capi-core doc-links an identifier it imported
-        # from a crate that had itself `pub use`d it out of wz-session-core, so the
-        # edge exists only if the walk follows the re-export back to its origin.
-        grep -qx "wz-capi-core" <<<"$out" || {
-            echo "  Layer C0d FAIL: wz-capi-core is absent from wz-session-core's expansion." \
+        # R311y795 — RE-EXPORT hop. wz-runtime-tokio-test-support doc-links an identifier
+        # it imported from a crate that had itself `pub use`d it out of wz-session-core, so
+        # the edge exists only if the walk follows the re-export back to its origin.
+        grep -qx "wz-runtime-tokio-test-support" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-runtime-tokio-test-support is absent from wz-session-core's expansion." \
                 "It links in through a RE-EXPORT -- \`use <mid>::Ident\` where <mid> wrote" \
                 "\`pub use wz_session_core::Ident\` -- so the walk is not following the hop" >&2
             rc=1
@@ -9056,8 +9056,8 @@ layer_c1_cargo_test() {
     # array of their own on purpose: `excludes` holds members that CANNOT join
     # the workspace build, which a shard can.
     #
-    # `c1-kept` is what the two crates of the tokio engine are tested with, which
-    # no other member turns on.
+    # `c1-kept` is what the tokio engine's crate and the session core beside it
+    # are tested with, which no other member turns on.
     #
     # `--no-fail-fast`: cargo otherwise stops at the first test binary that
     # fails, and every binary after it ends with no verdict.
@@ -14271,6 +14271,8 @@ layer_c1p32_pico_i686() {
     # on `os-host`, with the read task of the multi-threaded arm.
     local coop="os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,liveliness-get"
     coop+=",advanced,unstable-api,connectivity,app-transport"
+    local linked
+    _runci_form_of linked c1p32-linked workspace || return 1
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     # The stock router, which tests of the system target send through: its recipe fetches and they run
@@ -14297,11 +14299,11 @@ layer_c1p32_pico_i686() {
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
         --features "$coop,interest-answer,config-policy,object-pool" "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" \
-        cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
+        cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
         -p wz-node-time -p wz-platform -p wz-routing-graph -p wz-runtime-coop -p wz-runtime-core \
         -p wz-runtime-posix -p wz-runtime-tokio -p wz-session-core -p wz-session-mcu \
-        -p wz-storage -p wz-workload
+        -p wz-storage -p wz-workload --features "$linked"
     _runci_legs_close
 }
 
@@ -27756,7 +27758,6 @@ layer_c1cc_api_compat_c() {
         "C1cc capability doors" \
         env WZ_CAPI_C_ENGINE=coop \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    _runci_leg capi-core.clippy -- _c1cc_in_crates cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is
     # invisible until someone with the other oracle tries it.
