@@ -256,7 +256,7 @@ impl KeyFacts {
 /// A key asked against one pattern after another, its [`KeyFacts`] read the first time an answer
 /// needs them and kept for the rest: an arriving key is matched against every row's pattern, and
 /// most answers need nothing of the key but its text.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct AskedKey<'k> {
     text: &'k str,
     facts: Option<KeyFacts>,
@@ -268,6 +268,14 @@ impl<'k> AskedKey<'k> {
         Self { text, facts: None }
     }
 
+    /// The key `text`, whose facts `facts` were read before: what a row that keeps both asks with.
+    pub const fn known(text: &'k str, facts: KeyFacts) -> Self {
+        Self {
+            text,
+            facts: Some(facts),
+        }
+    }
+
     /// The key's text.
     pub const fn text(&self) -> &'k str {
         self.text
@@ -277,6 +285,15 @@ impl<'k> AskedKey<'k> {
     pub fn facts(&mut self) -> KeyFacts {
         let text = self.text;
         *self.facts.get_or_insert_with(|| KeyFacts::of(text))
+    }
+
+    /// Whether the key intersects `other` ([`keyexpr_intersects`]), by the facts it holds where they
+    /// were read before and reading none of its own: `other` is asked of it alone.
+    pub fn meets(&self, other: &str) -> bool {
+        match self.facts {
+            Some(facts) => keyexpr_intersects_known(self.text, facts, other),
+            None => keyexpr_intersects(self.text, other),
+        }
     }
 }
 
@@ -1348,9 +1365,10 @@ mod tests {
 
     /// A text relates to itself every way where it is a key, whatever it holds, and in nothing where it
     /// is none; and a pattern whose facts are known answers a key as the pair read whole does, one equal
-    /// to it with nothing walked. Turned red by an equal pair answered with no look at its text
-    /// (`relate`), or a known pattern that answers an equal key otherwise
-    /// (`keyexpr_intersects_known`).
+    /// to it with nothing walked. A key asked with its facts read answers the same and reads none again.
+    /// Turned red by an equal pair answered with no look at its text (`relate`), a known pattern that
+    /// answers an equal key otherwise (`keyexpr_intersects_known`), or a key asked with its facts that
+    /// has them read (`AskedKey::meets`).
     #[test]
     fn a_key_relates_to_itself_and_a_known_pattern_answers_as_the_pair_does() {
         let texts = [
@@ -1373,6 +1391,19 @@ mod tests {
                     keyexpr_intersects(one, other),
                     "{one:?} and {other:?}"
                 );
+                let reads = KEYS_READ.with(core::cell::Cell::get);
+                assert_eq!(AskedKey::known(one, facts).meets(other), known);
+                if one == other {
+                    assert_eq!(KEYS_READ.with(core::cell::Cell::get), reads, "{one:?}");
+                }
+                assert_eq!(AskedKey::new(one).meets(other), known, "CONTROL");
+                if one == other {
+                    assert_eq!(
+                        KEYS_READ.with(core::cell::Cell::get),
+                        reads + 1,
+                        "CONTROL: {one:?} asked with no facts is read"
+                    );
+                }
             }
         }
     }

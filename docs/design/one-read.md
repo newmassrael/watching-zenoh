@@ -702,14 +702,31 @@ writers' part is compiled only over a stack that tells what it holds (`Session::
 | the row's look at the end asked and at the bytes owed (`DirectFace`) in the door | the row's due word |
 | the reads of the closed word and of the task's run in the door | their writers |
 
-What is left of the pump:
+**5f2** makes the wait of a step that waits for nothing as every other read's: the stack finds the rows
+ready by the links' marks, with no lock (`AppWaits::wait_ready`), and the pump marks what was found
+once. What is left to the steps after it is one body behind that wait (`Session::look_stands`): the bits
+of what the entries name, and nothing where a mark cannot stand for one of them. A look left is made of
+no entry a dial answered since has taken out, so a wait on the entries as they lie leaves none.
+
+| deleted by 5f2 | what does its work |
+|---|---|
+| `links_tell`, a second look for what the links hold and a second marking of the rows found | `wait_rows` and `Session::mark_found` |
+| `LinkWaits::holds` and `LinkHolds`, the stack's second answer beside its marks | `LinkWaits::mark_of` and `marks` |
+| `ReaderOwn::asks_links`, `SessionWaits::UNTOLD` | an entry `mark_of` names no bit for leaves no look |
+| the arms `told` and `looks_anew` of `pump_wait` | the one wait |
+
+The set of ready rows and the walk of every row stay: a wait that found a row turns the rows whose due
+came as well, which no entry names. `ReaderOwn::others` stays: it is what sends a port's or a dial's
+mark to the wait.
+
+What is left of the pump and of the take:
 
 | step | what goes |
 |---|---|
-| 5f2 | the arms of a step that found no look: `links_tell`, `ReadyRows`, the marks of what is no row's (`ReaderOwn::others`) and the walk of every row beside the walk of the named ones |
+| 5i | the second loop of a read: `Session::walk_read` over `RowRx::take_held` |
 
-The four images hold neither `links_tell` nor the look that stands, so 5e to 5f2 owe them what 5a and
-5d left from `row_step`, `walk_read` and the take alone.
+The four images hold neither the look nor its marks, so 5e to 5i owe them what 5a and 5d left from
+`row_step`, `walk_read` and the take alone.
 
 ## 7. Risks
 

@@ -122,6 +122,7 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+      traced: ${{ steps.plan.outputs.traced || '{}' }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -163,7 +164,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
-            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            printf 'jobs=\nreuse=\nmatrices=\ntraced=\n' >> "$GITHUB_OUTPUT"
             mkdir -p lane-verdicts-plan
             jq -n --arg workflow platform.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
               --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
@@ -807,7 +808,7 @@ jobs:
           # object the first time it is taken, so the platform holds its in-place lock there. Its
           # unit tests count what a lock's first take allocates, which each host answers for its
           # own arm. `wz-capi-port` is the port both C ABIs stand on, over that lock.
-          for crate in wz-platform wz-capi-port wz-capi-core wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
+          for crate in wz-platform wz-capi-port wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
             # wz-capi-pico's default build is the cooperative engine, on both hosts: its host
             # runtime (wz-runtime-posix) is Winsock on Windows and the POSIX one on macOS.
             built=FAIL

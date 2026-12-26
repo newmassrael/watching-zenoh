@@ -416,6 +416,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/bash-floor.sh" 4 4 || exit 2
 SKIP_CODEGEN=0
 ONLY_LAYER=""
 RESUME=""
+_RUNCI_ARGV=("$@")
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-codegen) SKIP_CODEGEN=1; shift ;;
@@ -453,6 +454,13 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# ─── the night's audit ─────────────────────────────────────────────
+# A lane the night's plan drew runs under a tracer in this run's place, and what it read is held to
+# its key (scripts/lib/traced_lane.py). A lane that is not drawn asks nothing.
+if [[ -n "$ONLY_LAYER" && "${WZ_TRACED_UNITS:-}" == *"\"${GITHUB_JOB:-}/$ONLY_LAYER"[\"/]* ]]; then
+    exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/traced_lane.py" --lane "$ONLY_LAYER" -- "$BASH" "$0" "${_RUNCI_ARGV[@]}"
+fi
 
 # ─── cwd discovery ─────────────────────────────────────────────────
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
@@ -1859,22 +1867,40 @@ _runci_legs_selftest() {
     } 2>&1 )"
     _rl_expect "a leg assigns the lane's variable" "seen=lane" "$_rl_out"
 
+    # Wait for a file another leg leaves; fail where it never comes. No case reads how long a leg took.
+    _rl_await() {
+        local turns=0
+        until [[ -e "$1" ]]; do
+            turns=$((turns + 1))
+            if (( turns > 1200 )); then
+                return 1
+            fi
+            sleep 0.05
+        done
+    }
+
     # At a width the ledger reads as the order written does: what each leg
     # printed in the order declared, the red leg named, its dependents skipped
     # in a chain, a leg's own redirection held, and the same count at the close.
+    # The slow leg ends after the quick one is said: a leg after that one starts once it was, and
+    # leaves what the slow one waits for.
     _rl_out="$( {
         _RUNCI_LEGS_LANE=""
+        _rl_marks="$(mktemp -d)" || exit 9
+        _rl_slow() { _rl_await "$_rl_marks/quick-said" && echo first; }
         _runci_legs_open FX || exit 9
         _runci_legs_at_once 3 || exit 9
-        _runci_leg slow -- bash -c 'sleep 0.3; echo first'
+        _runci_leg slow -- _rl_slow
         _runci_leg quick -- echo second
         _runci_leg red -- false
         _runci_leg after-red --after red -- echo never
         _runci_leg after-skip --after after-red -- echo never
         _runci_leg after-slow --after slow -- echo third
         _runci_leg quiet -- echo hidden >/dev/null
+        _runci_leg after-quick --after quick -- touch "$_rl_marks/quick-said"
         _runci_legs_close
         echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        rm -rf "$_rl_marks"
     } 2>&1 )"
     _rl_expect "a leg at a width is said as it ends, before a slower one declared ahead of it" \
         "runci legs passed: FX quick" "${_rl_out%%$'\n'first*}"
@@ -1891,7 +1917,7 @@ _runci_legs_selftest() {
     _rl_refuse "a leg's own redirection holds at the close" "hidden" "$_rl_out"
     _rl_expect "the close at a width names the red and counts the skips" \
         "close=1 verdict=failed legs red; 2 skipped" "$_rl_out"
-    _rl_expect "and the legs that passed" "4 of 7 leg(s) passed" "$_rl_out"
+    _rl_expect "and the legs that passed" "5 of 8 leg(s) passed" "$_rl_out"
 
     # Two legs that each wait for the other's mark pass only when they run at
     # the same time: the width is a fact of the run and not only of its output.
@@ -1899,15 +1925,8 @@ _runci_legs_selftest() {
         _RUNCI_LEGS_LANE=""
         _rl_marks="$(mktemp -d)" || exit 9
         _rl_meet() {
-            local turns=0
             : >"$_rl_marks/$1"
-            until [[ -e "$_rl_marks/$2" ]]; do
-                turns=$((turns + 1))
-                if (( turns > 200 )); then
-                    return 1
-                fi
-                sleep 0.05
-            done
+            _rl_await "$_rl_marks/$2"
         }
         _runci_legs_open FX || exit 9
         _runci_legs_at_once 2 || exit 9
@@ -4402,6 +4421,9 @@ layer_c0_test_discipline() {
     # The traced audit (RFC 0001 4.4): its reading of a trace and its judgment on fixtures. A traced
     # run is the audited lane's own (`lane_input_closure.py --lane <id> --run`), not this lane's.
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest
+    # The run the audit reads: a drawn lane under the tracer, its verdict, and each unit it cannot measure
+    # named (docs/design/hosted-verdict-flow.md 2.7).
+    _runci_leg traced_lane.selftest --after lane_input_closure.selftest -- python3 -I scripts/lib/traced_lane.py --selftest
     # Layer Cmut's table (docs/mutation-testing.md): the gate's own fixtures, then its scopes and
     # rows. The mutants themselves run nightly; this is what a push can afford of them.
     _runci_leg mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --selftest
@@ -4438,9 +4460,7 @@ layer_c0_test_discipline() {
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
     # The program that hands a lane the forms of those tables, over tables of its own.
     _runci_leg lane_forms.selftest -- python3 scripts/lib/lane_forms.py --selftest
-    # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
-    # without it (scripts/lib/nondefault_legs.py, `check_tables`).
-    _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
+    # The planner of Layer C1bnl's builds and legs, over tables of its own.
     _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
     # What the gate's script hands that planner for each leg, held to the same table, so a row it
     # refuses is found here and not by the run of the legs.
@@ -8769,11 +8789,11 @@ layer_c0d_doclink_dependents() {
                 "qualified one" >&2
             rc=1
         }
-        # R311y795 — RE-EXPORT hop. wz-capi-core doc-links an identifier it imported
-        # from a crate that had itself `pub use`d it out of wz-session-core, so the
-        # edge exists only if the walk follows the re-export back to its origin.
-        grep -qx "wz-capi-core" <<<"$out" || {
-            echo "  Layer C0d FAIL: wz-capi-core is absent from wz-session-core's expansion." \
+        # R311y795 — RE-EXPORT hop. wz-runtime-tokio-test-support doc-links an identifier
+        # it imported from a crate that had itself `pub use`d it out of wz-session-core, so
+        # the edge exists only if the walk follows the re-export back to its origin.
+        grep -qx "wz-runtime-tokio-test-support" <<<"$out" || {
+            echo "  Layer C0d FAIL: wz-runtime-tokio-test-support is absent from wz-session-core's expansion." \
                 "It links in through a RE-EXPORT -- \`use <mid>::Ident\` where <mid> wrote" \
                 "\`pub use wz_session_core::Ident\` -- so the walk is not following the hop" >&2
             rc=1
@@ -9056,8 +9076,8 @@ layer_c1_cargo_test() {
     # array of their own on purpose: `excludes` holds members that CANNOT join
     # the workspace build, which a shard can.
     #
-    # `c1-kept` is what the two crates of the tokio engine are tested with, which
-    # no other member turns on.
+    # `c1-kept` is what the tokio engine's crate and the session core beside it
+    # are tested with, which no other member turns on.
     #
     # `--no-fail-fast`: cargo otherwise stops at the first test binary that
     # fails, and every binary after it ends with no verdict.
@@ -14270,6 +14290,8 @@ layer_c1p32_pico_i686() {
     # on `os-host`, with the read task of the multi-threaded arm.
     local coop="os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,liveliness-get"
     coop+=",advanced,unstable-api,connectivity,app-transport"
+    local linked
+    _runci_form_of linked c1p32-linked workspace || return 1
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     # The stock router, which tests of the system target send through: its recipe fetches and they run
@@ -14296,11 +14318,11 @@ layer_c1p32_pico_i686() {
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
         --features "$coop,interest-answer,config-policy,object-pool" "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" \
-        cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
+        cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
         -p wz-node-time -p wz-platform -p wz-routing-graph -p wz-runtime-coop -p wz-runtime-core \
         -p wz-runtime-posix -p wz-runtime-tokio -p wz-session-core -p wz-session-mcu \
-        -p wz-storage -p wz-workload
+        -p wz-storage -p wz-workload --features "$linked"
     _runci_legs_close
 }
 
@@ -18138,6 +18160,9 @@ layer_c1st_abi_stamp() {
     # what the runs asked of the operating system to the manifest's own `requires` (every run asks
     # for it) and `may_require` (no run asks outside it), with nothing unclassified.
     _runci_leg facility-trace.selftest -- python3 scripts/lib/facility_trace.py --selftest
+    # The tracer the night's audit runs a drawn lane under (scripts/lib/traced_lane.py), on the one job
+    # that has strace for a reason of its own: its verdicts are Layer C0's, over runs it makes up.
+    _runci_leg traced-lane.probe -- python3 -I scripts/lib/traced_lane.py --probe
     # The package above is the defconfigs', whose libraries leave off the doors the drivers state a
     # configuration's requirement through, so its runs are held to the build's bound alone. The
     # same libraries built with those doors (`device-requires`, `config-verdict`) are packaged
@@ -19054,8 +19079,8 @@ layer_c1bn_passive_dissection_features() {
 # note where the call used to be. Nothing else changed: the same script, the same
 # flag, and the same "a filter that matches no test is a FAIL" guard inside it.
 layer_c1bnl_all_nondefault_test_legs() {
-    # A part is one leg (`runci_plan.LEG_TABLE_PARTED`, `row_table.leg_part`): its key reads that
-    # leg's package closure and rows, so a change moves the legs whose inputs it moved.
+    # A part is the legs of one build (`runci_plan.LEG_TABLE_PARTED`, `row_table.legs_by_part`): its key
+    # reads their package's closure and their rows, so a change moves the legs whose inputs it moved.
     local -x WZ_LEGS_PART="${WZ_C1BNL_PART:-}"
     _runci_table_legs C1bnl scripts/lib/nondefault_test_legs.toml -- \
         bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1
@@ -27755,7 +27780,6 @@ layer_c1cc_api_compat_c() {
         "C1cc capability doors" \
         env WZ_CAPI_C_ENGINE=coop \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    _runci_leg capi-core.clippy -- _c1cc_in_crates cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is
     # invisible until someone with the other oracle tries it.
