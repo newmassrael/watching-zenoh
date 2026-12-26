@@ -532,18 +532,6 @@ for it.
 '''
 
 [[unasked]]
-requirement = "B-PUT-1"
-text = "E (bit 6, an encoding follows)"
-because = "unwritten"
-why = "No case sends or judges a Put with an encoding."
-
-[[unasked]]
-requirement = "B-PUT-1"
-text = "when E is set, the encoding (B-ZENC-1);"
-because = "unwritten"
-why = "No case sends or judges a Put with an encoding."
-
-[[unasked]]
 requirement = "B-PUT-2"
 because = "unwritten"
 why = "No case sends or judges an extension of a Put."
@@ -565,22 +553,6 @@ requirement = "B-DEL-1"
 text = "each with M = 0."
 because = "unwritten"
 why = "The case that reads the attachment does not judge the flag M of its header."
-
-[[unasked]]
-requirement = "B-QUERY-1"
-text = "C (bit 5, a consolidation follows), P (bit 6, parameters follow)"
-because = "unwritten"
-why = "No case sends or judges a Query with a consolidation or parameters."
-
-[[unasked]]
-requirement = "B-QUERY-1"
-text = '''
-Then the consolidation as a variable-length integer when C is set (0 auto, 1 none, 2 monotonic,
-3 latest; a receiver reads any other value as auto); the parameters when P is set, UTF-8 text
-after a variable-length integer length;
-'''
-because = "unwritten"
-why = "No case sends or judges a Query with a consolidation or parameters."
 
 [[unasked]]
 requirement = "B-QUERY-1"
@@ -629,8 +601,3 @@ byte sequence with M = 0, shared memory id 0x2 unit with M = 1)
 '''
 because = "unwritten"
 why = "The Err the case sends holds a payload alone."
-
-[[unasked]]
-requirement = "B-ZENC-1"
-because = "unwritten"
-why = "No case sends or judges an encoding."
