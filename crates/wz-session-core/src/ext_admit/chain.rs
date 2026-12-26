@@ -562,7 +562,9 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
 /// what a site holds, which is the codec runtime's.
 #[cfg(feature = "ext-body-rules")]
 fn carrier_of(site: ChainSite) -> Option<ExtCarrier> {
-    use super::{DeclarationKind as K, NetworkEnvelope as N, ZenohBody as Z};
+    #[cfg(feature = "codec-declare")]
+    use super::DeclarationKind as K;
+    use super::{NetworkEnvelope as N, ZenohBody as Z};
     use wz_codecs as codecs;
     Some(match site {
         #[cfg(feature = "codec-push")]
@@ -714,7 +716,9 @@ mod tests {
     #[cfg(feature = "ext-body-rules")]
     #[test]
     fn a_chain_is_judged_as_the_carrier_its_codec_names() {
-        use super::super::{DeclarationKind as K, NetworkEnvelope as N, ZenohBody as Z};
+        #[cfg(feature = "codec-declare")]
+        use super::super::DeclarationKind as K;
+        use super::super::{NetworkEnvelope as N, ZenohBody as Z};
         use wz_codecs as codecs;
         let named = [
             #[cfg(feature = "codec-push")]
