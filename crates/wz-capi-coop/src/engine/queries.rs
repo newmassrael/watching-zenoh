@@ -34,7 +34,7 @@ use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
 use wz_session_core::session_tables::PinnedSubscribers;
 
 use super::direct::{ReadRecords, RecordActions, RecordsLent};
-use super::pinned::{QueryFrom, Walk};
+use super::pinned::{FirstPin, QueryFrom, Walk};
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation (the records' fields), and the calls that answer through the face's
@@ -313,7 +313,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        self.call_pinned(&mut calls, whole, &mut walk, false);
+        self.call_pinned(&mut calls, FirstPin::Made(whole), &mut walk, false);
         // The held replies are written on the link, so they leave as every send of an answer does,
         // under the face's send place, which the read holds none of: another thread's reply may
         // write the same frame. They leave before the Final is owed: until then the query's row
@@ -396,7 +396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(mut walk) if !whole || !calls.is_empty() => {
                 drop(held);
                 self.answering(query::LOCAL_QUERY, rid, accept, qos);
-                self.call_pinned(&mut calls, whole, &mut walk, false);
+                self.call_pinned(&mut calls, FirstPin::Made(whole), &mut walk, false);
                 // A callback may have closed the session, whose close then ends the get.
                 let _ = self.live_or_unreleased(end);
                 // What waits for this answer runs behind the end of the get, handed out here.

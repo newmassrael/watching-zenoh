@@ -319,20 +319,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
     /// go and make the calls in the table's order with what `walk` hands
     /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
-    // Out of line: every producer that pins under its own hold (a Push, a put of the session's
-    // own, a peer token, a verdict) goes through this one body, which a run-text plan places by
-    // its name.
-    #[inline(never)]
+    // Written into each producer that pins under its own hold (a Push, a put of the session's own,
+    // a peer token, a verdict): it makes the room of the calls and no more.
+    #[inline(always)]
     pub(super) fn pin_and_call(
         &self,
-        mut held: LiveCore<'_, L, C, Abi>,
+        held: LiveCore<'_, L, C, Abi>,
         mut walk: Walk,
         past_close: bool,
     ) -> usize {
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
-        let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
-        drop(held);
-        self.call_pinned(&mut calls, whole, &mut walk, past_close)
+        self.call_pinned(&mut calls, FirstPin::Under(held), &mut walk, past_close)
     }
 
     /// Make `call`, begun on a matching listener's row by the hold that declared it, with that hold let
@@ -349,7 +346,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let kept = calls.put(call).is_ok();
         debug_assert!(kept, "an empty room holds a call");
-        self.call_pinned(&mut calls, false, &mut Walk::Verdict(matching), false);
+        self.call_pinned(
+            &mut calls,
+            FirstPin::Made(false),
+            &mut Walk::Verdict(matching),
+            false,
+        );
     }
 
     /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
@@ -386,7 +388,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables_mut(&mut held.0.app).pin(reach, calls, |row| row.begin())
     }
 
-    /// Make the calls one pin of the one table of entities began, `calls`, with no lock held, in
+    /// Make the calls one pin of the one table of entities began in `calls`, with no lock held, in
     /// the table's order, handing each what `walk` hands: a sample to a subscriber's, a token to
     /// a liveliness subscriber's, a query to a queryable's. How many subscribers were handed a
     /// sample. As zenoh-pico's
@@ -399,8 +401,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// undeclaration (`Session::tell_token`). A callback that closes the session leaves the rows
     /// after its own unhanded, unless `past_close`. A queryable is handed the query whether or
     /// not the session closed meanwhile, and an undeclared one nothing (`run_peer_queryable`).
-    /// `whole` says whether the pin reached the table's end; a pin that did not is taken up again
-    /// where it stopped, by `walk` ([`Self::pin_walk`]).
+    /// `first` is that pin, made by the caller or left to this body under the caller's hold; one
+    /// that did not reach the table's end is taken up again where it stopped, by `walk`
+    /// ([`Self::pin_walk`]).
     ///
     /// A call stays in the room while it is made, so a panic that unwinds out of one leaves every
     /// call begun and not ended where `CallsLeft` ends it.
@@ -417,7 +420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Borrowed where its pinner made it: the room is never moved, so no copy of the build's
         // length of calls is made on the way (R4800).
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
-        mut whole: bool,
+        first: FirstPin<'_, L, C, Abi>,
         // Borrowed as well: its caller's frame lies under every call, and would hold a copy beside it.
         walk: &mut Walk,
         past_close: bool,
@@ -438,6 +441,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let past_close = cfg!(feature = "liveliness") && past_close;
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
+        // The lock is let go of here, before the sample is judged and any call is made.
+        let mut whole = match first {
+            FirstPin::Under(mut held) => self.pin_walk(&mut held, walk, calls),
+            FirstPin::Made(whole) => whole,
+        };
         #[cfg(wz_hands_samples)]
         let mut reached: usize = 0;
         #[cfg(not(wz_hands_samples))]
@@ -709,6 +717,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.session.get_call_ended(call.end());
         }
     }
+}
+
+/// The first pin of a hand-out (`Session::call_pinned`).
+pub(super) enum FirstPin<
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    /// Left to the hand-out, under the hold its producer read the record under, which is let go of
+    /// before the first call.
+    Under(LiveCore<'a, L, C, Abi>),
+    /// Made by the producer: whether it reached the table's end.
+    Made(bool),
 }
 
 /// One walk of the one hand-out: what it hands each call it makes, and what it pins the rows of the

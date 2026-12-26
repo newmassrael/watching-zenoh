@@ -49,7 +49,7 @@
 use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
-use super::super::pinned::Walk;
+use super::super::pinned::{FirstPin, Walk};
 use super::super::registry::{PushCame, NOTHING_CAME};
 use super::*;
 use wz_capi_port::EngineCallbacks;
@@ -712,7 +712,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reached = self.call_pinned(
             &mut calls,
-            whole,
+            FirstPin::Made(whole),
             &mut Walk::Sample(&sample, &mut fan),
             false,
         );
