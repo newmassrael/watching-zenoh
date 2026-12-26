@@ -20235,15 +20235,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         let mut outcome = Ok(0);
         // A lane of one face, the most of them, reads its face off the set once; a lane of more is
-        // walked in the set's order.
-        if let Some(at) = reached.only() {
+        // walked in the set's order. One write serves both, so the face's send is laid here once.
+        let one = reached.only();
+        let mut next = one.or_else(|| reached.next_from(0));
+        while let Some(at) = next {
             self.write_face(leg, at, reached, wait, &mut outcome);
-        } else {
-            let mut from = 0;
-            while let Some(at) = reached.next_from(from) {
-                from = at.saturating_add(1);
-                self.write_face(leg, at, reached, wait, &mut outcome);
-            }
+            next = if one.is_some() {
+                None
+            } else {
+                reached.next_from(at.saturating_add(1))
+            };
         }
         drop(held);
         outcome

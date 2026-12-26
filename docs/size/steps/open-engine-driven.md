@@ -456,7 +456,15 @@ Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, ship +20, s
 
 **To be paid back by the end of OC**: what the two landings above added, nostd +352, pdef +400, api
 +320, ship +284. OC is finished only with each image at or
-below where it was before OC-1. The bodies that pay it are not named yet.
+below where it was before OC-1.
+
+Paid, OC-P1: `Session::write_lane` reads its one face or walks its faces over one write of a face,
+where it held three copies of that write. What is sent, to which face and in which order does not
+move. nostd +0, pdef -528, api -560, ship -356, static RAM 0 **M** (c2fc190dd87 on 191c265b6c1). The
+instructions, the first-level misses and the mispredictions of a put to one face and to several, of an
+express and a gathered put, of a publisher's and of a query are what they were **M** (one link order).
+Left to pay: nostd +352; pdef, api and ship are below where OC began by 128, 240 and 72. The bodies that
+pay nostd are not named yet.
 
 ## 8. The steps
 
@@ -603,7 +611,10 @@ provided `listen_in` makes it in a frame of its own. What is opened, refused and
 order, does not move. `refuse_unplaced`, 576, stays: it is the place of a link the session has no face
 for, and lies on the stack only while one is taken and closed.
 
-Built; neither the frames after it, nor the peaks of the two sessions, nor its images are measured.
+Built. The frames after it **M** (780385d6d56 to 191c265b6c1, single-threaded): `listen_row` 704,
+`look` 384, `open_links` 224, `begin_links` 160, and `session_turn` 704 still. The peak of the start
+fell from 4,224 to 3,712 for s2 and from 3,840 to 3,328 for s1; the prepare's was not touched. Images:
+nostd +64, pdef -80, api -48, ship +164 (its text +0), static RAM 0 **M**.
 
 ## 9. Completion
 
