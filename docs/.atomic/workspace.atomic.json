@@ -5904,6 +5904,24 @@
         "the images of api and ship of the two steps, which their register rows take with the next step",
         "the reading of the library's written and relocated data on the landed change"
       ]
+    },
+    "Round 8062": {
+      "decision_summary": "A test of the session engine compiles under clippy in the builds that have one way for a session to answer itself",
+      "changes_bullets": [
+        "The test of a session that holds no token looped over a literal of the ways a session answers itself, which has one element in a build without the answer by key, and clippy refuses a loop over one element. The ways are a named slice now, and nothing is allowed over."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings with every target of the engine, in a build with one way (liveliness-to-self) and in one with both (liveliness-by-key): green.",
+        "The changed test passes in the build with both ways (one ran, one passed).",
+        "The red itself was not reproduced by hand: that it is over is for the after-landing judgement of the form to say.",
+        "Eighteen static gates and the landing preflight pass on the tip. No library code is changed, so no image was measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
