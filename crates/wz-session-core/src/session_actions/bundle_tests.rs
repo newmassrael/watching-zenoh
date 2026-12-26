@@ -19285,7 +19285,12 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(
+                &wire,
+                4,
+                FRAME,
+                Some(crate::tx_deadline::FrameAsk::Within(&mut deadline()))
+            ),
             Reserved::Claimed
         );
         assert_eq!(
@@ -19344,7 +19349,12 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(
+                &wire,
+                4,
+                FRAME,
+                Some(crate::tx_deadline::FrameAsk::Within(&mut deadline()))
+            ),
             Reserved::Claimed,
             "CONTROL: room, and the slot claimed"
         );
@@ -19353,7 +19363,12 @@ mod link_place {
 
         link.full.store(true, Ordering::SeqCst);
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(
+                &wire,
+                4,
+                FRAME,
+                Some(crate::tx_deadline::FrameAsk::Within(&mut deadline()))
+            ),
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
