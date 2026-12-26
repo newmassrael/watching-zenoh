@@ -695,9 +695,10 @@ fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOption
 
 /// Two sessions that fill each other's stream ([`fill_each_other`]): the cycle ends once a wait
 /// is spent, by the expiry policy that closes the link. No get is left waiting: each ends with its
-/// link, which takes the legs of its face. CONTROL: each callback answers, and the clock stood until a wait was
-/// spent. Turned red by a wait with no bound, or by a get whose link went unsaid.
-/// `reader-never-waits` is the build in which both finish
+/// link, which takes the legs of its face. CONTROL: each callback answers, and the clock stood until
+/// a wait was spent. Turned red by a wait with no bound, or by a get whose link went unsaid. A link
+/// that keeps no rest ends at a reply its stream took in part, which its session finds at its next
+/// keep-alive's tick where nothing wakes it. `reader-never-waits` is the build in which both finish
 /// (`two_sessions_that_fill_each_others_stream_with_answers_both_finish`).
 #[cfg(all(feature = "listen", feature = "query"))]
 #[test]
@@ -709,9 +710,15 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
         let opts = remote_get().with_consolidation(ConsolidationMode::None);
         let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
         let before = sim.clock().now_us();
-        sim.turns_until("every get to end", || {
-            legs.iter().all(|leg| leg.lock().unwrap().ended)
-        });
+        let ended = || legs.iter().all(|leg| leg.lock().unwrap().ended);
+        let mut unseen_us = 0;
+        if cfg!(wz_runtime_link_owes) {
+            sim.turns_until("every get to end", ended);
+        } else {
+            // A keep-alive's interval, which the drain's bound is as well.
+            unseen_us = drain_us();
+            sim.turns_with_time(10, "every get to end", ended);
+        }
         let spent = sim.clock().now_us() - before;
         assert_eq!((a.faces_up(), b.faces_up()), (0, 0), "the link is closed");
         assert!(
@@ -719,7 +726,7 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             "CONTROL: a callback answers"
         );
         assert!(
-            (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
+            (WAIT_US..=2 * WAIT_US + drain_us() + unseen_us).contains(&spent),
             "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
              {seed:#x})"
         );
