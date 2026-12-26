@@ -13606,13 +13606,20 @@ layer_c1ch_capi_c_config_surface() {
         "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
     # What the engine under the library carries is what the library names, which only a graph of the
     # library's own features says: Layer C1's workspace build turns the engine's features on for its
-    # other members, so these two are ignored there and run here, in the crate's default. A leg
-    # each: a leg fails when its name selects no test, and one leg of both would pass on either.
+    # other members, so these two are ignored there and run here: in the crate's default, which names
+    # neither, and in one build that names both. A leg each: a leg fails when its name selects no
+    # test, and one leg of both would pass on either.
     _runci_leg engine-carries-the-router-the-library-names -- _runci_guarded_test "C1ch the Router the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
         session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
     _runci_leg engine-closes-as-the-library-names -- _runci_guarded_test "C1ch the lease's Close the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
+    _runci_leg engine-carries-the-router-named -- _runci_guarded_test "C1ch the Router, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
+        session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
+    _runci_leg engine-closes-as-named -- _runci_guarded_test "C1ch the lease's Close, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
         session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
     local drop_in_forms form_name form_args
     drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""
