@@ -579,7 +579,7 @@ mod tests {
 
     impl PolicyValue for Pinned {
         const POLICY: &'static str = "test-pinned";
-        const NAMES: &'static str = "test-pinned\0off\0on";
+        const NAMES: &'static str = "test-pinned\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
@@ -616,7 +616,7 @@ mod tests {
 
     impl PolicyValue for BuildOnly {
         const POLICY: &'static str = "test-build-only";
-        const NAMES: &'static str = "test-build-only\0off\0on";
+        const NAMES: &'static str = "test-build-only\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true]);
@@ -882,7 +882,7 @@ mod tests {
     /// The names of every policy a profile may state in any build, as the fixtures see them:
     /// `test-pinned`, which the fixtures' build has, and `test-not-in-build`, which it does not;
     /// not `test-build-only`, which only the build decides.
-    const STATABLE_FIXTURES: [&str; 2] = [Pinned::NAMES, "test-not-in-build\0off\0on"];
+    const STATABLE_FIXTURES: [&str; 2] = [Pinned::NAMES, "test-not-in-build\x03off\x02on"];
 
     /// Each policy of `STATABLE_POLICY_NAMES` the build does not have, with its values.
     fn left_out_of_the_build(

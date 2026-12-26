@@ -2959,7 +2959,7 @@ mod tests {
 
     impl PolicyValue for Pinned {
         const POLICY: &'static str = "test-pinned";
-        const NAMES: &'static str = "test-pinned\0off\0on";
+        const NAMES: &'static str = "test-pinned\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
@@ -2998,7 +2998,7 @@ mod tests {
 
     impl PolicyValue for BuildOnly {
         const POLICY: &'static str = "test-build-only";
-        const NAMES: &'static str = "test-build-only\0off\0on";
+        const NAMES: &'static str = "test-build-only\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true]);
@@ -3854,7 +3854,7 @@ mod tests {
 
         impl PolicyValue for Nothing {
             const POLICY: &'static str = "test-nothing";
-            const NAMES: &'static str = "test-nothing\0off\0on";
+            const NAMES: &'static str = "test-nothing\x03off\x02on";
             const ALL: &'static [Self] = &[Self::Off, Self::On];
             const IDS: &'static [&'static str] = &["off", "on"];
             const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, false]);
