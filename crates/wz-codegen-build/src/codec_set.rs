@@ -13,6 +13,10 @@ use crate::{copy_stripped, Codegen, ScratchDir};
 pub struct CodecBuild<'a> {
     /// The codecs the build reads on its hot path; what their bodies read is hot by them.
     pub hot: &'a [&'a str],
+    /// The chains read in place by their codec's own reads, each `<codec>.<chain>`: a chain named
+    /// here holds the loop of its walk where the codec reads it, and every other calls the one walk
+    /// its entry codec's chains share (SCE ADR 0225, D7).
+    pub straight_chains: &'a [&'a str],
     /// The deploy input that gives the capacities of the storage profile.
     pub deploy: &'a Path,
     /// The type of that profile, whose file is its name in snake case.
@@ -69,6 +73,11 @@ fn set_args(documents: &[PathBuf], build: &CodecBuild<'_>, out: &Path) -> Vec<Os
         "--views",
     ]);
     args.extend(forms(build));
+    // The profile is the same whichever chains are read in place, and its run takes no such name.
+    if !build.straight_chains.is_empty() {
+        args.push("--inline-chain".into());
+        args.push(build.straight_chains.join(",").into());
+    }
     args.push("--output-dir".into());
     args.push(out.into());
     args.extend(documents.iter().map(OsString::from));
@@ -116,6 +125,7 @@ mod tests {
     fn build() -> CodecBuild<'static> {
         CodecBuild {
             hot: &["frame", "push"],
+            straight_chains: &["undecl_token.extensions", "push.extensions"],
             deploy: Path::new("deploy/node.yaml"),
             profile: "Node",
             gates: &[("push", "codec-push"), ("hello", "codec-hello")],
@@ -153,6 +163,28 @@ mod tests {
             assert_eq!(given(&args, "--output-dir"), ["out"]);
             assert!(args.ends_with(&["src/push.scxml".to_owned(), "src/hello.scxml".to_owned()]));
         }
+    }
+
+    /// Turned red by a chain named to neither run, or to the profile's, which refuses the flag.
+    #[test]
+    fn a_chain_read_in_place_is_named_to_the_set_alone() {
+        let [set, deployment] = both();
+        assert_eq!(
+            given(&set, "--inline-chain"),
+            ["undecl_token.extensions,push.extensions"]
+        );
+        assert!(!deployment.contains(&"--inline-chain".to_owned()));
+    }
+
+    /// Turned red by the flag given with no name, which the generator reads as a chain of no name.
+    #[test]
+    fn a_build_that_names_no_chain_gives_no_flag() {
+        let none = CodecBuild {
+            straight_chains: &[],
+            ..build()
+        };
+        let args = set_args(&[PathBuf::from("src/push.scxml")], &none, Path::new("out"));
+        assert!(!args.contains(&OsString::from("--inline-chain")));
     }
 
     /// Turned red by a module gated by another predicate than the crate that declares it writes.
