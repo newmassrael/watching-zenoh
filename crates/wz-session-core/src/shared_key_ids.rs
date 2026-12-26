@@ -1610,11 +1610,12 @@ impl LinkKeys {
     /// rows of the build. A count outside the domain is read as the nearest inside it.
     #[cfg(feature = "shared-key-ids")]
     pub fn new(ids: Option<SharedKeyIds>, form: KeyWireForm, noted_requests: usize) -> Self {
-        let kept = noted_requests.clamp(1, caps::LINK_NOTED_REQUESTS);
+        let bare = Self::of_form(form);
+        let kept = noted_requests.clamp(1, bare.requests.len());
         Self {
             ids,
             noted_requests: u16::try_from(kept).unwrap_or(u16::MAX),
-            ..Self::of_form(form)
+            ..bare
         }
     }
 

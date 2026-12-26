@@ -449,13 +449,17 @@ fn write_answer(
             let meta = meta.with_shared(shared.as_ref());
             let key = sample.key_expr.as_str();
             match sample.kind {
-                SampleKind::Put => out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
-                    key,
-                    &sample.payload.to_bytes(),
-                    meta,
-                )),
+                SampleKind::Put => out.send(
+                    wz_session_core::query_sink::AnswerParts::keyed_meta(
+                        key,
+                        &sample.payload.to_bytes(),
+                        meta,
+                    )
+                    .of_program(),
+                ),
                 SampleKind::Delete => out.send(
-                    wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
+                    wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta)
+                        .of_program(),
                 ),
             }
             // The refusal is the error's source, so a caller that answers through a sink of the engine's
