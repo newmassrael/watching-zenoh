@@ -1592,7 +1592,7 @@ cells of 3.9 row 2, and it holds one deletion, `compare-tools` below. Every othe
 | row | what goes | size | waits on |
 |---|---|---|---|
 | demo-storage-run | `run_storage_host` (907 lines) and, in the runtime, the storage services and `plugins_config.rs` (4,574) | 10 integration files, 42 tests, name `--storage-host` | the flags the cooperative host refuses having a document key a leg can state (demo-storage-host) |
-| demo-single-run | `run_demo` (848), `install_session_handles` (649), the sessions mode's tokio half (`sessions_run.rs`, `sessions_driver/port.rs`) | the single run is the one without a mode flag; 5 files, 25 tests, name `--sessions` | demo-run-gateway-south, demo-run-group, demo-legs-coop |
+| demo-single-run | `run_demo` (848), `install_session_handles` (649), the sessions mode's tokio half (`sessions_run.rs`, `sessions_driver/port.rs`) | the single run is the one without a mode flag; 5 files, 25 tests, name `--sessions` | demo-legs-coop |
 | demo-peer-run | `run_peer_until` (1,913) and, with the row below, the accept loop, the face pump, the peers' board of dials and the forwarder (12,510 in the runtime) | 60 integration files, 193 tests, name `--peer`; the 41 flags of `UNCARRIED_FLAGS` first, most of them a key of the document the single run already writes | demo-peer-modes |
 | demo-router-run | `run_router_hat_until` (1,921) and `--router`; `OTHER_RUN_MODES` empties, and `--coop-engine` has nothing left to choose | 40 files, 184 tests, name `--router-hat`; 11 files, 31 tests, name `--router` | demo-router-modes: a cooperative router run beside it first |
 | probe | the probe's calls onto `wz::capi_coop`, Layer F's baseline read again in the same commit | 319 lines, one baseline | nothing |
@@ -1601,8 +1601,8 @@ cells of 3.9 row 2, and it holds one deletion, `compare-tools` below. Every othe
 | runtime-crate | `wz-runtime-tokio` and its test support, with the 286 commands and the recorded rows that run them (1,425 in `deploy/test-sets`) | 189,165 lines; 442 files outside name it | facade, runtime-twins |
 | compare-tools | the engine pair: `scripts/lib/engine_swap_perf_gate.py`, `deploy/engine_swap_perf.json`, `deploy/router-engines.json`, the set `router-engines` of `bx.toml` and the engine form of `scripts/host-bench/ap_matrix.py` | the tools alone | the router's five cells read (T8, 3.9 row 2); the Rust API's half is gone, its two arms being one build since T7: arm C of `scripts/pico-compare.sh fanin`, `[commands.fanin-engines]` of `bx.toml`, the board `rust-engines` and `--cells-of-run` |
 
-- **Start now, side by side:** runtime-twins, probe, demo-storage-run, the two
-  `demo-run-` rows, and the cooperative forms demo-peer-modes and demo-router-modes ask for. None waits on T7.
+- **Start now, side by side:** runtime-twins, probe, demo-storage-run and the cooperative forms demo-peer-modes
+  and demo-router-modes ask for. None waits on T7.
 - **The twins are the long part.** The deletions are one commit each; the 1,985 tests are read one by one, and
   a pair is a pair by what it asserts, not by its name.
 - **The runtime goes whole.** Its modules are public to the facade, so a module whose last caller is one of
