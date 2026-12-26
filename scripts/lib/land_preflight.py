@@ -1909,12 +1909,13 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         imported = {f"scripts/lib/{name}.py" for name in import_closure(root, ["land_making", "tool_memory"])[0]}
         tools = root / ".git" / "fx-bin"
         tools.mkdir()
-        # The gates of tools/wz-verify: their binary is at hand while `built` is there, and gate `change` makes it.
+        # The gates of tools/wz-verify: their binary is at hand while `built` is there, and gate `change` makes it once
+        # `hold` is gone. One left behind by a selftest that was killed ends with it.
         (tools / "built").touch()
         (root / WZ_VERIFY).write_text(
             f'cd "{tools}"\ncase "$1" in\n--at-hand) [ -f built ] || exit {NOT_AT_HAND} ;;\nchange) [ ! -f built ] || exit 0\n'
-            f'    [ "${TOOL_BUILD}" != none ] || exit 2\n    echo "$3" >>judged; n=0\n'
-            '    while [ -f hold ] && [ $n -lt 300 ]; do n=$((n + 1)); sleep 0.1; done; : >built ;;\nesac\n', encoding="utf-8")
+            f'    [ "${TOOL_BUILD}" != none ] || exit 2\n    echo "$3" >>judged\n'
+            f'    while [ -f hold ]; do kill -0 {os.getpid()} || exit 2; sleep 0.1; done; : >built ;;\nesac\n', encoding="utf-8")
         git(root, "add", "--", *sorted(imported - spared), WZ_VERIFY, "scripts/lib/tool_budgets.toml", "scripts/host-bench")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
@@ -2081,7 +2082,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         git(root, "branch", "-f", TARGET, fx.commit({BX_TOML: (f'[land]\nderive = ["{REGEN}"]\n[actions.{REGEN}]\nrun = "x"\n'
                                                                'inputs = ["src/**"]\noutputs = ["out/**"]\n'), "src/a": "0\n"}))
         derived = fx.commit({"src/a": "1\n"})
-        env["WZ_LAND_SEAT_SECS"] = "60"
+        # The making's end decides, and no second of the seat.
+        env["WZ_LAND_SEAT_SECS"] = "inf"
         for ends, code in (("0", 0), ("1", 1), ("2", 1)):
             (tools / "preview").write_text(ends, encoding="utf-8")
             rc, said, took, after = land(derived, "--commit", derived, *told)
@@ -2127,7 +2129,6 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         then = fx.commit({"c.txt": "main's\n"})
         git(root, "branch", "-f", TARGET, then)
         unbuilt = fx.commit({"b.txt": "unbuilt\n"})
-        env["WZ_LAND_SEAT_SECS"] = "60"
         (tools / "hold").touch()
         rc, said, took, after = land(unbuilt, "--commit", unbuilt, *told)
         # Red when the call holds its caller for the build, or submits what no gate judged.
@@ -2142,22 +2143,41 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: it is judged on the main it met, its round with it, and submitted by itself",
                ends.returncode == 1 and "waited for id9" in ends.stdout and (tools / "submitted").read_text(encoding="utf-8").split() == [after]
                and (tools / "judged").read_text(encoding="utf-8").split() == [then], ends)
-        (tools / "built").unlink()
-        (tools / "hold").touch()
-        git(root, "branch", "-f", TARGET, then)
-        rc, said, took, after = land(unbuilt, "--commit", unbuilt, *told)
-        os.kill(json.loads((root / ".git" / MAKING_HOME / f"{after}.json").read_text(encoding="utf-8"))["pid"], signal.SIGKILL)
-        lost = of_making("--wait")
-        shown = subprocess.run(["bash", "scripts/land.sh", "--status"], cwd=root, env=env, capture_output=True, text=True, check=False).stdout
-        (tools / "hold").unlink()
-        goes_on = f"bash scripts/land.sh --commit {after}"
-        # Red when a submission whose maker was killed is told by nobody.
-        expect("land.sh: one whose maker was killed is said by a wait and by --status, with the call that goes on with it",
-               lost.returncode == 3 and goes_on in lost.stderr and goes_on in shown, (lost, shown))
-        rc, said, took, again = land(after, "--commit", after)
-        ends = of_making("--wait")
-        expect("land.sh: that call submits the same commit, once", rc == 0 and again == after and "waited for id9" in ends.stdout
-               and (tools / "submitted").read_text(encoding="utf-8").split() == [after], (rc, said, ends))
+
+        def comes(what: Path) -> None:
+            """Wait for a file another process writes. One that never does is no verdict, so it ends the selftest."""
+            for _ in range(6000):
+                if what.exists():
+                    return
+                time.sleep(0.1)
+            raise RuntimeError(f"{what.name} was never written")
+
+        # The gate a killed maker had begun outlives it and ends when it ends: before the next call reads whether the
+        # binary is at hand, or not at all for that call. Each is told its turn here, so no clock says which one it is.
+        for built, by in ((True, "the call itself"), (False, "a maker of its own")):
+            for old in ("built", "judged"):
+                (tools / old).unlink()
+            (tools / "hold").touch()
+            git(root, "branch", "-f", TARGET, then)
+            rc, said, took, after = land(unbuilt, "--commit", unbuilt, *told)
+            comes(tools / "judged")
+            os.kill(json.loads((root / ".git" / MAKING_HOME / f"{after}.json").read_text(encoding="utf-8"))["pid"], signal.SIGKILL)
+            lost = of_making("--wait")
+            shown = subprocess.run(["bash", "scripts/land.sh", "--status"], cwd=root, env=env, capture_output=True, text=True, check=False).stdout
+            (tools / "hold").unlink()
+            goes_on = f"bash scripts/land.sh --commit {after}"
+            # Red when a submission whose maker was killed is told by nobody.
+            expect("land.sh: one whose maker was killed is said by a wait and by --status, with the call that goes on with it",
+                   lost.returncode == 3 and goes_on in lost.stderr and goes_on in shown, (lost, shown))
+            comes(tools / "built")
+            if not built:
+                (tools / "built").unlink()
+            rc, said, took, again = land(after, "--commit", after)
+            ends = of_making("--wait")
+            # Red when a wait for the commit is still told of the maker that was killed.
+            expect(f"land.sh: that call submits the same commit, once, by {by}", rc == 0 and again == after
+                   and (took == [after] or not built) and "waited for id9" in ends.stdout
+                   and (tools / "submitted").read_text(encoding="utf-8").split() == [after], (rc, said, took, ends))
         # The arms of what an item changes, beside the round this call wrote. The copy of the scripts is no
         # file of the repository's, as a build directory is not.
         (root / ".git/info/exclude").write_text("/scripts/\n", encoding="utf-8")
