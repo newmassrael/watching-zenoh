@@ -14684,6 +14684,23 @@
         "the kept port is unproven on Windows: no run there yet",
         "the clocks of the pico C ABI's tests that meet a listener of the host, and of the three that share a session between threads, are still the host's"
       ]
+    },
+    "Round 7972": {
+      "decision_summary": "The get's message and the hold of its own queryables' leg have names of their own, so the coop engine compiles again in the form of one thread with local-queryable.\n\ndfba2d4eb468 bound the get's message as own in a body that already held own, the hold of the leg its own queryables owe. Only the forms that bind the message in that body and compile local-queryable met the clash, so the default form stayed green. No code of any form changes but the name.",
+      "changes_bullets": [
+        "The message a get hands its links is named message in the get's body, apart from own, the hold of its own queryables' leg."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, leg 8dc7a778's form, tests::local_query:: 24 passed, 0 failed.",
+        "wz-capi-coop, default form, clippy --all-targets with -D warnings: green.",
+        "The same form failed to compile before it, with five errors in the get's body."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
