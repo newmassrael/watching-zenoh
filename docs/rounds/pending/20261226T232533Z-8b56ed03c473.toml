@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+No test case judged that a node answers an InitSyn at all: the cases that need its InitAck gave no verdict where none came.
+TP-INIT-10 sends an InitSyn of the version 0x09 and asks that the first message read be an InitAck, or a Close.
+'''
+changes = '''
+- TP-INIT-10, with its component, configuration, table of expected verdicts and two records to replay.
+- Its purpose asks both sentences of B-INIT-6, whose row in the list of what no case asks is gone.
+- Two made faults. AnswersWithInitSyn answers with an InitSyn of its own, and fails. RefusesLink answers with a Close, and passes.
+'''
+verification = '''
+- The live run of the six libraries, with the next test case in the same tree: rc 0, every verdict as its table says, 604 records. TP-INIT-10 passes on all six. It ran before main was merged into this branch.
+- On the tip: the suite's own tests 168 passed, the interpreter with the made faults 79 passed, the records 4 passed.
+- Clippy of both crates, the eighteen static gates and the preflight of the tip: no finding. Windows and the image sizes were not run.
+'''
+carry = '''
+- An implementation that closes the link without a message fails the case as a silent one does; that the end of the link is itself an answer is no sentence of the requirement.
+'''
