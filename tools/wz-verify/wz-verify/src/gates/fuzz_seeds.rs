@@ -483,7 +483,7 @@ fn seed_count(
         for path in &protos {
             must_read(tree, path)?;
         }
-        return Ok(count + 2 + protos.len());
+        return Ok(count + 4 + protos.len());
     }
     if target == "pico_catalog" {
         must_read(tree, SYNTHETIC_CATALOG)?;
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         // Four captures once each: the mixed one, the pcapng and the two pinned ones; two
         // payloads (`abc` and the framed segment); three unit streams with the synthetic one.
-        let want = "pcap 4\nlive 6\ntransport 4\ntext 19\nproto 4\ne2e 4\nreplay 8\nconfig 8\n\
+        let want = "pcap 4\nlive 6\ntransport 4\ntext 19\nproto 6\ne2e 4\nreplay 8\nconfig 8\n\
                     sender 6\nselector_term 5\ningress_frames 3\ncodec_roundtrip 3\n\
                     session_unicast 3\nslot_session 3\ncoop_read 3\npico_transport 3\n\
                     pico_config 4\npico_e2e 6\npico_instance_key 3\npico_catalog 5\n\

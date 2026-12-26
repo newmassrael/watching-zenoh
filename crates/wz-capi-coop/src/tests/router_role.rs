@@ -4995,7 +4995,7 @@ fn a_node_opens_under_every_key_wire_form() {
     use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-    let dictionary = || Arc::new(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"));
+    let dictionary = || KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary");
     let opens = |form: KeyWireForm, key_ids: OpenKeyIds| {
         let mut policy = SessionPolicy::defaults();
         policy
@@ -5054,11 +5054,11 @@ mod node_shared_key_ids {
     use super::*;
     use crate::OpenKeyIds;
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
-    use wz_session_core::shared_key_ids::{KeyIds, SharedKeyIds};
+    use wz_session_core::shared_key_ids::KeyIds;
 
     /// The dictionary every session of these worlds that holds one holds.
-    fn dictionary() -> SharedKeyIds {
-        Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"))
+    fn dictionary() -> KeyIds {
+        KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary")
     }
 
     fn policy_of(form: KeyWireForm) -> SessionPolicy {

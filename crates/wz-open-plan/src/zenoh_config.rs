@@ -1018,8 +1018,8 @@ pub struct ZenohNodeConfig {
     /// Carrying the PATH rather than the loaded table keeps this struct a
     /// faithful mirror of the config file — every field maps to exactly one key,
     /// as this struct's contract says — and leaves the read to
-    /// `wz_runtime_tokio::extauth_usrpwd_store::UsrPwdStore::from_dictionary_file`,
-    /// which is where the filesystem belongs.
+    /// `wz_open_plan::usrpwd_file::read_dictionary`, which is where the
+    /// filesystem belongs.
     pub usrpwd_dictionary_file: Option<String>,
     /// `transport/auth/usrpwd/user`, the name this node presents when it DIALS a peer that
     /// demands usrpwd: the initiator half of the credential whose responder half is the
@@ -2492,7 +2492,7 @@ impl ZenohNodeConfig {
     /// endpoint. The dictionary is written ascending by id, which the reader does not depend on.
     #[cfg(feature = "shared-key-ids")]
     fn key_ids_member(&self) -> Option<String> {
-        let dictionary = self.key_ids.ids.as_deref().filter(|ids| !ids.is_empty());
+        let dictionary = self.key_ids.ids.as_ref().filter(|ids| !ids.is_empty());
         let links = &self.key_ids.links;
         if dictionary.is_none() && links.is_empty() {
             return None;
@@ -3417,7 +3417,7 @@ pub const UNHONOURED_UPSTREAM_CONFIG_KEYS: &[&str] = &[
     // wz reads them the same way, through `keypair_from_config`.
     // R2567 — `transport/auth/usrpwd/dictionary_file` LEFT this list: wz now
     // parses it into `ZenohNodeConfig::usrpwd_dictionary_file` and loads it
-    // through `UsrPwdStore::from_dictionary_file`. Its two siblings, `user` and
+    // through `usrpwd_file::read_dictionary`. Its two siblings, `user` and
     // `password`, the INITIATOR's own credentials, stayed until the C ABI began
     // presenting them from its config when it dials, and then LEFT too, for
     // [`HONOURED_CONFIG_KEYS`].
@@ -9545,7 +9545,7 @@ pub const HONOURED_KEY_PROBES: &[(&str, &str)] = &[
     ),
     // R2567 — the usrpwd responder dictionary. Driven off a PATH that
     // need not exist: this reader takes the path and nothing else, and
-    // the file is read later by `UsrPwdStore::from_dictionary_file`. A
+    // the file is read later by `usrpwd_file::read_dictionary`. A
     // fixture that required a real file would make config VALIDATION
     // depend on the machine validating it, which is the thing the
     // reader/loader split exists to avoid.
@@ -15779,9 +15779,7 @@ mod wz_member_tests {
         ))
         .expect("the member reads");
         let expected = KeyIdsAtOpen {
-            ids: Some(std::sync::Arc::new(
-                KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
-            )),
+            ids: Some(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")),
             links: vec![("tcp/192.0.2.7:7447".to_owned(), form)],
         };
         assert_eq!(read.config.key_ids, expected);

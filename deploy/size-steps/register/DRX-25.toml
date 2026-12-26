@@ -1,0 +1,13 @@
+title = "an Interest no one reads, lent to no one"
+design = "docs/size/steps/decl-receive.md"
+section = "23"
+status = "branch"
+branch = "drx-hot-1226"
+change = "I877cbe6102890ce199a7a367e1aebf05297dcc60"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-20"]
+# A step for instructions.
+estimate = [-64, 96]
+deletes = ["the lent place, the record and the dispatch of an Interest its link answers nothing of"]

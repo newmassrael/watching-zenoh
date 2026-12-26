@@ -2019,6 +2019,16 @@ impl Body {
     }
 }
 
+/// Whether `message` is a declaration: a record with no body, which the rows after
+/// it are read by.
+fn declares(message: &crate::network_message::NetworkMessage) -> bool {
+    match message {
+        #[cfg(feature = "codec-declare")]
+        crate::network_message::NetworkMessage::Declare(_) => true,
+        _ => false,
+    }
+}
+
 impl PassiveFrame {
     /// Whether a payload of `len` bytes this row carries was let go: its bytes
     /// are then a stand-in and not what was sent. A payload too short to be
@@ -2089,11 +2099,14 @@ impl PassiveFrame {
             Ok(InboundFrame::Fragment { payload, .. }) => payload.len(),
             _ => 0,
         };
+        // A declaration is no part of a body: it stays ([`Self::declared_heap`]).
         let records = |batch: &BatchParse| {
             batch
-                .spans
+                .messages
                 .iter()
-                .fold(batch.unparsed_bytes, |sum, (_, len)| {
+                .zip(&batch.spans)
+                .filter(|(message, _)| !declares(message))
+                .fold(batch.unparsed_bytes, |sum, (_, (_, len))| {
                     sum.saturating_add(*len)
                 })
         };
@@ -2110,30 +2123,54 @@ impl PassiveFrame {
             .saturating_add(self.decompressed.as_ref().map_or(0, Vec::len))
     }
 
+    /// Heap bytes the frame holds of the declarations it carried, which stay when
+    /// its body goes ([`Self::let_go_of_body`]): each one decoded, and the bytes it
+    /// was read from for the text it owns.
+    pub(crate) fn declared_heap(&self) -> usize {
+        let batch = match &self.carried {
+            Carried::Batch(batch) => batch,
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, .. } => batch,
+            _ => return 0,
+        };
+        let records = batch.messages.iter().zip(&batch.spans);
+        records
+            .filter(|(message, _)| declares(message))
+            .fold(0, |sum, (message, span)| {
+                let boxed = match message {
+                    #[cfg(feature = "codec-declare")]
+                    crate::network_message::NetworkMessage::Declare(declare) => {
+                        core::mem::size_of_val(&**declare)
+                    }
+                    _ => 0,
+                };
+                [
+                    core::mem::size_of_val(message),
+                    boxed,
+                    core::mem::size_of_val(span),
+                    span.1,
+                ]
+                .into_iter()
+                .fold(sum, usize::saturating_add)
+            })
+    }
+
     /// Let go of what the message carried, records and all but its
     /// declarations: the end of a row whose unit cannot be read again without its
     /// bodies. A declaration has no body, and what the rows after it are read by
     /// is what it said: without it an id would go on under the key it had. Says how
     /// many bytes of content went, `0` for a message that carried none.
     pub(crate) fn let_go_of_body(&mut self) -> u64 {
-        fn declares(message: &crate::network_message::NetworkMessage) -> bool {
-            #[cfg(feature = "codec-declare")]
-            let declares = matches!(message, crate::network_message::NetworkMessage::Declare(_));
-            #[cfg(not(feature = "codec-declare"))]
-            let declares = {
-                let _ = message;
-                false
-            };
-            declares
-        }
         fn declarations_of(batch: &mut BatchParse) -> BatchParse {
             let messages = core::mem::take(&mut batch.messages);
             let spans = core::mem::take(&mut batch.spans);
-            let (messages, spans) = messages
+            let (mut messages, mut spans): (Vec<_>, Vec<_>) = messages
                 .into_iter()
                 .zip(spans)
                 .filter(|(message, _)| declares(message))
                 .unzip();
+            messages.shrink_to_fit();
+            spans.shrink_to_fit();
             BatchParse {
                 messages,
                 spans,

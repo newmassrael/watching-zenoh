@@ -1,8 +1,16 @@
-// SCE-MAP: query_value:27 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 70789f3cd5132369f1ad4e359b0c44919d4f85449d6559b1af46ced5b4420ffd
+// source: query_value.scxml
+// SCE-MAP: query_value.scxml:27 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x70789f3cd5132369;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -403,6 +411,15 @@ impl QueryValueWire {
         _n += src.payload().len();
         _n
     }
+
+    /// Whether the frame [`Self::encode_form`] writes for `src` ends with a
+    /// read to the end of the frame, which a codec that holds the value
+    /// before another read refuses (docs/adr/0102, amendment of
+    /// 2026-12-22).
+    #[allow(unused_variables)]
+    pub fn reads_to_end<S: QueryValueForm + ?Sized>(src: &S) -> bool {
+        true
+    }
 }
 
 impl<S: QueryValueForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for QueryValueWire {
@@ -531,8 +548,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for QueryValueWalk {
 
 impl<'f, H: QueryValueHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for QueryValueWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        QueryValueView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        QueryValueView::read_into_with(_r, _out, _h);
     }
 }
 

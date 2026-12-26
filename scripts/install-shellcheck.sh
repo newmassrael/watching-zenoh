@@ -22,42 +22,38 @@
 #
 # ## Where the version comes from
 #
-# `.github/workflows/nightly.yml`, parsed. ONE fact in ONE place: the workflow is what
-# actually installs the binary CI uses, so a pin recorded anywhere else could
-# drift from it silently -- and a drifted local pin is worse than none, because it
-# looks like agreement. The same reasoning `install-mnemosyne-mcp.sh` follows for
-# `MNEMOSYNE_REV`.
+# `scripts/lint-binaries.pins`, parsed. ONE fact in ONE place: the workflow that
+# installs the binary CI uses reads the same file, so the two cannot drift apart --
+# and a drifted local pin is worse than none, because it looks like agreement. The
+# workflow itself is not read: bx keeps what this script installs by the files it
+# reads, and a workflow moves for reasons that are not this tool's.
 #
 # Usage:  bash scripts/install-shellcheck.sh [--force]
 #         PREFIX=/somewhere/bin bash scripts/install-shellcheck.sh
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-workflow="$repo_root/.github/workflows/nightly.yml"
+pins="$repo_root/scripts/lint-binaries.pins"
 prefix="${PREFIX:-$HOME/.local/bin}"
 force=0
 [[ "${1:-}" == "--force" ]] && force=1
 
-if [[ ! -f "$workflow" ]]; then
-    echo "install-shellcheck: $workflow not found" >&2
-    exit 1
-fi
-
-# The two `env:` keys the workflow's install step declares. Anchored to the key
-# so a version string appearing in prose cannot be read as the pin.
-version="$(grep -oE '^\s*SHELLCHECK_VERSION:\s*"[^"]+"' "$workflow" |
-    head -1 | grep -oE '"[^"]+"' | tr -d '"')"
-sha256="$(grep -oE '^\s*SHELLCHECK_SHA256:\s*"[^"]+"' "$workflow" |
-    head -1 | grep -oE '"[^"]+"' | tr -d '"')"
-
-# A parse that came back empty is a FAILURE, not a default. An installer that
-# guessed a version would produce exactly the silent disagreement it exists to
+# The value of a pin, at the start of its line so that prose is not read as one. No
+# line of it, an empty one, or two of them is a FAILURE, not a default. An installer
+# that guessed a version would produce exactly the silent disagreement it exists to
 # end.
-if [[ -z "$version" || -z "$sha256" ]]; then
-    echo "install-shellcheck: could not read SHELLCHECK_VERSION / SHELLCHECK_SHA256" >&2
-    echo "  from $workflow -- the workflow's install step is the pin's SSOT" >&2
-    exit 1
-fi
+pin() {
+    local name="$1" values
+    values="$(sed -n "s/^$name=//p" "$pins")"
+    if [[ -z "$values" || "$(wc -l <<<"$values")" -ne 1 ]]; then
+        echo "install-shellcheck: $pins does not state $name once" >&2
+        exit 1
+    fi
+    printf '%s\n' "$values"
+}
+
+version="$(pin SHELLCHECK_VERSION)"
+sha256="$(pin SHELLCHECK_SHA256)"
 
 # R311y754 — `|| true`, and it is not belt-and-braces. Under this file's own
 # `set -euo pipefail`, an ABSENT shellcheck makes this pipeline exit 127 and
@@ -83,7 +79,7 @@ case "$(uname -s)/$(uname -m)" in
         ;;
 esac
 
-# The checksum in the workflow is for the LINUX X86_64 tarball, because that is
+# The pinned checksum is for the LINUX X86_64 tarball, because that is
 # the only asset CI downloads. On any other host the download is still pinned by
 # VERSION and the checksum is skipped rather than checked against the wrong file
 # -- stated here because a verification that silently did not happen is the
@@ -99,9 +95,9 @@ curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
 
 if [[ "$asset" == "linux.x86_64" ]]; then
     echo "${sha256}  $tmp/$tgz" | sha256sum -c - >/dev/null
-    echo "install-shellcheck: checksum matches the workflow's pin"
+    echo "install-shellcheck: checksum matches the pin"
 else
-    echo "install-shellcheck: WARNING -- the workflow pins a checksum for" \
+    echo "install-shellcheck: WARNING -- a checksum is pinned for" \
         "linux.x86_64 only, so this $asset download is version-pinned and" \
         "NOT checksum-verified"
 fi

@@ -121,6 +121,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ),
         keyexpr: &str,
     ) {
+        #[cfg(wz_own_snapshot)]
+        if own_answered(&held.0, (interest_id, get), keyexpr) {
+            return;
+        }
         let reply = token_reply(u64::from(interest_id), keyexpr);
         #[cfg(feature = "link-peer")]
         let reply = ReplyRef {
@@ -135,4 +139,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+/// Whether a token of the session's own answered the snapshot `get`, asked under `interest_id`, on
+/// the key `keyexpr` a peer's now answers it on, so that a session told each token
+/// (`LivelinessToSelf::EachToken`) hands its get the key once. The session's own answer before the
+/// links are asked where the request is written after the take that decided the get. Where that
+/// take wrote it, a peer's answer that comes while the session's own are still owed is handed, as
+/// one of those may be retracted before it is read. A session told of keys is handed the peer's
+/// whatever it holds itself, as upstream notes no token told to an interest in the current ones
+/// alone (`zenoh/src/net/routing/hat/broker/interests.rs` @
+/// `let id = if interest.mode.is_future() {`).
+#[cfg(wz_own_snapshot)]
+fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    (interest_id, get): (
+        wz_session_core::wire_id::InterestId,
+        wz_session_core::session_tables::PendingGetHandle,
+    ),
+    keyexpr: &str,
+) -> bool {
+    #[cfg(not(wz_request_after_take))]
+    use wz_session_core::get_legs::LegColumn;
+    if core.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachToken) {
+        return false;
+    }
+    #[cfg(any(feature = "get-to-peer", not(wz_request_after_take)))]
+    let answered = tables(&core.app).kept_pending_get(get).is_some_and(|row| {
+        #[cfg(feature = "get-to-peer")]
+        let answered = row.answered_by_own_tokens();
+        #[cfg(not(feature = "get-to-peer"))]
+        let answered = true;
+        #[cfg(not(wz_request_after_take))]
+        let answered = answered && !row.owed().owes(registry::LOCAL_PLACE);
+        answered
+    });
+    #[cfg(not(any(feature = "get-to-peer", not(wz_request_after_take))))]
+    let answered = {
+        let _ = get;
+        true
+    };
+    answered && registry::own_token_stood(&core.app, interest_id, keyexpr)
 }

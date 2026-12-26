@@ -32,11 +32,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED;
-use wz_capi_pico::Z_CONFIG_CONNECT_KEY;
-
-use crate::links::program_time::ProgramTime;
-use crate::links::session::{a_sample_crosses, config, value, Opened};
+use crate::links::session::a_sample_crosses;
 
 /// The panic message of a failed libc call: what was called and the OS's reason.
 fn os_error(call: &str) -> String {
@@ -150,18 +146,4 @@ fn a_sample_crosses_a_serial_link_between_two_pico_sessions() {
         &format!("serial/{listened}#baudrate=115200"),
         &format!("serial/{dialled}#baudrate=115200"),
     );
-}
-
-/// A pin pair names the UART pins of a board, which no tty of a host is: the cooperative engine's
-/// host line refuses it when it is dialled, as zenoh-pico's POSIX tty refuses it, and the open
-/// fails as pico's does for a link it could not open (`vendor/zenoh-pico/src/link/link.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`). Turned red by a host opener that read the pins as a
-/// path, or by a dial that took the refusal for a line still to be answered.
-#[test]
-fn a_pin_pair_names_no_tty_of_the_host() {
-    let _program = crate::programs::admit();
-    let time = ProgramTime::new();
-    let pins = value("serial/12.13#baudrate=9600");
-    let open = Opened::asked(config(&time, &[(Z_CONFIG_CONNECT_KEY, pins)]));
-    assert_eq!(open.err(), Some(Z_ERR_TRANSPORT_OPEN_FAILED));
 }

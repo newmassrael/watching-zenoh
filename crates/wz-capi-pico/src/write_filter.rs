@@ -107,6 +107,15 @@ impl<'a> PicoSession<'a> {
         crate::session::engine_held(self.handle)
     }
 
+    /// What the parts of a composite of the session are declared on.
+    pub(crate) fn parts(self) -> crate::door::PartsOf<'a> {
+        crate::door::PartsOf {
+            engine: self.engine(),
+            keys: self.handle.ext.entity_keys(),
+            role: Some(self.mode()),
+        }
+    }
+
     /// The session's role.
     pub(crate) fn mode(self) -> WhatAmI {
         session_mode(self.handle)

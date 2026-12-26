@@ -9,5 +9,7 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["SD-12"]
 # A step for instructions: a build without the dictionary holds the question of a filter that asks nothing alone.
+# Read at f9ffb7b8dc1 over d2c05bf6da2: the one-thread client +64 and the peer +32, static RAM 0 in each. The
+# growth is owed by this replacement, and its later steps pay it before it is judged finished.
 estimate = [-128, 64]
 deletes = ["the dictionary's lookup at the send of a key's declaration and of its retraction", "the telling of a matching listener's row"]

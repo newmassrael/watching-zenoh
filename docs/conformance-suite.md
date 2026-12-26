@@ -151,7 +151,7 @@ above.
 ## The verdicts of the libraries here
 
 `conformance/suite/ats/expected/<id>.toml` says of one test case which verdict each library of this
-repository's upper testers has (`excluded` where its answers do not select the case), and why with the
-sources that show it where a library does not pass. The tests of the suite hold the libraries, the
-records and the executor to these files, so a file that is wrong turns a test red
-(`crates/wz-conformance-suite/src/expected.rs` reads them).
+repository's upper testers has (`excluded` where its answers do not select the case, `error` where it
+sends octets that are no message), and why with the sources that show it where a library does not
+pass. The tests of the suite hold the libraries, the records and the executor to these files, so a
+file that is wrong turns a test red (`crates/wz-conformance-suite/src/expected.rs` reads them).

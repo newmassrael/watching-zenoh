@@ -306,13 +306,20 @@ binds = "both"
 text = '''
 A key expression declaration: flag N (bit 5) and Z. Then the expression id as a variable-length
 integer that fits 16 bits, a key scope and, when N is set, a key suffix (B-NET-2, without the
-flag M: the scope is always the sender's own), then the extensions. Its undeclaration carries
-the expression id alone.
+flag M), then the extensions. Its undeclaration carries the expression id alone.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/declare.rs` @ `/// |Z|X|N| D_KEXPR |`',
     '`commons/zenoh-protocol/src/network/declare.rs` @ `/// |Z|X|X| U_KEXPR |`',
 ]
+issue = '''
+The definition does not say whose declarations a scope other than 0 is read in here. The pinned
+implementation reads it as one without M, in the receiver's
+(`commons/zenoh-codec/src/core/wire_expr.rs` @ `mapping: Mapping::DEFAULT,`), and zenoh-pico in the
+sender's
+(`vendor/zenoh-pico/src/protocol/codec/declarations.c` @ `_z_wireexpr_decode(&decl->_keyexpr, zbf, _Z_HAS_FLAG(header, _Z_DECL_KEXPR_FLAG_N), true, mapping));`).
+Both send the scope 0 and the key whole, so no case declares one after another.
+'''
 
 [[requirement]]
 id = "B-DECL-4"

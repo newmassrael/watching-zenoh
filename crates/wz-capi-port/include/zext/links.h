@@ -307,7 +307,8 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
  * ZEXT_ERR_CONFIG_INVALID_VALUE a config whose session resolves
  * entity-link-restriction off and that states sets or an entity naming one, a
  * config with an entity naming a set past its table, and a config with sets
- * and no closed key set.
+ * and no closed key set, which a library with this call always takes
+ * (key-set-closed).
  *
  * The config's document may state the same sets (zext_config_apply_document,
  * in a build with the config-document capability) as zext/link-sets, a list of

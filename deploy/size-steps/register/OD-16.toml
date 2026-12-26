@@ -1,0 +1,11 @@
+title = "the pools' layout is read where it lies"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 24 code lines and 18 data lines of a process's first prepare, estimated.
+estimate = [-300, 0]
+deletes = ["Reserved::lay's copy of the build's plan", "the C locale made by an open that reads no number"]
+after = ["OD-14"]

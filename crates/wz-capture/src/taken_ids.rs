@@ -16,6 +16,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_session_core::passive::Direction;
@@ -34,7 +35,7 @@ pub(crate) struct TakenId {
     pub(crate) direction: Direction,
     pub(crate) id: u64,
     /// The key it names from there on, and `None` where it names none.
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<Arc<str>>,
 }
 
 /// The declarations of the rows one list holds no more, in the list's order.
@@ -63,7 +64,7 @@ impl TakenIds {
         packet: impl FnOnce() -> Option<usize>,
         receipt: &Discarded,
     ) {
-        let declared: Vec<(Direction, u64, Option<String>)> = match receipt.message() {
+        let declared: Vec<(Direction, u64, Option<Arc<str>>)> = match receipt.message() {
             // A row that could not be read again may have declared any id anew.
             Some(Err(_)) => self
                 .last_of_each()
@@ -71,20 +72,23 @@ impl TakenIds {
                 .map(|last| (last.direction, last.id, None))
                 .collect(),
             Some(Ok(frame)) => {
-                let mut declared: Vec<(Direction, u64, Option<String>)> = Vec::new();
-                for declare in crate::agg::declares_in(frame) {
+                let mut declared: Vec<(Direction, u64, Option<Arc<str>>)> = Vec::new();
+                for (_, declare) in crate::agg::declares_in(frame) {
                     let by = frame.direction;
                     let made = binding_of(by, declare, |space, id| {
                         let same = |d: Direction, i: u64| d == space && i == id;
-                        match declared.iter().rev().find(|(d, i, _)| same(*d, *i)) {
-                            Some((_, _, name)) => name.clone(),
+                        let name = match declared.iter().rev().find(|(d, i, _)| same(*d, *i)) {
+                            Some((_, _, name)) => name.as_ref(),
                             None => {
                                 let mut log = self.log.iter().rev();
-                                log.find(|made| same(made.direction, made.id))?.name.clone()
+                                log.find(|made| same(made.direction, made.id))?
+                                    .name
+                                    .as_ref()
                             }
-                        }
+                        };
+                        name.map(|name| String::from(&**name))
                     });
-                    declared.extend(made.map(|(id, name)| (by, id, name)));
+                    declared.extend(made.map(|(id, name)| (by, id, name.map(Arc::from))));
                 }
                 declared
             }
@@ -186,11 +190,13 @@ impl TakenIds {
         self.log.shrink_to(2 * self.log.len());
     }
 
-    /// Bytes the log holds on the heap.
+    /// Bytes the log holds on the heap, the names a reader shares with it counted
+    /// here.
     pub(crate) fn allocated_bytes(&self) -> usize {
         let names = self.log.iter().filter_map(|made| made.name.as_ref());
+        let counts = 2 * core::mem::size_of::<usize>();
         self.log.capacity() * core::mem::size_of::<TakenId>()
-            + names.map(String::capacity).sum::<usize>()
+            + names.map(|name| name.len() + counts).sum::<usize>()
     }
 }
 
@@ -211,7 +217,7 @@ mod tests {
                     packet: *packet,
                     direction: Direction::A,
                     id: *id,
-                    name: name.map(String::from),
+                    name: name.map(Arc::from),
                 })
                 .collect(),
             ..TakenIds::default()
@@ -263,6 +269,7 @@ mod tests {
         let owners = [0, 1].map(|side| SpaceOwner::Flow { list: 0, side });
         let whole = |taken| GoneIds {
             owners,
+            list: 0,
             taken,
             mark: None,
         };
@@ -293,17 +300,22 @@ mod tests {
             spaces.take_in(&[
                 GoneIds {
                     owners,
+                    list: 0,
                     taken: &here,
                     mark: Some(&reached),
                 },
                 GoneIds {
                     owners,
+                    list: 1,
                     taken: &other,
                     mark: Some(&all),
                 },
             ]);
             spaces.at_packet(50);
-            [7, 8, 9, 10].map(|id| spaces.resolve_parts(Direction::A, id, None).is_ok())
+            [7, 8, 9, 10].map(|id| {
+                let key = spaces.resolve_parts(spaces.here(), Direction::A, id, None);
+                key.is_ok()
+            })
         };
         assert_eq!(names_after(2), [true; 4], "it had read all that is gone");
         assert_eq!(names_after(1), [false, true, true, true]);

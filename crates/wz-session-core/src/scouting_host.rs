@@ -299,7 +299,7 @@ pub fn decode_scouted_hello_by(
 
 /// The role the Hello `bytes` hold names, the Hello read into `view`, the caller's own, as a
 /// participant reads it: its chain judged as the read decodes it by `rules`, an unknown mandatory
-/// entry of it refused or read past as `rule` says. A view handed back by value was moved twice on
+/// entry of it refused or read past as `rule` says, one of [`ScoutingExtRule::HELD`]. A view handed back by value was moved twice on
 /// its way to the caller. `None` for bytes that are no well-formed Hello, whose chain the read
 /// refuses, or whose role bits name no role, as zenoh's decoder refuses them
 /// (`commons/zenoh-codec/src/scouting/hello.rs` @ `_ => return Err(DidntRead),`). The one read of a
@@ -313,9 +313,18 @@ fn read_hello<'a>(
     view: &mut ScoutingHelloView<'a>,
 ) -> Option<WhatAmI> {
     let mut hook = ChainAdmission::scouting(rules, rule, wire_const::S_MID_HELLO);
-    hook.judged(&mut SceCursor::new(bytes), |cursor, hook| {
-        ScoutingHelloView::decode_with(cursor, view, hook)
-    })
+    let mut cursor = SceCursor::new(bytes);
+    // A build that holds one rule names it as a type, as every other message's read does, and
+    // links no walk by a set.
+    if cfg!(feature = "scouting-ext-read-past") {
+        hook.judged_by_set(&mut cursor, |cursor, hook| {
+            ScoutingHelloView::decode_with(cursor, view, hook)
+        })
+    } else {
+        hook.judged(&mut cursor, |cursor, hook| {
+            cursor.read_frame(|reader| ScoutingHelloView::read_into_with(reader, view, hook))
+        })
+    }
     .ok()?;
     WhatAmI::from_wire(view.body.cbyte)
 }

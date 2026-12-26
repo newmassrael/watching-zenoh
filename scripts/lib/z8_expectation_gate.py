@@ -57,17 +57,13 @@ the host it ran on, is wrong, and it judges nothing until it is mended. A file o
 does better than its row is not a failure and is reported as a line to raise: the row is raised in
 the commit that made it better, so that the next regression is seen.
 
-THE ENGINES. The test bridge measures the family on either of its engines, and each has a table of
-its own: `docs/z8-expected.tsv` for the tokio engine, `docs/z8-expected-coop.tsv` for the cooperative
-one (`--engine coop`), which holds the same files in the same lane. A report names the engine it
-measured in its first line (`# engine: coop`), and it is graded only against that engine's table: a
-report of the other engine, of upstream's own crates, or of no engine it says, is refused whole.
+WHAT WAS MEASURED. The control runs the same files against upstream's own crates and writes the same
+rows, so a report says whose crates it measured in its first line (`# measured: family`). The table is
+the family's: a report of upstream's crates, or one that does not say, is refused whole.
 
-    z8_expectation_gate.py --names [--engine coop] [--all]
-                                                          the rows the hosted lane runs (or all)
+    z8_expectation_gate.py --names [--all]                the rows the hosted lane runs (or all)
     z8_expectation_gate.py --names --examples [--all]     the scenarios it runs (or all)
-    z8_expectation_gate.py [--engine coop] --check REPORT.tsv
-                                                          grade the report of the test bridge
+    z8_expectation_gate.py --check REPORT.tsv             grade the report of the test bridge
     z8_expectation_gate.py --check-examples REPORT.tsv    grade the report of the examples bridge
     z8_expectation_gate.py --selftest                     the parsers and the verdicts, on text
 """
@@ -84,12 +80,10 @@ from typing import NamedTuple
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EXPECTED = ROOT / "docs" / "z8-expected.tsv"
-COOP_EXPECTED = ROOT / "docs" / "z8-expected-coop.tsv"
 EXAMPLES_EXPECTED = ROOT / "docs" / "z8-examples-expected.tsv"
-#: The table of each engine the test bridge measures the family on.
-TABLES = {"tokio": EXPECTED, "coop": COOP_EXPECTED}
-#: What the line of a report that names its engine begins with; `z8_upstream_suite.py` writes it.
-ENGINE_LINE = "# engine: "
+#: What the line of a report that says whose crates it measured begins with, and what it says of the
+#: family's; `z8_upstream_suite.py` writes both.
+SUBJECT_LINE, SUBJECT = "# measured: ", "family"
 
 STATUSES = ("pass", "fail", "empty", "no-compile", "unmeasured")
 EXAMPLE_STATUSES = ("same", "differs", "no-compile", "unmeasured")
@@ -150,6 +144,11 @@ def parse_report(text: str) -> dict[str, tuple[str, int]]:
     return rows
 
 
+def report_subjects(text: str) -> list[str]:
+    """Whose crates the report says it measured, one per line that says so."""
+    return [line.removeprefix(SUBJECT_LINE).strip() for line in text.splitlines() if line.startswith(SUBJECT_LINE)]
+
+
 def failed_tests(text: str) -> dict[str, str]:
     """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts)."""
     rows = (line.split("\t") for line in text.splitlines() if not line.startswith("#"))
@@ -157,32 +156,16 @@ def failed_tests(text: str) -> dict[str, str]:
     return {name: found.group(1) for name, found in said if found}
 
 
-def report_engines(text: str) -> list[str]:
-    """The engines a report says it measured: one, in a report a measurement wrote whole."""
-    return [line[len(ENGINE_LINE):].strip() for line in text.splitlines() if line.startswith(ENGINE_LINE)]
-
-
-def engine_findings(text: str, engine: str) -> list[str]:
-    """Why a report is not graded against the table of `engine`: it measured another, or it does not
-    say which, and a reading of one engine says nothing of the other's rows."""
-    named = report_engines(text)
-    if named == [engine]:
-        return []
-    said = f"the report measured the engine {' and '.join(named)}" if named else "the report names no engine"
-    return [f"{said}, and this is the table of the engine {engine}: nothing of it is graded"]
-
-
-def pair_findings(tokio: str, coop: str) -> list[str]:
-    """Where the two engines' tables name other files or put them in another lane: both arms measure
-    the same suite, so a file one table lacks would be measured on that engine and graded by nothing."""
-    lanes = {engine: {name: lane for name, (_status, _minimum, lane, _reason) in parse_table(text).items()}
-             for engine, text in (("tokio", tokio), ("coop", coop))}
-    found = [f"{name}: in the table of the engine {engine} alone"
-             for engine, other in (("tokio", "coop"), ("coop", "tokio"))
-             for name in lanes[engine] if name not in lanes[other]]
-    found += [f"{name}: the two engines' tables give it another lane"
-              for name, lane in lanes["tokio"].items() if lanes["coop"].get(name, lane) != lane]
-    return sorted(found)
+def subject_findings(text: str) -> list[str]:
+    """Why the report is no measurement of the family; empty when it says, once, that it is one."""
+    named = report_subjects(text)
+    if not named:
+        return [f"the report does not say what it measured, and this is the table of the {SUBJECT}: "
+                "nothing of it is graded"]
+    if named != [SUBJECT]:
+        return [f"the report measured {' and '.join(named)}, and this is the table of the {SUBJECT}: "
+                "nothing of it is graded"]
+    return []
 
 
 def grade(
@@ -385,10 +368,10 @@ def verdict(prefix: str, failures: list[str], notes: list[str], scope: int, tota
     return 1 if failures else 0
 
 
-def judge(text: str, engine: str, expected: dict[str, tuple[str, int, str]]) -> tuple[list[str], list[str], int]:
-    """`(failures, notes, files graded)` of a report of the test bridge against the table of `engine`:
-    a report of another engine fails whole, and none of its rows is read."""
-    refused = engine_findings(text, engine)
+def judge(text: str, expected: dict[str, tuple[str, int, str]]) -> tuple[list[str], list[str], int]:
+    """`(failures, notes, files graded)` of a report of the test bridge against the table: a report of
+    other crates than the family's fails whole, and none of its rows is read."""
+    refused = subject_findings(text)
     if refused:
         return refused, [], 0
     measured = parse_report(text)
@@ -405,17 +388,16 @@ def judge(text: str, engine: str, expected: dict[str, tuple[str, int, str]]) -> 
     return failures, notes, len(scope)
 
 
-def check(report: pathlib.Path, engine: str) -> int:
-    table = TABLES[engine]
+def check(report: pathlib.Path) -> int:
     try:
-        expected = parse_expected(table.read_text(encoding="utf-8"))
+        expected = parse_expected(EXPECTED.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        print(f"z8-expectation: {table}: {error}")
+        print(f"z8-expectation: {EXPECTED}: {error}")
         return 1
     if not report.is_file():
         print(f"z8-expectation: no report at {report}: the measurement did not write one")
         return 1
-    failures, notes, scope = judge(report.read_text(encoding="utf-8"), engine, expected)
+    failures, notes, scope = judge(report.read_text(encoding="utf-8"), expected)
     return verdict("z8-expectation", failures, notes, scope, len(expected), "file(s)")
 
 
@@ -505,38 +487,31 @@ def selftest_tests() -> None:
     assert failures and "not measured" in failures[0], failures
 
 
-def selftest_engines() -> None:
-    """Turned red by a report graded against the table of an engine it did not measure, and by two
-    tables that do not hold the same files."""
+def selftest_subject() -> None:
+    """Turned red by a report graded that is not, whole, a measurement of the family."""
     row = "acl\tpass\tran=10 passed=10 ignored=0\n"
-    for engine, other in (("tokio", "coop"), ("coop", "tokio")):
-        assert engine_findings(f"# engine: {engine}\n# features: x\n{row}", engine) == []
-        assert engine_findings(f"# engine: {other}\n{row}", engine) == [
-            f"the report measured the engine {other}, and this is the table of the engine {engine}: "
-            "nothing of it is graded"]
-        # Two reports joined, the control's report, and a report that does not say.
-        for text in (f"# engine: {engine}\n{row}# engine: {other}\n{row}", f"# engine: upstream\n{row}", row):
-            assert len(engine_findings(text, engine)) == 1, (engine, text)
-    # A whole judgment: the rows of the other engine's report neither pass nor note what to set.
+    assert subject_findings(f"# measured: family\n# features: x\n{row}") == []
+    assert subject_findings(f"# measured: upstream\n{row}") == [
+        "the report measured upstream, and this is the table of the family: nothing of it is graded"]
+    # Two reports joined, whichever their crates.
+    assert subject_findings(f"# measured: family\n{row}# measured: upstream\n{row}") == [
+        "the report measured family and upstream, and this is the table of the family: nothing of it is graded"]
+    assert len(subject_findings(f"# measured: family\n{row}# measured: family\n{row}")) == 1
+    assert subject_findings(row) == [
+        "the report does not say what it measured, and this is the table of the family: nothing of it is graded"]
+    # A whole judgment: the rows of a refused report neither pass nor note what to set.
     expected = parse_expected("acl\tunmeasured\t0\tyes\tx\nqos\tpass\t2\tyes\tx\n")
-    failures, notes, scope = judge(f"# engine: coop\n{row}", "coop", expected)
+    failures, notes, scope = judge(f"# measured: family\n{row}", expected)
     assert (failures, notes, scope) == ([], ["acl: measured pass (10 tests pass); set its row to `pass 10`"], 1), (
         failures, notes, scope)
-    failures, notes, scope = judge(f"# engine: tokio\n{row}", "coop", expected)
-    assert len(failures) == 1 and "measured the engine tokio" in failures[0] and (notes, scope) == ([], 0), (
+    failures, notes, scope = judge(f"# measured: upstream\n{row}", expected)
+    assert len(failures) == 1 and "measured upstream" in failures[0] and (notes, scope) == ([], 0), (
         failures, notes, scope)
-    assert judge("# engine: coop\n", "coop", expected) == (["the report grades no file"], [], 0)
+    assert judge("# measured: family\n", expected) == (["the report grades no file"], [], 0)
     # Red if a file below its row does not say which of its tests failed, or one within it is told of.
-    failures, _, _ = judge("# engine: coop\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n"
-                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n", "coop", expected)
+    failures, _, _ = judge("# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n"
+                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n", expected)
     assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"], failures
-    both = "acl\tpass\t10\tyes\tx\nqos\tpass\t2\tyes\tx\n"
-    assert pair_findings(both, "qos\tunmeasured\t0\tyes\ty\nacl\tfail\t0\tyes\ty\n") == []
-    assert pair_findings(both, "acl\tpass\t10\tno\tx\nshm\tpass\t1\tyes\tx\n") == [
-        "acl: the two engines' tables give it another lane",
-        "qos: in the table of the engine tokio alone",
-        "shm: in the table of the engine coop alone",
-    ], pair_findings(both, "acl\tpass\t10\tno\tx\nshm\tpass\t1\tyes\tx\n")
 
 
 def selftest_examples() -> None:
@@ -622,11 +597,10 @@ def selftest_examples() -> None:
 
 def selftest() -> int:
     selftest_tests()
-    selftest_engines()
+    selftest_subject()
     selftest_examples()
     # The committed tables parse: a row this gate refuses would fail the lane only once it ran.
-    unpaired = pair_findings(*(TABLES[engine].read_text(encoding="utf-8") for engine in ("tokio", "coop")))
-    assert unpaired == [], unpaired
+    parse_expected(EXPECTED.read_text(encoding="utf-8"))
     parse_examples_table(EXAMPLES_EXPECTED.read_text(encoding="utf-8"))
     print("z8-expectation selftest: OK")
     return 0
@@ -639,16 +613,12 @@ def main() -> int:
     ap.add_argument("--names", action="store_true")
     ap.add_argument("--examples", action="store_true", help="--names: the scenarios of the examples table")
     ap.add_argument("--all", action="store_true", help="--names: every row, the lane's and the others")
-    ap.add_argument("--engine", choices=tuple(TABLES), default="tokio",
-                    help="--names, --check: the table of the family on this engine")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if args.engine != "tokio" and (args.examples or args.check_examples):
-        ap.error("the examples bridge has one table, of the family on its default engine")
     if args.names:
-        table = EXAMPLES_EXPECTED if args.examples else TABLES[args.engine]
+        table = EXAMPLES_EXPECTED if args.examples else EXPECTED
         try:
             text = table.read_text(encoding="utf-8")
             names = example_lane_names(text, args.all) if args.examples else lane_names(text, args.all)
@@ -658,7 +628,7 @@ def main() -> int:
         print("\n".join(names))
         return 0
     if args.check:
-        return check(args.check, args.engine)
+        return check(args.check)
     if args.check_examples:
         return check_examples(args.check_examples)
     ap.print_help()

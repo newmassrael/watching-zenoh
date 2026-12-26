@@ -2465,7 +2465,9 @@ fn field_lines(
             last_packet = flow
                 .packet_for(frame.direction, frame.stream_offset)
                 .unwrap_or(last_packet);
-            spaces.at_packet(last_packet);
+            // A flow with no list reads by tables nothing was declared in.
+            let list = stream_lists.get(i).copied().unwrap_or_default();
+            spaces.at_row(last_packet, list, frame.produced());
             if let Some(cap) = messages_per_flow {
                 if shown >= cap {
                     omitted += 1;
@@ -3823,12 +3825,6 @@ fn datagram_field_rows(
     // derivation the stream half used. See `node::datagram_list_indices`: this
     // names the flow's CLEARTEXT list, which is the one this walk renders.
     let datagram_lists = wz_capture::node::datagram_list_indices(dissection);
-    // R2460 (open-debt item 705) — and every OTHER list each flow holds, which
-    // is where this listing's sharpest face was: it renders a `Declare`
-    // recovered from a QUIC stream (the `decrypted.rows` loop below) while
-    // never folding that stream's declarations, so one screen could print a
-    // binding and leave a later reference to it unresolved.
-    let datagram_sublists = wz_capture::node::datagram_flow_list_indices(dissection);
     for (i, flow) in dissection.datagram_flows().iter().enumerate() {
         let mut out = String::new();
         let mut notes: Vec<FieldNote> = Vec::new();
@@ -3856,7 +3852,8 @@ fn datagram_field_rows(
         for frame in flow.frames() {
             // R2519 — anchored, not absorbed. `stream_offset` IS the packet on a
             // datagram link, so it is the anchor directly.
-            spaces.at_packet(frame.stream_offset);
+            let list = datagram_lists.get(i).copied().unwrap_or_default();
+            spaces.at_row(frame.stream_offset, list, frame.produced());
             // The datagram coordinate: `stream_offset` names the PACKET, because
             // a datagram link has no stream to be offset within.
             // R311y680 — a packet the second read does not have, or one it
@@ -3942,15 +3939,6 @@ fn datagram_field_rows(
                     spaces,
                 },
             );
-        }
-        // R2460 (open-debt item 705) — the QUIC sub-lists, folded here: after
-        // the cleartext list's ordered pass and BEFORE the two producers below,
-        // which is both the census's order and what makes the `Declare` this
-        // listing prints from a QUIC stream reach the rows it prints after it.
-        // The helper restores this flow's cleartext owners, so the two loops
-        // below resolve against the space they always did.
-        if let Some(row) = datagram_sublists.get(i) {
-            wz_capture::node::absorb_datagram_sublists(flow, row, grouping, spaces);
         }
         // R311y679 — the SCOUTING list, which is where a discovery capture's
         // messages actually are. `frames` is the transport-MID space and a
@@ -4041,10 +4029,12 @@ fn datagram_field_rows(
         // happens inside `feed_quic_stream_with_sink` while the recovered bytes
         // are still alive. The origin is a byte offset into the recovered
         // stream, which is the space the STREAM listing reports in.
+        let end = last_packet(flow);
         for (f, direction, origin, space, row) in &decrypted.rows {
             if *f != flow.flow {
                 continue;
             }
+            spaces.at_packet(recovered_row_packet(end, *origin, *space));
             if let Some(cap) = messages_per_flow {
                 if shown >= cap {
                     omitted += 1;
@@ -4360,9 +4350,8 @@ pub fn samples(capture: &[u8], keylog: Option<&[u8]>) -> Result<Samples, Capture
     // ADDS lists to it. Derived first, every index after a QUIC flow would name
     // the wrong list -- the defect item 705 closed, arriving by a second route.
     //
-    // R2460 (item 705) folded the sub-lists' declarations into `spaces`, and
-    // that fold has been unreachable from here ever since: this is the entry
-    // point that gives it a subject.
+    // Their declarations bind the ids the rows after them read, too:
+    // `absorb_every_declaration` below takes every list's.
     let mut recovered = FieldSink::new(None);
     // The cid length can only be `None` here, and the residue is stated rather
     // than hidden: `samples(capture, keylog)` has no such axis, so a capture
@@ -4423,7 +4412,8 @@ pub fn samples(capture: &[u8], keylog: Option<&[u8]>) -> Result<Samples, Capture
             last_packet = flow
                 .packet_for(frame.direction, frame.stream_offset)
                 .unwrap_or(last_packet);
-            spaces.at_packet(last_packet);
+            let list = stream_lists.get(i).copied().unwrap_or_default();
+            spaces.at_row(last_packet, list, frame.produced());
             collect_sample(flow, &frame, &spaces, file.as_ref(), &mut out);
         }
     }
@@ -4436,6 +4426,27 @@ pub fn samples(capture: &[u8], keylog: Option<&[u8]>) -> Result<Samples, Capture
         &mut out,
     );
     Ok(out)
+}
+
+/// The last packet the messages of `flow` reach, over every list it holds.
+fn last_packet(flow: &wz_capture::DatagramDissection) -> usize {
+    use wz_session_core::passive::OffsetSpace;
+    let heads = flow.frame_lists().flat_map(|list| list.heads_from(0));
+    heads
+        .filter(|head| head.offset_space == OffsetSpace::PacketIndex)
+        .map(|head| head.stream_offset)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The packet the keys of a recovered row are read at: its own where it has one,
+/// and `end`, its flow's [`last_packet`], where the row stands at a byte of a
+/// stream the capture never held, which names no packet.
+fn recovered_row_packet(end: usize, origin: usize, space: OffsetSpace) -> usize {
+    match space {
+        OffsetSpace::Packet => origin,
+        OffsetSpace::StreamByte { .. } | OffsetSpace::CiphertextRecord => end,
+    }
 }
 
 /// R311y701 (RP2) — the samples a DATAGRAM capture carried.
@@ -4476,12 +4487,6 @@ fn collect_datagram_samples(
     // R2459 (item 704) — the datagram half's list indices, and the SAME spaces
     // the stream half folded into. See `samples`.
     let datagram_lists = wz_capture::node::datagram_list_indices(dissection);
-    // R2460 (open-debt item 705) — and the flow's other lists. Sharper here
-    // than in the listing: an id this walk cannot resolve is not a mis-keyed
-    // sample but NO sample, so a `DeclKexpr` carried on a QUIC stream used to
-    // drop every later record that named its alias straight into
-    // `Samples::unresolved`.
-    let datagram_sublists = wz_capture::node::datagram_flow_list_indices(dissection);
     for (i, flow) in flows.iter().enumerate() {
         match datagram_lists.get(i) {
             Some(&list) => spaces.enter_flow(grouping.owners(list)),
@@ -4494,7 +4499,8 @@ fn collect_datagram_samples(
         }
         for frame in flow.frames() {
             // R2519 — anchored, not absorbed; `stream_offset` is the packet here.
-            spaces.at_packet(frame.stream_offset);
+            let list = datagram_lists.get(i).copied().unwrap_or_default();
+            spaces.at_row(frame.stream_offset, list, frame.produced());
             let Some(packet) = file.packet(frame.stream_offset) else {
                 out.unreachable += 1;
                 continue;
@@ -4545,18 +4551,11 @@ fn collect_datagram_samples(
                 out,
             );
         }
-        // R2460 (open-debt item 705) — this flow's QUIC sub-lists, on the
-        // census's schedule: after its cleartext pass, before the next flow.
-        if let Some(row) = datagram_sublists.get(i) {
-            wz_capture::node::absorb_datagram_sublists(flow, row, grouping, spaces);
-        }
         // R2462 (open-debt item 706) — and the QUIC-RECOVERED messages, from
-        // the sink, at the point `datagram_field_rows` renders its own copy of
-        // them: after the sub-list fold, before the next flow. The two walks
-        // resolve a keyexpr id in the same state on purpose -- a listing and a
-        // replay plan of one capture that disagreed about what an id names is
-        // the shape item 705 was filed for, and putting this loop anywhere else
-        // in the flow would rebuild it here.
+        // the sink, their keys read where `datagram_field_rows` reads its own
+        // copy's (`recovered_row_packet`): a listing and a replay plan of one
+        // capture that disagreed about what an id names is the shape item 705 was
+        // filed for.
         //
         // These bytes cannot be re-read from the file the way the loop above
         // re-reads its own: they were decrypted and reassembled, and the file
@@ -4565,6 +4564,7 @@ fn collect_datagram_samples(
         // is the same `FieldSink` the field listing uses rather than a second
         // one -- two walkers of one recovered stream would be two opinions
         // about where its messages are, with nothing comparing them.
+        let end = last_packet(flow);
         for (f, direction, origin, space, row) in &recovered.rows {
             if *f != flow.flow {
                 continue;
@@ -4583,6 +4583,7 @@ fn collect_datagram_samples(
                 OffsetSpace::Packet => file.ts_millis(*origin),
                 OffsetSpace::StreamByte { .. } | OffsetSpace::CiphertextRecord => None,
             };
+            spaces.at_packet(recovered_row_packet(end, *origin, *space));
             push_sample(field, *direction, *origin, captured_at, spaces, out);
         }
     }
@@ -10430,8 +10431,7 @@ mod quic_pass_tests {
     /// The sharper half is that the absence was INVISIBLE. A plan missing rows
     /// nobody counted reads exactly like a capture that carried none — the
     /// shape [`Samples::unreachable`] exists to prevent for the datagram half —
-    /// and R2460's fold of the QUIC sub-lists into `spaces` sat in this walk
-    /// with no route by which a sub-list could ever arrive.
+    /// and no declaration a QUIC stream carried could reach the ids of the plan.
     ///
     /// # Two claims, two control groups
     ///
@@ -10442,9 +10442,9 @@ mod quic_pass_tests {
     ///   `open_quic` call in [`samples`] and it disappears.
     /// * `demo/temp` is published on the CLEARTEXT flow by numeric id, and the
     ///   binding for that id was declared on the QUIC stream of the flow
-    ///   before it. It grades R2460's `absorb_datagram_sublists` call, which
-    ///   this round is the first thing able to reach. Delete that call and the
-    ///   sample becomes an `unresolved` count.
+    ///   before it. It grades `absorb_every_declaration` taking the QUIC lists
+    ///   that pass adds. Leave them out of it and the sample becomes an
+    ///   `unresolved` count.
     ///
     /// Both are VALUE damages, which is the rule this workspace measures
     /// against: a probe that fails to compile is not a red.

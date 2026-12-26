@@ -579,7 +579,7 @@ mod tests {
 
     impl PolicyValue for Pinned {
         const POLICY: &'static str = "test-pinned";
-        const NAMES: &'static str = "test-pinned\0off\0on";
+        const NAMES: &'static str = "test-pinned\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
@@ -616,7 +616,7 @@ mod tests {
 
     impl PolicyValue for BuildOnly {
         const POLICY: &'static str = "test-build-only";
-        const NAMES: &'static str = "test-build-only\0off\0on";
+        const NAMES: &'static str = "test-build-only\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true]);
@@ -882,19 +882,29 @@ mod tests {
     /// The names of every policy a profile may state in any build, as the fixtures see them:
     /// `test-pinned`, which the fixtures' build has, and `test-not-in-build`, which it does not;
     /// not `test-build-only`, which only the build decides.
-    const STATABLE_FIXTURES: [&str; 2] = [Pinned::NAMES, "test-not-in-build\0off\0on"];
+    const STATABLE_FIXTURES: [&str; 2] = [Pinned::NAMES, "test-not-in-build\x03off\x02on"];
+
+    /// The policy `names` is of and its values, as [`PolicyValue::NAMES`] spells them: each value
+    /// after a byte of its length, which no id is spelt in.
+    fn spelt(names: &'static str) -> (&'static str, std::vec::Vec<&'static str>) {
+        let from = names.find(|c: char| c.is_ascii_control());
+        let (policy, mut rest) = names.split_at(from.expect("a policy has a value"));
+        let mut values = std::vec::Vec::new();
+        while let Some(&len) = rest.as_bytes().first() {
+            let (value, after) = rest[1..].split_at(usize::from(len));
+            values.push(value);
+            rest = after;
+        }
+        (policy, values)
+    }
 
     /// Each policy of `STATABLE_POLICY_NAMES` the build does not have, with its values.
-    fn left_out_of_the_build(
-    ) -> impl Iterator<Item = (&'static str, core::str::Split<'static, char>)> {
-        STATABLE_POLICY_NAMES.into_iter().filter_map(|names| {
-            let (policy, values) = names.split_once('\0').expect("a policy has a value");
-            if POLICIES.iter().any(|entry| entry.is_named(policy)) {
-                None
-            } else {
-                Some((policy, values.split('\0')))
-            }
-        })
+    fn left_out_of_the_build() -> impl Iterator<Item = (&'static str, std::vec::Vec<&'static str>)>
+    {
+        STATABLE_POLICY_NAMES
+            .into_iter()
+            .map(spelt)
+            .filter(|(policy, _)| !POLICIES.iter().any(|entry| entry.is_named(policy)))
     }
 
     /// A statement for a build that has its policy is applied where the build has it, as one of
@@ -1020,9 +1030,7 @@ mod tests {
             WhenBuiltCheck::Undeclared
         );
         // A name that starts as a declared one does is still another name.
-        let (first, _) = STATABLE_POLICY_NAMES[0]
-            .split_once('\0')
-            .expect("a policy has a value");
+        let (first, _) = spelt(STATABLE_POLICY_NAMES[0]);
         let longer = std::format!("{first}-x");
         assert_eq!(
             check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, &longer, "on"),
@@ -1049,7 +1057,7 @@ mod tests {
             );
         }
         for names in STATABLE_POLICY_NAMES {
-            let (policy, _) = names.split_once('\0').expect("a policy has a value");
+            let (policy, _) = spelt(names);
             assert_eq!(
                 check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, policy, "no-such-value"),
                 WhenBuiltCheck::NoValue,

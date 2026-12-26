@@ -151,7 +151,7 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
+    let source_info = body.source_info;
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info: Option<crate::sample::SourceRef<'s>> = None;
     // The self-echo rule of `dispatch_push`, on the same fields: a

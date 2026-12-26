@@ -10,20 +10,26 @@
 //! form, which declares every key expression as it is made. Every test runs under each seed of
 //! its list. The keys are synthetic.
 
-use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use core::num::NonZeroU64;
+
+use wz_capi_port::{PeerLists, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+use wz_session_core::policy::{
+    DeclarationSyncFinalInBurst, DeclarationSyncPacing, KeyWireForm, SessionPolicy,
+};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::shared_key_ids::KeyIdsAtOpen;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
 
+use super::declaration_pace::{snapshots, INTERVAL_MS};
 #[cfg(feature = "push")]
 use super::plain_put::way_with;
-use super::sim::{each_seed, Sim, STAND_IN_AT};
-use super::CatchAll;
+use super::sim::{each_seed, Sim, StandIn, STAND_IN_AT};
 #[cfg(feature = "push")]
-use super::{Command, DoorPut};
-use crate::OpenKeyIds;
+use super::DoorPut;
+use super::{CatchAll, Command, CoopConfig, ROUTER_ZID};
+use crate::{InitialFinal, OpenKeyIds};
 
 /// What a declaration the router was sent names, for [`super::Seen::on_use_wire`]: its kind
 /// and the id it is known by (a key expression's own), or the id it names its key by (a
@@ -131,7 +137,7 @@ fn on_use_order(used: u64) -> Vec<(&'static str, u64)> {
 
 /// Under `on-use` the link is told `lab/used` just before the first put that names it and never
 /// told `lab/unused`, and is sent the retraction of the one it was told alone. Turned red by a
-/// link told a declaration when the session makes it (`tell_keyexpr`), by a put sent before its
+/// link told a declaration when the session makes it (`tells_nothing`), by a put sent before its
 /// declaration or with a declaration again (`named_on_use`), or by a retraction of a declaration
 /// the link was never told (`send_undeclare_kexpr`).
 #[test]
@@ -339,5 +345,95 @@ fn an_on_use_session_tells_a_subscribers_key_before_it() {
             Some(&[("token", 0)][..]),
             "a token's key goes whole"
         );
+    });
+}
+
+/// A paced replay spends a turn on what its peer reads alone: at a burst of one, the first turn of a
+/// link dialled again tells the first subscriber with the declaration of its key ahead of it, the
+/// second turn the other, and the Final of the initial interest behind it. The declarations of the
+/// three key expressions, which an `on-use` link is told nothing of as its replay comes to them, take
+/// no turn. The CONTROL is that the peer reads nothing more once the clock stands. Turned red by a
+/// replay that spends a turn's burst on a change its link is told nothing of (`Wrote::Untold`,
+/// `OwedSend::told_nothing`), whose first turns tell the peer nothing.
+#[test]
+fn a_paced_replay_spends_no_turn_on_a_key_an_on_use_link_is_not_told() {
+    let (mut policy, limits) =
+        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    policy
+        .select_key_wire_form(KeyWireForm::OnUse)
+        .expect("a host build allows every value of the key-wire form");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer =
+            || sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+        let first = peer();
+        let engine = sim.open_under(
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: InitialFinal::EVERY_PEER_LINK,
+                    redial_ms: NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..config
+                })
+                .under(limits),
+            policy,
+        );
+        let _unused = engine
+            .acquire_keyexpr("lab/unused")
+            .expect("a session with ids left declares");
+        let mut told = Vec::new();
+        for text in ["lab/one", "lab/two"] {
+            let key = engine
+                .acquire_keyexpr(text)
+                .expect("a session with ids left declares");
+            let mapping = crate::tests::held_mapping(&key);
+            engine
+                .declare_entity_on_wire(
+                    text,
+                    WireKey::aliased(mapping, None).at_row(key.row()),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            let id = u64::from(mapping);
+            told.extend([("keyexpr", id), ("subscriber", id)]);
+        }
+        let read = |peer: &StandIn| {
+            peer.seen(|seen| (seen.on_use_wire.clone(), seen.initial_finals.len()))
+        };
+        sim.steps_with_time(
+            &engine,
+            INTERVAL_MS as u32,
+            "the first peer to be told both subscribers",
+            || read(&first).0.len() == told.len(),
+        );
+        first.send(Command::Close);
+        drop(first);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let second = peer();
+        sim.steps_with_time(&engine, 1, "the link to be dialled again", || {
+            !engine.peer_identities().is_empty()
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            read(&second),
+            (told[..2].to_vec(), 0),
+            "seed {seed:#x}: the first turn tells the first subscriber"
+        );
+        for _ in 0..2 {
+            sim.advance_ms(INTERVAL_MS);
+            sim.rest(&engine);
+            assert_eq!(
+                read(&second),
+                (told.clone(), usize::from(cfg!(wz_initial_final))),
+                "seed {seed:#x}: the second turn tells the other and the Final, a third nothing"
+            );
+        }
     });
 }

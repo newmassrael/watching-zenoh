@@ -7,14 +7,36 @@
 reads: those the tree writes. wz_config.py --selftest holds it.
 
 It imports nothing of the tree, so a program that reads one declaration (a landing's derive, whose key is what
-it reads) is not made again for a change to the generator of another (wz_config.py)."""
+it reads) is not made again for a change to the generator of another (wz_config.py).
+
+A program that needs one table or one line of a file others change all day reads it by `read_part`, which gives it
+that text alone and says so to an audit: such a program is asked again where that text changed and not where the
+rest of the file did (changed_gate_selftests.py)."""
 
 from __future__ import annotations
 
 import functools
 import json
+import os
+import pathlib
 import pickle
 import re
+import sys
+
+#: The audit event of a read of part of a file: the file's absolute path and the pattern of the part.
+PART_READ = "wz.read-part"
+
+
+def part_of_text(text: str, pattern: str) -> str:
+    """The part of `text` the pattern names: all it finds, line by line (`re.MULTILINE`), in the text's order."""
+    return "\n".join(found.group() for found in re.finditer(pattern, text, re.MULTILINE))
+
+
+def read_part(path: pathlib.Path, pattern: str) -> str:
+    """The part of the file at `path` that `pattern` names (`part_of_text`), the read announced as one of that part."""
+    sys.audit(PART_READ, os.path.abspath(path), pattern)
+    return part_of_text(path.read_text(encoding="utf-8"), pattern)
+
 
 # A key of a table header as the reader takes it: bare, or quoted with no escape in it.
 TOML_HEADER_KEY = r"[A-Za-z0-9_-]+|'[^'\n]*'|\"[^\"\\\n]*\""

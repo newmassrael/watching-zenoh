@@ -125,6 +125,7 @@ ARM_READS = {
         "scripts/lib/decl_toml.py",
         "scripts/lib/ensure_zenohd_at_pin.py",
         "scripts/lib/lane-forms.sh",
+        "scripts/lib/lane_forms.py",
         "scripts/lib/netns-topology.sh",
         "scripts/lib/oracle_pin_gate.py",
         "scripts/lib/oracle_store.py",

@@ -1289,10 +1289,8 @@ impl<'a> KeyValues<'a> {
         self.entries.get(self.key)
     }
 
-    /// How many values [`Self::iter`] walks: read of the listen key only where no list of its own
-    /// is, and of the connect key only where the open's kind is told ahead of it.
+    /// How many values [`Self::iter`] walks.
     // Out of line: the open counts the locators of two keys.
-    #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
     #[inline(never)]
     pub(crate) fn count(self) -> usize {
         self.iter().count()

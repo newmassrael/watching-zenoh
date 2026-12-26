@@ -613,9 +613,9 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
 }
 
 /// What the kept names of a peer's ids stand on changes between two frames that name the same ids: a
-/// subscriber more on one of the keys, that one gone again, and an id its peer gives another key. Each
-/// Push reaches the rows its key reaches then. Red on a name kept past a move of the rows, and past a
-/// record that is no Push.
+/// subscriber more on one of the keys, that one gone again, and an id its peer gives another key, one
+/// the same row hears and one another does. Each Push reaches the rows its key reaches then. Red on a
+/// name kept past a move of the rows, and past a record that is no Push.
 #[test]
 fn a_kept_name_is_not_read_past_what_it_stands_on() {
     each_seed(|seed| {
@@ -658,6 +658,13 @@ fn a_kept_name_is_not_read_past_what_it_stands_on() {
             told.extend([0, 1].map(|place| (b'a', key.to_owned(), vec![place])));
         }
         turns(&mut told, [(b"a", "demo/fourth"), (b"a", "demo/eight")]);
+        // The text of an id is its declaration's whichever name is kept: the row alone may be the one before's.
+        hear(&engine, &heard, b'c', "lab/**");
+        for (key, row) in [("demo/fourth", b"a"), ("lab/fifth", b"c")] {
+            router.send(Command::DeclareKeyexpr(7, key));
+            turns(&mut told, [(row, key), (b"a", "demo/eight")]);
+            turns(&mut told, [(row, key), (b"a", "demo/eight")]);
+        }
     });
 }
 
@@ -1652,7 +1659,7 @@ fn the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once() {
         let router = sim.stand_in(CatchAll::None);
         let config = sim.config();
         let policy = crate::engine::resolve_policy(&config);
-        let list = Arc::new(KeyIds::new(ids).expect("a valid list"));
+        let list = KeyIds::new(ids).expect("a valid list");
         let engine = sim
             .open_ip_keyed(
                 super::sim::SESSION_HOST,
