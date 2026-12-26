@@ -1592,3 +1592,25 @@ Still handed: one of a group, one the session's ingress rules judge, one whose k
 reads, which is now met only behind those. Memory: none.
 
 Not measured.
+
+## 24. A token told its own planes alone: DRX-26
+
+A peer's token its engine takes ahead (`TakenAhead::tokens`) is bound, read and lent before the observer's dispatch. The
+dispatch then took it through the body of every other kind all the same: the two id spaces lent, the session's half of a
+matching verdict and the kind asked, to end at the listeners on tokens, of which the engine has none, and at the one bit
+that says the peer answers Interests. zenoh-pico's token reaches its liveliness subscribers and nothing beside them
+(`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_undeclare`).
+
+A token leaves at its own exit now. One small body (`SlotObserverOf::token_of_record`) tells the listeners on tokens, where
+any is installed, and the pending snapshots their caller left them, and reads the Interest the record names. The dispatch
+that takes no token ahead ends a token's planes by the same body, so the arm it had among the other kinds is gone.
+
+| in a token received (81988fb4501f, one thread) | before (M) | after (E) |
+|---|---:|---:|
+| `dispatch_declare_record` with a key's record in the same frame, declared | 196 instructions, 22 lines | |
+| the same, undeclared | 117 instructions, 13 lines | |
+| the token's own part, the key's taken off | 7 lines | 2 lines |
+
+What goes: the token's arm of `declarations_of_record`, and the id spaces lent to a record no plane resolves. Memory: none.
+
+Not measured.
