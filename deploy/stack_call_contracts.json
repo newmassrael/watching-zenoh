@@ -933,13 +933,13 @@
     {
       "id": "tls-io-send-below",
       "where": {"function": "wz_tls_mbedtls::channel::send_on$"},
-      "callees": "wz_tls_mbedtls::channel::Lent>::of::send_to$",
+      "callees": "wz_tls_mbedtls::channel::SendCall>::over::call$",
       "why": "the stream below a channel call is lent (`Lent`, channel.rs): the `Below` a `TlsStream` makes over its socket for the call (tls_stream.rs), the one transport the images' sessions run over"
     },
     {
       "id": "tls-io-recv-below",
       "where": {"function": "wz_tls_mbedtls::channel::recv_on$"},
-      "callees": "wz_tls_mbedtls::channel::Lent>::of::recv_from$",
+      "callees": "wz_tls_mbedtls::channel::RecvCall>::over::call$",
       "why": "the read of the stream below a channel call is lent, as tls-io-send-below"
     },
     {

@@ -8785,7 +8785,7 @@ mod any_set_tests {
     static DROPS: AtomicUsize = AtomicUsize::new(0);
 
     fn asked(digit: usize) {
-        let _ = ASKED.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |was| {
+        let _ = ASKED.try_update(Ordering::SeqCst, Ordering::SeqCst, |was| {
             Some(was.wrapping_mul(10).wrapping_add(digit))
         });
     }
