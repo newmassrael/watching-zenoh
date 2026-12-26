@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Six reds of main that had no owner are read to their causes, and five of the six causes are of a test or of a gate and none of the product. A test of the cooperative engine returned, and so passed, in a build whose policy domain leaves the opt-in out, where the engine in fact refuses the get by name: the test now asserts that refusal there. The hold of the coverage gate took the exit code 3, by which the gate says that a row of its table is not measured yet, for a run that gave no verdict: a lane's run now names that code, for itself alone. The test of a listener's two addresses dialled with nodes that announced a client, a config's default, while the list of peers names only nodes of the peer role since a4862da3b74. The allocation test of a session pump over lwIP held a handshake of a held cookie to no allocation, which was so while the default cookie was empty: the default draws eight bytes since ca39c30c79c, and each end of a heap build keeps them. The control that counts what the worker of an io_uring ring allocates ran in a leg on whatever machine took it, and a machine may refuse the ring: it runs in the lane that asks its machine for one, with the rest of its file. The sixth, a change case of a gate with no lane, was already repaired on main.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/timestamps.rs: a get that hides timestamps is asserted in every build, refused by name where the build hides none
+- tools/wz-verify/wz-verify/src/gate.rs, gates/coverage_floor_gate.rs, gates/census_shard_plan.rs: LaneRun::unmeasured, the exit code by which one lane's run says a figure is not measured yet
+- crates/wz-capi-pico/tests/it/files/listen_set_peers.rs: the diallers open in the peer mode
+- crates/wz-session-lwip/tests/session_pump_allocations.rs: the handshake window is free only where no cookie byte is on the wire
+- scripts/run-ci.sh, scripts/lib/nondefault-tests-gate.sh: Layer C1br runs the datagram receive suite with the ring, and the legs leave the ring worker's control to it
+'''
+verification = '''
+- wz-capi-coop, feature query: the 3 timestamps tests pass
+- wz-capi-pico, the features of the red leg: the 4 listen_set_peers tests pass
+- wz-session-lwip, the features of the red leg: the pump allocation test failed before and passes after, 2 allocations in the handshake window
+- wz-verify: the 8 hold cases and the coverage gate's own hold pass
+- wz-runtime-tokio, the features of the new leg: 15 of the 16 tests pass on a machine that gave the node no ring, and the ring worker's control fails there as the red leg did; it was not run on a machine with a ring, which Layer C1br asks for
+'''
+carry = '''
+- the coverage table still has rows no night has measured; a night's coverage artifact fills them
+'''
