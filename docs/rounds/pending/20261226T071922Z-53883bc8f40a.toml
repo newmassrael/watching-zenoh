@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two reds of the gates' first turn with the units of APART. gates:baselines: the selftest of capi_abi_baseline_gate lays a tree of every file its own MACRO_TREE_RE names, 427 of which the unit's row left out; the row names the same patterns now. pico_upstream_programs.selftest: it takes each path of the router's cache entry out of the workflows and expects to be told, and the save that nightly.yml's capi-c-arms gained was read by nothing. A job's save of the router is held to the paths of its own restore.
+'''
+changes = '''
+- scripts/lib/gate_turn.py: gates:baselines reads **/Cargo.toml, scripts/lib/*.py and *.toml, and two lib.rs
+- scripts/lib/pico_upstream_programs.py: `unlike` tells a router saved under other paths than it was restored by
+'''
+verification = '''
+- gate_turn.py --selftest (80 cases) and --check, pico_upstream_programs.py --selftest (495 arms): rc 0
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+- not run: the unit gates:baselines itself; the files outside the old row, counted by the source, are 426 of the 427 told
+'''
+carry = '''
+- None.
+'''
