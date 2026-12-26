@@ -5539,6 +5539,75 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8045": {
+      "decision_summary": "The history a liveliness subscriber is handed is asked for by the facts its row keeps of its key. The walk over the tokens the session knows asked each token's key against the subscriber's by the two texts alone, and where the two are equal the answer is whether the text is a key, so the whole text was scanned again. The row was given that answer as the subscriber was declared, and the walk now asks with it, the peers' tokens and the session's own alike. A snapshot, whose key no row keeps, asks as before.",
+      "changes_bullets": [
+        "crates/wz-keyexpr-match: `AskedKey` is copied by value, made of a text and the facts known of it, and answers whether it meets another key",
+        "crates/wz-session-core/src/session_tables.rs: `EntityKey::asked`, and the walk of the tokens known takes the key asked",
+        "crates/wz-capi-coop/src/engine.rs, pinned.rs, router_role.rs: the history of a liveliness subscriber hands on the facts of its row, a snapshot its text",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 34 and the row of DRX-37"
+      ],
+      "verification_bullets": [
+        "On 7f0cb1637fb: the named tests of the area, cargo test -p wz-session-core --lib, all features, 634 ran, none failed; the same in the tx-lend-only form, 565 ran, none failed; cargo test -p wz-keyexpr-match --lib a_key_relates, 1 ran, none failed",
+        "On 7f0cb1637fb: cargo test -p wz-capi-coop --lib, the tests of liveliness, replay, the router, the peers' interests and the history: all features, 286 ran, none failed, 7 ignored; the default form, 21 ran, none failed; the one-thread form, 91 ran, none failed",
+        "On 7f0cb1637fb: clippy --all-targets with warnings denied, exit 0: wz-keyexpr-match, wz-session-core and wz-capi-coop each in the default form and the last two with all features, wz-capi-coop in the one-thread form",
+        "On 58b0e6d5810, which adds one line to deploy/ssot_census.toml: the static gates and the landing preflight, exit 0",
+        "Not run: the tests again on 58b0e6d5810; its image size; the instructions and the cache misses of the step; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the step are not measured",
+        "No test of the engine proves that it hands the facts of the row and not those read again: the test of the tables proves the row's facts are what the walk is given",
+        "The four images of this step were still being sized when this was written; the numbers go into the next round of this lane"
+      ]
+    },
+    "Round 8046": {
+      "decision_summary": "The leg ledger's own test held that a leg at a width is said as it ends, before a slower one declared ahead of it, by a slow leg that slept 0.3 s. On a machine busy with the other gates the slow one ended first and the static gates were red after a landing that touched none of it. The order now comes from what the ledger holds to: a leg declared after the quick one starts only once the quick one's end is said, and leaves the mark the slow leg waits for. The wait is bounded, so a ledger that never says it is red and does not hang.",
+      "changes_bullets": [
+        "scripts/run-ci.sh: the ledger's test at a width orders its legs by a mark and not by a sleep; the two legs that meet wait by the same helper, for a minute at most in place of ten seconds"
+      ],
+      "verification_bullets": [
+        "The landing preflight's --tip: exit 0 on the tip.",
+        "Read, not reproduced: the red's text ends where only this case cuts what it was given, before the slow leg's first word, so the quick leg had not yet been said when the slow one ended.",
+        "shellcheck of scripts/run-ci.sh at the warning level says what it said of main and nothing more.",
+        "Not run: the ledger's test itself, a part of the static gates that a lane does not run by hand; the static gates after the landing run it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8047": {
+      "decision_summary": "An input a lane reads and its key does not hold was found only when that input moved between two runs of the lane. A night now traces some of the lane steps it runs anyway: each runs under strace in its own step, and every tracked file it opened that its key does not hold is a red of that step, naming the file. No lane runs that would not have run.",
+      "changes_bullets": [
+        "The plan of a night names the lane steps to trace: at most a quarter of the steps that run, those whose key moved first",
+        "A unit with a red on record is not traced, nor one whose job has no room for three times its last recorded time",
+        "traced_lane.py runs a drawn lane under strace, hands the trace to the judge, and runs a lane that failed under the tracer again without one",
+        "A unit that could not be measured keeps its own verdict and is named with the reason in the job's summary",
+        "The judge reads a run of one part by that part's key, and a whole run of a parted lane by every part's",
+        "The record of a run keeps the seconds of each step and of its job, by which the next plan knows what has room",
+        "Every job of a lane step hands the plan's draw on, which the check of the plan's guards holds",
+        "Layer C1st runs the tracer's own probe, on the machine, beside its selftest"
+      ],
+      "verification_bullets": [
+        "The selftests of the three changed modules pass: traced_lane 13, lane_input_closure 11, lane_verdicts 130",
+        "lane_verdicts --check passes on the branch before its last merge of main, run through bx",
+        "The static gates, the four gates of wz-verify allowed to a lane and the landing preflight pass",
+        "No lane was traced: the tracer's probe and every hosted run are the lanes' own"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Every hosted key moves once, because each job's env is in its key: the first run after the landing reuses no hosted verdict",
+        "The first night records times and traces nothing",
+        "A lane that calls sudo and Layer C1st are not measured; a clean trace over a warm cargo cache does not prove a key whole"
+      ]
     }
   },
   "inventory_entries": {
