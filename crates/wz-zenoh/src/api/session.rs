@@ -54,7 +54,7 @@ use crate::api::cancellation::CancellationToken;
 #[cfg(feature = "declaration-watch")]
 use crate::api::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatchBuilder};
 #[cfg(feature = "unstable")]
-use crate::api::info::{Face, FaceLedger, FaceSink, Link, LinkEvent, Transport, TransportEvent};
+use crate::api::info::{Face, FaceSink, Link, LinkEvent, Transport, TransportEvent};
 #[cfg(feature = "unstable")]
 use crate::api::sample::SourceInfo;
 #[cfg(feature = "unstable")]
@@ -549,7 +549,7 @@ impl Engine {
     }
 
     #[cfg(feature = "unstable")]
-    fn watch_faces(&self, _sink: FaceSink) -> ZResult<u64> {
+    fn watch_faces(&self, _sink: FaceSink, _history: bool) -> ZResult<u64> {
         match *self {}
     }
 
@@ -840,8 +840,8 @@ impl Engine {
     }
 
     #[cfg(feature = "unstable")]
-    fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
-        self.coop().watch_faces(sink)
+    fn watch_faces(&self, sink: FaceSink, history: bool) -> ZResult<u64> {
+        self.coop().watch_faces(sink, history)
     }
 
     #[cfg(feature = "unstable")]
@@ -1733,17 +1733,19 @@ impl SessionInner {
     }
 
     /// Watch the faces of the engine for a listener, and record the watch so that a close lets go
-    /// of it. `sink` is told of the faces from now on; the id is of the watch.
+    /// of it. `sink` is told of the faces from now on, and with `history` first of those that stand;
+    /// the id is of the watch.
     #[cfg(feature = "unstable")]
     fn watch_faces_for(
         &self,
         listeners: &std::sync::Mutex<Vec<Id>>,
         sink: FaceSink,
+        history: bool,
     ) -> ZResult<Id> {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        let watch = self.engine.watch_faces(sink)?;
+        let watch = self.engine.watch_faces(sink, history)?;
         let Ok(id) = Id::try_from(watch) else {
             self.engine.unwatch_faces(watch);
             return Err(zerror!(
@@ -1777,36 +1779,19 @@ impl SessionInner {
             callback,
             _notifier: notifier,
         });
-        let told = delivery.clone();
-        let ledger = Arc::new(FaceLedger::<Transport>::new());
-        let kept = ledger.clone();
         let id = self.watch_faces_for(
             &self.transport_listeners,
-            Arc::new(move |kind, face| {
-                let reported = if kind == SampleKind::Put {
-                    kept.up(&face.transport)
-                } else {
-                    kept.down(&face.transport)
-                };
-                if reported {
-                    told.callback.call(TransportEvent {
+            Arc::new(move |kind, of_face, face| {
+                if of_face {
+                    delivery.callback.call(TransportEvent {
                         kind,
                         transport: face.transport.clone(),
                     })
                 }
             }),
+            history,
         )?;
         tracing::trace!("declare_transport_events_listener_inner() => {id}");
-        if history {
-            for face in self.engine.faces() {
-                if ledger.up(&face.transport) {
-                    delivery.callback.call(TransportEvent {
-                        kind: SampleKind::Put,
-                        transport: face.transport,
-                    });
-                }
-            }
-        }
         Ok(id)
     }
 
@@ -1825,42 +1810,22 @@ impl SessionInner {
             callback,
             _notifier: notifier,
         });
-        let told = delivery.clone();
-        let filter = transport.clone();
-        let ledger = Arc::new(FaceLedger::<Link>::new());
-        let kept = ledger.clone();
         let id = self.watch_faces_for(
             &self.link_listeners,
-            Arc::new(move |kind, face| {
-                if filter.as_ref().is_some_and(|t| !face.is_the_face_of(t)) {
+            Arc::new(move |kind, _, face| {
+                if transport.as_ref().is_some_and(|t| !face.is_the_face_of(t)) {
                     return;
                 }
                 for link in &face.links {
-                    let reported = if kind == SampleKind::Put {
-                        kept.up(link)
-                    } else {
-                        kept.down(link)
-                    };
-                    if reported {
-                        told.callback.call(LinkEvent {
-                            kind,
-                            link: link.clone(),
-                        });
-                    }
-                }
-            }),
-        )?;
-        tracing::trace!("declare_link_events_listener_inner() => {id}");
-        if history {
-            for link in self.links(transport.as_ref()) {
-                if ledger.up(&link) {
                     delivery.callback.call(LinkEvent {
-                        kind: SampleKind::Put,
-                        link,
+                        kind,
+                        link: link.clone(),
                     });
                 }
-            }
-        }
+            }),
+            history,
+        )?;
+        tracing::trace!("declare_link_events_listener_inner() => {id}");
         Ok(id)
     }
 

@@ -860,23 +860,19 @@ fn link_of(transport: &Transport, link: &LinkSnapshot) -> Option<Link> {
     })
 }
 
-/// `sink` as the sink of the engine's face watch: a face that comes up is a `Put` and one that
-/// goes down a `Delete`. A link of a face that stands is no face that came or went: the tokio
-/// engine tells none, and one told is passed over.
+/// `sink` as the sink of the engine's face watch: what comes up is a `Put` and what goes down a
+/// `Delete`.
 #[cfg(feature = "unstable")]
 pub(super) fn face_sink(sink: FaceSink) -> FaceEventSink {
     FaceEventSink::of_arc(Arc::new(
         move |event: FaceEventKind, snapshot: &FaceSnapshot| {
-            if !event.of_face() {
-                return;
-            }
             if let Some(face) = face_of(snapshot) {
                 let kind = if event.is_arrival() {
                     SampleKind::Put
                 } else {
                     SampleKind::Delete
                 };
-                sink(kind, &face);
+                sink(kind, event.of_face(), &face);
             }
         },
     ))
