@@ -690,7 +690,7 @@ unsafe fn lent_bytes<'a>(start: *const u8, len: usize) -> &'a [u8] {
 /// - One piece: `start` and the size, in the block it holds a share of, in its lender's bytes
 ///   ([`ByteBuf::lent`], [`ByteBuf::standing`]), or none. Every payload a door makes from the
 ///   caller's bytes, a received one and an empty one is this, as zenoh-pico's is one slice or none.
-/// - A chain ([`CHAIN`]): its block is its table ([`Block::table_for`]), a block of the payload
+/// - A chain ([`MARKED`]): its block is its table ([`Block::table_for`]), a block of the payload
 ///   pools holding the count of its pieces and the pieces, each a payload of one piece holding a
 ///   share of its own block. A writer's append moves a payload's pieces in
 ///   ([`ChainWriter::append`]), so three payloads appended are three pieces a program walks with
@@ -714,8 +714,8 @@ pub(crate) struct ByteBuf {
     /// chain. Read with the size and nothing else, so reading a piece has no branch on where it is
     /// held.
     start: NonNull<u8>,
-    /// How many bytes the payload is, with [`CHAIN`] set for a chain, or [`STANDING`] where it
-    /// holds no block and its bytes stand: shorter than the block's room for a payload made over a
+    /// How many bytes the payload is, [`MARKED`] where it is a chain or holds no block and its bytes
+    /// stand: shorter than the block's room for a payload made over a
     /// string, whose terminator it does not carry, and for a writer's, which grows into it.
     extent: usize,
     /// The block the payload holds a share of, let go with it: its bytes', or a chain's table; none
@@ -723,16 +723,25 @@ pub(crate) struct ByteBuf {
     block: Option<Block>,
 }
 
-/// Set in [`ByteBuf::extent`] of a chain, whose block is its table.
-const CHAIN: usize = 1 << (usize::BITS - 1);
+/// Set in [`ByteBuf::extent`] of a payload whose block, or whose want of one, says more than its
+/// words do. One that holds a block is a chain, the block its table; one that holds none reads bytes
+/// that stand for as long as any holder reads them ([`ByteBuf::standing`]), where a lent one's stand
+/// until it is let go of. A chain always holds its table, so the two never meet in one payload.
+const MARKED: usize = 1 << (usize::BITS - 1);
 
-/// Set in [`ByteBuf::extent`] of a payload that holds no block when its bytes stand for as long as
-/// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
-const STANDING: usize = 1 << (usize::BITS - 2);
+/// The most bytes a payload counts beside its mark: the most any object has (`isize::MAX`). A longer
+/// length is refused where one is given or counted: kept, its high bit would read as the mark.
+const LEN_MAX: usize = !MARKED;
 
-/// The most bytes a payload counts beside its marks, more than any object has. A longer length is
-/// refused where one is given: kept, its high bits would read as the marks.
-const LEN_MAX: usize = !(CHAIN | STANDING);
+/// The bytes of two runs counted together, each at most [`LEN_MAX`]; refused past it, which the
+/// pieces of a chain can come to though no object is as long, since many may read one block.
+fn counted(first: usize, second: usize) -> Result<usize, NoRoom> {
+    let sum = first.wrapping_add(second);
+    if sum > LEN_MAX {
+        return Err(NoRoom);
+    }
+    Ok(sum)
+}
 
 /// The bytes of a table's count word, after which its pieces lie.
 const WORD: usize = core::mem::size_of::<usize>();
@@ -944,7 +953,7 @@ impl ByteBuf {
     unsafe fn standing(start: NonNull<u8>, len: usize) -> Self {
         Self {
             start,
-            extent: len | STANDING,
+            extent: len | MARKED,
             block: None,
         }
     }
@@ -967,7 +976,7 @@ impl ByteBuf {
     /// bytes no deleter releases, so it stands.
     fn taken_over(mut self) -> Self {
         if self.block.is_none() {
-            self.extent |= STANDING;
+            self.extent |= MARKED;
         }
         self
     }
@@ -1030,7 +1039,7 @@ impl ByteBuf {
 
     /// How many bytes the payload is.
     fn size(&self) -> usize {
-        self.extent & !(CHAIN | STANDING)
+        self.extent & !MARKED
     }
 
     /// Read the payload's pieces in order with `reading`, until it is done: a chain's, or the one
@@ -1047,13 +1056,13 @@ impl ByteBuf {
 
     /// The table of a chain; none for a payload of one piece.
     fn table(&self) -> Option<&Block> {
-        self.block.as_ref().filter(|_| self.extent & CHAIN != 0)
+        self.block.as_ref().filter(|_| self.extent & MARKED != 0)
     }
 
     /// Whether the payload's bytes stand for as long as any holder reads them, with no block to
-    /// share ([`STANDING`]).
+    /// share ([`MARKED`]).
     fn stands(&self) -> bool {
-        self.extent & STANDING != 0
+        self.block.is_none() && self.extent & MARKED != 0
     }
 
     /// The bytes of a payload of one piece.
@@ -1134,7 +1143,7 @@ impl ByteBuf {
             self.table().is_none() || self.piece_bufs().len() > 1,
             "a payload's table holds two pieces or more"
         );
-        (self.extent & CHAIN == 0).then(|| self.one())
+        self.table().is_none().then(|| self.one())
     }
 
     /// The bytes of a payload of one piece or none, for a test that reads one.
@@ -1283,7 +1292,7 @@ impl ByteBuf {
             unsafe { table.take_in(0, self)? };
             *self = Self {
                 start: NonNull::dangling(),
-                extent: size | CHAIN,
+                extent: size | MARKED,
                 block: Some(table),
             };
         }
@@ -1381,7 +1390,7 @@ impl ChainWriter {
             return Ok(());
         }
         let before = self.chain.size();
-        let size = before.checked_add(bytes.len()).ok_or(NoRoom)?;
+        let size = counted(before, bytes.len())?;
         let (room, mut rest) = (self.room, bytes);
         while !rest.is_empty() {
             let take = self.own_room().min(rest.len());
@@ -1402,7 +1411,7 @@ impl ChainWriter {
             rest = later;
         }
         if self.chain.table().is_some() {
-            self.chain.extent = size | CHAIN;
+            self.chain.extent = size | MARKED;
         }
         Ok(())
     }
@@ -1452,7 +1461,7 @@ impl ChainWriter {
                     end.extent = end.extent.wrapping_sub(sum.wrapping_sub(size));
                     table.let_go_past(kept);
                 }
-                self.chain.extent = size | CHAIN;
+                self.chain.extent = size | MARKED;
             }
             Some(_) => {}
             None => {
@@ -1532,7 +1541,7 @@ impl ChainWriter {
         if had == 0 {
             self.chain = other;
         } else {
-            let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
+            let size = counted(self.chain.size(), other.size())?;
             let want = had.checked_add(brought).ok_or(NoRoom)?;
             let table = self.chain.own_table(want)?;
             // SAFETY: the table is this holder's alone, with room for `want` pieces; refused, the
@@ -1542,7 +1551,7 @@ impl ChainWriter {
                 unsafe { table.let_go_past(had) };
                 return Err(NoRoom);
             }
-            self.chain.extent = size | CHAIN;
+            self.chain.extent = size | MARKED;
         }
         self.room = CLOSED;
         Ok(())
@@ -3513,7 +3522,8 @@ pub(crate) mod block_tests {
     /// they lie, and a writer it is appended to holds them as a piece of its own that reads them
     /// where they lie, after the writer's bytes or alone; none of them taken is an empty payload
     /// of no block. CONTROL: the same bytes with a deleter are a block's. Turned red by a door
-    /// taking a block for them, by a clone that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
+    /// taking a block for them, by a clone that copies them, or by a chain's readers
+    /// reading the mark they stand by as a chain's.
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
         let text = c"standing";
@@ -4058,7 +4068,7 @@ pub(crate) mod block_tests {
             table.pieces_at().add(1).write(ByteBuf::lent(b"fg"));
             table.count_word().write(2);
         }
-        chain.extent = 4 | CHAIN;
+        chain.extent = 4 | MARKED;
         let first = |chain: &ByteBuf| chain.piece_bufs().first().map_or(0, ByteBuf::holders);
         assert_eq!(
             first(&chain),
@@ -5298,8 +5308,9 @@ mod slice_from_tests {
     }
 
     /// A length no object has is refused by every door that would count it, the value left null and
-    /// the buffer handed with a deleter let go of once; the longest a payload counts is kept whole.
-    /// Turned red by a length kept with its high bits read as the payload's marks.
+    /// the buffer handed with a deleter let go of once; the longest a payload counts, the longest an
+    /// object has, is kept whole, and so is its clone. Turned red by a length kept with its high bit
+    /// read as the payload's mark, or by a mark that takes a length an object may have.
     #[test]
     fn a_length_past_what_a_payload_counts_is_refused() {
         use crate::platform::z_bytes_from_buf;
@@ -5339,13 +5350,40 @@ mod slice_from_tests {
                 assert!(!z_internal_slice_check(&slice), "nor a slice");
             }
         }
+        assert_eq!(LEN_MAX, isize::MAX as usize);
         let mut bytes = z_owned_bytes_t::null_value();
+        let mut clone = z_owned_bytes_t::null_value();
         // SAFETY: as above; nothing reads the bytes, whose length alone is asked.
         unsafe {
             assert_eq!(z_bytes_from_buf(&mut bytes, at, LEN_MAX, None, none), Z_OK);
-            assert_eq!(z_bytes_len(z_bytes_loan(&bytes)), LEN_MAX);
-            z_bytes_drop(z_bytes_move(&mut bytes));
+            assert_eq!(z_bytes_clone(&mut clone, z_bytes_loan(&bytes)), Z_OK);
+            for made in [&mut bytes, &mut clone] {
+                assert_eq!(z_bytes_len(z_bytes_loan(made)), LEN_MAX);
+                z_bytes_drop(z_bytes_move(made));
+            }
         }
+    }
+
+    /// A chain is refused past the bytes a payload counts, the writer left as it was, though none of
+    /// its pieces is: pieces that read one buffer sum past any object. The CONTROL is the append
+    /// that reaches the bound. Turned red by a sum whose high bit is kept as the payload's mark,
+    /// whose length is then another's.
+    #[test]
+    fn a_chain_past_what_a_payload_counts_is_refused() {
+        let source = *b"abc";
+        // SAFETY: the bytes past the array's are read by nobody: lengths alone are asked.
+        let standing = |len| unsafe { ByteBuf::standing(NonNull::from(&source).cast(), len) };
+        let mut writer = ChainWriter::new();
+        writer.append(standing(LEN_MAX - 3)).expect("the one piece");
+        writer
+            .append(standing(3))
+            .expect("CONTROL: the bound itself");
+        assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
+        assert!(writer.append(standing(1)).is_err());
+        assert!(writer.append(standing(LEN_MAX)).is_err());
+        assert!(writer.write_all(b"a").is_err());
+        assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
+        assert_eq!(writer.piece(1), Some(&b"abc"[..]));
     }
 
     /// A payload that takes over a slice or a string made with no deleter reads the caller's buffer
@@ -5645,7 +5683,7 @@ mod slice_from_tests {
         let text = c"abc";
         let at = text.as_ptr().cast::<u8>();
         let none = core::ptr::null_mut();
-        let whole = (Z_OK, [at as usize, 3 | STANDING, 0, 0]);
+        let whole = (Z_OK, [at as usize, 3 | MARKED, 0, 0]);
         let refused = (Z_ERR_NULL, [0; 4]);
         // SAFETY: each place is null or an owned payload's four words, aligned as they are
         // (asserted beside `ByteBuf`); the text outlives every value made over it, and a payload that
@@ -5675,7 +5713,7 @@ mod slice_from_tests {
             let (answer, empty) = made(|out| bytes_from_static_buf(out, null, 0));
             assert_eq!(answer, Z_OK, "CONTROL: a null buffer of no bytes is empty");
             assert_ne!(empty[0], 0, "a payload, not a null value");
-            assert_eq!(empty[1..], [STANDING, 0, 0]);
+            assert_eq!(empty[1..], [MARKED, 0, 0]);
 
             let nowhere = core::ptr::null_mut();
             assert_eq!(bytes_from_static_buf(nowhere, at, 3), Z_ERR_NULL);
