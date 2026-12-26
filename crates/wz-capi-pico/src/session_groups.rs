@@ -208,6 +208,10 @@ pub(crate) struct StatedGroups {
 }
 
 impl StatedGroups {
+    /// No row.
+    #[cfg(feature = "config-document")]
+    pub(crate) const NONE: Self = Self { rows: Vec::new() };
+
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
     /// held. `Z_ERR_CONFIG_FAILED_INSERT` when it replaces none and the rows are full or the heap
     /// has no room, the rows as they were.
