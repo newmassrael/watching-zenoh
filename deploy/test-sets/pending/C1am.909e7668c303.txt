@@ -1,0 +1,16 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_bare_name_ends_at_the_first_byte_that_is_none_of_its_own" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_bare_name_holds_the_identifier_bytes_and_no_other" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_byte_is_consumed_where_it_is_a_character_of_its_own" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_member_is_read_to_where_its_value_begins" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_number_is_read_to_its_last_part_or_refused_where_it_begins" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_run_ends_at_the_first_byte_that_stops_it" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_string_is_its_own_text_unless_it_holds_an_escape" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_string_is_refused_at_the_escape_or_the_end_it_stops_at" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::a_text_to_match_takes_room_only_where_it_holds_an_escape" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::since_is_the_text_read_from_an_earlier_place" = ""
+"C1AM json5_lex no-alloc :: wz-session-core|src/lib.rs|json5_lex::tests::trivia_is_passed_over_whole_and_an_open_comment_refused_where_it_opens" = ""

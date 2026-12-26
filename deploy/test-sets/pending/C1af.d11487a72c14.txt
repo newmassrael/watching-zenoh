@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1af shm +codec-push :: wz-session-core|src/lib.rs|extshm::tests::fsm::a_handoff_shared_with_a_registry_stays_the_links_to_acknowledge_through" = ""
+"C1af shm +dissect :: wz-session-core|src/lib.rs|extshm::tests::fsm::a_handoff_shared_with_a_registry_stays_the_links_to_acknowledge_through" = ""

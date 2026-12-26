@@ -1,0 +1,6 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bm quic_listen_cert under transport-link-quic :: wz-capi-pico|tests/system/main.rs|files::quic_listen_cert::z_open_listen_quic_with_cert_config_binds" = ""

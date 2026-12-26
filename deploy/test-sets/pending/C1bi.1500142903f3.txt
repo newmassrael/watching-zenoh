@@ -1,0 +1,9 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|runtime_impl::tests::a_take_that_does_not_wait_is_refused_a_held_value" = ""
+"C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::lock_order::tests::a_lock_the_runtime_makes_is_classed_by_its_makers_caller" = ""
+"C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::lock_order::tests::a_turn_beside_this_thread_is_refused_a_lock_it_keeps" = ""
+"C1bi runtime qos :: wz-runtime-tokio|src/lib.rs|sync::stand_in::tests::a_wait_ends_by_a_notice_on_its_own_variable_or_by_its_limit" = ""
