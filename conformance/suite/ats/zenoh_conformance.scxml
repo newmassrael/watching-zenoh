@@ -55,6 +55,9 @@
   <sce:import kind="test-case" src="cases/tp_frag_9.scxml" as="TpFrag9"/>
   <sce:import kind="test-case" src="cases/tp_frag_10.scxml" as="TpFrag10"/>
   <sce:import kind="test-case" src="cases/tp_frag_11.scxml" as="TpFrag11"/>
+  <sce:import kind="test-case" src="cases/tp_frag_12.scxml" as="TpFrag12"/>
+  <sce:import kind="test-case" src="cases/tp_frag_13.scxml" as="TpFrag13"/>
+  <sce:import kind="test-case" src="cases/tp_frag_14.scxml" as="TpFrag14"/>
   <sce:import kind="test-case" src="cases/tp_join_1.scxml" as="TpJoin1"/>
   <sce:import kind="test-case" src="cases/tp_join_2.scxml" as="TpJoin2"/>
   <sce:import kind="test-case" src="cases/tp_push_1.scxml" as="TpPush1"/>
@@ -162,6 +165,9 @@
   <sce:execute test-case="TpFrag9" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, t-patch)"/>
   <sce:execute test-case="TpFrag10" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, t-qos)"/>
   <sce:execute test-case="TpFrag11" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, t-qos)"/>
+  <sce:execute test-case="TpFrag12" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, t-qos)"/>
+  <sce:execute test-case="TpFrag13" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpFrag14" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpJoin1" guard="60s" requires="t-mcast"/>
   <sce:execute test-case="TpJoin2" guard="60s" requires="t-mcast"/>
   <sce:execute test-case="TpPush1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
