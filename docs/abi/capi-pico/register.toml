@@ -2554,6 +2554,45 @@ zenoh-pico's open does, when the far end's answer to the handshake states a sequ
 resolution, a request id resolution or a batch size larger than the ones it was asked for.
 '''
 
+[[revision]]
+revision = 143
+major = 1
+records = ["pico-defect-defaults"]
+summary = '''
+Four policies are, where a program states none of them, at the value that keeps what the protocol or
+zenoh-pico's own documentation promises, and no longer at zenoh-pico's own.
+`close-tells-peers` is `on`: z_close tells the peer of each link with a Close before it lets the link
+go, so the peer ends the session at once.
+`handshake-cookie` is `drawn`: a session that accepts sends a cookie drawn for the link and opens only
+to the peer that echoes it.
+`fragment-first-after-gap` is `restart`: a message whose first fragment follows a lost one is read,
+where it was dropped with the message the loss broke.
+`reply-ext-chain` is `read-past`: a Reply that carries an extension the library does not know, and
+that is not mandatory, is given to the query, where it was refused and its link closed.
+The profiles `standard` and `extended` state the same four values.
+A change of meaning, approved by the owner, 2026-12-24: the owner ruled that a defect of zenoh-pico is not to be followed, and each of the four values left is one. The approval is of what a session does where its program states no value, and of nothing else.
+'''
+
+[[revision]]
+revision = 144
+major = 1
+records = ["retire-reply-ext-chain", "session-rules-values"]
+summary = '''
+The session policy `reply-ext-chain` is retired, and its values `read-past` and `refuse` with it: every
+session reads past an extension of a Reply that is not mandatory. A program that states the policy by
+name, through zext_config_set_policy or in a config document, is answered as for any policy the library
+does not know, Z_ERR_CONFIG_INVALID_VALUE, whichever value it states, and the config is left as it was.
+Its name is never given to another policy.
+A change of meaning, approved by the owner, 2026-12-26: the owner approved taking the policy reply-ext-chain and its value refuse out of the public C interface, and that alone: a session that refused such a Reply closed a link the protocol keeps, and the one value left chooses nothing.
+
+A build without the capability `zenoh-session-rules` refuses two values it took when they were its
+defaults: `drop` of the policy `fragment-first-after-gap` and `refuse` of `reply-ext-chain`. Stated by
+name, through zext_config_set_policy or in a config document, each is answered
+Z_ERR_CONFIG_INVALID_VALUE, and the config is left as it was. A build with the capability takes `drop`
+of `fragment-first-after-gap` as before.
+A change of meaning, approved by the owner, 2026-12-26: the owner approved that a build without the session rules refuses drop and refuse, and that alone. Such a build holds one value of each rule, which is its default, and the default left zenoh-pico's own.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
