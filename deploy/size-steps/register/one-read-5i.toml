@@ -13,6 +13,8 @@ owner = "rx-session-1223"
 # and 32 to 34 are left. The body that holds the bytes, the one that lets go of them and the one the program hands
 # them by are not touched.
 # It holds what one-read-5g asked: the receive loop of a get below the 1,430 instructions of the bodies it replaced.
-deletes = ["LinkSession::take_input_now's loop", "FaceRx::take_held", "FaceRx::leaves_record", "FaceRx::holds_input", "TakeRest::holds_input", "LinkSession::end_unit", "LinkSession::let_go", "LinkRecord::let_go"]
-adds = ["TakeEnd", "FaceRx::take", "FaceRx::runs", "FaceRx::over", "LinkSession::over", "LinkRecord::over"]
+# Measured at 1a444016368, before the row's turn took the hand over: a message with threads 20 instructions fewer, with
+# one thread 27; the frame under a Query's callback 272 B deeper, which this step takes back.
+deletes = ["FaceRead::walk_beside_through", "LinkSession::take_input_now's loop", "FaceRx::take_held", "FaceRx::leaves_record", "FaceRx::holds_input", "TakeRest::holds_input", "LinkSession::end_unit", "LinkSession::let_go", "LinkRecord::let_go"]
+adds = ["WalkBeside", "TakeEnd", "FaceRx::take", "FaceRx::runs", "FaceRx::over", "LinkSession::over", "LinkRecord::over"]
 after = ["one-read-5f2"]

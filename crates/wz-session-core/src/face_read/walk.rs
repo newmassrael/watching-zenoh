@@ -16,6 +16,7 @@
 #[cfg(feature = "session-unicast")]
 use crate::drive::LentDatagram;
 use crate::driver_loop::EventSink;
+use core::hint::cold_path;
 
 /// What a walk of what a face's link holds is handed. A datagram its owner read and hands the
 /// walk is walked apart ([`FaceRead::walk_handed`]), by a receive that can walk one
@@ -31,7 +32,7 @@ pub enum ReadInput {
     Due,
 }
 
-/// What a walk run through another's hand walks ([`FaceRead::walk_beside_through`]): an input of
+/// What a step of a walk beside its receive walks ([`WalkBeside::step`]): an input of
 /// the face's, or, for a face whose input is held back (a router that does not read the face until
 /// what it fed is sent), its own time served alone, no unit of what the link holds taken.
 #[derive(Clone, Copy)]
@@ -75,8 +76,8 @@ pub enum TakeEnd {
     /// A unit, its records handed.
     Unit,
     /// A unit walked to a record its sink left in a place of its own ([`EventSink::ask_place`]),
-    /// which the walk has handed ([`EventSink::hand_asked`]) with no frame of the take under the
-    /// program. The next take reads on from there.
+    /// which is handed ([`EventSink::hand_asked`]) with no frame of the walk under the program
+    /// (`WalkBeside::hand_left`). The next take reads on from there.
     Record,
 }
 
@@ -254,7 +255,14 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// of every other face of the session, for as long as it sends. A run that took nothing serves
     /// the session, which tells it of a link that is gone.
     pub fn walk<H: EventSink>(&mut self, input: ReadInput, now_ms: u64, hand: &mut H) -> Walked {
-        walk_rx(&mut self.rx, &mut self.taken, input, now_ms, hand)
+        let mut left = None;
+        loop {
+            let (rx, taken) = (&mut self.rx, &mut self.taken);
+            if let Some(walked) = walk_rx(rx, taken, &mut left, input, now_ms, hand) {
+                return walked;
+            }
+            hand.hand_asked();
+        }
     }
 
     /// The face's own time served alone at `now_ms`, nothing of what the link holds taken: its
@@ -266,61 +274,103 @@ impl<R: FaceRx, B> FaceRead<R, B> {
 }
 
 impl<R, B> FaceRead<R, B> {
-    /// `input` walked by the receive `rx` makes of the read's own, with the hand `hand` makes of
-    /// what is owned beside the receive: an input of the face's as [`Self::walk`] walks it, or the
-    /// face's own time served alone. A receive that judges its peer by what the face's row keeps
-    /// of it is made here of the read's receive and that, lent for the walk alone. What the walk
-    /// came to, the hand let go of once it is over, after the receive; `None`, with nothing
-    /// walked, where `hand` makes none.
+    /// A walk by the receive `rx` makes of the read's own, with the hand `hand` makes of what is
+    /// owned beside the receive. A receive that judges its peer by what the face's row keeps of it is
+    /// made here of the read's receive and that, lent for the walk alone.
+    #[inline(always)]
     pub fn walk_beside<'s, X: FaceRx, H: EventSink>(
         &'s mut self,
-        input: ThroughInput,
-        now_ms: u64,
         rx: impl FnOnce(&'s mut R) -> X,
         hand: impl FnOnce(&'s mut B) -> Option<H>,
-    ) -> Option<Walked> {
-        let Self {
-            rx: own,
-            beside,
-            taken,
-        } = self;
-        // Used and let go of where it is made: handed on by value, it lies once more in the frame
-        // every record of the walk is handed under.
-        let mut hand = hand(beside);
-        let hand = hand.as_mut()?;
-        let mut rx = rx(own);
-        Some(through_rx(&mut rx, taken, input, now_ms, hand))
+    ) -> WalkBeside<'s, X, H> {
+        WalkBeside {
+            hand: hand(&mut self.beside),
+            rx: rx(&mut self.rx),
+            taken: &mut self.taken,
+            left: None,
+        }
+    }
+}
+
+/// A walk whose hand is made beside its receive (`FaceRead::walk_beside`), kept by the caller of its
+/// steps. A step ends at a record the hand left in a place of its own ([`Self::leaves_record`]): the
+/// caller has it handed ([`Self::hand_left`]) and steps on, so what the program does in it runs on
+/// the caller's frame and on none of the step's, the deepest of a read.
+pub struct WalkBeside<'s, X, H> {
+    rx: X,
+    hand: Option<H>,
+    taken: &'s mut usize,
+    left: Option<Left>,
+}
+
+impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
+    /// `input` walked at `now_ms`, or on from the record the last step ended at: an input of the
+    /// face's as [`FaceRead::walk`] walks it, or the face's own time served alone. What the walk came
+    /// to; `None`, with nothing walked, where no hand was made, and where it ended at a record
+    /// ([`Self::leaves_record`]).
+    #[inline(always)]
+    pub fn step(&mut self, input: ThroughInput, now_ms: u64) -> Option<Walked> {
+        let hand = self.hand.as_mut()?;
+        through_rx(
+            &mut self.rx,
+            self.taken,
+            &mut self.left,
+            input,
+            now_ms,
+            hand,
+        )
     }
 
-    /// [`Self::walk_beside`] with the walk run by `through`, which is handed the hand made and the
-    /// walk, to run with a hand of its own wrapped around that one: what an engine calls for a face
-    /// whose records a router reads (the router's read of the face takes the session's hand and
-    /// hands the walk its own). `None`, with nothing walked, where no hand is made or `through`
-    /// runs no walk; where it runs several, what the last came to, the hand let go of as
-    /// [`Self::walk_beside`] lets go of it.
-    pub fn walk_beside_through<'s, X: FaceRx, H: EventSink>(
-        &'s mut self,
+    /// [`Self::step`] run by `through`, which is handed the hand made and the walk, to run with a hand
+    /// of its own wrapped around that one: what an engine calls for a face whose records a router
+    /// reads (the router's read of the face takes the session's hand and hands the walk its own).
+    /// `None` where `through` runs no walk as well; where it runs several, what the last came to.
+    #[inline(always)]
+    pub fn step_through(
+        &mut self,
         input: ThroughInput,
         now_ms: u64,
-        rx: impl FnOnce(&'s mut R) -> X,
-        hand: impl FnOnce(&'s mut B) -> Option<H>,
         through: impl FnOnce(&mut H, &mut dyn FnMut(&mut dyn EventSink)),
     ) -> Option<Walked> {
         let Self {
-            rx: own,
-            beside,
+            rx,
+            hand,
             taken,
+            left,
         } = self;
-        let mut hand = hand(beside);
         let hand = hand.as_mut()?;
-        let mut rx = rx(own);
         let mut walked = None;
         through(hand, &mut |around| {
             let around = &mut Around(around);
-            walked = Some(through_rx(&mut rx, &mut *taken, input, now_ms, around));
+            walked = through_rx(rx, taken, left, input, now_ms, around);
         });
         walked
     }
+
+    /// Whether the last step ended at a record its hand left, to be handed before the next.
+    #[inline(always)]
+    pub fn leaves_record(&self) -> bool {
+        self.left.is_some()
+    }
+
+    /// Hand the record the last step ended at ([`EventSink::hand_asked`]).
+    #[inline(always)]
+    pub fn hand_left(&mut self) {
+        if let Some(hand) = &mut self.hand {
+            hand.hand_asked();
+        }
+    }
+}
+
+/// Where a walk ended at a record its hand left (`run_rx`), for the step that goes on from there.
+#[derive(Clone, Copy)]
+struct Left {
+    /// The units the walk took.
+    run: usize,
+    /// The session stood before the walk.
+    stood: bool,
+    /// The face's time came, and is not served yet.
+    due: bool,
 }
 
 #[cfg(feature = "session-unicast")]
@@ -340,7 +390,7 @@ impl<R: HandedRx, B> FaceRead<R, B> {
     }
 }
 
-/// The hand a walk run through another's is handed (`FaceRead::walk_beside_through`), as the walk
+/// The hand a walk run through another's is handed (`WalkBeside::step_through`), as the walk
 /// reads it, and the one a link's timers tell (`transport_timers::TransportTimers::fire_due`): every
 /// call is that hand's own, so what it answers is what the walk reads.
 pub(crate) struct Around<'a, S: EventSink + ?Sized>(pub(crate) &'a mut S);
@@ -464,13 +514,17 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
 fn through_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
+    left: &mut Option<Left>,
     input: ThroughInput,
     now_ms: u64,
     hand: &mut H,
-) -> Walked {
+) -> Option<Walked> {
     match input {
-        ThroughInput::Walk(input) => walk_rx(rx, taken, input, now_ms, hand),
-        ThroughInput::Serve => serve_rx(rx, now_ms, hand),
+        ThroughInput::Walk(input) => walk_rx(rx, taken, left, input, now_ms, hand),
+        ThroughInput::Serve => {
+            cold_path();
+            Some(serve_rx(rx, now_ms, hand))
+        }
     }
 }
 
@@ -491,17 +545,19 @@ fn serve_rx<R: FaceRx, H: EventSink>(rx: &mut R, now_ms: u64, hand: &mut H) -> W
 
 /// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
 /// `hand`, each unit taken counted in `taken`, and the walk ended
-/// ([`FaceRx::end`]).
+/// ([`FaceRx::end`]). `None` where it ended at a record `hand` left, with where it did in `left`,
+/// which the call after the record is handed goes on from.
 fn walk_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
+    left: &mut Option<Left>,
     input: ReadInput,
     now_ms: u64,
     hand: &mut H,
-) -> Walked {
-    let walked = run_rx(rx, taken, input, now_ms, hand);
+) -> Option<Walked> {
+    let walked = run_rx(rx, taken, left, input, now_ms, hand)?;
     rx.end(hand);
-    walked
+    Some(walked)
 }
 
 /// The units of [`walk_rx`]'s walk, up to its end: the one loop of a face's read, a unit a turn.
@@ -525,60 +581,77 @@ fn walk_rx<R: FaceRx, H: EventSink>(
 fn run_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
+    left: &mut Option<Left>,
     input: ReadInput,
     now_ms: u64,
     hand: &mut H,
-) -> Walked {
-    // Read before the walk: a link the walk establishes is brought up by the next look at its
-    // life, before which nothing behind its handshake is read.
-    // A link whose session stands completed its handshake, and is asked nothing more.
-    let stood = rx.stands();
-    let settled = stood || rx.established();
-    let mut due = matches!(input, ReadInput::Due);
-    if due {
-        rx.begin(now_ms, hand);
-    }
-    let mut run = 0_usize;
-    let walked = loop {
-        if stood {
-            rx.runs(true, hand);
-        }
-        // Whether the link's session stands past the units taken, as it stood before the walk: the
-        // unit that takes it out (the peer's Close) is the last of its run.
-        let mut stands = stood;
-        let took = loop {
-            let took = rx.take(now_ms, run != 0, hand);
-            if matches!(took, TakeEnd::Nothing) {
-                break took;
-            }
-            run = run.wrapping_add(1);
-            stands = stands && rx.stands();
-            if matches!(took, TakeEnd::Record) || due || !stands || run >= R::RUN {
-                break took;
-            }
+) -> Option<Walked> {
+    let (stood, settled, mut due, mut run);
+    let mut handed = left.is_some();
+    if let Some(at) = *left {
+        *left = None;
+        // A record comes past a handshake that is over.
+        (stood, settled, due, run) = (at.stood, true, at.due, at.run);
+    } else {
+        // Read before the walk: a link the walk establishes is brought up by the next look at its
+        // life, before which nothing behind its handshake is read.
+        // A link whose session stands completed its handshake, and is asked nothing more.
+        stood = rx.stands();
+        settled = stood || {
+            cold_path();
+            rx.established()
         };
-        if stood {
-            rx.runs(false, hand);
+        due = matches!(input, ReadInput::Due);
+        run = 0_usize;
+        if due {
+            cold_path();
+            rx.begin(now_ms, hand);
         }
-        // A record the take left is handed before anything else is read or served, and what the
-        // program did in it may have ended the session.
-        let left = matches!(took, TakeEnd::Record);
-        if left {
-            hand.hand_asked();
+    }
+    let walked = loop {
+        // Whether the link's session stands past the units taken, as it stood before the walk: the
+        // unit that takes it out (the peer's Close) is the last of its run. A record the last step
+        // left was handed since, before anything else is read or served, and what the program did in
+        // it may have ended the session.
+        let mut stands = stood;
+        let mut ended = false;
+        let past_record = core::mem::take(&mut handed);
+        if past_record {
             stands = stands && rx.stands();
-        }
-        let goes_on = run < R::RUN && !matches!(took, TakeEnd::Nothing);
-        if run != 0 && stands && !due {
-            if left && goes_on && hand.reads_on() {
-                continue;
+        } else {
+            if stood {
+                rx.runs(true, hand);
             }
-            break if rx.over() {
-                Walked::Held
-            } else {
-                Walked::Done
+            let took = loop {
+                let took = rx.take(now_ms, run != 0, hand);
+                if matches!(took, TakeEnd::Nothing) {
+                    break took;
+                }
+                run = run.wrapping_add(1);
+                stands = stands && rx.stands();
+                if matches!(took, TakeEnd::Record) || due || !stands || run >= R::RUN {
+                    break took;
+                }
             };
+            if stood {
+                rx.runs(false, hand);
+            }
+            if matches!(took, TakeEnd::Record) {
+                *left = Some(Left { run, stood, due });
+                return None;
+            }
+            ended = matches!(took, TakeEnd::Nothing);
+        }
+        let goes_on = run < R::RUN && !ended;
+        let undue = run != 0 && stands && !due;
+        if undue && past_record && goes_on && hand.reads_on() {
+            continue;
         }
         let more = rx.over();
+        if undue {
+            break if more { Walked::Held } else { Walked::Done };
+        }
+        cold_path();
         // A unit that completed the link's handshake is served after it, at the walk's reading: the
         // handshake's deadline goes and the lease's and keep-alive's are read from the
         // establishment, which the session stamped by its own reading as it took the unit; a
@@ -607,7 +680,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
         due = false;
     };
     *taken = taken.wrapping_add(run);
-    walked
+    Some(walked)
 }
 
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
@@ -778,6 +851,23 @@ mod tests {
         fn takes_units(&mut self, _begun: bool) {}
     }
 
+    /// `walk_rx` to the walk's end, each record left handed.
+    fn walk_whole<R: FaceRx, H: EventSink>(
+        rx: &mut R,
+        taken: &mut usize,
+        input: ReadInput,
+        now_ms: u64,
+        hand: &mut H,
+    ) -> Walked {
+        let mut left = None;
+        loop {
+            if let Some(walked) = walk_rx(rx, taken, &mut left, input, now_ms, hand) {
+                return walked;
+            }
+            hand.hand_asked();
+        }
+    }
+
     /// The unit that ends the session, the peer's Close, is the last of its walk: what the link holds
     /// behind it stays in the link, and the session is served at once, which ends it. Turned red by a
     /// run whose units do not ask whether the session still stands (`run_rx`).
@@ -808,8 +898,10 @@ mod tests {
 
     /// A record a take leaves is handed before the session is served or the link read again, the unit
     /// it lies in the receive's until then: the walk lets go of it past the hand alone, and where the
-    /// hand reads no further. Turned red by a walk that serves, takes or lets go of the unit with a
-    /// record left (`TakeEnd::Record`), or that hands one where none was left.
+    /// hand reads no further. A caller that steps the walk itself has the record handed past the step.
+    /// Turned red by a walk that serves, takes or lets go of the unit with a record left
+    /// (`TakeEnd::Record`), that hands one where none was left, by a step that hands its own, and by
+    /// one that goes on as a walk begun anew (`Left`).
     #[test]
     fn a_record_a_take_leaves_is_handed_before_anything_else() {
         type Told = core::cell::RefCell<Vec<&'static str>>;
@@ -885,6 +977,35 @@ mod tests {
             (Walked::Done, vec!["take", "over", "serve", "end"]),
             "CONTROL: a take that left none"
         );
+        // The same walk stepped by a caller that has each record handed past its step.
+        let told = Told::default();
+        let mut read = FaceRead::new(
+            Leaving {
+                told: &told,
+                records: 2,
+                left: false,
+            },
+            (),
+        );
+        let mut walk = read.walk_beside(|rx| rx, |()| Some(Handing(&told, true)));
+        let walked = loop {
+            let walked = walk.step(ThroughInput::Walk(ReadInput::Due), 0);
+            told.borrow_mut().push("out");
+            if !walk.leaves_record() {
+                break walked;
+            }
+            assert_eq!(walked, None, "a walk that ended at a record is not over");
+            walk.hand_left();
+        };
+        assert_eq!(walked, Some(Walked::Done));
+        assert_eq!(
+            told.take(),
+            [
+                "take", "out", "hand", "over", "serve", "take", "out", "hand", "take", "over",
+                "end", "out"
+            ]
+        );
+        assert_eq!(read.taken(), 2, "each unit counted once");
     }
 
     /// Turned red by a run that reads past the unit of a link still in its handshake.
@@ -1024,7 +1145,7 @@ mod tests {
             let mut hand = Hand::default();
             let mut taken = 0;
             assert_eq!(
-                walk_rx(&mut rx, &mut taken, input, 7, &mut hand),
+                walk_whole(&mut rx, &mut taken, input, 7, &mut hand),
                 Walked::Held
             );
             assert_eq!(
@@ -1037,7 +1158,7 @@ mod tests {
         let mut hand = Hand::default();
         let mut taken = 0;
         assert_eq!(
-            walk_rx(&mut rx, &mut taken, ReadInput::Resume, 7, &mut hand),
+            walk_whole(&mut rx, &mut taken, ReadInput::Resume, 7, &mut hand),
             Walked::Done
         );
         assert_eq!(
@@ -1250,7 +1371,8 @@ mod tests {
                             let want_walked =
                                 flagged_walk(&mut want, &mut want_taken, due, 7, &mut hand);
                             let mut hand = Hand { handed: 0, closed };
-                            let got_walked = walk_rx(&mut got, &mut got_taken, input, 7, &mut hand);
+                            let got_walked =
+                                walk_whole(&mut got, &mut got_taken, input, 7, &mut hand);
                             assert_eq!(got_walked, want_walked, "{case:?}");
                             assert_eq!(got_taken, want_taken, "{case:?}");
                             assert_eq!(got.steps(), want.steps(), "{case:?}");
@@ -1269,13 +1391,8 @@ mod tests {
     fn a_serving_walk_takes_no_unit_and_serves_the_session() {
         let mut read = FaceRead::new(Rx::holding(3, true), Some(0_usize));
         let serve = |read: &mut FaceRead<Rx, Option<usize>>| {
-            read.walk_beside_through(
-                ThroughInput::Serve,
-                0,
-                |rx| rx,
-                |count| count.as_mut().map(Tally),
-                |hand, step| step(hand),
-            )
+            read.walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+                .step_through(ThroughInput::Serve, 0, |hand, step| step(hand))
         };
         assert_eq!(serve(&mut read), Some(Walked::Held));
         assert_eq!(read.taken(), 0, "no unit of what the link holds");
@@ -1293,12 +1410,8 @@ mod tests {
     fn a_serving_walk_with_the_reads_own_hand_takes_no_unit() {
         let mut read = FaceRead::new(Rx::holding(3, true), Some(0_usize));
         let serve = |read: &mut FaceRead<Rx, Option<usize>>| {
-            read.walk_beside(
-                ThroughInput::Serve,
-                0,
-                |rx| rx,
-                |count| count.as_mut().map(Tally),
-            )
+            read.walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+                .step(ThroughInput::Serve, 0)
         };
         assert_eq!(serve(&mut read), Some(Walked::Held));
         assert_eq!(read.taken(), 0, "no unit of what the link holds");
@@ -1794,13 +1907,14 @@ mod tests {
             })
         };
         assert_eq!(
-            read.walk_beside(resume, 0, |rx| rx, hand),
+            read.walk_beside(|rx| rx, hand).step(resume, 0),
             Some(Walked::Done)
         );
         assert_eq!(told.take(), Some(2));
         read.rx_mut().held = 1;
         assert_eq!(
-            read.walk_beside_through(resume, 0, |rx| rx, hand, |hand, step| step(hand)),
+            read.walk_beside(|rx| rx, hand)
+                .step_through(resume, 0, |hand, step| step(hand)),
             Some(Walked::Done)
         );
         assert_eq!(told.take(), Some(1));
@@ -1813,12 +1927,8 @@ mod tests {
     fn an_owned_read_makes_its_hand_of_what_lies_beside_it() {
         let mut read = FaceRead::new(Rx::holding(2, true), Some(0_usize));
         assert_eq!(
-            read.walk_beside(
-                ThroughInput::Walk(ReadInput::Resume),
-                0,
-                |rx| rx,
-                |count| count.as_mut().map(Tally)
-            ),
+            read.walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+                .step(ThroughInput::Walk(ReadInput::Resume), 0),
             Some(Walked::Done)
         );
         assert_eq!(read.taken(), 2);
@@ -1826,12 +1936,8 @@ mod tests {
         read.rx_mut().held = 1;
         *read.beside_mut() = None;
         assert_eq!(
-            read.walk_beside(
-                ThroughInput::Walk(ReadInput::Resume),
-                0,
-                |rx| rx,
-                |count| count.as_mut().map(Tally)
-            ),
+            read.walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+                .step(ThroughInput::Walk(ReadInput::Resume), 0),
             None,
             "no hand, no walk"
         );
@@ -1840,12 +1946,8 @@ mod tests {
         rx.held = 0;
         *count = Some(0);
         assert_eq!(
-            read.walk_beside(
-                ThroughInput::Walk(ReadInput::Resume),
-                0,
-                |rx| rx,
-                |count| count.as_mut().map(Tally)
-            ),
+            read.walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+                .step(ThroughInput::Walk(ReadInput::Resume), 0),
             Some(Walked::Done)
         );
         assert_eq!(read.rx().served, 1, "a walk that took nothing served");
@@ -1880,29 +1982,20 @@ mod tests {
 
         let mut read = FaceRead::new(Rx::holding(3, true), Some(0_usize));
         let mut seen = 0;
-        let walked = read.walk_beside_through(
-            ThroughInput::Walk(ReadInput::Resume),
-            0,
-            |rx| rx,
-            |count| count.as_mut().map(Tally),
-            |host, step| {
+        let walked = read
+            .walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+            .step_through(ThroughInput::Walk(ReadInput::Resume), 0, |host, step| {
                 let mut wrap = Wrap { host, seen: 0 };
                 step(&mut wrap);
                 seen = wrap.seen;
-            },
-        );
+            });
         assert_eq!(walked, Some(Walked::Held), "the units not read stay held");
         assert_eq!(read.taken(), 1, "the wrapping hand reads no further unit");
         assert_eq!(seen, 1, "the unit went through the wrapping hand");
         assert_eq!(*read.beside(), Some(1), "and on to the session's hand");
         assert_eq!(
-            read.walk_beside_through(
-                ThroughInput::Walk(ReadInput::Resume),
-                0,
-                |rx| rx,
-                |count| count.as_mut().map(Tally),
-                |_, _| {}
-            ),
+            read.walk_beside(|rx| rx, |count| count.as_mut().map(Tally))
+                .step_through(ThroughInput::Walk(ReadInput::Resume), 0, |_, _| {}),
             None,
             "CONTROL: no walk run, none walked"
         );

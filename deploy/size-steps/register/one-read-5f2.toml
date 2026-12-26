@@ -13,4 +13,5 @@ owner = "rx-session-1223"
 # links opened at once, one thread: 6 lines read for the first time fewer, about 450 bytes of pump's code.
 deletes = ["Session::links_tell", "LinkWaits::holds", "LinkHolds", "ReaderOwn::asks_links", "SessionWaits::UNTOLD", "Session::pump_wait's arms told and looks_anew"]
 adds = ["Session::look_stands"]
+measured = ["nostd=+0", "pdef=-16", "api=+0", "ship=+48"]
 after = ["one-read-5f"]

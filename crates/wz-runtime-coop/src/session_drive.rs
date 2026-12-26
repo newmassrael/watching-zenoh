@@ -5176,6 +5176,7 @@ impl<
             None if !turn.ready() => return TakeEnd::Nothing,
             None => {
                 let Some(unit) = self.link.next_unit() else {
+                    core::hint::cold_path();
                     if let Some(cause) = self.link.lost() {
                         turn.lose(&mut self.engine, cause, on_event);
                     }

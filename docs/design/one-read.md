@@ -732,6 +732,12 @@ still told of a unit and asked for the next at once (`unit_after`), and still as
 | `FaceRx::holds_input`, `TakeRest::holds_input` | `FaceRx::over`, the link's last word or one ask |
 | `LinkSession::end_unit`, `let_go` of `LinkSession` and of `LinkRecord` | the front of `take_input_now` and `LinkSession::over` |
 | the sink told of a run by each take | the walk, once for a run (`FaceRx::runs`) |
+| `FaceRead::walk_beside_through` and the walk run whole inside `walk_read` | `WalkBeside`, stepped by the row's turn |
+
+A record a take leaves for the program is handed past the walk's frame. A walk that ends at one says so
+(`WalkBeside::leaves_record`), the row's turn has it handed (`WalkBeside::hand_left`) and steps the walk
+on from there (`Left`, the units counted and what the walk began by): a Query's callback answers inside the hand, the deepest a read goes, and the
+frame of the walk with the take in it (480 B with one thread, 560 B with more) is not under it.
 
 A session that ended at a unit is asked after each unit now and not after a run of them: nothing behind
 the peer's Close is read, where a take read on to what the link held behind it.
