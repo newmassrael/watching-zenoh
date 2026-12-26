@@ -354,7 +354,7 @@ fn an_on_use_session_tells_a_subscribers_key_before_it() {
 /// three key expressions, which an `on-use` link is told nothing of as its replay comes to them, take
 /// no turn. The CONTROL is that the peer reads nothing more once the clock stands. Turned red by a
 /// replay that spends a turn's burst on a change its link is told nothing of (`Wrote::Untold`,
-/// `OwedSend::told_nothing`), whose first turns tell the peer nothing.
+/// `replay::send_change`), whose first turns tell the peer nothing.
 #[test]
 fn a_paced_replay_spends_no_turn_on_a_key_an_on_use_link_is_not_told() {
     let (mut policy, limits) =
