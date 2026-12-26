@@ -514,9 +514,10 @@ impl<T> SharedClaim<T> {
     /// ([`Shared::retain_live`], [`SharedWeak::upgrade`]) is refused until then.
     ///
     /// # Safety
-    /// Called once. The holder is not cloned, dropped or read through until the holder
-    /// [`Self::written`] answers of this claim is handed to [`Shared::keep_promise`]; only the
-    /// address it names ([`Shared::as_ptr`]) is read.
+    /// Called once, of a claim of a place in counted memory, whose weak holders hold that memory and
+    /// may be taken of the holder at once. The holder is not cloned, dropped or read through until
+    /// the holder [`Self::written`] answers of this claim is handed to [`Shared::keep_promise`];
+    /// only the address it names ([`Shared::as_ptr`]) is read.
     pub unsafe fn promise(&self) -> Shared<T> {
         let value = self.value();
         // SAFETY: the claim's head is written and its count is as it was made, of the holder made

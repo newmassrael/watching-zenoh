@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A session's closed key set as its open resolved its `key-set` policy: the catalogue the ABI
-//! holds for it before the open (`Session::hold_key_set`) is the gate a local declaration is
+//! holds for it before the open (`Prepared::hold_key_set`) is the gate a local declaration is
 //! asked of once the open has installed it, a closed session holding none admits no key, and an
 //! open one admits every key whatever it holds. The keys are synthetic.
 
@@ -54,27 +54,21 @@ fn opened(
     };
     config
         .open_with(|input| {
-            Session::assemble(
-                sim.links(),
+            Session::prepare_at(
+                crate::MadeLinks(sim.links()),
                 sim.clock(),
                 sim.entropy(),
-                input,
-                policy,
+                input.written_at(&mut core::mem::MaybeUninit::uninit()),
+                &policy,
                 OpenKeyIds::none(),
                 storage,
             )
         })
-        .inspect(|engine| {
+        .map(|mut prepared| {
             if let Some(catalogue) = held {
-                assert!(
-                    engine.hold_key_set(catalogue),
-                    "the first catalogue is held"
-                );
-                assert!(
-                    !engine.hold_key_set(KeyCatalogue::EMPTY),
-                    "a second is refused and the first kept"
-                );
+                prepared.hold_key_set(catalogue);
             }
+            prepared.build().engine
         })
         .and_then(|engine| Session::open_assembled_until(engine, OpenUntil::DialBegun))
         .expect("the session opens")

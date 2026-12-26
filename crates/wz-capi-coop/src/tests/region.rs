@@ -170,6 +170,43 @@ fn the_build_of_a_prepared_session_takes_no_memory() {
     }
 }
 
+/// A session parked where it was prepared is held by nobody until it is built there, and is built of
+/// what its prepare was told: it waits for the start it was given, which opens its links, and its
+/// block goes back with its last holder. The memory and the heap are asked for nothing. Turned red
+/// by a promised holder counted before the build (the weak holder reaches an engine with no
+/// tables), by a parked place left with what lay there (the runtime made over it), or by a build
+/// that forgets what the prepared session's links wait for.
+#[test]
+fn a_parked_session_is_held_by_nobody_until_it_is_built_where_it_was_prepared() {
+    use super::{redial_heap::counted, CatchAll};
+    use crate::{AfterStart, OpenUntil};
+
+    for walked in [false, true] {
+        let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
+        let sim = Sim::new(0x5eed_9e72);
+        let _router = sim.stand_in(CatchAll::None);
+        let mut prepared = prepared_in(&sim, memory, walked);
+        prepared.hold_links_to_start(AfterStart::Open(OpenUntil::LinkUp));
+        // SAFETY: the holder is read through below only once the session is built, and is let go of
+        // after that; the weak holder is the one taken of it before.
+        let engine = unsafe { prepared.park() };
+        let weak = EngineHold::weak(&engine);
+        assert!(weak.hold().is_none(), "walked {walked}: not built");
+        // SAFETY: what `park` answered, handed once, by the one thread that has it.
+        let allocations = counted(|| unsafe { IpEngine::build_parked(&engine) });
+        assert_eq!(allocations, 0, "walked {walked}: the heap");
+        assert_eq!(memory.counts(), (1, 0), "walked {walked}: the memory");
+        assert!(weak.hold().is_some(), "CONTROL: walked {walked}: built");
+        assert!(engine.waits_for_start(), "walked {walked}: held back");
+        engine.start_held_links().expect("the session starts");
+        assert!(!engine.waits_for_start(), "walked {walked}: started");
+        drop(engine);
+        assert!(weak.hold().is_none(), "walked {walked}: one holder");
+        drop(weak);
+        assert_eq!(memory.counts(), (1, 1), "walked {walked}: given back once");
+    }
+}
+
 /// The allocator as a memory of pages, which gives its blocks zero and is asked for one ahead of an
 /// open's config, with room for one block at a time.
 #[cfg(wz_open_ahead)]
