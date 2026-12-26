@@ -1,0 +1,11 @@
+title = "a declaration read against no filter where none was ever made"
+design = "docs/size/steps/decl-receive.md"
+section = "29"
+status = "withdrawn"
+reason = "measured on both threadings before it was landed, and no case fell: one thread in the default form, 16 cases rose by 2 to 6 instructions an operation; several threads in the named profile, +483 in all. The estimate was of the image alone, and that the callback is entered with no filter ever made was read off the source: the one-session declarations stand beside a filter, so the count is past its start and the comparison is added to the call"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-30"]
+estimate = [-16, 32]
+deletes = ["the call of the match, a walk of no filter and no held-back key, where a session made none"]

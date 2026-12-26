@@ -1691,3 +1691,24 @@ the call's answer; the end of the operation writes only what a link had no room 
 Bodies deleted: `hand_declared` and the asking half of `tell_faces_owed`. No memory changes.
 
 The step itself is not measured.
+
+## 29. A declaration read against no filter where none was ever made: DRX-31, withdrawn
+
+For every subscriber and queryable a peer declares, the session asks through a thin callback whether the key meets one of
+its own write filters or a key held back for a match. The step answered off the count of those filters' moves
+(`FilterMoves`) where none was ever made, and did not enter the callback.
+
+It was measured on both threadings before it was landed, and no case fell:
+
+| form | cases that fell | cases that rose | by how much |
+|---|---:|---:|---|
+| one thread, default | 0 | 16 | +2 to +6 instructions an operation, all of them with one session or an open |
+| several threads, the named profile | 0 | declarations and undeclarations of one session, opens, recovery, liveliness queries | +5 to +40 an operation, +483 in all |
+
+Before the step only its image was estimated, -16 to +32 bytes. That the callback is entered with no filter ever made was
+read off the source and the size of the callback, 526 bytes, and not off a table of what a case runs. The one-session
+declarations of a subscriber stand beside a filter: `write_verdicts_at` runs 322 instructions there and 83 where no
+filter stands. So the count is not at its start, the callback runs as before and the comparison is added. Why the opens
+rose is not known: no table of theirs by function was made.
+
+No body would have been deleted. Nothing of it is in the tree.
