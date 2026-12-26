@@ -8666,6 +8666,7 @@ mod link_slots {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_test_support::stall::until;
     use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -8680,7 +8681,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, GROUP};
+    use super::{member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -8786,7 +8787,7 @@ mod link_slots {
                 )
                 .expect("a session whose policy admits a set publishes on it");
         }
-        eventually(
+        until(
             "the publish on every link to be sent on both groups",
             || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
         );
@@ -8887,7 +8888,7 @@ mod link_slots {
         };
         subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
-        eventually(
+        until(
             "the subscriber on every link to be announced on both groups",
             || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
         );
@@ -8899,6 +8900,74 @@ mod link_slots {
             !sent.on(SECOND, b"demo/slots/limited"),
             "the second group is the next slot"
         );
+        SessionDrive::close(&*engine);
+    }
+
+    /// Each other kind the session announces on a group goes by its set as a subscriber does: a
+    /// token and a queryable limited to the first group slot are announced on the first group
+    /// alone. The CONTROL is the one of each kind on every link, declared after it, announced on
+    /// both groups. Turned red by a kind told to every group whatever its set
+    /// (`Replays::announce`), or to none of them.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn a_token_and_a_queryable_on_the_first_group_slot_are_announced_on_that_group_alone() {
+        use wz_capi_port::{ListenerAsk, QueryableSink};
+
+        let (engine, sent) = open_on_two_groups();
+        let token_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the session declares the token on its set");
+        };
+        let queryable_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(|_, _, _| {}),
+                    ),
+                )
+                .expect("the session declares the queryable on its set");
+        };
+        token_on("demo/slots/token/limited", slots([FIRST]));
+        token_on("demo/slots/token/every", LinkRestriction::Any);
+        queryable_on("demo/slots/queryable/limited", slots([FIRST]));
+        queryable_on("demo/slots/queryable/every", LinkRestriction::Any);
+        for (limited, every) in [
+            (
+                &b"demo/slots/token/limited"[..],
+                &b"demo/slots/token/every"[..],
+            ),
+            (
+                &b"demo/slots/queryable/limited"[..],
+                &b"demo/slots/queryable/every"[..],
+            ),
+        ] {
+            until(
+                "the one on every link to be announced on both groups",
+                || sent.on(GROUP, every) && sent.on(SECOND, every),
+            );
+            assert!(
+                sent.on(GROUP, limited),
+                "the first group slot is the first group"
+            );
+            assert!(
+                !sent.on(SECOND, limited),
+                "the second group is the next slot"
+            );
+        }
         SessionDrive::close(&*engine);
     }
 }
