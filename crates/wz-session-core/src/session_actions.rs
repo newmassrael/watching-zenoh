@@ -4468,8 +4468,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
                 <= core::mem::size_of::<T>().saturating_add(32)
         );
         let from = core::mem::offset_of!(Self, params);
-        let past = from + core::mem::size_of::<KernelInit<R>>();
-        (from, past, core::mem::size_of::<Self>() - past)
+        let past = from.saturating_add(core::mem::size_of::<KernelInit<R>>());
+        (
+            from,
+            past,
+            core::mem::size_of::<Self>().saturating_sub(past),
+        )
     };
 
     /// # Safety
