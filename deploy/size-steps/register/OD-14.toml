@@ -1,7 +1,9 @@
 title = "an open asks a config once whether it states a table"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.11"
-status = "not-started"
+status = "branch"
+branch = "open-stated-once-1226"
+change = "I7fc00631bc69cff4ba6490b3dcc6566b242cd114"
 families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"

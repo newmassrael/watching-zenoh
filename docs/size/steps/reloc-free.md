@@ -1384,7 +1384,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-15)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-20)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1401,9 +1401,10 @@ the whole line is gone.
   place in the table and an offset in the text (8 B), and the listener entries one checked slice
   read again where they are written. `apply_document` 2,208 B to about 320.
 - **OD-9, the assembly without what the build prepares.** A policy value's name is compared with
-  those of its length only (300), the kind of a session is told by the schemes the insert read
-  (343), `assemble_read` hands the build what it holds rather than copy it (300, and 336 B of its
-  frame), and a config let go drops what it filled (300). It repays what OD-5 and OD-6 added.
+  those of its length only (300), the config's dials are counted once and only where the kind reads
+  them, and a config let go drops what it filled (300). What `assemble_read` hands the build is
+  written in the session's own place by the build's lane, which counts its 300 and the 336 B of
+  frame; the images OD-5 and OD-6 added go with that hand-over, not here.
 - **OD-10, a row of a key list read by the shape of the row before.** The names of a row and their
   order are the same in each row: their bytes are compared at once, and a row that differs is read
   as now, so the grammar stays. About 3,000 of a first session's 24 rows. Built with the
@@ -1424,6 +1425,23 @@ the whole line is gone.
 - **OD-15, an endpoint read in one pass.** Nine bodies walk the text of an endpoint again and again,
   55 lines (M): one pass writes its scheme, its address, its port and where its options lie, about
   20 (E). The old bodies go with their last callers.
+- **OD-16, the pools' layout read where it lies.** `Reserved::lay` copies the build's plan, a
+  constant, into the head of the region, 24 code lines and 18 data lines of a process's first
+  session (M). The head keeps the plan's address, and the C locale is made by the first door that
+  reads a number.
+- **OD-17, an unstated limit is not written.** The numbers of a config's limits are read only under
+  the bit that says each was stated, so a config that states none writes the bits alone: 114
+  instructions of a prepare, the set zeroed as the config is made and again as its document is read.
+- **OD-18, the plan of the build's own policies as a constant** is the build's lane's, counted there.
+- **OD-19, the assembly's two halves run one after the other.** The config's half makes the
+  engine's input and the links' parts in the open's room and returns; the engine's half prepares
+  the session and makes its handle. The open's deepest chain in one thread is 3,144 B (M) with
+  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E).
+- **OD-20, one loop over the document's one table.** The table names what each member is read into,
+  but eight members open their own object, find their own names and step over their own commas. A
+  row of the table says the value's form and its place, and one loop writes it there. The document
+  is 240 code lines of a first session's prepare under a profile (M), about 111 so (E). The grammar
+  and the refusals stay.
 
 ### 7.4 The rest of the cell, by owner
 

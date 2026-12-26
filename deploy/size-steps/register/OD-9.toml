@@ -1,12 +1,14 @@
-title = "the assembly hands the build what it holds"
+title = "a config is read and let go without what it does not state"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.11"
-status = "not-started"
+status = "branch"
+branch = "open-stated-once-1226"
+change = "I797182139da1bb6c018d82116f12141c90b8ed70"
 families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"
-# It repays what OD-5 and OD-6 added: nostd 356, pdef 272, api 240 and ship 328 at least. About
-# 1,243 instructions of a prepare and 336 B of the open's deepest stack, estimated.
-estimate = [-600, -356]
-deletes = ["seeming_kind's second reading of the locators", "ValueNames::place_of_bytes over names of every length", "assemble_read's copies of what the build reads"]
+# About 640 instructions of a prepare, estimated. The images OD-5 and OD-6 added are repaid by
+# the hand-over to the build, the build's lane's step.
+estimate = [-600, 0]
+deletes = ["ValueNames::place_of_bytes over names of every length", "the second count of a config's dials", "the letting go of a table no config made"]
 after = ["OD-6"]
