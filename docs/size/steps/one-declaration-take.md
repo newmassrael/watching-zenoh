@@ -47,7 +47,7 @@ The bar is 2,987, so about 200 is to spare (E), which is thin: it is judged by a
 | ODT-3 | a free slot hung on the free list to be taken off it; the walk of the key rows a number is made by | `add_free_span_slot` |
 | ODT-4 | four layers of the door, each with a copy of what is asked; a row written by one body in each table | `door::declare_on`, `door::declare_read`, `SessionTables::write_listener`, `SessionTables::put_entity_filter` |
 | ODT-5 | the rows of each table counted in the body that writes one; a kind's bound judged by a body for the queryables and by one for the rest | `SessionTables::entity_room`, `SessionTables::subscriber_kind_room`, `SessionTables::queryables_room`, `session_tables::quota_room` |
-| ODT-6 | the ask of an entity held in the door and once more in the body of a composite's part | `door::declare_part` |
+| ODT-6 | the engine, the policy, the role, the rule and the owner handed for each part of a composite, all read of its one session | none: `door::declare_part` stays, and why is below |
 
 **ODT-1.** Whether the session's link is lost is asked at the start of the take that writes the row, and
 the key is lent to the handle's row by the owner the declaration states. An option that is refused is
@@ -92,6 +92,17 @@ so that the telling does not stand on what the row was worked out in; the tables
 it was built and measured, and what the decision captures is then laid out in memory and read back, which
 costs more than the call it saves.
 
-**ODT-6.** A composite reads the session and the key before its first part, so its parts are declared by a
-body that is handed both. It asks what the door asks of a lone entity, and only the two images that hold
-composites carry it. The door's body is to declare a part too, handed what it has read already.
+**ODT-6.** A composite reads the session before its first part, so its parts are declared by a body apart
+from the door's. Every part was handed the engine, the policy of its key, the role, whether it is told
+on the caller's key and the owner of its loan, each read of the session or of the part's kind. The body
+reads them now, of the one session it is handed. No composite but the advanced subscriber has a key the
+program declared, so the others hand none.
+
+ship is 280 bytes smaller and api 24; nostd and pdef, which hold no composite, are the same to the byte.
+Static RAM 0. api and ship still owe 272 and 128 of what ODT-4 cost them. 148 of api's stand in the
+declaration of a matching listener, which no other image grew by, and are not read yet.
+
+The door's body declaring a part too, which was this step as it was planned, was built and measured: api
+grew by 416. The door read a part's values out of memory beside its own, 461 bytes more for the 462 of
+the two bodies that went, and each composite laid them out for it, 57 to 142 more apiece. One body called
+by both would be 89 bytes smaller (ODT-4 found it so) and put a call back on every lone declaration.
