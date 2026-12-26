@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix. A field of a test socket in the send place's tests is read only in a build with transport-fragmentation, so clippy with warnings denied stops at dead code in every wz-session-core form without it. The field carries the feature of its one reader. No product line changes.
+'''
+changes = '''
+- crates/wz-session-core/src/send_place.rs: the test socket's reads_no_markers is there only with transport-fragmentation
+'''
+verification = '''
+- Clippy with warnings denied on bde92186a53: wz-session-core in the router form with every target, which stopped on this field before
+- The land preflight passes over main f29ba67c8b3
+- Images: not measured, the change is in a test module
+- Not run: tests, since no test's body changed
+'''
+carry = '''
+- None.
+'''
