@@ -125,5 +125,6 @@ purposes = [
     "TP-ROUTE-5",
     "TP-ROUTE-6",
     "TP-ROUTE-7",
+    "TP-ROUTE-8",
 ]
 guard = "60s"
