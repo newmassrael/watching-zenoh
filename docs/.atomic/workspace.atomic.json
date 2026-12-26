@@ -15123,6 +15123,63 @@
       "carry_forward_bullets": [
         "The stack chains named, fan and built of a session on this tip: no more than 3,592, 3,752 and 3,544 bytes"
       ]
+    },
+    "Round 7994": {
+      "decision_summary": "The C program that counts what the pico C ABI allocates after an open asked its listener's lists of peers and of routers whether a dialler was still linked. Those lists name no client since z_info_peers_zid was held to peers, so the listener took its last client for gone and closed, and that client's remaining puts were refused. The program now counts the transports the session holds, which a client's link is one of.",
+      "changes_bullets": [
+        "wz-capi-pico, tests/c/pico_no_heap_after_open.c: linked() counts what z_info_transports hands its callback",
+        "every other test and bench that reads the two lists was read: each asks a dialling session, or a listener whose diallers open as peers, or a group's members, so none counts a client"
+      ],
+      "verification_bullets": [
+        "land_preflight.py --tip on this tip: exit 0; prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "not run on this tip: the program itself, which Layer C1nh and the Windows package test build and run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the program stands on the host's sockets and clock still: its waits are bounded by the host's time"
+      ]
+    },
+    "Round 7995": {
+      "decision_summary": "A declaration a program makes is told to each face with fewer bodies. The change a face is told was copied out of the answer of the session's tables; it is now read where they answered it. The body that hands a declared row to its operation is laid out where the row is announced and no longer called for each row. The question at each end of an operation, whether any face is still owed something, is asked where it stands and calls nothing when the answer is no; the body that writes what is owed runs only when there is something to write. What a call promises stands: a declaration is written under the call that made it, and a link's refusal is that call's answer.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs: the change a face is told is read by reference; `hand_declared` is laid out in its callers",
+        "crates/wz-capi-coop/src/engine.rs: `tell_faces_owed` asks without a call; `write_faces_owed` writes what is owed",
+        "scripts/host-bench/op_stages.tsv: the row of the stage names `write_faces_owed`",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 28 and the row of the step"
+      ],
+      "verification_bullets": [
+        "On 29c3206c03b: cargo test -p wz-capi-coop --lib, all features, 1149 ran, none failed; the default form, 253 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 309 ran, none failed; the one-thread form, 384 ran, none failed; with WZ_COOP_VALUE_LOCKS=off, 249 ran, none failed",
+        "On 29c3206c03b: clippy --all-targets of wz-capi-coop with warnings denied, default, all features and the one-thread form, exit 0",
+        "On 29c3206c03b: the static gates and the landing preflight, exit 0",
+        "Image size against da8726c649a, the last step and this one together: nostd +0 flash and +0 RAM, pdef +0 and +0",
+        "Not run: the api and ship images, still being sized; the instructions and the cache misses of the step; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the step are not measured",
+        "The four images were still being sized when this was written; the numbers go into the next round of this lane",
+        "A declaration still runs more instructions than the target; the next step hands what a call read once on as a value"
+      ]
+    },
+    "Round 7996": {
+      "decision_summary": "Three more scenes are held to both pico libraries. Two are defects of zenoh-pico that wz does not have: a Fragment that comes twice ends its session, where zenoh passes over the second; and the InitAck of its listening peer says that extensions follow, and ends, where the node that asked offered none. In the third the two agree: a put of a peer that has no session with anyone answers Z_OK.",
+      "changes_bullets": [
+        "z_declare_subscriber 0 scene-fragment-twice, z_open 0 scene-init-ack-no-extension and z_put 0 scene-peer-no-link are rows of the table of cells",
+        "the missing-fragment test holds the length of the sample handed over, so the two puts are told apart"
+      ],
+      "verification_bullets": [
+        "3 ignored system tests, each against both libraries; clippy: wz-integration-tests default; forms not run: the others"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh-pico's header promises 0 for a put that succeeds and says nothing of a link that is not there, so the third row states no promise"
+      ]
     }
   },
   "inventory_entries": {
