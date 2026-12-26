@@ -67,7 +67,7 @@ use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 #[cfg(feature = "query")]
 use super::pinned::GetHand;
-use super::pinned::Walk;
+use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
@@ -1839,7 +1839,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     keyexpr: &keyexpr,
                     token_id,
                 };
-                self.call_pinned(&mut calls, true, &mut Walk::Token(sample, None), false);
+                self.call_pinned(
+                    &mut calls,
+                    FirstPin::Made(true),
+                    &mut Walk::Token(sample, None),
+                    false,
+                );
             });
     }
 
@@ -2123,7 +2128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.call_pinned(
                 &mut calls,
-                true,
+                FirstPin::Made(true),
                 &mut Walk::Sample(&record, &mut fan),
                 false,
             );

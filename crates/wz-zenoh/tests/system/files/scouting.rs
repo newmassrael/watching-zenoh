@@ -19,7 +19,7 @@
 // upstream has no file of them, and none of them is upstream's.
 
 //! A scout and the node that answers it, on a group of the host's loopback: who answers and where it
-//! listens, that the scout asks again, and that it ends where it is stopped, on either engine. The
+//! listens, that the scout asks again, and that it ends where it is stopped. The
 //! windows a scout waits in are read on a clock the test moves in `wz-capi-coop`
 //! (`scout/survey_tests.rs`).
 

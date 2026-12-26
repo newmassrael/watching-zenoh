@@ -67,8 +67,7 @@ pub(crate) mod queryable;
     any(test, feature = "test-support"),
     feature = "app-transport",
     feature = "program-driver",
-    feature = "time-base",
-    not(feature = "engine-tokio")
+    feature = "time-base"
 ))]
 pub(crate) mod sim_world;
 // R3706: the sample's remaining user, the reply, is slice Z3; until it lands the constructor from a
@@ -82,7 +81,7 @@ pub(crate) mod sample;
 pub(crate) mod key_expr;
 // The watch of the receive runtime, whose workers call the callbacks of the cooperative engine's
 // sessions on a POSIX host.
-#[cfg(all(unix, feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(all(unix, feature = "engine-coop"))]
 pub(crate) mod receive_watch;
 pub(crate) mod scouting;
 #[cfg(feature = "shared-memory")]

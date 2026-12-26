@@ -458,6 +458,13 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     # --ignored; the leg of the target runs the test beside it.
     "wz-capi-pico|allocations_after_open_are_counted_per_operation_family|\
 Layer C1nh's measurement of a process's allocations, run by it with --ignored; this table never passes --ignored"
+    # Two group links on one port (`multicast::tests`, needs `group-destinations`): `#[ignore]`
+    # because a group's datagram needs a multicast route, so a leg that listed these two alone
+    # would run none. Layer M runs them in the network it makes, with --ignored.
+    "wz-runtime-posix|multicast::tests::two_group_links_on_one_port_read_their_own_groups_alone|\
+a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
+    "wz-runtime-posix|multicast::tests::two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing|\
+a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
 )
 
 if [[ ${#LEGS[@]} -eq 0 ]]; then

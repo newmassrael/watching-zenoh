@@ -276,6 +276,7 @@
 "api-compat-pico wz-integration-tests/tests/system/files/pico_option_defaults_twice_and_diff.rs::every_options_default_writes_the_values_the_real_pico_writes" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_owned_gravestone_twice_and_diff.rs::every_owned_type_on_wz_capi_pico_follows_the_move_rule_as_real_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone" = ""
+"api-compat-pico wz-integration-tests/tests/system/files/pico_query_target_twice_and_diff.rs::a_gets_consolidation_reaches_the_peer_as_each_library_numbers_it" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_query_target_twice_and_diff.rs::a_gets_target_reaches_the_peer_as_each_library_writes_it" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_redeclared_id_twice_and_diff.rs::an_id_declared_again_leaves_its_first_key_on_wz" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_refused_values_twice_and_diff.rs::a_refused_value_is_null_on_wz_and_as_the_program_left_it_on_zenoh_pico" = ""
