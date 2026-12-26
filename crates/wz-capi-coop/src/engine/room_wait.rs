@@ -353,8 +353,8 @@ impl SendWait {
     }
 
     /// The message's deadline under the session's queue `conf`, lease `lease_ms` and keep-alive
-    /// `keep_alive`, paced by `pace`, before any of its wait is spent or any fragment of it left: a blocking
-    /// message's whole wait bounded by what the lease leaves its KeepAlive
+    /// `keep_alive`, paced by `pace`, before any of its wait is spent or any fragment of it left:
+    /// a blocking message's whole wait bounded by what the lease leaves its KeepAlive
     /// (`super::blocking_wait_us`), its no-progress window as `conf` names it.
     #[cfg(wz_send_waits)]
     fn deadline(
@@ -1161,6 +1161,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 mod tests {
     use super::{LegFate, SendWait, Spending};
     use wz_session_core::limits::SessionLimits;
+    use wz_session_core::policy::KeepAlivePace::Tick;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{KeepAliveConf, TxQueueConf};
 
@@ -1195,7 +1196,7 @@ mod tests {
     /// A blocking send's wait under a window of 500 us, read at the first pass that found no room
     /// at 10 us, as `until_room` reads it.
     fn windowed(wait: &SendWait) -> Spending {
-        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000, &PICO), 10);
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000, &PICO, Tick), 10);
         spending.after_pass(10, wait);
         spending
     }
@@ -1346,7 +1347,7 @@ mod tests {
     fn a_wait_to_the_end_ends_only_a_lease_after_the_last_fragment_left() {
         let wait = SendWait::of(false);
         wait.go_to_the_end();
-        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO), 0);
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO, Tick), 0);
         for (sent, at) in [(1, 50_000), (2, 100_000), (3, 150_000)] {
             wait.kept(Some(sent - 1), Some(sent));
             spending.after_pass(at, &wait);
@@ -1372,7 +1373,7 @@ mod tests {
         assert!(!wait.turned_to_the_end());
         wait.go_to_the_end();
         assert!(wait.turned_to_the_end());
-        let spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO), 5_000);
+        let spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO, Tick), 5_000);
         assert_eq!(spending.left_us(), 60_000, "a whole lease");
         assert!(!wait.turned_to_the_end(), "read once");
     }
@@ -1384,18 +1385,22 @@ mod tests {
     #[cfg(feature = "push")]
     #[test]
     fn a_wait_without_the_window_is_the_whole_wait_or_the_drop_wait() {
+        use wz_session_core::policy::KeepAlivePace::AfterLastSend;
+
         let blocking = SendWait::of(false);
-        let whole = Spending::new(blocking.deadline(&queue(None), 60_000, &PICO), 0);
+        let whole = Spending::new(blocking.deadline(&queue(None), 60_000, &PICO, Tick), 0);
         assert_eq!(whole.left_us(), 2_000);
-        let leased = Spending::new(blocking.deadline(&queue(None), 3, &PICO), 0);
+        let leased = [Tick, AfterLastSend].map(|pace| {
+            Spending::new(blocking.deadline(&queue(None), 3, &PICO, pace), 0).left_us()
+        });
         assert_eq!(
-            leased.left_us(),
-            1_000,
-            "what a lease of 3 ms leaves past two keep-alives bounds the wait"
+            leased,
+            [1_000, 2_000],
+            "what a lease of 3 ms leaves past the silence of each pace bounds the wait"
         );
 
         let droppable = SendWait::of(true);
-        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000, &PICO), 0);
+        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000, &PICO, Tick), 0);
         drop.after_pass(0, &droppable);
         assert_eq!(drop.left_us(), 100, "the window bounds no droppable wait");
         droppable.kept(None, Some(1));
