@@ -277,14 +277,6 @@ impl zext_object_pool_counts_t {
             cancellation_tokens: (self.struct_size
                 >= offset_of!(Self, cancellation_tokens).saturating_add(WORD_BYTES))
             .then_some(self.cancellation_tokens),
-            // The library's own, which a program states no count of.
-            #[cfg(all(
-                feature = "config-document",
-                feature = "shared-key-ids",
-                feature = "os-host",
-                any(unix, windows)
-            ))]
-            dictionaries: 0,
         }
     }
 }
@@ -674,13 +666,6 @@ mod tests {
                 advanced_publishers: 0,
                 advanced_subscribers: 0,
                 cancellation_tokens: Some(24),
-                #[cfg(all(
-                    feature = "config-document",
-                    feature = "shared-key-ids",
-                    feature = "os-host",
-                    any(unix, windows)
-                ))]
-                dictionaries: 0,
             }
         );
     }

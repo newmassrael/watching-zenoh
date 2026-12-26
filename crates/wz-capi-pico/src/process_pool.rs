@@ -209,15 +209,6 @@ pub(crate) struct Counts {
     /// had a pool.
     #[cfg(feature = "object-pool")]
     pub(crate) cancellation_tokens: Option<usize>,
-    /// Dictionaries of key ids a document states: the library's own, which no door of a program
-    /// states a count of.
-    #[cfg(all(
-        feature = "config-document",
-        feature = "shared-key-ids",
-        feature = "os-host",
-        any(unix, windows)
-    ))]
-    pub(crate) dictionaries: usize,
 }
 
 impl Counts {
@@ -237,13 +228,6 @@ impl Counts {
         advanced_subscribers: 0,
         #[cfg(feature = "object-pool")]
         cancellation_tokens: Some(0),
-        #[cfg(all(
-            feature = "config-document",
-            feature = "shared-key-ids",
-            feature = "os-host",
-            any(unix, windows)
-        ))]
-        dictionaries: 0,
     };
 }
 
@@ -580,13 +564,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
                 None => return Err(Unplanned::TooLarge),
             },
         }),
-        #[cfg(all(
-            feature = "config-document",
-            feature = "shared-key-ids",
-            feature = "os-host",
-            any(unix, windows)
-        ))]
-        dictionaries: stated.dictionaries,
     })
 }
 
@@ -894,9 +871,41 @@ impl Plan {
             any(unix, windows)
         ))]
         {
-            plan = plan.with::<DictionaryPlace>(Kind::Dictionary, objects.dictionaries);
+            // Counted by the build's plan alone ([`Self::with_the_builds_dictionaries`]).
+            plan = plan.with::<DictionaryPlace>(Kind::Dictionary, 0);
         }
         plan
+    }
+
+    /// This plan with the places of the dictionaries the build's own pools hold, which no count a
+    /// program states sizes; the plan itself in a build whose pools hold none.
+    const fn with_the_builds_dictionaries(self) -> Self {
+        #[cfg(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        ))]
+        {
+            let mut plan = self;
+            put_class(&mut plan.classes, DICTIONARY_POOL, BUILT_DICTIONARIES, None);
+            plan
+        }
+        #[cfg(not(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        )))]
+        {
+            self
+        }
+    }
+
+    /// The build's pools at `objects`: those a program's counts make and the library's own.
+    #[cfg(test)]
+    fn of_the_build(objects: &Counts) -> Result<Self, Unplanned> {
+        Self::laid(objects).with_the_builds_dictionaries().checked()
     }
 
     /// This plan with the pool of `kind`: `count` slots, each of the bytes a slot for a `T` takes.
@@ -2192,13 +2201,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         // The build's, whatever the limits: no limit a session opens under sizes a pool.
         #[cfg(feature = "object-pool")]
         cancellation_tokens: Some(BUILT_TOKENS),
-        #[cfg(all(
-            feature = "config-document",
-            feature = "shared-key-ids",
-            feature = "os-host",
-            any(unix, windows)
-        ))]
-        dictionaries: BUILT_DICTIONARIES,
     };
     resolve(&built, &bounds)
 }
@@ -2228,15 +2230,9 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
     configs: caps::HELD_CONFIGS,
     #[cfg(feature = "object-pool")]
     cancellation_tokens: Some(BUILT_TOKENS),
-    #[cfg(all(
-        feature = "config-document",
-        feature = "shared-key-ids",
-        feature = "os-host",
-        any(unix, windows)
-    ))]
-    dictionaries: BUILT_DICTIONARIES,
     ..Counts::NONE
-});
+})
+.with_the_builds_dictionaries();
 
 /// How many of an entity one session holds: `value`, the limit the library opens a session under,
 /// within `CEILING`, the build's value of it, which sizes the pool; `None` where the limit holds no
@@ -2551,7 +2547,8 @@ fn first_plan() -> Option<&'static Plan> {
 fn first_plan() -> Option<&'static Plan> {
     extern crate std;
     static PLAN: std::sync::OnceLock<Option<Plan>> = std::sync::OnceLock::new();
-    PLAN.get_or_init(|| Plan::of(&test_counts()?).ok()).as_ref()
+    PLAN.get_or_init(|| Plan::of_the_build(&test_counts()?).ok())
+        .as_ref()
 }
 
 /// The counts of this crate's unit-test binary: the build's once for each test the runner runs
@@ -2586,13 +2583,6 @@ impl Counts {
             advanced_subscribers,
             #[cfg(feature = "object-pool")]
             cancellation_tokens,
-            #[cfg(all(
-                feature = "config-document",
-                feature = "shared-key-ids",
-                feature = "os-host",
-                any(unix, windows)
-            ))]
-            dictionaries,
         } = *self;
         let each = |count: usize| count.saturating_mul(programs);
         Self {
@@ -2610,14 +2600,6 @@ impl Counts {
             advanced_subscribers: each(advanced_subscribers),
             #[cfg(feature = "object-pool")]
             cancellation_tokens: cancellation_tokens.map(each),
-            // One for the process, whose live dictionary is one.
-            #[cfg(all(
-                feature = "config-document",
-                feature = "shared-key-ids",
-                feature = "os-host",
-                any(unix, windows)
-            ))]
-            dictionaries,
         }
     }
 }
@@ -3110,13 +3092,6 @@ mod tests {
             advanced_subscribers: 24,
             #[cfg(feature = "object-pool")]
             cancellation_tokens: Some(25),
-            #[cfg(all(
-                feature = "config-document",
-                feature = "shared-key-ids",
-                feature = "os-host",
-                any(unix, windows)
-            ))]
-            dictionaries: 1,
         };
         assert_eq!(
             one.times(3),
@@ -3135,13 +3110,6 @@ mod tests {
                 advanced_subscribers: 72,
                 #[cfg(feature = "object-pool")]
                 cancellation_tokens: Some(75),
-                #[cfg(all(
-                    feature = "config-document",
-                    feature = "shared-key-ids",
-                    feature = "os-host",
-                    any(unix, windows)
-                ))]
-                dictionaries: 1,
             }
         );
         assert_eq!(
@@ -3397,13 +3365,6 @@ mod tests {
             advanced_subscribers: 1,
             #[cfg(feature = "object-pool")]
             cancellation_tokens: Some(16),
-            #[cfg(all(
-                feature = "config-document",
-                feature = "shared-key-ids",
-                feature = "os-host",
-                any(unix, windows)
-            ))]
-            dictionaries: 1,
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
         assert_eq!(
@@ -3938,7 +3899,7 @@ mod tests {
     fn the_plan_worked_out_when_compiled_is_the_one_the_counts_make() {
         assert_eq!(
             BUILT_PLAN,
-            built_counts().and_then(|objects| Plan::of(&objects))
+            built_counts().and_then(|objects| Plan::of_the_build(&objects))
         );
         assert!(BUILT_PLAN.is_ok(), "the build's counts make pools");
     }
@@ -3996,7 +3957,7 @@ mod tests {
                 };
                 assert_eq!(
                     open_plan(&held),
-                    Plan::laid(&objects),
+                    Plan::laid(&objects).with_the_builds_dictionaries(),
                     "{limits:?} {held:?}"
                 );
                 compared += 1;
