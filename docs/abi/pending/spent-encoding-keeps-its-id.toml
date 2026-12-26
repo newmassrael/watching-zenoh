@@ -1,0 +1,13 @@
+summary = '''
+An encoding moved into a call keeps its id and loses its schema, where the call used to leave it null:
+z_internal_encoding_check still answers true for it when the id is not the default one, and a program that
+moves it into a second call sends the id again. An encoding of the default id with no schema, zenoh/bytes,
+is read as unset by z_internal_encoding_check, which answered true for one a program made or cloned.
+z_encoding_drop and the calls that take an encoding write nothing into one that has no schema, so
+ZP_ENCODING_TEXT_PLAIN and the other constants may be moved into a call though they lie in read-only data.
+'''
+change = "meaning"
+reason = '''
+the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico's header offers its constants to be set in a call's options, and a call that wrote into the one it was handed would fault there.
+'''
+approved_by = "the owner, 2026-12-26"
