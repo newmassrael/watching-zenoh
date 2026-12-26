@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A list of no entry, or a peer's last declaration, ends an open's wait
+
+An open waits until the nodes it dialled told it what they hold. Upstream ends that wait at the
+end of every link-state list, whatever the list holds (`zenoh/src/net/protocol/gossip.rs`
+@ `.terminate_peer_connector_zid(src);`), and when a peer ends its declarations
+(`zenoh/src/net/routing/hat/peer/interests.rs` @
+`.terminate_peer_connector_zid(ctx.src_face.zid)`). The cooperative engine counted the nodes a list
+named, so a list of no entry, which a router sends the first peer that joins it, was no list, and
+the open lasted its whole delay: 509 ms where the upstream library opens in 2 to 7. A peer that
+ended its declarations and sent no list was waited for in the same way. A node that listens as a
+router read one total for all its faces, so one node's list stood in for another's silence. Each
+face now records that its list came, and the three are read from that.
+'''
+changes = '''
+- crates/wz-router-core/src/gossip/rows.rs: a face's row records that a list came; the count of the nodes it named and its two impls are deleted.
+- crates/wz-router-core/src/router_forward.rs: a routed face records that its list came, and list_told answers for one face.
+- crates/wz-capi-coop/src/engine/faces_added.rs: a peer that ended its declarations has told what it holds, with or without a list.
+- crates/wz-capi-coop/src/engine/router_role.rs: the routed role asks each face instead of one total.
+- crates/wz-capi-coop/src/tests.rs, crates/wz-capi-coop/src/tests/start_conditions.rs: the stand-in peer sends a stated list or ends its declarations; two tests, each open before and after, and never past its delay.
+'''
+verification = '''
+- The tests were written first: 2 of the 5 start-condition tests failed on the old code.
+- cargo test -p wz-capi-coop --all-features --lib start_conditions: 6 ran and passed on the merged tip. wz-router-core's two named tests passed before the merges with main.
+- cargo clippy with -D warnings, 18 forms at rc 0: three on the merged tip (wz-capi-pico host, wz-ap-demo, zenoh on the cooperative engine), the rest of wz-capi-coop, wz-router-core and wz-capi-c on the branch before the last merges with main.
+- One form of wz-capi-coop is red on main too, in decl_watch.rs, a file this change does not touch; its repair is on another branch.
+- Images nostd, pdef and api: flash 0, RAM 0.
+- Not run: the forms of the other dependents, and the end-to-end scouting test against a real router, which lands with the next tip.
+'''
+carry = '''
+- a_node_with_no_endpoint_finds_a_router_by_scouting must turn green on this change; it is held by the scouting tip.
+'''
