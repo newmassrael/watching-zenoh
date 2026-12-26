@@ -120,6 +120,22 @@ reference both are; a BASE that draws no reference draws nothing. A function BAS
 again, is a comparison taken away, whatever else the range moves. The landing's preflight asks it
 of the item (`land_preflight.py`, gate `pico-diff`), as it asks `abi_register.py --added`. A BASE
 that has no list judges nothing: the list is born in the range.
+
+## The record of an answer that parts from zenoh-pico's (--added)
+
+A cell judged `compared` at one end of the range and `stronger` or `pico-defect` at the other says
+that an answer of the public interface came to differ from zenoh-pico's, or to be its own again. A
+consumer reads that in the interface's record and not in these tables, so `--added` refuses a range
+that moves such a verdict and writes no record: a pending record of the pico family
+(docs/abi/pending, `abi_register.py`), or the register a landing files it in. Where wz's answer
+stands and only the judgement of it was wrong, the record is a `correction` of the revision whose
+words said it, or the `meaning` no revision said. The rule asks that a
+record is there; what it says is its approver's.
+
+It reads verdicts, so it sees an answer only where zenoh-pico has one. It does not see a door of wz's
+own (`zext_*`), a policy's answer past the cell its `defect` names, an answer changed under a
+verdict that stands (`stronger` before and after), or a cell born or taken away in the range: those
+are recorded because their author records them.
 """
 
 from __future__ import annotations
@@ -139,6 +155,7 @@ from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
@@ -211,6 +228,10 @@ COMMENTED = "crates"
 
 #: The verdicts that hold the two libraries to two answers.
 APART = ("stronger", "pico-defect")
+#: Where a range records what changed in the public interface: the records a lane declares, and the
+#: register a landing numbers the pico family's into (abi_register.py).
+PENDING_RECORDS = "docs/abi/pending"
+REGISTER = "docs/abi/capi-pico/register.toml"
 #: A test's naming of the cell in which it holds each library to its own answer.
 _HOLDS = re.compile(r'\bJudgedCell::named\(\s*(?:"([^"\\]*)"\s*,?\s*\))?')
 #: What a source that runs wz's library, one that runs zenoh-pico's and one that judges the two by the
@@ -712,6 +733,28 @@ def added_findings(before: dict[str, str] | None, after: dict[str, str], drawn_b
     return found
 
 
+def parted_findings(before: dict[str, str], after: dict[str, str], recorded: bool) -> list[str]:
+    """The cells of `after` (HEAD's rows) whose verdict moved, against `before` (BASE's), between
+    `compared` and one that holds two answers, where the range records no change of the interface."""
+    if recorded:
+        return []
+    found = []
+    for key in sorted(set(before) & set(after)):
+        was, now = (rows[key].split(" ", 1)[0] for rows in (before, after))
+        if (was == "compared" and now in APART) or (was in APART and now == "compared"):
+            found.append(f"{CELLS}: {key}: `{was}` at the base and `{now}` now, and the range records no change of "
+                         f"the interface; say it in {PENDING_RECORDS}/<name>.toml, as a `correction` where only the "
+                         f"words of a revision were wrong")
+    return found
+
+
+def records_pico(register_moved: bool, pending: dict[str, str]) -> bool:
+    """Whether a range that writes the pending records `pending` (path to text), and moves the pico
+    family's register or not, records a change of that family: a record that names no family is its."""
+    return register_moved or any(read_decl_toml(text).get("family", "capi-pico") == "capi-pico"
+                                 for text in pending.values())
+
+
 def _git(root: pathlib.Path, *args: str, stdin: bytes | None = None) -> bytes:
     done = subprocess.run(["git", *args], cwd=root, input=stdin, capture_output=True, check=False)
     if done.returncode != 0:
@@ -738,10 +781,9 @@ def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
     return out
 
 
-def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, set[str]]:
+def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, dict[str, str]]:
     """At the commit `rev`: the rows of the list (None where it has none), the functions and values of
-    its drawn reference (None where it has none) and those its cell rows compare, a function's named
-    scene comparing none."""
+    its drawn reference (None where it has none) and its cell rows."""
     present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
                   .decode("utf-8").splitlines())
     blobs = _blobs(root, rev, sorted(present))
@@ -753,7 +795,12 @@ def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[
             raise ValueError(f"{rev[:12]}:{REFERENCE} is not in the form --draw writes")
         drawn = {*doc["functions"], *doc.get("option_values", ())}
     cells = table_rows(blobs[CELLS].decode("utf-8"), f"{rev[:12]}:{CELLS}") if CELLS in present else {}
-    return rows, drawn, {fn for fn, _, cell in (key.partition(" ") for key in cells) if not _NAMED_SCENE.fullmatch(cell)}
+    return rows, drawn, cells
+
+
+def functions_compared(cells: dict[str, str]) -> set[str]:
+    """The functions and values the rows `cells` compare, a function's named scene comparing none."""
+    return {fn for fn, _, cell in (key.partition(" ") for key in cells) if not _NAMED_SCENE.fullmatch(cell)}
 
 
 def texts_at(root: pathlib.Path, rev: str, moved: list[str]) -> dict[str, str]:
@@ -800,8 +847,12 @@ def run_added(root: pathlib.Path, range_: str) -> int:
         was, now = texts_at(root, base, moved), texts_at(root, head, moved)
         said = comment_findings(*({path: judging_comments(text) for path, text in side.items()} for side in (was, now)))
         said += bypass_findings(was, now)
-        before, drawn_before, compared = at_commit(root, base)
-        after, drawn_after, _ = at_commit(root, head)
+        before, drawn_before, cells_before = at_commit(root, base)
+        after, drawn_after, cells_after = at_commit(root, head)
+        written = _git(root, "diff", "--name-only", "--no-renames", "--diff-filter=AM", "-z", base, head, "--",
+                       PENDING_RECORDS, REGISTER).decode("utf-8").split("\0")
+        pending = texts_at(root, head, [path for path in written if path.endswith(".toml") and path != REGISTER])
+        said += parted_findings(cells_before, cells_after, records_pico(REGISTER in written, pending))
     except (LookupError, ValueError) as err:
         print(f"capi-pico-differential: could not read the range: {err}", file=sys.stderr)
         return 2
@@ -815,13 +866,14 @@ def run_added(root: pathlib.Path, range_: str) -> int:
     if before is None:
         print(f"capi-pico-differential: PASS {base[:12]} holds no {NOT_COMPARED}: the list is born in the range")
         return 0
-    findings = added_findings(before, after, drawn_before, drawn_after, compared)
+    findings = added_findings(before, after, drawn_before, drawn_after, functions_compared(cells_before))
     for line in findings:
         print(f"capi-pico-differential: FAIL {line}")
     if findings:
         return 1
     print(f"capi-pico-differential: PASS {head[:12]} adds {len(set(after) - set(before))} line(s) to "
-          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, and no comment or test that judges zenoh-pico by itself")
+          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, no comment or test that judges zenoh-pico by itself, and no "
+          "answer that parts from zenoh-pico's, or comes back to it, unrecorded")
     return 0
 
 
@@ -2525,6 +2577,32 @@ def selftest() -> int:
         got = added_findings(*args)
         if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
             failures.append(f"--added, {what}: expected {needle or 'no finding'}, got {got}")
+
+    # The record of an answer that parts from zenoh-pico's, or comes back to it (--added).
+    same, stronger, defect, exempt = ("compared a::b", "stronger a::b", "pico-defect `p` @ `t` against x by a::b",
+                                      "exempt it is not reachable")
+    for what, was, now, recorded, red in (
+        ("an answer that parts", same, stronger, False, True),
+        ("an answer judged zenoh-pico's defect", same, defect, False, True),
+        ("an answer that comes back", defect, same, False, True),
+        ("one that comes back from stronger", stronger, same, False, True),
+        ("an answer that parts, recorded", same, defect, True, False),
+        ("a verdict that stands under another test", same, "compared a::c", False, False),
+        ("two answers judged the other way", stronger, defect, False, False),
+        ("a cell judged for the first time", exempt, stronger, False, False),
+    ):
+        got = parted_findings({"z_put 0 call": was, "z_old 0 call": same}, {"z_put 0 call": now, "z_new 0 call": defect}, recorded)
+        if red != any("z_put 0 call" in line for line in got) or len(got) != int(red):
+            failures.append(f"--added, {what}: expected {'one finding' if red else 'none'}, got {got}")
+    for what, moved, pending, want in (
+        ("no record", False, {}, False),
+        ("the register a landing files into", True, {}, True),
+        ("a record that names no family", False, {"r": 'change = "meaning"\n'}, True),
+        ("a record of the pico family", False, {"r": 'family = "capi-pico"\n'}, True),
+        ("a record of the other family alone", False, {"r": 'family = "capi-c"\n'}, False),
+    ):
+        if records_pico(moved, pending) != want:
+            failures.append(f"--added, the range's records, {what}: expected {want}")
 
     # The mutations of the real tables the check must turn red: one line taken out of the list,
     # one export added to the inventory, and one function said to be lacked by wz.
