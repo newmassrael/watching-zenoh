@@ -33,6 +33,8 @@
 //! The THIRD test hosts the queries with no grant and asks for a close: the answer
 //! is `refused` with a reason, and no session is needed for that, because the
 //! monitor decides before the directory is read.
+//!
+//! Each stands on both engines: its twin starts the peers with `--coop-engine`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -62,6 +64,16 @@ fn demo_binary() -> std::path::PathBuf {
 struct Node {
     guard: ChildGuard,
     log: File,
+}
+
+/// The peers of a test on the tokio engine, and on the zenoh API over the cooperative one: the two
+/// runs of `--peer` answer the same queries.
+const TOKIO: &[&str] = &[];
+const COOP: &[&str] = &["--coop-engine"];
+
+/// A peer started with `args` on `engine`.
+fn spawn_peer(label: &str, engine: &[&str], args: &[&str]) -> Node {
+    spawn(label, &[engine, args].concat())
 }
 
 fn spawn(label: &str, args: &[&str]) -> Node {
@@ -203,7 +215,7 @@ fn hosted(node: &mut Node, zid: &str) {
     if let Err(captured) = node.wait_for(&format!("session lifecycle query at {verbs_key}"), 5) {
         panic!(
             "peer A did not host the lifecycle queries (is the demo built with \
-             --features routing-peer,session-close-ingress,tls?)\n--- A ---\n{captured}"
+             --features engine-coop,routing-peer,session-close-ingress,tls?)\n--- A ---\n{captured}"
         );
     }
 }
@@ -215,6 +227,17 @@ fn refused(reply: &str) -> bool {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,session-close-ingress,tls); Layer E6 runs via --ignored"]
 fn wz_peer_session_lifecycle_close_by_a_declared_commander_over_mtls_closes_the_session() {
+    a_declared_commander_over_mtls_closes_the_session(TOKIO);
+}
+
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,routing-peer,session-close-ingress,tls); Layer E6 runs via --ignored"]
+fn wz_peer_session_lifecycle_close_by_a_declared_commander_over_mtls_closes_the_session_coop_engine(
+) {
+    a_declared_commander_over_mtls_closes_the_session(COOP);
+}
+
+fn a_declared_commander_over_mtls_closes_the_session(engine: &[&str]) {
     let dir = tempfile::tempdir().expect("a directory for the keys and the declaration");
     let a_key = Party::new(dir.path(), "a");
     let commander = Party::new(dir.path(), "commander");
@@ -235,8 +258,9 @@ fn wz_peer_session_lifecycle_close_by_a_declared_commander_over_mtls_closes_the_
     let tls_a = format!("tls/127.0.0.1:{port_tls}");
     let addr_d = format!("127.0.0.1:{port_d}");
     let a_zid = a_key.zid.as_str();
-    let mut a = spawn(
+    let mut a = spawn_peer(
         "wz-ap-demo peer A (--peer tcp and mutual tls, --node-declaration)",
+        engine,
         &[
             "--peer",
             &format!("{addr_a},{tls_a}"),
@@ -257,8 +281,9 @@ fn wz_peer_session_lifecycle_close_by_a_declared_commander_over_mtls_closes_the_
     hosted(&mut a, a_zid);
     drop(port_res);
 
-    let mut d = spawn(
+    let mut d = spawn_peer(
         "wz-ap-demo peer D (--peer --connect A)",
+        engine,
         &["--peer", &addr_d, "--zid", D_ZID, "--connect", &addr_a],
     );
     let a_up = a
@@ -308,6 +333,16 @@ fn wz_peer_session_lifecycle_close_by_a_declared_commander_over_mtls_closes_the_
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,session-close-ingress,tls); Layer E6 runs via --ignored"]
 fn wz_peer_session_lifecycle_query_refuses_a_commander_no_link_proved() {
+    a_commander_no_link_proved_is_refused(TOKIO);
+}
+
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,routing-peer,session-close-ingress,tls); Layer E6 runs via --ignored"]
+fn wz_peer_session_lifecycle_query_refuses_a_commander_no_link_proved_coop_engine() {
+    a_commander_no_link_proved_is_refused(COOP);
+}
+
+fn a_commander_no_link_proved_is_refused(engine: &[&str]) {
     let dir = tempfile::tempdir().expect("a directory for the declaration");
     let port_res = PortReservation::pick();
     let port_d = port_res.next_port();
@@ -317,8 +352,9 @@ fn wz_peer_session_lifecycle_query_refuses_a_commander_no_link_proved() {
     // A's declaration grants the close and status verbs to D's zid. The querying clients reach
     // A over plain TCP, which proves no zid, so whatever they claim they ask as nobody shown.
     let declared = declaration(dir.path(), D_ZID, "close, status");
-    let mut a = spawn(
+    let mut a = spawn_peer(
         "wz-ap-demo peer A (--peer --session-lifecycle --node-declaration)",
+        engine,
         &[
             "--peer",
             &addr_a,
@@ -332,8 +368,9 @@ fn wz_peer_session_lifecycle_query_refuses_a_commander_no_link_proved() {
     hosted(&mut a, A_ZID);
     drop(port_res);
 
-    let mut d = spawn(
+    let mut d = spawn_peer(
         "wz-ap-demo peer D (--peer --connect A)",
+        engine,
         &["--peer", &addr_d, "--zid", D_ZID, "--connect", &addr_a],
     );
     a.wait_for(" UP (peer ", 10)
@@ -365,11 +402,22 @@ fn wz_peer_session_lifecycle_query_refuses_a_commander_no_link_proved() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,session-close-ingress,tls); Layer E6 runs via --ignored"]
 fn wz_peer_session_lifecycle_close_without_the_permit_is_refused_with_a_reason() {
+    a_close_without_the_permit_is_refused_with_a_reason(TOKIO);
+}
+
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,routing-peer,session-close-ingress,tls); Layer E6 runs via --ignored"]
+fn wz_peer_session_lifecycle_close_without_the_permit_is_refused_with_a_reason_coop_engine() {
+    a_close_without_the_permit_is_refused_with_a_reason(COOP);
+}
+
+fn a_close_without_the_permit_is_refused_with_a_reason(engine: &[&str]) {
     let port_res = PortReservation::pick();
     let addr_a = format!("127.0.0.1:{}", port_res.port());
 
-    let mut a = spawn(
+    let mut a = spawn_peer(
         "wz-ap-demo peer A (--peer --session-lifecycle, no declaration)",
+        engine,
         &["--peer", &addr_a, "--zid", A_ZID, "--session-lifecycle"],
     );
     hosted(&mut a, A_ZID);

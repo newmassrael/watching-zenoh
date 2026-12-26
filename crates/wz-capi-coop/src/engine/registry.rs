@@ -2926,6 +2926,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         Some((set, &self.state.app.tables))
     }
 
+    /// Have the next query of face `face` asked by `proven`, the zid the link it came in on proved
+    /// (`QueryPeer::set_requester`). Said ahead of each query, as a face several links carry has
+    /// one set of tables and each link proves its own peer or none.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn ask_as(
+        &mut self,
+        face: HeldFace,
+        proven: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
+    ) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.peer.queries.set_requester(proven);
+        }
+    }
+
     /// The query of the Request of face `face` that `record` lends, read over the frame, the face's
     /// peer and `room` under one lookup of the face, for a read that hands it to each queryable it
     /// reaches with the session let go of (`queries`), the Request arriving at `finals`. `None`

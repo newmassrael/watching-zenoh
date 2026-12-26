@@ -668,28 +668,12 @@ pub use wz_session_core::query_sink;
 #[cfg(feature = "session-close-ingress")]
 pub use wz_session_core::lifecycle_query;
 
-// The grants a node's declaration states, read when the node starts: the heap profile's policy
-// of the lifecycle verbs, from the same rows the fixed profile compiles (decision D16).
+// The grants a node's declaration states, the verifier of the sealed commands it is sent and the
+// seed of its reset table: the plan crate's, at the paths they always had here.
 #[cfg(feature = "session-close-ingress")]
-pub mod node_declaration;
-
-// The verifier of the sealed lifecycle commands a node is sent (decision D17): its zid, ES256 by
-// `ring` and the echo of this start, for every commander its declaration grants a verb to.
-#[cfg(feature = "session-close-ingress")]
-pub mod lifecycle_seal;
-
-/// The seed of a lifecycle node's table of reset generations
-/// ([`lifecycle_query::LifecycleQueries::new`]), drawn from OS-backed entropy: sixteen bytes from
-/// `getrandom`, the source this runtime draws its handshake nonces and signing keys from, so a
-/// peer cannot choose zids that crowd one chain of that table. A sandbox without entropy sees
-/// the typed error rather than a fixed seed.
-#[cfg(feature = "session-close-ingress")]
-pub fn lifecycle_reset_seed_from_os_entropy() -> Result<lifecycle_query::MapSeed, getrandom::Error>
-{
-    let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes)?;
-    Ok(lifecycle_query::MapSeed::new(bytes))
-}
+pub use wz_open_plan::{
+    lifecycle_seal, lifecycle_seal::lifecycle_reset_seed_from_os_entropy, node_declaration,
+};
 
 /// R311gb-3c — reply-delivery seam (`ReplyKind`, the `ReplyRef` record,
 /// the `ReplySink` DIP trait and the `alloc` `BoxedReplySink`

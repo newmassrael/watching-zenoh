@@ -848,7 +848,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capture/src/payload.rs:5310",
-  "crates/wz-runtime-tokio/src/node_declaration.rs:23",
+  "crates/wz-open-plan/src/node_declaration.rs:23",
 ]
 source = "crates/wz-capture/src/payload.rs"
 register = []

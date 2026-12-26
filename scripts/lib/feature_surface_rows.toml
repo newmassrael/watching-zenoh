@@ -47,6 +47,11 @@
 # `zenoh_family`, behind `any(api-compat-rust, zenoh-ext-advanced)`, a compound.
 "axis_reachable wz zenoh-ext-advanced" = ""
 
+# `zenoh-session-lifecycle` joins with its OFF_AXIS row: its one site, `ext::session_lifecycle`,
+# is inside `pub mod ext` behind `all(zenoh-session-lifecycle, any(api-compat-rust,
+# zenoh-engine-coop))`, nested and compound.
+"axis_reachable wz zenoh-session-lifecycle" = ""
+
 # `zenoh-storage-host` joins with its OFF_AXIS row: it gates the crate-root `storage_host`
 # re-export and the `ext::storage_host` module under a simple cfg.
 "axis_reachable wz zenoh-storage-host" = ""
@@ -386,6 +391,10 @@
 # is the `zenoh-ext` crate's own, its items upstream's.
 "off_axis wz zenoh-ext-advanced" = ""
 
+# `zenoh-session-lifecycle` re-exports the zenoh crate's `session_lifecycle` module in
+# `ext::session_lifecycle`: the items are `zenoh`'s, whose row is where they are held.
+"off_axis wz zenoh-session-lifecycle" = ""
+
 # `zenoh-storage-host` re-exports the `wz-storage-host` crate whole and opens `ext::storage_host`,
 # a re-export of the `zenoh` crate's `storage-placement` door: the subtrees are those crates', whose
 # rows are where they are probed.
@@ -541,6 +550,7 @@
 "off_axis wz-capi-coop scout-datagram" = ""
 "off_axis wz-capi-coop scout-survey" = "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a client's lookup on and `scout::tests` runs against a responder on loopback"
 "off_axis wz-capi-coop serial-host" = "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and `with_serial`, the `serial/` links every ABI composes over the host's ttys, which the crate's own `tests::host_serial` runs between two sessions over two pty pairs"
+"off_axis wz-capi-coop session-close-ingress" = "`session-close-ingress` gates `lifecycle` (`SessionLifecycle`, `COMPLETE`), the lifecycle queries a session answers for the commanders its node's declaration grants, wz's own and off by default; the crate's own `tests::session_lifecycle` run it between sessions of the simulated world"
 "off_axis wz-capi-coop session-counts" = "`session-counts` gates `Session::session_counts`, what a session counted since its open over every link it held and every join of a group, those up and those let go of, which the pico ABI's `zext_session_get_counts` reads and the crate's own `tests::session_counts` (the simulated world) and `tests::group` run"
 "off_axis wz-capi-coop session-state" = "`session-state` gates `SessionPhase`, `Session::phase` and `Session::begin_closing`, where a session is in its life and a close begun with nothing closed, which the pico ABI's `zext_session_get_state` and `zext_close` under `ZEXT_CLOSE_STAY_CLOSING` read and the crate's own `engine::held` tests and `tests::get` run"
 "off_axis wz-capi-coop shared-key-ids" = "`shared-key-ids` gates `OpenKeyIds::shared`, the dictionary an open hands the session, which `tests/shared_key_ids.rs` runs over loopback"
@@ -1116,6 +1126,7 @@
 "off_axis wz-open-plan adminspace-core" = ""
 "off_axis wz-open-plan interceptors" = ""
 "off_axis wz-open-plan open-plan" = "`open-plan`'s modules hold no test of their own and are run through the tokio engine's C ABI crate, whose `open-plan` turns it on"
+"off_axis wz-open-plan session-close-ingress" = ""
 "off_axis wz-open-plan session-defaults" = ""
 "off_axis wz-open-plan transport-unicast" = ""
 "off_axis wz-open-plan zenoh-config" = ""
@@ -1596,6 +1607,7 @@
 "off_axis zenoh open-policies" = ""
 "off_axis zenoh plugins" = ""
 "off_axis zenoh program-driver" = ""
+"off_axis zenoh session-lifecycle" = ""
 "off_axis zenoh shared-memory" = ""
 "off_axis zenoh storage-placement" = ""
 "off_axis zenoh targeted-query" = ""

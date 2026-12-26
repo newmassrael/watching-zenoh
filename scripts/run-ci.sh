@@ -26002,12 +26002,13 @@ layer_e6_peer_mesh() {
     # hosts them unless that flag is typed, so no other E6 leg changes behaviour.
     # `tls` with it: the verbs compile only beside a secure channel (decision D2
     # of docs/session-lifecycle-intent.md), and the build is refused without one.
+    # `engine-coop` with them: that leg runs its peers on both engines (`--coop-engine`).
     _e6_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E6 || return 1
     _runci_leg demo -- _e6_cargo build -p wz-ap-demo \
-        --features routing-peer,router-hat-router,adminspace-write,routing-interceptor-hotreload,routing-interest-pending-gc,session-close-ingress,tls,zenoh-config --quiet
+        --features routing-peer,router-hat-router,adminspace-write,routing-interceptor-hotreload,routing-interest-pending-gc,session-close-ingress,tls,zenoh-config,engine-coop --quiet
     wz_test_args wz-integration-tests wz_peer_mesh
     _runci_leg wz-peer-mesh --after demo -- _runci_guarded_test "E6 wz-peer-mesh" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
@@ -26041,7 +26042,8 @@ layer_e6_peer_mesh() {
     # verdict (and that peer's face really goes DOWN), and a key the declaration does not
     # list is refused; over plain TCP no commander is proved and the same GET is refused;
     # a node that grants nothing answers `refused` with a reason. Rides the SAME E6 binary
-    # (built above with `session-close-ingress`).
+    # (built above with `session-close-ingress`). Each of the three runs a second time with its
+    # peers on the cooperative engine.
     wz_test_args wz-integration-tests wz_peer_session_lifecycle_query
     _runci_leg wz-peer-session-lifecycle-query --after demo -- _runci_guarded_test "E6 session lifecycle query" \
         cargo test -p wz-integration-tests \
