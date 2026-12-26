@@ -26,8 +26,11 @@ use crate::change::Change;
 /// What a face's sink did with a change it was handed ([`write_owed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrote {
-    /// Its link took it, or the face is told it by other means: the face holds it now.
+    /// Its link took it: the face holds it now.
     Took,
+    /// The face holds it now with nothing written: its link is told nothing of it, or by other
+    /// means.
+    Untold,
     /// Its link had no room for it: it stays owed, and the walk ends.
     NoRoom,
     /// Its link refused it: it stays owed, and the walk ends, the face's to answer.
@@ -46,7 +49,7 @@ pub enum WriteEnd {
     NoRoom,
     /// Its link refused the next change, which is owed still: the caller's to answer.
     Refused,
-    /// The walk told as many changes as it was given and the face may be owed more.
+    /// The walk wrote as many changes as it was given and the face may be owed more.
     Spent,
 }
 
@@ -195,7 +198,8 @@ impl<T, K> Change<T, K> {
 }
 
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it
-/// and told as `telling` says, at most `budget` changes: each handed to `sink` with the tables it
+/// and told as `telling` says, at most `budget` changes written on its link, those the face holds with
+/// nothing written beside them ([`Wrote::Untold`]): each handed to `sink` with the tables it
 /// was read off, and told to the face where the sink took it. An entity's retraction and that of the
 /// key it let go of are handed as one where the build's links send them in one frame. A thing owed that tells a link
 /// nothing, or names a key the tables name no more, is told to the face with nothing written. The
@@ -278,7 +282,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         // write.
         let wrote = loop {
             let said = match &change {
-                None | Some(Change::Unnamed) => break Wrote::Took,
+                None | Some(Change::Unnamed) => break Wrote::Untold,
                 Some(change) => change,
             };
             let wrote = sink(read, owed, said, key.as_ref());
@@ -290,11 +294,12 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
             pair = None;
         };
         match wrote {
-            Wrote::Took => {
+            Wrote::Took | Wrote::Untold => {
+                let spent = usize::from(wrote == Wrote::Took);
                 let mut told = owed;
                 loop {
                     tables.settle_owed(at, told);
-                    left = left.saturating_sub(1);
+                    left = left.saturating_sub(spent);
                     match pair.take() {
                         Some(next) => told = next,
                         None => break,

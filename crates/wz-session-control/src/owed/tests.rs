@@ -99,6 +99,8 @@ struct Link {
     /// How many frames it took.
     frames: usize,
     room: usize,
+    /// Whether it is told no declaration of a key expression, which it holds with nothing written.
+    untold_keys: bool,
     refuses: bool,
     refused: Option<Owed>,
     written: Vec<&'static str>,
@@ -110,6 +112,7 @@ impl Link {
             holds_two: false,
             frames: 0,
             room,
+            untold_keys: false,
             refuses: false,
             refused: None,
             written: Vec::new(),
@@ -132,6 +135,9 @@ impl Link {
     ) -> Wrote {
         if beside.is_some() && !self.holds_two {
             return Wrote::Apart;
+        }
+        if self.untold_keys && matches!(change, Change::Keyexpr(..)) {
+            return Wrote::Untold;
         }
         if self.refuses {
             self.refused = Some(owed);
@@ -210,6 +216,21 @@ fn a_walk_stops_at_its_budget_and_at_a_refusal() {
     link.refuses = false;
     assert_eq!(write(&mut tables, 0, 8, &mut link), WriteEnd::Done);
     assert_eq!(link.written, ["keyexpr", "entity"]);
+}
+
+/// What a link holds with nothing written takes no part of a walk's budget: a budget of one writes
+/// the entity past its key expression's declaration, which the link is told nothing of, and the walk
+/// ends with the face owed nothing. The CONTROL is
+/// [`a_walk_stops_at_its_budget_and_at_a_refusal`], whose link takes the declaration and is written no
+/// more by a budget of one. Turned red by a walk that counts [`Wrote::Untold`] in its budget.
+#[test]
+fn a_change_its_link_is_told_nothing_of_spends_no_budget() {
+    let (mut tables, _) = tables();
+    let mut link = Link::with_room(8);
+    link.untold_keys = true;
+    assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Done);
+    assert_eq!(link.written, ["entity"]);
+    assert!(!tables.owes_face(0), "the declaration is settled too");
 }
 
 /// An entity told to a face and undeclared is written to it as its retraction, then nothing more;
