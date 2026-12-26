@@ -2986,19 +2986,6 @@ mod quota_counts {
     }
 }
 
-/// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
-/// slots kept past rows that went until their retractions are told: refused as waiting on those
-/// retractions where the standing rows alone leave room, as full where they do not.
-fn quota_room(held: usize, kept: usize, bound: usize) -> Result<(), RegisterError> {
-    if held.saturating_add(kept) < bound {
-        Ok(())
-    } else if held < bound {
-        Err(RegisterError::RetractionsOwed)
-    } else {
-        Err(RegisterError::TableFull)
-    }
-}
-
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
 #[derive(Clone, Copy)]
 enum FilterNumber {
@@ -5738,6 +5725,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// count under the quota are fewer than the bound with the slots kept past those that went
     /// until their retractions are told, then the table has a slot. Tables that keep no row of a
     /// kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    ///
+    /// A history cache's queryable takes one of the share of rows kept for caches while one is free
+    /// there; past it, and for an application's, the queryables of the common rows,
+    /// `MAX_QUERYABLES` (`bound`), are an application's and every cache's past the share. The rows
+    /// the open kept for caches are never an application's, so a lowered share leaves those it no
+    /// longer covers idle rather than lend them to it.
     // Out of line: a table under its bounds never comes here, and the walks would lie in the middle
     // of the one body that writes every row.
     #[cold]
@@ -5748,45 +5741,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             true => ToldTable::Filters,
             false => ToldTable::Entities,
         };
-        match quota {
-            Quota::Queryables | Quota::HistoryQueryables if Self::QUERYABLE_ROWS => {
-                self.queryables_room(bound, quota == Quota::HistoryQueryables)?;
+        if filter || Self::OTHER_ROWS || bound == 0 {
+            let queryable = Self::QUERYABLE_ROWS
+                && matches!(quota, Quota::Queryables | Quota::HistoryQueryables);
+            let cache = queryable && quota == Quota::HistoryQueryables;
+            let (caches, kept_caches) = match queryable {
+                true => self.counted_under(table, Quota::HistoryQueryables),
+                false => (0, 0),
+            };
+            let common = if cache { Quota::Queryables } else { quota };
+            let (held, kept) = self.counted_under(table, common);
+            let (_, share) = self.subscriber_bounds.history();
+            let fits = |caches: usize, held: usize| {
+                (cache && caches < share)
+                    || held.saturating_add(caches.saturating_sub(share)) < bound
+            };
+            if !fits(
+                caches.saturating_add(kept_caches),
+                held.saturating_add(kept),
+            ) {
+                // Refused as waiting on the retractions where the standing rows alone leave room.
+                return Err(match fits(caches, held) {
+                    true => RegisterError::RetractionsOwed,
+                    false => RegisterError::TableFull,
+                });
             }
-            _ if filter || Self::OTHER_ROWS || bound == 0 => {
-                let (held, kept) = self.counted_under(table, quota);
-                quota_room(held, kept, bound)?;
-            }
-            _ => {}
         }
         self.table_room(table, full)
-    }
-
-    /// Whether a queryable, a history cache's with `cache`, has a row: a cache's takes one of the
-    /// share of rows kept for caches while one is free there; past it, and for an application's,
-    /// the queryables of the common rows, `MAX_QUERYABLES` (`bound`), are an application's and
-    /// every cache's past the share. The rows the open kept for caches are never an application's,
-    /// so a lowered share leaves those it no longer covers idle rather than lend them to it. A
-    /// queryable's slot kept until its retraction is told counts as the queryable did.
-    fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
-        let (_, share) = self.subscriber_bounds.history();
-        let (caches, kept_caches) =
-            self.counted_under(ToldTable::Entities, Quota::HistoryQueryables);
-        let (applications, kept_applications) =
-            self.counted_under(ToldTable::Entities, Quota::Queryables);
-        let room = |caches: usize, applications: usize| {
-            (cache && caches < share)
-                || applications.saturating_add(caches.saturating_sub(share)) < bound
-        };
-        if room(
-            caches.saturating_add(kept_caches),
-            applications.saturating_add(kept_applications),
-        ) {
-            Ok(())
-        } else if room(caches, applications) {
-            Err(RegisterError::RetractionsOwed)
-        } else {
-            Err(RegisterError::TableFull)
-        }
     }
 
     /// What counts under `quota` in `table`, the entities' or the write filters': the rows that

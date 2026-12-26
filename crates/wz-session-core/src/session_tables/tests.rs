@@ -6445,7 +6445,7 @@ fn held_tables(rows: &TableRows) -> SessionTables<Calls, Region> {
 /// The rows kept for history caches are lent beside the application's queryables, taken by a
 /// cache's queryable and never by an application's, and a cache past them takes a row of
 /// `MAX_QUERYABLES`. Turned red by `TableRows::queryable_rows` leaving the kept rows out of the
-/// one table, by `queryables_room` letting an application take a kept row or counting a
+/// one table, by `crowded_room` letting an application take a kept row or counting a
 /// cache within the share against the application's bound, or by `counted_under` telling the rows
 /// apart by another mark than the row's.
 #[test]
