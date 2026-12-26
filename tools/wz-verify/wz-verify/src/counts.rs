@@ -104,6 +104,7 @@ impl Kept {
 /// Where a gate that reads the whole tree keeps what each file gave it, so a landing reads the
 /// files it moved and no other. The files are dealt by their paths into [`Parts::SETS`] sets, one record
 /// each: the store keeps fewer records than a tree has files.
+#[derive(Default)]
 pub struct Parts<'k> {
     kept: Option<(&'k OfFiles, &'static str)>,
 }
@@ -136,20 +137,39 @@ impl<'k> Parts<'k> {
         asked: &[(String, Q)],
         of: impl Fn(&SourceFile, &Q) -> Option<T> + Sync,
     ) -> Vec<(String, T)> {
-        let mut sets: Vec<Vec<(&SourceFile, &Q)>> = Vec::new();
+        let files: Vec<(String, (&SourceFile, &Q))> = asked
+            .iter()
+            .filter_map(|(path, question)| Some((path.clone(), (tree.file(path)?, question))))
+            .collect();
+        let said = |(file, question): &(&SourceFile, &Q)| {
+            let question = serde_json::to_string(question).ok()?;
+            Some(format!("{} {question}", file.blob_id().ok()?))
+        };
+        self.of_each(&files, said, |_, (file, question)| {
+            file.bytes().ok()?;
+            of(file, question)
+        })
+    }
+
+    /// What `of` makes of each of `asked`, by its path and by what `said` says of it: all `of` reads.
+    /// A set one of which `said` says nothing of is made and not kept.
+    pub fn of_each<I: Sync, T: Serialize + DeserializeOwned + Send>(
+        &self,
+        asked: &[(String, I)],
+        said: impl Fn(&I) -> Option<String>,
+        of: impl Fn(&str, &I) -> Option<T> + Sync,
+    ) -> Vec<(String, T)> {
+        let mut sets: Vec<Vec<&(String, I)>> = Vec::new();
         sets.resize_with(Self::SETS, Vec::new);
-        for (path, question) in asked {
-            let Some(file) = tree.file(path) else {
-                continue;
-            };
-            let name = ObjectId::of_blob(file.path().as_bytes()).to_string();
+        for one in asked {
+            let name = ObjectId::of_blob(one.0.as_bytes()).to_string();
             let set = usize::from_str_radix(&name[..2], 16).expect("two hexadecimal digits");
-            sets[set].push((file, question));
+            sets[set].push(one);
         }
         let mut out = Vec::new();
         let mut anew = Vec::new();
         for set in sets {
-            let key = self.key(&set);
+            let key = self.key(&set, &said);
             let told: Option<BTreeMap<String, T>> = key
                 .as_ref()
                 .and_then(|(kept, key)| serde_json::from_str(&kept.records.read(key)?).ok());
@@ -158,46 +178,37 @@ impl<'k> Parts<'k> {
                 None => anew.push((set, key)),
             }
         }
-        let files: Vec<(&SourceFile, &Q)> = anew.iter().flat_map(|(set, _)| set).copied().collect();
-        // None for a file whose bytes could not be read, whose set is then not kept.
-        let made = par_map(&files, |(file, question)| {
-            file.bytes().ok()?;
-            Some(pyre::reading(file.path(), || of(file, question)))
-        });
-        let mut made = files.iter().zip(made);
+        let each: Vec<&(String, I)> = anew.iter().flat_map(|(set, _)| set).copied().collect();
+        let made = par_map(&each, |(path, one)| pyre::reading(path, || of(path, one)));
+        let mut made = each.iter().map(|(path, _)| path).zip(made);
         for (set, key) in anew {
-            let of_set: Vec<_> = made.by_ref().take(set.len()).collect();
-            if let Some((kept, key)) = key.filter(|_| of_set.iter().all(|(_, of)| of.is_some())) {
-                let held: BTreeMap<&str, &T> = of_set
-                    .iter()
-                    .filter_map(|((file, _), of)| Some((file.path(), of.as_ref()?.as_ref()?)))
-                    .collect();
-                if let Ok(held) = serde_json::to_string(&held) {
+            let of_set: BTreeMap<&String, T> = made
+                .by_ref()
+                .take(set.len())
+                .filter_map(|(path, of)| Some((path, of?)))
+                .collect();
+            if let Some((kept, key)) = key {
+                if let Ok(held) = serde_json::to_string(&of_set) {
                     kept.records.write(&key, &held);
                 }
             }
-            out.extend(
-                of_set
-                    .into_iter()
-                    .filter_map(|((file, _), of)| Some((file.path().to_string(), of??))),
-            );
+            out.extend(of_set.into_iter().map(|(path, of)| (path.clone(), of)));
         }
         out
     }
 
-    /// The name of what decides what the files of `set` give, where they are to be kept.
-    fn key<Q: Serialize>(&self, set: &[(&SourceFile, &Q)]) -> Option<(&OfFiles, String)> {
+    /// The name of what decides what `set` gives, where it is to be kept.
+    fn key<I>(
+        &self,
+        set: &[&(String, I)],
+        said: impl Fn(&I) -> Option<String>,
+    ) -> Option<(&OfFiles, String)> {
         let (kept, gate) = self.kept?;
-        let mut said = format!("{FILES} 3\n{}\n{gate}\n", (kept.code)(gate)?);
-        for (file, question) in set {
-            let question = serde_json::to_string(question).ok()?;
-            said.push_str(&format!(
-                "{} {}\n{question}\n",
-                file.blob_id().ok()?,
-                file.path()
-            ));
+        let mut whole = format!("{FILES} 3\n{}\n{gate}\n", (kept.code)(gate)?);
+        for (path, one) in set {
+            whole.push_str(&format!("{path}\n{}\n", said(one)?));
         }
-        Some((kept, ObjectId::of_blob(said.as_bytes()).to_string()))
+        Some((kept, ObjectId::of_blob(whole.as_bytes()).to_string()))
     }
 }
 
