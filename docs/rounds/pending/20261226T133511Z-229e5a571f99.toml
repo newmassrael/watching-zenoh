@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The no_std shared objects of the C ABI define rust_eh_personality, because the prebuilt core's unwind tables name it, and a no_mangle item of a cdylib is exported: each of the three size cases therefore carried one export that no header declares and no C program calls. The runtime crate now marks the name hidden through the assembler on Linux, so the definition still resolves inside the library and is not part of its interface. A name in the export table can be bound by another library of the same process, and the published interface is the headers' names only; this is a defect fix, not a size step.
+'''
+changes = '''
+- crates/wz-cdylib-runtime/src/lib.rs: rust_eh_personality is marked hidden on Linux by the assembler.
+- scripts/lib/capability_cost_gate.py: the three pinned export counts lose that one name (443 to 442, 612 to 611, 1227 to 1226), and the notes say why.
+- docs/c-abi-size-diet.md, docs/capi-pico-additional-library.md: the name is hidden in both shared objects.
+'''
+verification = '''
+- size verdict against merge base 478f214646c: nostd flash +0, pdef flash -16, api flash +0, RAM +0 in all three; 18 fewer symbols in each.
+- capability_cost_gate --selftest: exit 0. clippy of wz-cdylib-runtime, all targets, warnings denied: exit 0.
+- The fourteen static gates and the four gates of tools/wz-verify a lane runs: exit 0. The landing preflight's --tip: exit 0.
+- Not run: the cost lane that links the three cases and compares the pinned export counts. clippy of wz-capi-pico-lib in the capi-small profile stops at a drop of a non-Drop value in crates/wz-capi-coop/src/engine/direct.rs, which this change does not touch.
+'''
+carry = '''
+- None.
+'''
