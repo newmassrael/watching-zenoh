@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A paced replay spends no part of its turn on what its link is not told
+
+A replay of a link's declarations is paced: so many messages a turn, and a wait between two turns.
+A key expression under on-use, and what is a group's alone, are answered as told and nothing goes
+over the link, yet each took a place of the turn. A session with many keys so waited turns for
+nothing. The turn now counts what the link was sent. The walk of a face's debts hands each change back, and one loop writes it. What a face is owed was written by a walk that was handed a sink and called it over its own frame, so the link's send ran below the walk. The walk now answers the next change and is told what came of it, and the loop that calls it sends. The deepest call of a declaration loses the walk's frame.
+'''
+changes = '''
+- A send of what a face is owed answers whether the link took it, was told nothing of it, or refused it, and the turn of a paced replay counts the first alone, in both forms of the replay
+- What a link is told nothing of is one question, asked before the send, in place of an answer inside each send
+- Two tests hold the turn: a replay of keys under on-use beside entities, and a groups' ask
+- The test of a matched key whose link makes no room is split by what the reader does: one that waits holds the key back again, one that waits for no room ends the link and the next is told the key; the leg of the second form was red on main
+- OwedWalk in place of write_owed and its sink: next gives the change, wrote takes what came of it, ends says what is left
+- A row told ahead and a face's debts go through that one loop; both forms of write_face are deleted
+- The walk's own tests hold what it did: order, a refused key, a change that goes apart from its key
+'''
+verification = '''
+- Tests in the on-use form 6 passed; the told-at-once suite passed in the two one-thread forms, the second with the reader that waits for no room
+- Clippy with all targets in the forms the change touches, exit 0
+- Sizes against its merge base: nostd -16, pdef +64, api +64, ship +64 bytes of flash; RAM 0 in all four
+- 11 tests of the walk, 47, 91 and 22 of the engine in three feature forms, exit 0; clippy with all targets in five forms, exit 0
+- Sizes against its merge base, with the step before it: the four images as after that step, byte for byte; none of them compiles the walk
+- The stack is not measured yet
+'''
+carry = '''
+- The 64 bytes are lend_on's, which takes two sends of a change inline; the step SO, one send in their place, is to repay them
+- The peak of both sessions after this step is to be measured, single-threaded and by phase
+'''
