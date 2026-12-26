@@ -11093,6 +11093,26 @@
         "only the default form is asked, so a crate that fails in another form alone is still the forms' to find",
         "only the repository's own workspace is asked for"
       ]
+    },
+    "Round 7802": {
+      "decision_summary": "TP-FRAG-6 passed zenoh once, which skips a sequence number after each fragmented message. A library picks its initial number at random. Where it begins at 124 to 127, the first message passes the largest number of 8 bits, and the case ended there, before a second message could show the number skipped. It now ends only once a whole message has followed another as well.",
+      "changes_bullets": [
+        "TP-FRAG-6: it counts the messages it read whole, and passes after the second at the earliest.",
+        "The made implementation takes the initial number a test gives it, and confirms requests past the twenty-third.",
+        "a_skipped_number_is_found_wherever_the_numbers_begin: seven initial numbers, with the fault and without it.",
+        "The record of wz's zenoh-c library is of the case as it is now."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on zenoh, zenoh-c and wz's library of each: 1 passed.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The live run on zenoh-pico and wz's library of it was not made: the reference form of that library did not compile on main then. The record of zenoh-pico from before replays to a pass."
+      ]
     }
   },
   "inventory_entries": {
