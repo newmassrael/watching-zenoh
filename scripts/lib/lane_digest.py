@@ -2697,6 +2697,9 @@ _PURE_MODULES: dict[str, frozenset[str] | None] = {
     "functools": frozenset({"reduce", "cmp_to_key", "total_ordering", "lru_cache", "cache", "wraps"}),
     "sys": frozenset({"exit", "intern", "getsizeof"}),
 }
+#: What `re` runs a pattern with and gives no pattern back: the pattern ends there, and what it
+#: matched is the searched text's.
+_PATTERN_CALLS = frozenset({"findall", "finditer", "fullmatch", "match", "search", "split", "sub", "subn"})
 #: Methods that read nothing of a file, called on a value or given one: a string's, a path's
 #: pure part, a match's or a pattern's, a container's that gives a value. What they give may hold
 #: the value.
@@ -3043,6 +3046,8 @@ class _Reads:
         """A call of `name` of module `mod`: what a standard pure one gives holds the value; one
         of another module reads it where that function reads its parameter at `slot`."""
         pure = _PURE_MODULES.get(mod, False)
+        if mod == "re" and name in _PATTERN_CALLS and slot in (0, "pattern"):
+            return []
         if pure is not False:
             return [call] if pure is None or name in pure else [_READ]
         if slot is None:
@@ -3282,14 +3287,19 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             if (isinstance(joined, ast.BinOp) and isinstance(joined.op, ast.Div) and joined.right is node
                     and under_temp(joined)):
                 continue
-            for m in _PATH.finditer(node.value):
-                if not _escaped(node.value, m.start(), shell=False):
+            text = node.value
+            if (isinstance(joined, ast.BinOp) and isinstance(joined.op, ast.Add) and joined.right is node
+                    and isinstance(joined.left, ast.Name)):
+                # Joined onto a constant of the module, it is the end of the path the two spell.
+                text = consts.get(joined.left.id, "") + text
+            for m in _PATH.finditer(text):
+                if not _escaped(text, m.start(), shell=False):
                     take(node, m.group(0), runs(node))
-            for m in (*_DIR_WORD.finditer(node.value), *_globs(node.value)):
-                if not _escaped(node.value, m.start(1), shell=False):
+            for m in (*_DIR_WORD.finditer(text), *_globs(text)):
+                if not _escaped(text, m.start(1), shell=False):
                     take(node, m.group(1), runs(node))
-            for m in _SIBLING.finditer(node.value):
-                if not _escaped(node.value, m.start(1), shell=False):
+            for m in _SIBLING.finditer(text):
+                if not _escaped(text, m.start(1), shell=False):
                     take(node, m.group(1), runs(node))
     # A module's name read as `mod.name` uses that name; read any other way (passed, compared,
     # rebound) it is a value whose use is not read.
@@ -12820,6 +12830,23 @@ def selftest() -> int:
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
            pattern and pattern.found)
+    # Red if a directory joined onto a module's constant is read as the tree's own, or one joined
+    # onto a name no line decides is left out.
+    joined_refs = python_refs('import os\nROOT = "vendor/lib/"\nA = open(ROOT + "docs/")\n\n\n'
+                              'def go(at):\n    return open(at + "deploy/")\n')
+    expect("a path joined onto a constant is the one the two spell, and onto a parameter its own",
+           joined_refs is not None and {f.rstrip("/") for f, _ in joined_refs.found} == {"vendor/lib", "vendor/lib/docs", "deploy"},
+           joined_refs and joined_refs.found)
+    # Red if a pattern is read as a directory, or the text it searches is not read.
+    searched_refs = python_refs('import re\nimport subprocess\n\n\ndef go():\n'
+                                '    for w in re.findall(r"scripts/[a-z]+", "deploy/one.toml"):\n'
+                                '        subprocess.run([w])\n\n\ngo()\n')
+    expect("a pattern re runs names no directory and the text it searches is read",
+           searched_refs is not None
+           and {f: sorted(conds) for f, _, conds in searched_refs.unread}
+           == {f: [] if f == "scripts" else [("call", "subprocess", "run", 0)]
+               for f in ("scripts", "deploy/one.toml", "one.toml")},
+           searched_refs and (searched_refs.found, searched_refs.unread))
     # What a manifest names of a dependency: the directory of its own dependency, and its test targets by their roots.
     with Fixture() as fxd:
         deeper = fxd.commit({**FIXTURE,
