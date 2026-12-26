@@ -12151,6 +12151,83 @@
       "carry_forward_bullets": [
         "The sending half of the policy on the tokio engine (put_at, delete_at, NodeStamp) has no caller but its tests and goes with them."
       ]
+    },
+    "Round 7853": {
+      "decision_summary": "Five test cases ask for the channels of priorities, of the implementations that offer them. TP-INIT-8 asks that the InitSyn offer them. TP-SN-7 has puts of the priorities 2 and 5 by turns and asks that the Frames of each be numbered apart, from the initial number on. TP-SN-8 sends Frames of two priorities with the same number, and one with no priority, which is of 5. TP-FRAG-10 asks that every Fragment of a message say the priority of the first. TP-FRAG-11 sends the Fragments of two priorities by turns. zenoh and zenoh-c pass all five. wz's library of each passes four and fails TP-FRAG-11: it holds one message under way for each reliability, whatever its priority. The two pico libraries have no channels of priorities, and no case is asked of them.",
+      "changes_bullets": [
+        "TP-INIT-8, TP-SN-7, TP-SN-8, TP-FRAG-10 and TP-FRAG-11: cases, components, configurations, expected verdicts and records; six templates.",
+        "The made implementation has channels of priorities, and nine faults of them.",
+        "expected/TP-FRAG-11.toml: fail for wz-zenoh and wz-zenoh-c, with why; zenoh-c has the record that passes.",
+        "unasked.toml: B-FRAG-2 is asked whole; of B-FRAME-2 the other priorities and the reserved bits are left."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: every answer is the one tabled, TP-FRAG-11's two by the table as it was changed after that run.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz's rejoin of Fragments of two priorities that come by turns is to be repaired; its two lines are pass then.",
+        "No case has a priority other than 2 and 5, or priorities on a group."
+      ]
+    },
+    "Round 7854": {
+      "decision_summary": "Two readers of the gates stopped at the file they were reading. The barrier gate gave each test file a scope of its own, so a wait declared in one test file and imported by another was called unseen: since the landing that moved eleven waits of six files behind such a function, nothing graded what they wait for, and the one declaration beside them was refused as stale. The reason gate knew a pattern position only of the port it read, so when the rule of the upstream citations moved to a crate of its own, two patterns the port still builds through that crate's constructor were read as prose, and their fragments as citations that resolve nowhere. Both now follow the import: a test file calls what it imports by the name it binds, through the module the corpus resolves, and a port's pattern positions include those of the file of these crates it imports from.",
+      "changes_bullets": [
+        "The barrier gate reads a wait and a const a test file imports from another test file, by its name, an as name, its module or a glob.",
+        "The corpus answers which file the module path of a use opens, a declaration's path attribute included.",
+        "The reason gate carries pattern positions through the imports between the gate crates, to a fixed point, and grades the tables of the crate three of its rules moved to."
+      ],
+      "verification_bullets": [
+        "The tests of the two gates and of the module path passed by name, and clippy refused nothing in the two crates.",
+        "The verdicts of the two gates over the tree were not taken here: they are the lane C0s and the gate unit of the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A wait that is a method of a type a test file imports is still not followed: the reader names functions, and no type."
+      ]
+    },
+    "Round 7855": {
+      "decision_summary": "A line that two features hold together is compiled by no default build and by few of the forms an author builds: the C interface had not compiled for hours in every form with a path's receive task and a session its program drives, and the set that compiles what a landing put together asks for a default build alone. That set now builds the interface's library with every feature its manifest's host set holds at once, whenever what it is made of moved. It stands for the library's default build, whose crates it compiles, and is asked for at most once in 75 minutes, so the day's builds stay under the 30 core-minutes the set was turned on for.",
+      "changes_bullets": [
+        "scripts/lib/land_compiles.py, scripts/lib/leg_forms.py: the build of the declared host set, by its label",
+        "scripts/lib/postsubmit_forms.py: when it is asked for, and how many builds a day are not red",
+        "bx.toml, docs/agent-reference.md: what the set asks"
+      ],
+      "verification_bullets": [
+        "land_compiles.py --selftest 38 cases, postsubmit_forms.py --selftest 262 cases, leg_forms.py --selftest: rc 0",
+        "the build it asks for, run twice by hand: exit 0, 40 and 68 core-seconds",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: the plan over this repository in bx, and any turn of the set"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7856": {
+      "decision_summary": "A put to a lane's faces is written by one body, not three\n\nThe put a session writes to each face of one lane had three copies of the body that writes a face.\nOne is left. What is sent, to whom and in what order did not change, and neither did the put's\ninstructions: ten measured cells are equal in instructions, first-level instruction misses and\nmispredicted branches. This pays back part of the size the structural step before it cost.",
+      "changes_bullets": [
+        "The lane's writer calls one copy of the face's writer; two of the three copies are deleted",
+        "The register's row carries the four images of this step and of the step before it"
+      ],
+      "verification_bullets": [
+        "Sizes against 191c265b6c1: nostd 0, pdef -528, api -560, ship -356 bytes of flash; RAM 0 in all four",
+        "16 tests passed in one feature form and 71 in another, both before the merge of main, one of them new: a prepared put is written to every face of its lane once",
+        "clippy with all targets passed in the first form; the merged tree was judged by the tip check and not tested again"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "nostd still carries 352 bytes of the structural step before this one, and no body is named yet that pays them"
+      ]
     }
   },
   "inventory_entries": {
