@@ -5836,13 +5836,7 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(
-                qos,
-                true,
-                false,
-                none,
-                crate::tx_buf::WireWriter::new(&body),
-            ),
+            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Interest,
         );
         control(
