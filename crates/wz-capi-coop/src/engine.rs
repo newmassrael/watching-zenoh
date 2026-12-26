@@ -3098,14 +3098,11 @@ pub struct Session<
     /// (`congestion_control/drop/wait_before_drop`), and whether the queue profile has it ask at
     /// all (`TxQueueConf::held_drop`). A handle of the rooms `state` owns, dropped after it.
     rooms: PlacedRef<LinkRooms<L::Waits>>,
-    /// What the last look that found nothing to do left for the steps after it
-    /// (`Session::stands_quiet`).
+    /// What the last look that found nothing to do left for the steps after it (`Session::door`),
+    /// which every writer that moves what it read beside the reader's seat lets go
+    /// (`QuietKept::stir`).
     #[cfg(any(feature = "listen", feature = "group"))]
-    quiet: wz_runtime_coop::faces::QuietKept<crate::atomic::portable::AtomicU64>,
-    /// Whether a due of a row was moved since the last look that found nothing to do
-    /// (`Session::stands_quiet`).
-    #[cfg(any(feature = "listen", feature = "group"))]
-    stirred: wz_runtime_coop::faces::Stirred,
+    quiet: direct::SessionQuiet,
     closed: CloseMark,
     /// Whether the session's config names a group, each joined at the open or the open refused
     /// (`Session::settle_groups`): a session that joined none writes a put on no group's row and
@@ -4289,7 +4286,7 @@ pub(crate) struct Takes {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) marked_turns: core::sync::atomic::AtomicUsize,
     /// How many steps ended with nothing asked of the rows, the last look still standing
-    /// (`Session::stands_quiet`).
+    /// (`Session::door`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) short_steps: core::sync::atomic::AtomicUsize,
     /// The walks of the rows made for their dues alone (`direct`, `Session::rows_due_us`).
@@ -9432,6 +9429,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn offer_kept(&self) {
         self.actions.offer_kept();
+    }
+
+    // Read off the due by a step's door alone, which only the program's transport has.
+    #[cfg(all(feature = "app-transport", any(feature = "listen", feature = "group")))]
+    fn begins_to_owe(&self) {
+        self.actions.begins_to_owe();
     }
 }
 
@@ -17487,9 +17490,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
             #[cfg(any(feature = "listen", feature = "group"))]
-            addr_of_mut!((*at).stirred).write(wz_runtime_coop::faces::Stirred::new());
-            #[cfg(any(feature = "listen", feature = "group"))]
-            addr_of_mut!((*at).quiet).write(wz_runtime_coop::faces::QuietKept::none());
+            addr_of_mut!((*at).quiet).write(direct::SessionQuiet::new());
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
@@ -17702,8 +17703,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     returned: _,
                 #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
                     waits_moved: _,
-                #[cfg(any(feature = "listen", feature = "group"))]
-                    stirred: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     quiet: _,
                 #[cfg(wz_leaders)]
@@ -18261,6 +18260,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.mark();
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.look_moved();
         #[cfg(wz_push_runs)]
         self.cut_runs();
         #[cfg(wz_owners)]
@@ -19729,6 +19730,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn handed_owed(&self) -> bool {
         self.owed.load(Ordering::SeqCst)
+    }
+
+    /// Have the session read as one the library drives: over the program's transport too, a publish
+    /// that may be dropped is dropped there rather than waited for (`Self::drops_for_room`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "app-transport",
+        wz_one_lock
+    ))]
+    pub(crate) fn driven_by_the_library(&self) {
+        self.program_drive.drives.store(false, Ordering::Relaxed);
     }
 
     /// Whether a droppable publish is told a read holds the session over a run of declarations.
@@ -24323,7 +24340,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reader's lock.
     #[cfg(feature = "threads")]
     fn begin_run(&self) -> usize {
-        self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) >> 1
+        let run = self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) >> 1;
+        // A step beside the task is refused past its door alone (`Self::step_past_door`).
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.look_moved();
+        run
     }
 
     /// No read task runs in the run `run` any more, which ended with no stop: the program's
@@ -26536,6 +26557,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.begin_close();
         #[cfg(not(feature = "threads"))]
         self.closed.mark();
+        // What a step left quiet would end the next ones as the steps of a session that stands.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.look_moved();
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self.takes.close_marked.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
@@ -27047,7 +27071,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::step_once`], leaving in `at` what its read leaves the step's report
     /// (`Self::read_direct`).
+    #[inline(always)]
     fn step_at(&self, most_ms: u32, at: &mut direct::StepRead) -> Result<(), StepRefused> {
+        let most_us = step_bound_us(most_ms);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let most_us = self.program_wait_us(most_us);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if self.ends_at_door(most_us, at) {
+            return Ok(());
+        }
+        self.step_past_door(most_us, at)
+    }
+
+    /// The step of a session its door found something for, or that waits, for at most `most_us`
+    /// microseconds (`Self::step_at`).
+    fn step_past_door(&self, most_us: u64, at: &mut direct::StepRead) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
@@ -27057,8 +27095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_for_program(step_bound_us(most_ms), at)
-            .map(|_| ())
+        self.read_direct(most_us, at).map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
