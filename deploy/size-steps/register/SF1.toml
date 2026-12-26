@@ -1,0 +1,15 @@
+title = "the open asks a config only what it states"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "open-asked-once-1227"
+change = "Ie07a96762cc91bcd88e10adbd7a72b4a1e5ab29f"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 24 code lines of every session's prepare, estimated.
+estimate = [-100, 250]
+deletes = [
+  "the questions of read_open_in run over a config that states nothing they judge",
+]
+after = ["OD-21"]
