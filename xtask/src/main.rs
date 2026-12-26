@@ -53,6 +53,11 @@ const OUT: &str = "out";
 /// codecs their bodies read are hot by those sites alone (docs/adr/0140 of the pinned SCE).
 const HOT_DECODE_CODECS: &[&str] = &["transport_frame_header", "frame", "push"];
 
+/// The chains whose loop the read of their codec holds: a token's retraction, whose one extension
+/// is the key it names (`wire_expr`), so the call of the shared walk and its judging of an entry
+/// are most of the read.
+const STRAIGHT_CHAINS: &[&str] = &["undecl_token.extensions"];
+
 /// The parts of the regeneration, each with the directories of [`OUT`] it writes. `regen` runs them
 /// beside one another; one alone is run by its name.
 static LEGS: [Leg; 4] = [
@@ -112,6 +117,7 @@ const CODEC_DOCUMENTS: &str = "sources/codecs";
 fn regen_codecs(root: &Path, tree: &LegOut<'_>) {
     let build = CodecBuild {
         hot: HOT_DECODE_CODECS,
+        straight_chains: STRAIGHT_CHAINS,
         deploy: Path::new(NODE_DEPLOYMENT),
         profile: "Node",
         gates: CODEC_GATES,
