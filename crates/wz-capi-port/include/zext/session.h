@@ -103,12 +103,12 @@ typedef uint8_t zext_declaration_kind_t;
  * time base's when the config names one): 0 with input held for the next
  * step, UINT32_MAX with nothing due; a program sleeps until then, or until
  * its own work or its transport's input, and steps again. sends_not_made
- * counts the datagrams not sent since the last report because another thread
- * than the drive thread made them; writes_not_sent the puts, deletes and gets
- * refused since the last report for want of a transport; faces_up the links
- * up after the step, each link whose handshake completed and each group
- * joined, above 0 once an application-driven open that dials or joins is
- * done. */
+ * counts the datagrams to a group not sent since the last report because
+ * another thread than the drive thread made them, on a group's link that does
+ * not hold them; writes_not_sent the puts, deletes and gets refused since the
+ * last report for want of a transport; faces_up the links up after the step,
+ * each link whose handshake completed and each group joined, above 0 once an
+ * application-driven open that dials or joins is done. */
 typedef struct zext_session_step_report_t {
   size_t struct_size;
   uint32_t next_due_ms;
@@ -296,7 +296,8 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *   call         before it has returned is taken as on the drive thread,
  *                except that nothing of it reaches the program's
  *                transport there: a put's bytes are held and the next step
- *                writes them, and a datagram is not sent and is counted in
+ *                writes them, a datagram's too, except that one to a group
+ *                whose link does not hold it is not sent and is counted in
  *                sends_not_made. Over the system's sockets it is sent as
  *                on the drive thread.
  *   two calls    at once, on two threads, are the caller's breach of the

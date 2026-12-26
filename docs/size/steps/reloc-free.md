@@ -1337,8 +1337,9 @@ an id sought by halving a table of every length.
 
 - The grammar and the refusals stay. A number with a sign, a fraction, an exponent or an `x`, and
   one past a `u64`, is read as before, by the text.
-- `DocumentKeys` kept each key's value for all three modes and a lexer for each list, which is what
-  made the frame of `apply_document` 2,208 B (M). It keeps the text of each value, checked as the
+- `DocumentKeys` kept each key's value for all three modes and a lexer for each list. The frame of
+  `apply_document` was 2,208 B before and is after (M): the rows of keys and of listener entries
+  are what fills it, still to be made smaller. It keeps the text of each value, checked as the
   document is read, and the value is read again where the key is written, when the mode is known. A
   document that states keys pays that second reading; the cells' documents state none.
 - The bodies that go: `BARE_NAME` and `is_in_bare_name`, `Lists` with `lists_below`, and the ids'
@@ -1347,6 +1348,70 @@ an id sought by halving a table of every length.
 The expected gain is about 1,400 of the plain cell's prepare in one thread, 240 in several, and
 9,000 of the first session's under the profile (E). Each is the bodies' count times 0.78, the part
 of the last step's count that was measured.
+
+#### 7.3.10 A config's policies composed as they are stated (OD-5), its reading under no frame of the assembly (OD-6)
+
+An open composed its config's layers each time: `compose_snapshots` is 331 of the plain cell's
+prepare in one thread and 1,102 to 1,605 under a profile (M), and the doors had judged every one of
+those statements before.
+
+- The config holds the snapshot its doors composed (`StatedPolicies`): the policies, and two sets of
+  bits that say which of them the document and the doors stated. A door writes its value at the
+  policy's place; the open reads the snapshot where it lies.
+- Each profile's snapshot, and a config's that states nothing, is a row made when the build is
+  compiled (`Profile::each_over`), and a profile's limits are written by their places.
+- The order of the layers stays: the build, the profile, the document, the doors. A profile named
+  after a policy was stated is composed again under what the bits say was stated.
+- No door keeps a statement the build refuses, so no open refuses one. The open's own answer for
+  such a statement had no config that reached it, and goes with its tests.
+- What the config holds of its policies is 86 B where two sets of 74 B were (E).
+
+| body that goes | what did its work |
+|---|---|
+| `compose_snapshots`, `resolve_placed_into`, `PlacedLayers` | the snapshot the config holds |
+| `PolicySet::admit`, `admit_once`, `admit_at` | `StatedPolicies::admit`, `admit_of_document` |
+| `write_policy_set`, `write_limit_set`, `write_placed_limits` | `PolicyEntry::carry`, `LimitSet::write_over`, `Profile::write_limits` |
+
+The expected gain is about 330 of the plain cell's prepare and 1,250 under a profile (E).
+
+The open's deepest stack at `2505b20893b` is 3,904 B (M), 240 over that at `fa15374d30a`: `place_in`
+grew from 928 to 1,328 when the assembly's two steps came into its frame, and it stood under
+`read_open_in`, 1,504. The first step now reads the config and then calls the assembly
+(`assemble_read`), so neither frame stands under the other. What the reading answers lies in the
+session's block already, so nothing is copied for it. At `65c63f53d6f` the reading's path is
+2,976 B and the assembly's 3,176, the deepest (M): `assemble_read` is 1,344 of it, under which
+three calls are about as deep as each other, the build's 1,056, the prepare's 832 and
+`state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
+1,746 under the profile (M).
+
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-12)
+
+Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
+plain cell and the profile. None is built.
+
+- **OD-7, a document read before is not read again.** A config's place goes back to its pool with
+  the policies it composed and a text room past its values, and the next config takes the lowest
+  free place, the same one. The pool keeps one word that says the place still holds a document of
+  policies and limits alone; the word goes when the place is taken by anything else. The next
+  document of the same bytes, stated on a config that stated the same before it, takes the policies
+  as they lie. No memory is added but the word. A text with no room is not kept, nor one that
+  states a key, an endpoint or a credential. 1,900 and, with the dictionary's own keeping, 4,235.
+- **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
+  place in the table and an offset in the text (8 B), and the listener entries one checked slice
+  read again where they are written. `apply_document` 2,208 B to about 320.
+- **OD-9, the assembly without what the build prepares.** A policy value's name is compared with
+  those of its length only (300), the kind of a session is told by the schemes the insert read
+  (343), `assemble_read` hands the build what it holds rather than copy it (300, and 336 B of its
+  frame), and a config let go drops what it filled (300). It repays what OD-5 and OD-6 added.
+- **OD-10, a row of a key list read by the shape of the row before.** The names of a row and their
+  order are the same in each row: their bytes are compared at once, and a row that differs is read
+  as now, so the grammar stays. About 3,000 of a first session's 24 rows.
+- **OD-11, the open's values read by a table.** `read_open_in` and `assemble_read` touch 87 and 84
+  code lines of 1,327 (M), each once. A row a value, its key, its form and its place, and one loop
+  over them, in place of the straight code: about 90 lines.
+- **OD-12, a refusal's code made behind one cold door.** OE-F moved the branches; what makes each
+  code and lets go of what was held is still in the bodies. Tried on `read_open_in` first, kept
+  only where the lines fall and no image grows. How many lines it takes is not known.
 
 ### 7.4 The rest of the cell, by owner
 

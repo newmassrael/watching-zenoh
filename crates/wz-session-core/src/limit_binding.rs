@@ -1266,6 +1266,23 @@ impl<S: LimitIds> LimitEntry<S> {
         })
     }
 
+    /// `value`, which the limit admits ([`Self::admits`]) and a reader of the snapshot reads
+    /// ([`Self::read_from_snapshot`]), in `snapshot`: judged by whoever holds it, so not again.
+    pub(crate) fn write_admitted(&self, snapshot: &mut S, value: LimitValue) {
+        debug_assert!(self.read_from_snapshot() && self.admits(value).is_ok());
+        if self.row.domain().is_singleton() {
+            return;
+        }
+        // SAFETY: as in `Self::select_placed`, for the word of a limit whose domain is wider than
+        // one value.
+        unsafe {
+            ptr::from_mut(snapshot)
+                .cast::<usize>()
+                .add(self.row.word())
+                .write(Quota::of_value(value).0);
+        }
+    }
+
     /// The value `snapshot` holds.
     pub fn value_in(&self, snapshot: &S) -> LimitValue {
         // SAFETY: as in `Self::select`, for a read.

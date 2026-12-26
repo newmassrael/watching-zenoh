@@ -714,7 +714,7 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
 /// table takes the ask all the same and leaves the callback made of it in the caller's place, for
 /// the caller to let go of, and spends no id; an empty place declares nothing. Turned red by a
 /// maker called more than once, a row that loses its ask's facts, or a refusal that keeps the
-/// callback or an id (`SessionTables::declare`, `SessionTables::write_listener`).
+/// callback or an id (`SessionTables::declare`, `SessionTables::write_row`).
 #[test]
 fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
     use crate::session_tables::own_key::{RefusedAt, RowAsk, Unnamed};
@@ -1864,7 +1864,12 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
         .unwrap();
     let alone = |tables: &LatchedTables, key: &str| {
         let planned = tables.read_plan(key, &KeyPlan::default());
-        let call = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let (at, call) = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let (_, row) = tables.next_entity(&mut { at }).expect("the row's place");
+        assert_eq!(
+            core::ptr::NonNull::from(row.callback()).cast(),
+            call.place()
+        );
         let n = call.call();
         assert!(!ended(call), "a live row's call");
         Some(n)
@@ -1930,7 +1935,7 @@ fn a_planned_key_reaches_its_rows_with_no_message_matched() {
 
 /// A row written after a key's plan was read is in its plan from the next message on, and a row
 /// undeclared is out of it. Turned red by a write or an undeclaration that leaves the count of
-/// moves as it stood (`write_listener`, `end_entity`).
+/// moves as it stood (`write_row`, `end_entity`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
@@ -2025,7 +2030,7 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
 /// rows: a row declared and a row undeclared each reach the next message, and a message read where
 /// nothing moved compiles nothing; nor does one after the key gate is replaced, a plan holding
 /// nothing of the gate. Turned red by a move that leaves a plan read as current (the count of moves
-/// not moved by `write_listener` or `end_entity`), or a plan compiled again with nothing
+/// not moved by `write_row` or `end_entity`), or a plan compiled again with nothing
 /// moved (`KeyPlan::read` comparing no count).
 #[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
@@ -2582,7 +2587,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 /// epoch their match cache is read under, in the one write that moves it: a
 /// subscriber declared is told written, one undeclared withdrawn, a key gate replaced gated, each
 /// with the epoch moved once; a queryable declared moves and tells nothing. Turned red by a row's
-/// write or going that leaves the door out (`write_listener`, `end_entity`), or a gate
+/// write or going that leaves the door out (`write_row`, `end_entity`), or a gate
 /// replaced past it (`set_key_gate`).
 #[test]
 fn each_move_of_the_rows_is_told_as_it_moves_their_epoch() {
@@ -3377,7 +3382,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
 /// the tables cannot keep once its slot was taken, declares nothing, moves no epoch, gives its
 /// slot back and hands its callback back. Turned red by a refusal that leaves a row or its slot
 /// taken, or a declaration that does not move the subscribers' epoch
-/// (`SessionTables::write_listener`).
+/// (`SessionTables::write_row`).
 #[test]
 fn a_refused_subscriber_declares_nothing_and_gives_its_slot_back() {
     let mut tables = SessionTables::<Calls, Static>::new();
@@ -6664,7 +6669,7 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
 /// each kind's facts and moves the epoch a sample's match cache is read under for a subscriber
 /// alone: a queryable keeps its origin and completeness, a liveliness subscriber its history, and
 /// neither, nor a token, moves the epoch. The CONTROL is the subscriber, which moves it by one.
-/// Turned red by `write_listener` moving the epoch for a row no sample reaches, or dropping a field
+/// Turned red by `write_row` moving the epoch for a row no sample reaches, or dropping a field
 /// of `RowFacts` it was handed.
 #[test]
 fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_alone() {
@@ -6756,6 +6761,45 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     assert_eq!(refused.why, RegisterError::IdsExhausted);
     assert_eq!(space.counts().used, used, "no block kept without an id");
     assert_eq!(tables.subscribers().len(), 0);
+}
+
+/// A key's text is read for its facts once by the declaration of an entity whose row keeps them,
+/// and not at all by one the tables refuse or by a write filter's, whose row keeps none.
+///
+/// Turned red by an admission that reads the facts for every row (`admit_key`), or before the
+/// declaration is admitted (`write_row`).
+#[test]
+fn a_declaration_reads_its_keys_facts_once_and_only_for_a_row_that_keeps_them() {
+    let read = crate::keyexpr_match::keys_read;
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let filter = EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        count_peers: true,
+        ask: Some(false),
+        schema: None,
+    };
+    let subscriber = |callback| EntityAsk::subscriber(Locality::Any, callback);
+    let before = read();
+    tables
+        .declare_entity("demo/a", KeyForm::default(), filter)
+        .map_err(|refused| refused.why)
+        .expect("a write filter");
+    assert_eq!(read() - before, 0, "a write filter's row keeps no facts");
+    tables
+        .declare_entity("demo/a", KeyForm::default(), subscriber(1))
+        .map_err(|refused| refused.why)
+        .expect("a subscriber");
+    assert_eq!(read() - before, 1, "read once for the row that keeps them");
+    let refused = tables
+        .declare_entity("demo/b", KeyForm::default(), subscriber(2))
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(read() - before, 1, "not read for a row refused");
 }
 
 /// A declaration refused at its entity's row gives back every hold it took: the declaration its
@@ -7500,7 +7544,7 @@ fn an_entitys_undeclaration_hands_back_the_declaration_it_held_last() {
     };
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
-    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.on.links()));
     assert_eq!(told(undeclared.key), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
@@ -11976,7 +12020,7 @@ fn pin_told<const N: usize>(
 /// declared after, and no row of another kind; a pin over the rows told reaches the rows the pin of
 /// the tables reaches, in its order, for a peer's message and for the session's own; an
 /// undeclared subscriber is withdrawn and reached no more, and an undeclared queryable withdraws
-/// nothing. Turned red by a row's write that tells nothing (`write_listener`), by an undeclaration
+/// nothing. Turned red by a row's write that tells nothing (`write_row`), by an undeclaration
 /// that withdraws nothing (`end_entity`), or by `publish_rows_to` telling no row declared
 /// before it.
 // Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
@@ -12342,7 +12386,7 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
     let alone = |tables: &LatchedTables| {
         let read = tables.read_plan("a/c", &plan);
         let call = tables.begin_alone(&read, PEER_LINK, |row| row.begin());
-        call.map(|call| (call.call(), ended(call)))
+        call.map(|(_, call)| (call.call(), ended(call)))
     };
     assert_eq!(alone(&tables), None, "the pin asks the gate");
     assert_eq!(
@@ -16149,6 +16193,167 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
 
+/// Under `at-first-match` a write filter tells its key only where a peer already declared what the
+/// key names, its own declaration and its caller's alike, and answers a held-back one neither told
+/// nor to tell again; a listener's key is told with it as under `at-first-entity`, and so is a
+/// write filter's there. Turned red by a filter that tells its key whatever its side answers or a
+/// listener that waits for a peer (`SessionTables::declare`'s `held_back`), or a held-back key
+/// answered to be told again.
+#[test]
+fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    struct Peers(bool);
+    impl own_key::DeclareSide for Peers {
+        fn router_peer(&self) -> bool {
+            false
+        }
+        fn peer_reaches(&self, _key: &str) -> bool {
+            self.0
+        }
+    }
+    let first_match = DeclaredKeyAnnounce::AtFirstMatch;
+    for (announce, declares, stage) in [
+        (first_match, false, KeyexprStage::Local),
+        (first_match, true, KeyexprStage::OnWire),
+        (
+            DeclaredKeyAnnounce::AtFirstEntity,
+            false,
+            KeyexprStage::OnWire,
+        ),
+    ] {
+        let mut tables = of_build::<Calls>();
+        tables.rule(&keys_policy(
+            announce,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Again,
+        ));
+        let held = own_declared(&mut tables, "demo/given", |_| true)
+            .0
+            .expect("a key with room");
+        let given = given_stated(KeyexprRef {
+            id: held.id,
+            row: Some(held.handle),
+        });
+        for (key, stated, own) in [
+            ("demo/given", given, false),
+            (
+                "demo/own",
+                own_stated(own_key::OwnPrefix::Whole, None, false),
+                true,
+            ),
+        ] {
+            let ask = Asked {
+                key,
+                stated,
+                links: None,
+            };
+            let made = declare_routed(
+                &mut tables,
+                ask,
+                numbered(),
+                &mut Peers(declares),
+                &mut None,
+            )
+            .expect("a filter with room");
+            let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+            let named = tables.write_filters().get(filter).unwrap().own();
+            let named = named.expect("its key's declaration");
+            assert_eq!(
+                tables.keyexprs().declared(named).expect("its row").stage(),
+                stage,
+                "{announce:?}, a peer declares {declares}: {key}"
+            );
+            let told = (stage == KeyexprStage::OnWire).then_some(named);
+            assert_eq!(
+                (made.told, made.again),
+                (if own { [told, None] } else { [None, told] }, None),
+                "{announce:?}, a peer declares {declares}: {key}"
+            );
+            let ask = Asked {
+                key,
+                stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+                links: None,
+            };
+            let again = declare_routed(
+                &mut tables,
+                ask,
+                numbered(),
+                &mut Peers(declares),
+                &mut None,
+            )
+            .expect("a second filter with room");
+            assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
+        }
+        let ask = Asked {
+            key: "demo/heard",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        };
+        let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
+        let made = declare_routed(
+            &mut tables,
+            ask,
+            subscriber,
+            &mut Peers(declares),
+            &mut None,
+        )
+        .expect("a row with room");
+        assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
+    }
+}
+
+/// Under `at-first-match` a held-back key is found for a peer's subscriber or queryable that meets
+/// it or a key beneath it, once: not for a token's declaration, another key's, one already told, or
+/// under another rule. One made, or held back again, moves the count a peer's cached answer stands
+/// under. Turned red by a key looked for past its telling (`SessionTables::held_back_for`), a
+/// kind no write goes to (`SessionTables::held_back_reached`), or a held-back key that leaves
+/// the count where it was (`SessionTables::declare_keyexpr_on`,
+/// `SessionTables::untell_keyexprs`).
+#[test]
+fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
+    use crate::declare::remote::DeclKind;
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    use crate::slot_observer::ObserverTables;
+    let mut tables = ruled(
+        DeclaredKeyAnnounce::AtFirstMatch,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let mut moves = tables.filter_moves();
+    let declared = tables.declare_keyexpr("demo/k").unwrap();
+    moves.moved();
+    assert_eq!(tables.filter_moves(), moves, "one held back more");
+    let watched = |tables: &SessionTables<Calls, _>, kind, key| tables.watches_declared(kind, key);
+    for (kind, key, reached) in [
+        (DeclKind::Subscriber, "demo/k", true),
+        (DeclKind::Queryable, "demo/k/beneath", true),
+        (DeclKind::Subscriber, "demo", false),
+        (DeclKind::Subscriber, "other/k", false),
+    ] {
+        assert_eq!(watched(&tables, kind, key), reached, "{kind:?} on {key}");
+    }
+    assert!(!tables.held_back_reached(DeclKind::Token, "demo/k"));
+    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+    assert_eq!(tables.held_back_for(|key| key != "demo/k"), None);
+
+    assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
+    assert_eq!(tables.held_back_for(|_| true), None, "told already");
+    assert!(!watched(&tables, DeclKind::Subscriber, "demo/k"));
+    tables.untell_keyexprs(&[Some(declared.handle)]);
+    moves.moved();
+    assert_eq!(tables.filter_moves(), moves, "held back again");
+    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+
+    let mut other = ruled(
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let before = other.filter_moves();
+    other.declare_keyexpr("demo/k").unwrap();
+    assert_eq!(other.filter_moves(), before, "CONTROL: no peer is read");
+    assert_eq!(other.held_back_for(|_| true), None);
+    assert!(!watched(&other, DeclKind::Subscriber, "demo/k"));
+}
+
 /// Under `at-close` a told declaration's last holder retires it: its row and its id stay, nothing
 /// is answered to retract, an entity's going included, and the next declaration of its key holds
 /// it again under the same id with nothing new to tell. The take-back of a declaration no link
@@ -17758,6 +17963,7 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
         (KeyexprStage::OnWire, false, false),
         "CONTROL"
     );
+    assert!(!unruled.waits_for_match(), "CONTROL");
     let stated = KeyexprRules::of(
         &keys_policy(
             DeclaredKeyAnnounce::AtFirstEntity,
@@ -17769,6 +17975,19 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
     assert_eq!(
         (stated.made(), stated.retires(), stated.again()),
         (KeyexprStage::Local, true, true)
+    );
+    assert!(!stated.waits_for_match(), "its first entity tells it");
+    let matched = KeyexprRules::of(
+        &keys_policy(
+            DeclaredKeyAnnounce::AtFirstMatch,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Once,
+        ),
+        false,
+    );
+    assert_eq!(
+        (matched.made(), matched.waits_for_match()),
+        (KeyexprStage::Local, true)
     );
     #[cfg(feature = "close-undeclarations")]
     {

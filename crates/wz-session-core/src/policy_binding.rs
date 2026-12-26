@@ -1052,17 +1052,19 @@ impl HeldAt {
     }
 
     /// The byte the value at `place` is held as.
-    fn byte_of(self, place: usize) -> u8 {
+    const fn byte_of(self, place: usize) -> u8 {
         if self.codes == 0 {
             return place as u8;
         }
-        let shift = (place as u32).saturating_mul(2);
-        self.codes.checked_shr(shift).unwrap_or(0) & 0b11
+        match self.codes.checked_shr((place as u32).saturating_mul(2)) {
+            Some(codes) => codes & 0b11,
+            None => 0,
+        }
     }
 
     /// Writes the value at `place` of the policy's values into its field of `policy`: nothing
     /// where the field holds no byte. The caller found `place` inside the build's domain.
-    fn write(self, policy: &mut SessionPolicy, place: usize) {
+    const fn write(self, policy: &mut SessionPolicy, place: usize) {
         if self.at == Self::NOT_HELD {
             return;
         }
@@ -1075,7 +1077,7 @@ impl HeldAt {
         unsafe {
             core::ptr::from_mut(policy)
                 .cast::<u8>()
-                .add(usize::from(self.at))
+                .add(self.at as usize)
                 .write(byte);
         }
     }
@@ -1243,6 +1245,24 @@ impl PolicyEntry {
         } else {
             Err(SelectError::OutsideDomain(self.domain()))
         }
+    }
+
+    /// [`Self::select_place`] in a constant: `policy` as it was where the build leaves the value out.
+    pub(crate) const fn write_place(&self, policy: &mut SessionPolicy, place: usize) {
+        if !self.allows(place) {
+            return;
+        }
+        match self.field {
+            FieldAt::Snapshot(field) => field.held_at().write(policy, place),
+            // A constant calls no reader a test hands.
+            #[cfg(test)]
+            FieldAt::Fixture { .. } => {}
+        }
+    }
+
+    /// The value `held` holds of the policy, in `policy` too.
+    pub(crate) fn carry(&self, held: &SessionPolicy, policy: &mut SessionPolicy) {
+        self.field.select(policy, self.field.held(held));
     }
 
     /// Selects the value at `place` of the policy's values in `policy`, through the field's

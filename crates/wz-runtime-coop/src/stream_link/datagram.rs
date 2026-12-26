@@ -758,8 +758,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(answer) = self.wait_paced(peer, wait) {
             return answer;
         }
-        // A group's link over a program's transport, whose socket refuses a datagram rather than
-        // hold its sender.
+        // A group's link over a program's transport, whose socket holds the sender of a message
+        // that may wait, asked here whether it may; a unicast link over one keeps what the
+        // program refuses, above.
         #[cfg(feature = "app-link")]
         if self.datagram_socket().room_is_asked() {
             let (RoomWait::Drop { wait_us } | RoomWait::Block { wait_us }) = wait;
