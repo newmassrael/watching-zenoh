@@ -5942,12 +5942,12 @@
 # The same module in the form whose rows are more than the dial role's: a pass over two faces, a
 # face's arrival told to a watcher, a query's Final and the periodic jobs, each after a callback
 # that keeps the hold.
-"wz-capi-coop:tests::transmit_hold:::70db0577" = "wz-capi-coop|hook|tests::transmit_hold::|"
-"wz-capi-coop:tests::transmit_hold:::70db0577 connectivity" = ""
-"wz-capi-coop:tests::transmit_hold:::70db0577 listen" = ""
-"wz-capi-coop:tests::transmit_hold:::70db0577 queryable" = ""
-"wz-capi-coop:tests::transmit_hold:::70db0577 ticker" = ""
-"wz-capi-coop:tests::transmit_hold:::70db0577 transmit-hold" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541" = "wz-capi-coop|hook|tests::transmit_hold::|"
+"wz-capi-coop:tests::transmit_hold:::71d17541 connectivity" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 listen" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 queryable" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 ticker" = ""
+"wz-capi-coop:tests::transmit_hold:::71d17541 transmit-hold" = ""
 "wz-capi-coop:tests::transport_mode:::5a689b87" = "wz-capi-coop|hook|tests::transport_mode::|"
 "wz-capi-coop:tests::transport_mode:::5a689b87 connectivity" = ""
 "wz-capi-coop:tests::transport_mode:::5a689b87 listen" = ""

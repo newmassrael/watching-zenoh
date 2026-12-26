@@ -626,7 +626,8 @@ fn a_read_task_that_keeps_the_hold_lets_go_of_it_as_it_ends() {
             ),
         )
         .expect("the session declares the subscriber");
-    super::until(&engine, "the router to see the subscriber", || {
+    stall::until("the router to see the subscriber", || {
+        SessionDrive::step_once(&*engine, 0).expect("the session steps");
         router.seen(|s| s.declares) > 0
     });
     SessionDrive::start_read_task(&*engine).expect("the read task starts");

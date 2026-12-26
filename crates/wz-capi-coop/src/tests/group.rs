@@ -11319,7 +11319,7 @@ mod in_place {
     #[cfg(wz_transmit_hold)]
     #[test]
     fn a_groups_record_whose_callback_keeps_the_hold_is_the_last_of_its_step() {
-        use std::sync::Mutex;
+        use std::sync::mpsc;
 
         use wz_capi_port::{StepRefused, SubscriberSink};
         use wz_session_core::sink::SampleRef;
@@ -11327,8 +11327,8 @@ mod in_place {
         const KEYS: [&str; 3] = ["demo/kept/a", "demo/kept/b", "demo/kept/c"];
         let network = Arc::new(Network::default());
         let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-        let got: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (into, reach) = (Arc::clone(&got), crate::EngineHold::downgrade(&session));
+        let (into, handed) = mpsc::channel();
+        let reach = crate::EngineHold::downgrade(&session);
         session
             .declare_entity_on_wire(
                 "demo/kept/**",
@@ -11337,9 +11337,9 @@ mod in_place {
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        let mut got = into.lock().unwrap();
-                        got.push(sample.keyexpr.to_owned());
-                        if got.len() == 1 {
+                        into.send(sample.keyexpr.to_owned())
+                            .expect("the test reads what is handed");
+                        if sample.keyexpr == KEYS[0] {
                             let engine = reach.upgrade().expect("the session of its callback");
                             assert_eq!(SessionDrive::hold_transmit(&*engine, true, 0), Ok(()));
                         }
@@ -11352,15 +11352,17 @@ mod in_place {
         hand_in(&network, 1, 7, &datagram);
         let refused = (0..200).find_map(|_| SessionDrive::step_once(&*session, 0).err());
         assert_eq!(refused, Some(StepRefused::ReadUnderWay));
-        assert_eq!(*got.lock().unwrap(), KEYS[..1], "no record after the call");
+        let mut got: Vec<String> = handed.try_iter().collect();
+        assert_eq!(got, KEYS[..1], "no record after the call");
         assert_eq!(SessionDrive::hold_transmit(&*session, false, 0), Ok(()));
         for _ in 0..200 {
-            if got.lock().unwrap().len() >= KEYS.len() {
+            if got.len() >= KEYS.len() {
                 break;
             }
             SessionDrive::step_once(&*session, 0).expect("the session steps");
+            got.extend(handed.try_iter());
         }
-        assert_eq!(*got.lock().unwrap(), KEYS, "each record once, in order");
+        assert_eq!(got, KEYS, "each record once, in order");
         SessionDrive::close(&*session);
     }
 
