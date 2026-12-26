@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A dictionary of key ids is one counted block, in a place of the library's own
+'''
+changes = '''
+- The rows, the text, the order by key and the count of holders of a KeyIds lie in one block; the Arc around it is gone.
+- A dictionary's row is twelve bytes; a key longer than 65,535 bytes is refused by name at the open.
+- The pico library's region has one place of 12,352 bytes for the dictionary a document states; a second one, or a wider one, is the heap's.
+- An open whose dictionary finds no memory answers the code of an allocation refused, not that of a wrong document.
+- Deleted: Arc<KeyIds> with its alias SharedKeyIds, LinkKeys::shared_ids, the three blocks of text, rows and order, and the weak reference to the live dictionary with KeyIds' Drop.
+'''
+verification = '''
+- wz-session-core key_ids: 68 passed (shared-key-ids, process-runtime); wz-capi-pico process_pool::tests:: 58 passed and dictionary 8 passed; wz-capi-coop dictionary 20 passed with every feature.
+- Seen red by a fault put in: ten tests, those of the block, the place lent twice, a refusal of the heap and a key too long among them.
+- MEASURED by a weighed test at 24 rows and a list of 745 bytes: 4 blocks of 1,183 bytes before, 1 block of 1,097 after, and no block of the heap in the pico library.
+- COMPUTED, not printed by a test: 1,186 to 1,114 bytes at the profile's 762 bytes of text, 72 less for each dictionary of a process and none for a further session that shares it.
+- Size of 802d195f9f against dbbe7bbae9: nostd, pdef, api and ship are 0 in flash and in RAM, so a build without the feature pays nothing. What came after it is main's, and the dictionary's count moved within the feature's own cfg.
+'''
+carry = '''
+- The pages the place touches were not read on a machine; by its layout a dictionary of the profile writes 1,114 of its 12,352 bytes. Windows commits the whole place with the region.
+- A dictionary still costs its row's reading at the open; the rows' order and the text between two rows are the next step.
+'''
