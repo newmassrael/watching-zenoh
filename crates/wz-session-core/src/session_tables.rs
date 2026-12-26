@@ -3535,7 +3535,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_token`]).
+    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_kind`]).
     #[inline(always)]
     pub fn len(&self) -> usize {
         #[cfg(any(test, feature = "liveliness-token"))]
@@ -5093,9 +5093,13 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
     /// The tokens standing in the table of entities, so a session that holds none reads no row to
-    /// find it so ([`Self::count_token`]). No wider than the count of the table's rows is.
+    /// find it so ([`Self::count_kind`]). No wider than the count of the table's rows is.
     #[cfg(any(test, feature = "liveliness-token"))]
     own_tokens: u16,
+    /// The liveliness subscribers standing there, so a peer's token none can hear costs no walk of
+    /// the table's rows ([`Self::hears_tokens`]).
+    #[cfg(any(test, feature = "liveliness-subscriber"))]
+    token_hearers: u16,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
@@ -5588,6 +5592,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             subscribers: SlotMap::new(),
             #[cfg(any(test, feature = "liveliness-token"))]
             own_tokens: 0,
+            #[cfg(any(test, feature = "liveliness-subscriber"))]
+            token_hearers: 0,
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
@@ -6742,7 +6748,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.declared_epoch = self
                     .declared_epoch
                     .wrapping_add(u64::from(kind.judges_writes()));
-                self.count_token(kind, 1);
+                self.count_kind(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, number, owner, links) => {
@@ -7409,7 +7415,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.declared_epoch = self
             .declared_epoch
             .wrapping_add(u64::from(kind.judges_writes()));
-        self.count_token(kind, -1);
+        self.count_kind(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7422,16 +7428,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(())
     }
 
-    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens, where it
-    /// is one ([`OwnTokens::len`]): the one write of a row and the one end of it alone do.
+    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens
+    /// ([`OwnTokens::len`]) or its liveliness subscribers ([`Self::hears_tokens`]), where it is one:
+    /// the one write of a row and the one end of it alone do.
     #[inline(always)]
-    fn count_token(&mut self, kind: ListenerKind, by: i16) {
+    fn count_kind(&mut self, kind: ListenerKind, by: i16) {
         #[cfg(any(test, feature = "liveliness-token"))]
         if Self::TOKEN_ROWS && kind == ListenerKind::Token {
             self.own_tokens = self.own_tokens.wrapping_add_signed(by);
         }
-        #[cfg(not(any(test, feature = "liveliness-token")))]
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        if Self::LIVELINESS_ROWS && kind == ListenerKind::Tokens {
+            self.token_hearers = self.token_hearers.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
         let _ = (kind, by);
+    }
+
+    /// Whether a liveliness subscriber stands, read with no walk of the table's rows: a peer's token
+    /// taken while none does is told to nobody.
+    #[inline(always)]
+    pub fn hears_tokens(&self) -> bool {
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        let hears = self.token_hearers != 0;
+        #[cfg(not(any(test, feature = "liveliness-subscriber")))]
+        let hears = false;
+        hears
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the

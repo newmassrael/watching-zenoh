@@ -6207,6 +6207,49 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
     assert!(tables.liveliness_subscribers().get(live.handle).is_some());
 }
 
+/// The tables say whether a liveliness subscriber stands from the one written first to the end of
+/// the last, by its undeclaration or by an end whose caller names any kind, and a refused one is not
+/// said. The CONTROL is the subscriber and the token beside it, which hear no peer's token. Turned
+/// red by another kind counted among the hearers, or by one `count_kind` leaves uncounted as it
+/// comes or goes.
+#[test]
+fn the_tables_say_whether_a_liveliness_subscriber_stands() {
+    let rows = TableRows {
+        liveliness_subscribers: 2,
+        ..small_rows()
+    };
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
+    tables
+        .declare_subscriber("t/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound");
+    let token = tables
+        .declare_token("t/a", KeyForm::default())
+        .expect("under the tokens' bound");
+    assert!(!tables.hears_tokens(), "CONTROL: neither hears a token");
+    let mut hearers = ["t/a", "t/b"].map(|key| {
+        tables
+            .declare_liveliness_subscriber(key, false, KeyForm::default(), 2)
+            .expect("under the liveliness subscribers' bound")
+            .handle
+    });
+    assert!(
+        tables
+            .declare_liveliness_subscriber("t/c", false, KeyForm::default(), 3)
+            .is_err(),
+        "past their bound"
+    );
+    hearers.reverse();
+    for hearer in hearers {
+        assert!(tables.hears_tokens(), "one stands");
+        assert!(tables.undeclare_entity(DeclaredRow::of(hearer)).is_some());
+    }
+    assert!(!tables.hears_tokens(), "the last one went");
+    assert!(tables
+        .undeclare_entity(DeclaredRow::of(token.handle))
+        .is_some());
+    assert!(!tables.hears_tokens(), "a token's end counts no hearer");
+}
+
 /// The session's own tokens are rows of the one table of entities, of a kind of their own: each
 /// held to its own bound there, reached by no sample's walk and no peer token's fan, read back as
 /// a token by its own name and by no other of the table's names, and undeclared by that name alone,
@@ -6214,7 +6257,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
 /// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
-/// back as another kind, or by a token `count_token` leaves uncounted as it comes or goes.
+/// back as another kind, or by a token `count_kind` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();

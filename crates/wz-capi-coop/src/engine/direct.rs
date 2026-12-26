@@ -2520,8 +2520,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// lent in the room this keeps for it. An alive token answering a pending liveliness get is
     /// then handed to that get as a reply is (`replies`); any other token is handed to each
     /// liveliness subscriber it reaches once the lock is let go of (`tokens`). The hold of a token
-    /// handed is let go of here; that of one that lent nothing stays in `held`, for its caller to
-    /// end as every other Declare's (`Self::end_declare`).
+    /// handed is let go of here; that of one that lent nothing, as no token does while no liveliness
+    /// subscriber stands, stays in `held`, for its caller to end as every other Declare's
+    /// (`Self::end_declare`).
     // Out of line: the room holds a key's whole text, which would stand on the stack under every
     // other declaration's chain of calls.
     #[cfg(feature = "liveliness")]
@@ -2541,7 +2542,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
         let mut room = TokenRoom::default();
-        room.news.read_after(tables(&core.0.app).last_entity_id());
+        let tables = tables(&core.0.app);
+        room.news.read_after(tables.last_entity_id());
+        room.news.heard(tables.hears_tokens());
         self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
             return;
