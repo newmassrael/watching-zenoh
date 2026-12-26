@@ -70,8 +70,32 @@ use wz_session_core::face_table::FaceKind;
 use wz_session_core::filter_verdicts::FilterWays;
 /// The put each write filter's plan prepared, the faces it goes to a set of the session's places:
 /// kept by a take, under the session's lock, and read by a put with nothing of the session taken.
-#[cfg(wz_prepared_puts)]
+#[cfg(all(wz_prepared_puts, not(wz_rows_apart)))]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
+/// [`PreparedPuts`], their slots among the engine's late rows (`table_rows`).
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+type PreparedPuts =
+    wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }, PreparedSlots>;
+/// The slots of the prepared puts, where the open's plan laid them out.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+type PreparedSlots =
+    PlacedRef<wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>>;
+/// The bytes those slots take in the arena.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+const PREPARED_SPAN: usize = {
+    type Slots = wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>;
+    const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
+    empty_at_zero::<Slots>();
+    let bytes = wz_session_core::bounded::Arena::span(core::mem::size_of::<Slots>());
+    assert!(
+        bytes.is_some(),
+        "the prepared puts' slots pass the address space"
+    );
+    match bytes {
+        Some(bytes) => bytes,
+        None => 0,
+    }
+};
 use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
@@ -3502,9 +3526,10 @@ pub struct Session<
     /// handed to the next holder each filter's plain way, which every hold that moved what they are
     /// read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads with
     /// nothing of it held (`Session::way_of`). These and `prepared` are the engine's last fields,
-    /// a row for each filter the build may declare: the open writes none of them, as each is empty
+    /// a row for each filter the build may declare: the open writes no row of them, as each is empty
     /// at the zero bytes the image is taken with, so the pages they span are first touched by a
-    /// filter, and every field the open writes lies before them.
+    /// filter, and every field the open writes lies before them, but for the handle `prepared`
+    /// reaches its rows by where they lie apart (`table_rows`).
     verdicts: FilterVerdicts,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
@@ -4793,6 +4818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn init_lock_at(
         at: NonNull<Self>,
         #[cfg(any(feature = "listen", feature = "group"))] due: direct::SessionDue<L, C, Abi>,
+        #[cfg(all(wz_prepared_puts, wz_rows_apart))] slots: PreparedSlots,
     ) {
         // SAFETY: the caller's contract, for each field but the state, each written once; the lock
         // holds no value (`()`), so the place it hands back needs no write.
@@ -4802,8 +4828,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at.as_ptr()).verdicts));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             left_empty(addr_of_mut!((*at.as_ptr()).ways));
-            #[cfg(wz_prepared_puts)]
+            #[cfg(all(wz_prepared_puts, not(wz_rows_apart)))]
             left_empty(addr_of_mut!((*at.as_ptr()).prepared));
+            #[cfg(all(wz_prepared_puts, wz_rows_apart))]
+            addr_of_mut!((*at.as_ptr()).prepared).write(PreparedPuts::over(slots));
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
             #[cfg(all(test, feature = "std"))]
@@ -16700,6 +16728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 engine_at,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 due,
+                #[cfg(all(wz_prepared_puts, wz_rows_apart))]
+                engine_rows.prepared,
             )
         };
         // Each field of the state, of its transport and of its session is written above, by the

@@ -780,7 +780,7 @@
 
 # A get's reply whose own chain carries an extension the reader does not know and need not: zenoh-pico
 # refuses the message, so the query is not handed a reply every other reader takes.
-"z_get 0 scene-reply-with-an-extension" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {` against `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {` by crates/wz-integration-tests/tests/it/files/reply_ext_chain_twice_and_diff.rs::a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original"
+"z_get 0 scene-reply-with-an-extension" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {` against `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {` by crates/wz-integration-tests/tests/system/files/reply_ext_chain_twice_and_diff.rs::a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original"
 "z_get 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_get 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_get 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
