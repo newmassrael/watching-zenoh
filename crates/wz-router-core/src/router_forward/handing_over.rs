@@ -49,7 +49,7 @@ pub(super) struct HandingOver {
 
 /// A send to a gateway left out of the route of a put while a send to an older one waited for room:
 /// it is looked at again once that one was made ([`OnTables::left_out`]).
-pub(super) struct LeftOut {
+pub(super) struct PassedGateway {
     pub(super) gateway: FaceId,
     /// The other faces the put went to.
     pub(super) beside: Vec<FaceId>,
@@ -314,8 +314,8 @@ impl<
     }
 
     /// Send `left`, whose gateway was left out as its put was routed, where it is not now.
-    pub(super) fn look_at_left_out(&self, left: LeftOut) {
-        let LeftOut {
+    pub(super) fn look_at_left_out(&self, left: PassedGateway) {
+        let PassedGateway {
             gateway,
             beside,
             msg,

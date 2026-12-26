@@ -55,13 +55,13 @@ use crate::tables_hold::TablesHold;
 
 /// What the publisher still owes, in the order the route produced it.
 pub(super) enum Owed<F: FaceIo> {
-    Send(OwedSend<F>),
+    Send(WaitingPush<F>),
     /// A gateway left out of the route, to be looked at once the sends before it were made.
-    LeftOut(super::handing_over::LeftOut),
+    LeftOut(super::handing_over::PassedGateway),
 }
 
 /// A send the publisher still owes: the destination, and the message that found no room.
-pub(super) struct OwedSend<F: FaceIo> {
+pub(super) struct WaitingPush<F: FaceIo> {
     actions: F,
     msg: NetworkMessage,
     reliable: bool,
@@ -69,7 +69,7 @@ pub(super) struct OwedSend<F: FaceIo> {
     priority: Priority,
 }
 
-impl<F: FaceIo> OwedSend<F> {
+impl<F: FaceIo> WaitingPush<F> {
     /// Make the send, waiting for room as long as the message's congestion control allows; how
     /// long it waited is read on `clock`, the router's.
     pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) {
@@ -319,7 +319,7 @@ pub(super) fn send_or_owe<F: FaceIo>(
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
         Err(Unsent::NoRoom | Unsent::Chain) => {
-            let owed = Owed::Send(OwedSend {
+            let owed = Owed::Send(WaitingPush {
                 actions: actions.clone(),
                 msg,
                 reliable,
@@ -366,7 +366,7 @@ pub(super) fn owes_sends() -> bool {
 /// Owe the look at `left` to the span open on this thread, which owes a send ([`owes_sends`]). One
 /// whose list is of another router's faces owes this router none, so the look would find what the
 /// route did.
-pub(super) fn owe_left_out<F: FaceIo>(left: super::handing_over::LeftOut) {
+pub(super) fn owe_left_out<F: FaceIo>(left: super::handing_over::PassedGateway) {
     let _ = push_owed::<F>(Owed::LeftOut(left));
 }
 

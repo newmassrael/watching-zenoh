@@ -5360,7 +5360,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     /// Route the put of `left` to its gateway where that is not left out now, the sends that went
     /// before it made, and make the send it owes with the tables released.
-    fn look_again(&self, left: handing_over::LeftOut) {
+    fn look_again(&self, left: handing_over::PassedGateway) {
         let scope = local_publish::Scope::enter();
         self.on_tables().look_at_left_out(left);
         for owed in scope.finish::<F>() {
@@ -11633,7 +11633,7 @@ impl<
             let Some(message) = carrier.message(|| {}) else {
                 return;
             };
-            local_publish::owe_left_out::<F>(handing_over::LeftOut {
+            local_publish::owe_left_out::<F>(handing_over::PassedGateway {
                 gateway,
                 beside: beside.clone(),
                 msg: message.into_message(),
