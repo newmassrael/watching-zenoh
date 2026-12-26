@@ -2222,7 +2222,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.in_take {
             self.engine.takes.declare_ends();
         }
-        if !self.in_take || held.is_awaited() {
+        // A matching status the Declare moved is told as it ends: the callback may keep the hold of
+        // every link, and the record after it may be one the read answers (`Session::goes_on`).
+        #[cfg(wz_transmit_hold)]
+        let tells = !quiet && self.engine.owes_matching(&held.0);
+        #[cfg(not(wz_transmit_hold))]
+        let tells = false;
+        if !self.in_take || tells || held.is_awaited() {
             cold_path();
             self.tells_run(false);
             self.engine.end_declared(held, quiet);

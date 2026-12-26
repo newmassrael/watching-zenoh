@@ -28664,6 +28664,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.matching.take_owed()
     }
 
+    /// Whether a matching listener is owed its telling by what the peers and the session itself
+    /// declare now, left owed for the end of the hold `core` is read under
+    /// (`CoreGuard::let_go_telling`).
+    #[cfg(all(wz_transmit_hold, feature = "declare"))]
+    fn owes_matching(&self, core: &EngineState<L, C, Abi>) -> bool {
+        core.publish_verdicts(self.published());
+        core.matching.owed()
+    }
+
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
     /// was asked for, on this thread: the session's own where `places` holds the session itself
     /// (`registry::LOCAL_PLACE`), then those the peers of the faces at `places` declared. A
