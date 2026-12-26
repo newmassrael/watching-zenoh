@@ -63,7 +63,6 @@ wz-capi-c:serial:::203f4b11 0  # wz-capi-c --features <5> serial::
 wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a 0  # wz-capi-c --features <2> session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key
 wz-capi-c:session::coop_engine::tests::admin_space:::46149011 0  # wz-capi-c --features <5> session::coop_engine::tests::admin_space::
 wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 0  # wz-capi-c --features <8> session::coop_engine::tests::admin_space::
-wz-capi-c:session::coop_engine::tests::blocked_callback:::93d8ad03 2  # carried from wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::connectivity::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event:2cc573e3 1  # carried from wz-capi-c:session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event:74155bca (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::credentials::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links:9d499f34 0  # carried from wz-capi-c:session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links:8327b02d (the leg before it was renamed)
 wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f 0  # wz-capi-c --features <6> session::coop_engine::tests::get_shm_value::

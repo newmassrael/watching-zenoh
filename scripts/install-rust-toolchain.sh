@@ -2,16 +2,20 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Install one Rust release, as rustup's minimal profile lays it out, into a directory of its own.
+# Install one Rust toolchain, a release or a dated nightly, as rustup's minimal profile lays it out,
+# into a directory of its own.
 #
 #   RUSTUP_HOME=<dir> CARGO_HOME=<dir> bash scripts/install-rust-toolchain.sh <release> <prefix> [<toolchain file>]
+#   RUSTUP_HOME=<dir> CARGO_HOME=<dir> bash scripts/install-rust-toolchain.sh <release> <prefix> --component <name>...
 #
-# <toolchain file> is a rust-toolchain.toml that names <release>: the components and targets it lists
+# <release> is MAJOR.MINOR.PATCH or nightly-YYYY-MM-DD. <toolchain file> is a rust-toolchain.toml that names <release>: the components and targets it lists
 # are installed too. rustup reads the file itself, as it does where cargo starts, so the list is
-# written in that file and nowhere else.
+# written in that file and nowhere else. `--component` names the components instead, for a toolchain
+# whose file is read by builds that need none of them.
 #
-# This is the install of two tools of bx.toml, `rust-upstream-zenoh` (the bare release) and
-# `rust-pinned` (this tree's own, with its toolchain file): bx copies this script to the machine
+# This is the install of three tools of bx.toml, `rust-upstream-zenoh` (the bare release),
+# `rust-pinned` (this tree's own, with its toolchain file) and `rust-nightly` (the nightly of the fuzz
+# targets and the verification lanes, with those lanes' components): bx copies this script to the machine
 # (`install_inputs`), sets the two homes to directories under the install's scratch and hands it the
 # tool-store entry as <prefix>. bx links that entry at
 # ~/.rustup/toolchains/<release>-x86_64-unknown-linux-gnu, where the account's rustup proxy finds
@@ -43,15 +47,27 @@ refuse() {
     exit 2
 }
 
-[[ $# -eq 2 || $# -eq 3 ]] || refuse "usage: $0 <release> <prefix> [<toolchain file>]"
+usage="usage: $0 <release> <prefix> [<toolchain file> | --component <name>...]"
+[[ $# -ge 2 ]] || refuse "$usage"
 release="$1"
 prefix="$2"
-toolchain_file="${3:-}"
+shift 2
+toolchain_file=""
+components=()
+if [[ "${1:-}" == "--component" ]]; then
+    shift
+    [[ $# -ge 1 ]] || refuse "$usage"
+    components=("$@")
+elif [[ $# -eq 1 && -n "$1" ]]; then
+    toolchain_file="$1"
+elif [[ $# -ne 0 ]]; then
+    refuse "$usage"
+fi
 
-[[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-    || refuse "the release is MAJOR.MINOR.PATCH (1.97.1), never a channel that moves: got '$release'"
+[[ "$release" =~ ^([0-9]+\.[0-9]+\.[0-9]+|nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})$ ]] \
+    || refuse "the release is MAJOR.MINOR.PATCH (1.97.1) or a dated nightly (nightly-2026-06-07), never a channel that moves: got '$release'"
 [[ -d "$prefix" ]] || refuse "the prefix $prefix is not a directory"
-if [[ $# -eq 3 ]]; then
+if [[ -n "$toolchain_file" ]]; then
     # The name rustup looks for: under any other it would read nothing, or a file of a directory above.
     [[ "${toolchain_file##*/}" == "rust-toolchain.toml" && -f "$toolchain_file" ]] \
         || refuse "the toolchain file is a rust-toolchain.toml that is there: got '$toolchain_file'"
@@ -89,7 +105,8 @@ if [[ -n "$toolchain_file" ]]; then
     export RUSTUP_HOME
     (cd "$toolchain_dir" && env -u RUSTUP_TOOLCHAIN "$rustup" toolchain install --no-self-update)
 else
-    "$rustup" toolchain install "$release-$HOST" --profile minimal --no-self-update
+    "$rustup" toolchain install "$release-$HOST" --profile minimal --no-self-update \
+        "${components[@]/#/--component=}"
 fi
 
 installed="$RUSTUP_HOME/toolchains/$release-$HOST"

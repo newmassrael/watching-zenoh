@@ -199,7 +199,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/accept_bounds.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/admin_space.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/advanced.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/client_alone.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/connect_set.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/connectivity.rs` | excluded: test | Test-only file by its name. |
@@ -309,6 +308,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/open/ahead.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/own_msg.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/parked.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks/dispatch.rs` | S7 | |
@@ -1649,7 +1649,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/policy.rs` | S3 | |
 | `crates/wz-session-core/src/policy_binding.rs` | S10 | |
 | `crates/wz-session-core/src/policy_document.rs` | S10 | |
-| `crates/wz-session-core/src/policy_env.rs` | S10 | |
 | `crates/wz-session-core/src/policy_generated.rs` | S3 | |
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
@@ -1789,6 +1788,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sorted_vec.rs` | S3 | |
 | `crates/wz-session-core/src/source_info.rs` | S2 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
+| `crates/wz-session-core/src/stated_names.rs` | S10 | |
 | `crates/wz-session-core/src/stated_policies.rs` | S10 | |
 | `crates/wz-session-core/src/static_key_ids.rs` | S12 | |
 | `crates/wz-session-core/src/static_key_ids/fixture_generated.rs` | excluded: generated | The table of the crate's test fixture `static_key_ids/fixture.json`, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` in the crate's tests. |

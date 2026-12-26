@@ -68,6 +68,8 @@ faults! {
     CountsFragments,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
+    /// More than one message of its own is on its way as it reads the Close of its peer.
+    CrossesClose,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
@@ -1398,6 +1400,10 @@ impl Implementation {
     /// Ends the link its peer closed the session of.
     fn ends_link(&mut self, now: Instant) {
         self.closed = true;
+        if self.fault == Fault::CrossesClose {
+            self.puts(now, &[0x04]);
+            self.puts(now, &[0x04]);
+        }
         match self.fault {
             Fault::LeavesLink => return,
             Fault::KeepsSession => {
@@ -1409,6 +1415,9 @@ impl Implementation {
             Fault::EndsUnsaid => {}
             // A Close of the reason expired, as zenoh-pico answers one.
             _ => self.puts(now, &[0x23, 0x07]),
+        }
+        if self.fault == Fault::SpeaksClosed {
+            self.puts(now, &[0x04]);
         }
         self.says("ac", now, Vec::new());
     }

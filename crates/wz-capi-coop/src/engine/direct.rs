@@ -1492,6 +1492,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// End a take of units whose step is made under the session's lock and goes on under it. The
+    /// step's end lets go of that hold without telling, so where the take's declarations moved
+    /// what the filters are judged by, or left a listener owed, the hold is let go of here, its
+    /// listeners told (`Self::let_go`), and taken again; any other take keeps it, no longer one of
+    /// a run of declarations.
+    #[cfg(wz_one_lock)]
+    fn tell_moved(&mut self) {
+        let Some(held) = self.held.as_ref() else {
+            return;
+        };
+        if !held.0.verdicts_stand() || held.0.matching.owed() {
+            self.let_go();
+            self.take_again();
+        } else {
+            self.tells_run(false);
+        }
+    }
+
     /// Whether this is a link's sink whose step is made under the session's lock, which holds it
     /// again after each record and event (`Self::take_again`): nothing of a link's walk asks for
     /// the lock where it reaches what the lock keeps, as a group's does (`EventSink::hold`).
@@ -2971,12 +2989,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !begun {
                 #[cfg(not(wz_one_lock))]
                 self.let_go();
-                // What the step does under the hold from here is no run of declarations, and the
-                // step's end lets go of it without telling (`Self::take_held`).
                 #[cfg(wz_one_lock)]
-                if self.held.is_some() {
-                    self.tells_run(false);
-                }
+                self.tell_moved();
             }
         }
         #[cfg(not(feature = "threads"))]
@@ -3456,40 +3470,25 @@ impl LegWrite {
     }
 }
 
-/// An operation's own message as a plan's write tells it a face: whether that face's link took it,
-/// for the operation to be told once the leg is written (`SendTo::told`).
-#[cfg(wz_plans)]
-struct Noted<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
-    own: &'a dyn SendTo<C, D>,
-    took: core::cell::Cell<bool>,
-}
-
-#[cfg(wz_plans)]
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Noted<'_, C, D> {
-    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        let took = self.own.send_to(actions);
-        self.took.set(took);
-        took
-    }
-}
-
 /// Write the link whose actions are `actions` the entries `entries` of a plan's leg to it, each
 /// of which is the operation's own message, `own`: whether the link refused one, and the entries
 /// left for want of room. Where the session asks its link for room once and a send found none
 /// (`RoomAsk::Tries`), the write stops at that entry, which is unsent, and it and every later one
-/// are left for the writer to write again once the link has room.
+/// are left for the writer to write again once the link has room. And whether the link took the
+/// last entry sent, for the operation to be told once the leg is written (`SendTo::told`).
 #[cfg(wz_plans)]
 fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
     entries: u16,
     actions: &LinkActions<C, D>,
-    own: Option<&dyn SendTo<C, D>>,
-) -> (bool, u16) {
+    own: Option<&impl SendTo<C, D>>,
+) -> (bool, u16, bool) {
     let mut refused = false;
+    let mut took = false;
     let mut left = entries;
     // A refusal before this write was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
     while left != 0 {
-        let took = own.is_none_or(|own| own.send_to(actions));
+        took = own.is_none_or(|own| own.send_to(actions));
         if actions.take_room_refused() {
             break;
         }
@@ -3497,7 +3496,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
         // The lowest entry left is the one sent.
         left &= left.wrapping_sub(1);
     }
-    (refused, left)
+    (refused, left, took)
 }
 
 /// Send the Final of `rid`, of `qos`, over `actions` on the share of the link's room kept for what
@@ -4044,7 +4043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
 
     /// The place a link's pump is written in, and what its receive stages its fragments in: where
     /// the face holds a Router, the handle on the cell the receive looks for it in, else buffers of
-    /// the link's own, one for each reliability, claimed of the session's chain buffers `chains`.
+    /// the link's own, one for each channel, claimed of the session's chain buffers `chains`.
     /// The row lies where it was made for the session's life, so the cell does too, longer than
     /// any pump it is handed to; the pump is dropped by the holder of the row's read slot
     /// (`DirectFace::drop_pump`), never inside a lend.
@@ -4062,13 +4061,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         } else {
             ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore<
                 crate::arena::LinkCellFlag,
-            >>::chains(chains)))
+            >>::own_chains(chains)))
         };
         (self.link_place(), stage)
     }
 
     /// The place a link's pump is written in, and the buffers its receive rejoins the link's
-    /// messages in, one for each reliability, claimed of the session's chain buffers `chains` as
+    /// messages in, one for each channel, claimed of the session's chain buffers `chains` as
     /// each message's first fragment comes and given back as it ends or the pump goes.
     #[cfg(not(feature = "reassembly-router"))]
     fn placing(
@@ -4077,7 +4076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
-        >>::chains(chains));
+        >>::own_chains(chains));
         (self.link_place(), stage)
     }
 
@@ -18273,7 +18272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(super) fn planned_with<U>(
         &self,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<U> {
         let mut planning = self.begin_plan()?;
@@ -18334,7 +18333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         planning: Planning<'_, L, C, Abi>,
         made: Option<&mut super::replay::Made>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
     ) -> bool {
         let Planning { slot, mut held, .. } = planning;
         // What the decision declares and what it left the faces owed is written before its legs,
@@ -18383,7 +18382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::answer_after_take`).
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_plan(&self, legs: PlanWrite<'_, '_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
+    fn write_plan(&self, legs: PlanWrite<'_, '_>, own: Option<&OwnMsg<'_, L, C, Abi>>) {
         #[cfg(test)]
         if legs.slot().is_some() {
             self.takes.plans_written.fetch_add(1, Ordering::Relaxed);
@@ -18416,7 +18415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_legs(
         &self,
         slot: &PlanSlot<'_>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {
@@ -18452,7 +18451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_pass(
         &self,
         slot: &PlanSlot<'_>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) -> LegsLeft {
@@ -18516,7 +18515,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         at: usize,
         legs: PlanWrite<'_, '_>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
         pass: PlanPass<'_>,
         wait: bool,
     ) -> LegWrite {
@@ -18567,7 +18566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         legs: PlanWrite<'_, '_>,
         tx: Option<&RowSend<L, C>>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
         pass: PlanPass<'_>,
     ) -> bool {
         #[cfg(feature = "group")]
@@ -18588,14 +18587,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The operation's own message is told its outcome on the face whatever it is, so an
         // operation that asked the face takes it back; a leg written on no link is told as one
         // whose link ended before the write, which it is.
-        let own = own.map(|own| Noted {
-            own,
-            took: core::cell::Cell::new(false),
-        });
-        let noted = own.as_ref().map(|own| own as &dyn SendTo<C, SinkOf<L>>);
+        let mut own_took = false;
         // A message that names its key by what each face's link was told waits for nothing the
         // face is owed (`SendTo::to_face`).
-        let ahead = own.as_ref().is_some_and(|own| own.own.to_face(at));
+        let ahead = own.is_some_and(|own| own.to_face(at));
         // The entries of the leg this write leaves for want of room, and those the session's reader
         // gave up for it.
         let mut left = 0u16;
@@ -18627,8 +18622,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
             let named = wire.actions.set_chain_sender(sender);
-            let (refused, stopped) = if refused_by_test {
-                (false, 0)
+            let (refused, stopped, took) = if refused_by_test {
+                (false, 0, false)
             } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender))
                 // A face still owed changes of the declarations is written them first, as one with
                 // no room while it owes any: the leg may name what they declare.
@@ -18636,12 +18631,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && self.tell_owed_on(at, &wire.actions, None).owes
                     && !ahead)
             {
-                (false, leg.entries)
+                (false, leg.entries, false)
             } else {
-                write_entries(leg.entries, &wire.actions, noted)
+                write_entries(leg.entries, &wire.actions, own)
             };
             wire.actions.set_chain_sender(named);
             wire.actions.set_room_ask(before);
+            own_took = took;
             left = stopped;
             // A writer that waits for no room (`Self::waits_for_no_room`) gives up what the link
             // had no room for, so no leg is left to wait for. The session is kept.
@@ -18664,10 +18660,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let own_told = own.is_some() && planned.is_some_and(|leg| leg.entries & !left != 0);
         if let Some(own) = own.filter(|_| own_told) {
             if on_link {
-                let took = own.took.get() && given_up == 0;
-                own.own.told(at, took);
+                own.told(at, own_took && given_up == 0);
             } else {
-                own.own.told_no_link(at);
+                own.told_no_link(at);
             }
         }
         // An answer's leg is the write's own, kept in no face's legs.
@@ -18695,7 +18690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         legs: PlanWrite<'_, '_>,
         group: &GroupTxOf<L, C>,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
     ) {
         // An answer's leg is the operation's own message alone.
         #[cfg(feature = "queryable")]
@@ -18748,7 +18743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::waits_for_no_room`) gives it up there instead, as it gives up a plan's leg
     /// (`Self::write_leg_on`).
     #[cfg(all(wz_plans, feature = "queryable"))]
-    pub(super) fn answer_after_take(&self, leg: AnswerLeg, own: &dyn SendTo<C, SinkOf<L>>) {
+    pub(super) fn answer_after_take(&self, leg: AnswerLeg, own: &OwnMsg<'_, L, C, Abi>) {
         let sender = self.chain_sender();
         self.write_plan(PlanWrite::Answer { leg, sender }, Some(own));
     }
@@ -18762,7 +18757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         legs: PlanWrite<'_, '_>,
         at: usize,
-        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        own: Option<&OwnMsg<'_, L, C, Abi>>,
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {

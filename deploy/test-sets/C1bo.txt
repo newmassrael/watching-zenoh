@@ -155,6 +155,7 @@
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_per_direction_ceiling_bounds_the_stream_and_keeps_every_messages_bytes" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_raised_chain_ceiling_reassembles_what_the_default_gives_up_on" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_serial_capture_on_one_interface_says_its_directions_are_unknown" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_step_under_half_the_ceiling_loses_no_body_whatever_older_messages_left" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_total_byte_ceiling_takes_the_oldest_bytes_over_both_directions" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::the_appended_fields_reach_the_handle_and_an_older_caller_keeps_the_presets" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::the_options_door_is_the_two_open_doors_with_the_other_fields_zero" = ""
