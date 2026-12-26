@@ -3837,6 +3837,17 @@
 "wz-capi-coop:tests::push_runs:::b063026c std" = ""
 "wz-capi-coop:tests::push_runs:::b063026c threads" = ""
 
+# A build of one thread given a list of key ids at the open (`shared-key-ids`) and no plans of declared
+# keys: an id its peer declared is kept by a link's read all the same.
+"wz-capi-coop:tests::push_runs:::eefce769" = "wz-capi-coop|hook|tests::push_runs::|"
+"wz-capi-coop:tests::push_runs:::eefce769 -default" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 listen" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 push" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 push-runs" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 shared-key-ids" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 std" = ""
+
 # A build of one thread given the plans of declared keys (`rx-key-plans`) and a list of key ids at the
 # open (`shared-key-ids`): the ids of the list a link's read keeps, each with the row it reached.
 "wz-capi-coop:tests::push_runs:::f13f8ccf" = "wz-capi-coop|hook|tests::push_runs::|"
@@ -10021,6 +10032,14 @@
 "wz-session-core:pubsub::in_place:::794a5576 rx-lent-only" = ""
 "wz-session-core:pubsub::in_place:::794a5576 rx-push" = ""
 "wz-session-core:pubsub::in_place:::794a5576 rx-response" = ""
+
+# The names a link's read keeps of the ids of a list (`shared-key-ids`, `static-key-ids`) and of those
+# its peer declared, each kept as a place, with the row it reached and none of its text.
+"wz-session-core:pubsub::placed_names:::f0d4e116" = "wz-session-core|hook|pubsub::placed_names::|"
+"wz-session-core:pubsub::placed_names:::f0d4e116 pubsub-put" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 shared-key-ids" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 static-key-ids" = ""
+"wz-session-core:pubsub::placed_names:::f0d4e116 storage-profile" = ""
 
 # The three request slots a build may or may not honour (`query-target`, `query-timeout`,
 # `query-consolidation`): each test of `query_options::` asserts the slot read and carried in

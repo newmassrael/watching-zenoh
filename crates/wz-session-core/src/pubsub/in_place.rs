@@ -206,7 +206,7 @@ impl<'v, Q: Storage> crate::table_view::TableView<'v, SubscriberPeer<Q>> {
     pub fn declared_key(self, parts: &ViewedParts<'_>) -> Option<&'v str> {
         let (table, keys) = self.parts();
         let spaces = table.naming.spaces(keys).from_sender(0);
-        planned_row_of(parts, &spaces).map(|(key, _)| key)
+        crate::wireexpr_resolve::declared_row_of(parts, &spaces).map(|(key, _, _)| key)
     }
 }
 
