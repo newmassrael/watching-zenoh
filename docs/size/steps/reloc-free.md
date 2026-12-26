@@ -1348,6 +1348,38 @@ The expected gain is about 1,400 of the plain cell's prepare in one thread, 240 
 9,000 of the first session's under the profile (E). Each is the bodies' count times 0.78, the part
 of the last step's count that was measured.
 
+#### 7.3.10 A config's policies composed as they are stated (OD-5), its reading under no frame of the assembly (OD-6)
+
+An open composed its config's layers each time: `compose_snapshots` is 331 of the plain cell's
+prepare in one thread and 1,102 to 1,605 under a profile (M), and the doors had judged every one of
+those statements before.
+
+- The config holds the snapshot its doors composed (`StatedPolicies`): the policies, and two sets of
+  bits that say which of them the document and the doors stated. A door writes its value at the
+  policy's place; the open reads the snapshot where it lies.
+- Each profile's snapshot, and a config's that states nothing, is a row made when the build is
+  compiled (`Profile::each_over`), and a profile's limits are written by their places.
+- The order of the layers stays: the build, the profile, the document, the doors. A profile named
+  after a policy was stated is composed again under what the bits say was stated.
+- No door keeps a statement the build refuses, so no open refuses one. The open's own answer for
+  such a statement had no config that reached it, and goes with its tests.
+- What the config holds of its policies is 86 B where two sets of 74 B were (E).
+
+| body that goes | what did its work |
+|---|---|
+| `compose_snapshots`, `resolve_placed_into`, `PlacedLayers` | the snapshot the config holds |
+| `PolicySet::admit`, `admit_once`, `admit_at` | `StatedPolicies::admit`, `admit_of_document` |
+| `write_policy_set`, `write_limit_set`, `write_placed_limits` | `PolicyEntry::carry`, `LimitSet::write_over`, `Profile::write_limits` |
+
+The expected gain is about 330 of the plain cell's prepare and 1,250 under a profile (E).
+
+The open's deepest stack at `2505b20893b` is 3,904 B (M), 240 over that at `fa15374d30a`: `place_in`
+grew from 928 to 1,328 when the assembly's two steps came into its frame, and it stood under
+`read_open_in`, 1,504. The first step now reads the config and then calls the assembly
+(`assemble_read`), so neither frame stands under the other. What the reading answers lies in the
+session's block already, so nothing is copied for it. The reading's path is about 2,700 (E); the
+assembly's is not read yet.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |

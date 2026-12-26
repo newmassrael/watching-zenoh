@@ -1,0 +1,14 @@
+title = "a config read under no frame of its session's assembly"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.10"
+status = "branch"
+branch = "open-composed-config-1226"
+change = "I612ff60b0b371f6baa0629c8372c839eef58037a"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The open's deepest stack, 3,904 B at 2505b20893b, to about 2,700 by its reading's path. The path of
+# the assembly is not read yet, and neither is measured of this step.
+estimate = [-100, 200]
+deletes = ["the assembly's frame under the config's reading"]
+adds = ["assemble_read"]
