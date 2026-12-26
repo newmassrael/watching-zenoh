@@ -10688,7 +10688,7 @@ struct RequestLeg<'r, 'a> {
     refuse_at: usize,
 }
 
-/// What every pass of a get's request written after its take shares (`Session::own_pass`): the leg,
+/// What every pass of a get's request written after its take shares (`Session::request_pass`): the leg,
 /// the faces the take owed it to, the wait for their links' room and the name its sends go by.
 #[cfg(wz_request_places)]
 struct RequestPasses<'r, 'a> {
@@ -20426,13 +20426,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sender: self.chain_sender(),
         };
         let mut no_room = DroppedOn::none(to.as_of());
-        self.own_pass(&passes, false, None, &mut no_room);
+        self.request_pass(&passes, false, None, &mut no_room);
         self.until_room(
             to.as_of(),
             &passes.wait,
             ((), no_room),
             room_wait::EachPass::new(&mut |spent, again, no_room| {
-                self.own_pass(&passes, spent, again, no_room);
+                self.request_pass(&passes, spent, again, no_room);
             }),
             |()| (),
         );
@@ -20444,7 +20444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for every pass, each face's link lent at the one place in it.
     #[cfg(wz_request_places)]
     #[inline(never)]
-    fn own_pass(
+    fn request_pass(
         &self,
         passes: &RequestPasses<'_, '_>,
         spent: bool,
