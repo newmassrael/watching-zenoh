@@ -20,11 +20,7 @@
 // where upstream's handlers read its runtime, and the started plugins' (`plugins`); the handler
 // table is not here.
 
-#[cfg(feature = "engine-tokio")]
-use zenoh_config::WhatAmI;
 use zenoh_keyexpr::{keyexpr, OwnedKeyExpr};
-#[cfg(feature = "engine-tokio")]
-use zenoh_macros::ke;
 
 use crate::api::{
     handlers::Callback,
@@ -32,15 +28,6 @@ use crate::api::{
     sample::{Locality, Sample, SampleKind},
     session::WeakSession,
 };
-// `ke!` writes its paths from `zenoh`, as the crate of a user of the macro; this is that crate.
-#[cfg(feature = "engine-tokio")]
-use crate::{
-    self as zenoh,
-    api::{encoding::Encoding, queryable::Query},
-};
-
-#[cfg(feature = "engine-tokio")]
-static KE_STARSTAR: &keyexpr = ke!("**");
 
 /// What the admin space answers one query under, read from the configuration the session holds
 /// when the query arrives, as upstream reads its runtime's at each GET
@@ -74,8 +61,8 @@ pub(crate) fn statement_of(
 /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`),
 /// rooted at the session's mode (`zenoh/src/net/runtime/adminspace.rs` @
 /// `let whatami_str = runtime.state.whatami.to_str();`): the subscriber that writes the
-/// configuration, whichever engine the session runs on, and the queryables of the rest, which
-/// each engine answers from what it holds.
+/// configuration, and the queryables of the rest, which
+/// the engine answers from what it holds.
 pub(crate) fn start(session: &WeakSession) {
     let config = session.config_notifier();
     let (admin_enabled, whatami) = {
@@ -107,40 +94,10 @@ pub(crate) fn start(session: &WeakSession) {
         tracing::error!("Unable to serve the config space of the admin space: {}", e);
     }
 
-    // A node of the tokio engine answers its whole space, the graph of each region it holds among
-    // the rest, from views of its tables, as the cooperative engine's node does. A registry of
-    // faces holds no tables, and answers the graph of its gossip,
-    // `@/<own_zid>/<whatami>/linkstate/<region>`, from a queryable of its own
-    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`).
-    #[cfg(feature = "engine-tokio")]
-    if session.admin_views().node().is_some() {
-        host_admin_space(session, whatami);
-    } else {
-        let prefix: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/linkstate")
-            .try_into()
-            .expect("the linkstate space of a node is a key");
-        let linkstate = session.declare_queryable_inner(
-            &KeyExpr::from(&prefix / KE_STARSTAR),
-            true,
-            Locality::SessionLocal,
-            Callback::from({
-                let session = session.clone();
-                move |query| on_linkstate_query(&session, &prefix, query)
-            }),
-            None,
-        );
-        if let Err(e) = linkstate {
-            tracing::error!(
-                "Unable to serve the linkstate space of the admin space: {}",
-                e
-            );
-        }
-        host_admin_space(session, whatami);
-    }
     // The cooperative engine answers the whole space, its `linkstate` leg among the rest, from the
     // one queryable the engine's own space declares, under what the configuration states at each
     // query, so a write the subscriber above applies is what the next answer reports.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     session.host_engine_admin_space();
 }
 
@@ -283,123 +240,6 @@ fn write_storage_intent(
         Err(e) => tracing::error!("Error applying {}: {}", sample.key_expr(), e),
     }
     true
-}
-
-/// Host the admin space of the session on `@/<own_zid>/<whatami>/**`, rooted at the session's own
-/// mode as upstream roots it in every mode (`zenoh/src/net/runtime/adminspace.rs` @
-/// `let whatami_str = runtime.state.whatami.to_str();`): the root with the sessions and locators
-/// it holds, its configuration and metrics, and, for a node, what the faces declared by kind
-/// (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!(local_data);`). Only a router answers
-/// the successor routes of its graph, which upstream reads off the router hats alone
-/// (`zenoh/src/net/runtime/adminspace.rs` @
-/// `fn route_successor(prefix: &keyexpr, context: &AdminContext, query: Query) {`). The answers
-/// are the library's, the ones every wz admin host gives, built per query from views of what the
-/// session holds, so a face or an entity that came a moment ago is listed and one that went is
-/// not. The `linkstate` space has its own queryable, by region.
-#[cfg(feature = "engine-tokio")]
-fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
-    use wz_runtime_tokio::adminspace::{
-        admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
-        AdminAnswerOutcome, AdminRouterCtx,
-    };
-    use wz_session_core::query_sink::{QueryRef, ReplyOut};
-
-    let views = session.admin_views();
-    let zid_hex = session.zid().to_string();
-    let is_router = whatami == WhatAmI::Router;
-    let whatami = whatami.to_str();
-    let key = admin_queryable_key(&zid_hex, whatami);
-    let config = session.config_notifier();
-    let version = env!("CARGO_PKG_VERSION").to_owned();
-    #[cfg(feature = "plugins")]
-    let started = session.started_plugins().admin_status(&zid_hex, whatami);
-    let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-        let QueryStatement {
-            read,
-            config_json,
-            metadata_json,
-        } = statement_of(&config);
-        let multicast_peers = views.admin_multicast_peers();
-        let ctx = AdminAnswerCtx {
-            zid_hex: &zid_hex,
-            whatami,
-            version: &version,
-            locators: views.locators(),
-            metadata_json: &metadata_json,
-            read,
-            stats: None,
-            multicast_peers: &multicast_peers,
-        };
-        // A node answers from its router's tables, read once for the query by the assembly every
-        // engine's admin space shares (`RouterAdminViews::facts`).
-        let mut facts = views.node().map(|node| node.admin.facts(is_router));
-        let declarations = facts
-            .as_mut()
-            .map(|facts| core::mem::take(&mut facts.declarations))
-            .unwrap_or_default();
-        #[cfg(feature = "plugins")]
-        let plugins = started.records(view.keyexpr);
-        #[cfg(not(feature = "plugins"))]
-        let plugins = Vec::<wz_runtime_tokio::adminspace::AdminPlugin>::new();
-        let sessions = match facts.as_mut() {
-            Some(facts) => core::mem::take(&mut facts.sessions),
-            None => views.registry_sessions(),
-        };
-        if answer_admin_query(
-            view,
-            out,
-            &ctx,
-            &sessions,
-            &declarations,
-            &plugins,
-            &config_json,
-        ) == AdminAnswerOutcome::DeniedRead
-        {
-            tracing::error!(
-                "{}",
-                wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
-            );
-        }
-        // A router's node and a peer's hold router tables, and answer their graphs and their
-        // planes; only a router's hats hold successor routes (`RouterAdminViews::facts`). A
-        // denial is the root's to report: the same permission refuses both.
-        if let Some(facts) = facts.filter(|_| whatami != "client") {
-            let routes = AdminRouterCtx {
-                zid_hex: &zid_hex,
-                whatami,
-                linkstate: &facts.linkstate,
-                successors: &facts.successors,
-                limits: &facts.limits,
-                read,
-            };
-            let _ = answer_router_admin_query(view, out, &routes);
-        }
-    };
-    session.host_admin_queryable(&key, std::sync::Arc::new(handler));
-}
-
-/// Answer a query on the `linkstate` space: one reply for each region whose key the query
-/// intersects, with the graph of that region as text
-/// (`zenoh/src/net/runtime/adminspace.rs` @ `fn linkstate_data`).
-#[cfg(feature = "engine-tokio")]
-fn on_linkstate_query(session: &WeakSession, prefix: &keyexpr, query: Query) {
-    use zenoh_core::Wait;
-
-    for (region, graph) in session.linkstate_regions() {
-        let Ok(region) = keyexpr::new(region.as_str()) else {
-            continue;
-        };
-        let reply_key = prefix / region;
-        if query.key_expr().intersects(&reply_key) {
-            if let Err(e) = query
-                .reply(reply_key, graph)
-                .encoding(Encoding::TEXT_PLAIN)
-                .wait()
-            {
-                tracing::error!("Error sending AdminSpace reply: {:?}", e);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,29 @@
+[[inventory_add]]
+id      = "debt-coop-engine-has-no-linkstate-peer-mode"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own extension: peers that route for one another over links that do not join them all, which `routing/peer/mode: linkstate` and the demo's `--peer-mode linkstate` ask of the tokio forwarder (`RouterForwarder::set_peer_region_full_linkstate`). Upstream reads the key and ignores it. The owner ruled on 2026-12-26 that it goes with the tokio engine and is built again on the cooperative one, not carried across. The graph the routers keep of each other is another thing: the cooperative router uses it and it stays. A cooperative open refuses the key by its path, and the demo's cooperative peer names this entry. DONE WHEN three cooperative peers in a line, the ends not linked, exchange a sample in the simulated world, and the refusal is gone.'''
+source  = "open-debt register"
+
+[[inventory_add]]
+id      = "debt-coop-engine-does-not-bound-its-load"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a router told its share of a CPU (the demo's `--cpu-share` and `--max-data-wait`) admits no more sessions than that share serves, and one whose keepalives are served late closes its newest sessions and lowers what it admits until they are in time (`wz-runtime-tokio`'s `capacity_control` over `wz_session_core::capacity`). Upstream has none of it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine, where the rule in the session core is what a new body reads. DONE WHEN a simulated router whose keepalives are late closes its newest sessions, refuses the next one, and admits again once they are in time.'''
+source  = "open-debt register"
+
+[[inventory_add]]
+id      = "debt-coop-engine-reports-no-stalled-loop"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a loop that serves a node's faces and stays in one step past a bound is reported once from a thread outside it, with the step, what holds its tables and what each thread of the process waits on (`wz-runtime-tokio`'s `liveness`). Upstream has none of it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine, whose owners are the loops to watch. DONE WHEN an owner of the cooperative pool held in one step past the bound is reported with that step's name, one that rests is not, and closing the node ends the watcher's thread.'''
+source  = "open-debt register"
+
+[[inventory_add]]
+id      = "debt-coop-engine-changes-no-rule-while-it-runs"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a write under a node's `config/` space changes the access rules and the downsampling of a router that is running (`WzConfig::reconfigure_interceptors`, the feature `config-mutate-runtime`). Upstream stores such a write and builds no interceptor from it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine. The storage manager's change of a running host is another thing: `wz-storage-host` has it over the Rust API, and it stays. DONE WHEN a permitted write to a simulated cooperative router denies the next sample of a key it let through, and one that is not permitted changes nothing.'''
+source  = "open-debt register"
+
+[[inventory_add]]
+id      = "debt-coop-engine-stamps-no-given-time"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a write or a queryable's reply given a time alone, the node's identity in its timestamp filled in by the session (the tokio engine's `put_at` and `delete_at` and `NodeStamp::reply_at`, which tests alone called). Upstream takes a whole timestamp from its caller, which both engines do. DONE WHEN a simulated put and a reply given a time on the cooperative engine reach their peer stamped with that time and the session's own identity.'''
+source  = "open-debt register"
