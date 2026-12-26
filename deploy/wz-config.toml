@@ -12961,7 +12961,7 @@ zenoh-pico = "ask"
 id = "declared-key-announce"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARED_KEY_ANNOUNCE"
-choices = ["at-declare", "at-first-entity"]
+choices = ["at-declare", "at-first-entity", "at-first-match"]
 default = "at-declare"
 upstream = "Sends a key expression's declaration as the program declares it (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`)."
 scope = "session"
@@ -12978,9 +12978,18 @@ and zenoh-pico's: the declaration is sent as the program declares the key.
 `at-first-entity` keeps it in the session until a publisher, subscriber,
 queryable, querier, token or liveliness subscriber is declared on it, and sends
 it then, before that entity; a put, a delete or a get on a key no entity named
-yet sends the key whole. A key no entity ever named is never on the wire, and
-its undeclaration sends nothing. What the session receives is read the same
-under either value.
+yet sends the key whole. `at-first-match` does the same for a subscriber, a
+queryable, a token and a liveliness subscriber, whose own declaration names the
+key, and keeps a publisher's and a querier's key, and one the program only
+declared, in the session until a peer declares a subscriber or a queryable whose
+key meets it or a key beneath it: every link is told the key then, once, and
+each later link as it comes up. Until then a put, a delete, a get and the
+Interest a publisher or a querier asks send the key whole, so it suits a session
+most of whose publishers no peer listens to. A peer's declaration is known only
+where the peer is asked for it, so a key put on with no publisher declared may
+stay whole. A key told stays told when the peer's declaration goes. A key that
+was never told is never on the wire, and its undeclaration sends nothing. What
+the session receives is read the same under every value.
 '''
 
 [policy.original_default]
@@ -12988,6 +12997,9 @@ under either value.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "at-declare"
+
+[policy.basis]
+at-first-match = "use: A node most of whose publishers have no subscriber spends no declaration, and no row of its peer's, on the keys nobody listens to."
 
 [[policy]]
 id = "declared-key-retire"
