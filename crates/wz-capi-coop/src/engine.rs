@@ -56,8 +56,8 @@ use crate::arena::PlanAgain;
 use crate::arena::PlanFrom;
 use crate::arena::SessionArena;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen,
-    LentCounts, OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
+    AnyMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen, LentCounts,
+    OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
 };
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
@@ -11556,7 +11556,7 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
 /// names by a constant is then read there as one.
 trait OpenGround {
     /// The memory the block is reserved in.
-    fn memory(&self) -> &'static dyn ArenaMemory;
+    fn memory(&self) -> AnyMemory;
 
     /// The rows, or what they were refused under.
     fn rows<'r>(
@@ -11570,14 +11570,14 @@ trait OpenGround {
 /// The ground of an open whose rows its caller holds.
 #[cfg(any(feature = "runtime-plan", test))]
 struct LaidGround<'p> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     rows: Result<LaidOpen<'p>, ArenaRefused>,
 }
 
 #[cfg(any(feature = "runtime-plan", test))]
 impl OpenGround for LaidGround<'_> {
     #[inline(always)]
-    fn memory(&self) -> &'static dyn ArenaMemory {
+    fn memory(&self) -> AnyMemory {
         self.memory
     }
 
@@ -11609,7 +11609,7 @@ struct RegionAsks<'r, 'a> {
 /// The ground of an open by the region at `at` of `regions`.
 #[cfg(not(feature = "runtime-plan"))]
 struct RegionGround<S: ?Sized + 'static> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     regions: &'static S,
     at: usize,
 }
@@ -11617,7 +11617,7 @@ struct RegionGround<S: ?Sized + 'static> {
 #[cfg(not(feature = "runtime-plan"))]
 impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
     #[inline(always)]
-    fn memory(&self) -> &'static dyn ArenaMemory {
+    fn memory(&self) -> AnyMemory {
         self.memory
     }
 
@@ -11658,7 +11658,7 @@ impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
 /// (`Session::walked_then`).
 #[cfg(any(feature = "runtime-plan", test))]
 struct OpenWalk<'a> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     asked: &'a LaidFrom,
 }
 

@@ -303,7 +303,7 @@ mod resident {
 
     use super::super::{config_zid, host_links, Engine, LOOPBACK};
     use super::{host_plan, listener_config, pico_preset_limits};
-    use crate::arena::{ArenaMemory, ArenaPlan};
+    use crate::arena::{AnyMemory, ArenaMemory, ArenaPlan};
     use crate::{CoopConfig, OpenKeyIds};
 
     /// The system's fresh pages, said zero or not as `zeroed` states, keeping where the block
@@ -542,7 +542,7 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &RECORDING_ROWS,
+                    memory: AnyMemory::of(&RECORDING_ROWS),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )
@@ -676,7 +676,7 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &DIALS,
+                    memory: AnyMemory::of(&DIALS),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )
@@ -769,7 +769,7 @@ mod resident {
                     policy,
                     OpenKeyIds::none(),
                     crate::arena::OpenStorage {
-                        memory: &RECORDING_USE,
+                        memory: AnyMemory::of(&RECORDING_USE),
                         plan: crate::arena::PlanFrom::config(),
                     },
                 )

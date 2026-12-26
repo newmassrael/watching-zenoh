@@ -150,7 +150,7 @@ mod tests {
             limits,
             config,
             ..
-        } = taken_ahead::<()>(&client_config(), &PAGES);
+        } = taken_ahead::<()>(&client_config(), crate::arena::AnyMemory::of(&PAGES));
         assert!(limits.as_ptr().is_aligned());
         assert!(config.as_ptr().is_aligned());
         let (one, other, of) = (span(limits), span(config), PAGES.block());
