@@ -1312,6 +1312,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/in-build.md](steps/in-build.md) | every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table; complete when no row is kept because its tests read every value and every other kept row states the reason of its kind | - |
 | [steps/key-form.md](steps/key-form.md) | The form of a key judged once, where it is made, and not where it is sent (key-form) | - |
 | [steps/key-hold-one-life.md](steps/key-hold-one-life.md) | A declared key's life: one count, taken and given back at its row | - |
+| [steps/key-ids-one-block.md](steps/key-ids-one-block.md) | KI: a dictionary of key ids in one counted block, in a place of the library's own, read at the prepare | - |
 | [steps/keyexpr-one-pass.md](steps/keyexpr-one-pass.md) | Key expressions: the canonical form in one pass, the three relations over one programme | - |
 | [steps/lease-two-tasks.md](steps/lease-two-tasks.md) | lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each | - |
 | [steps/let-go-verdicts.md](steps/let-go-verdicts.md) | The let-go's verdicts against zenoh-pico's write filter callback: one mark, one walk (replacement LG) | - |
