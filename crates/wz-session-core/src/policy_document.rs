@@ -639,6 +639,21 @@ impl LimitSet {
         }
     }
 
+    /// Each limit the set states, as its place in the build's table and its value: what
+    /// [`Self::admit_placed`] states of another set.
+    pub fn placed(&self) -> impl Iterator<Item = (u8, LimitValue)> + '_ {
+        self.stated()
+            .filter_map(|(index, _, value)| Some((u8::try_from(index).ok()?, value)))
+    }
+
+    /// `value` stated for the limit at `place`, as [`Self::placed`] answered them of a set that
+    /// judged them ([`Self::admit`]): `false`, the set left as it was, for a limit it states and
+    /// past the table.
+    pub fn admit_placed(&mut self, place: u8, value: LimitValue) -> bool {
+        let index = usize::from(place);
+        self.held(index).is_none() && self.hold(index, value)
+    }
+
     /// Each limit the set states in `limits`, the value it states in place of the one there. Each
     /// was judged as the set took it ([`Self::admit`]), so nothing is refused here.
     pub fn write_over(&self, limits: &mut SessionLimits) {
