@@ -12302,6 +12302,200 @@
         "the selftest of pico_windows_package.py is the next long arm of the door: it reads 33 s of the tree whenever one of its wide globs moves",
         "read the seconds of gate scopes in the submissions after this one against the 22.7 s median before it"
       ]
+    },
+    "Round 7860": {
+      "decision_summary": "A list of no entry, or a peer's last declaration, ends an open's wait\n\nAn open waits until the nodes it dialled told it what they hold. Upstream ends that wait at the\nend of every link-state list, whatever the list holds (`zenoh/src/net/protocol/gossip.rs`\n@ `.terminate_peer_connector_zid(src);`), and when a peer ends its declarations\n(`zenoh/src/net/routing/hat/peer/interests.rs` @\n`.terminate_peer_connector_zid(ctx.src_face.zid)`). The cooperative engine counted the nodes a list\nnamed, so a list of no entry, which a router sends the first peer that joins it, was no list, and\nthe open lasted its whole delay: 509 ms where the upstream library opens in 2 to 7. A peer that\nended its declarations and sent no list was waited for in the same way. A node that listens as a\nrouter read one total for all its faces, so one node's list stood in for another's silence. Each\nface now records that its list came, and the three are read from that.",
+      "changes_bullets": [
+        "crates/wz-router-core/src/gossip/rows.rs: a face's row records that a list came; the count of the nodes it named and its two impls are deleted.",
+        "crates/wz-router-core/src/router_forward.rs: a routed face records that its list came, and list_told answers for one face.",
+        "crates/wz-capi-coop/src/engine/faces_added.rs: a peer that ended its declarations has told what it holds, with or without a list.",
+        "crates/wz-capi-coop/src/engine/router_role.rs: the routed role asks each face instead of one total.",
+        "crates/wz-capi-coop/src/tests.rs, crates/wz-capi-coop/src/tests/start_conditions.rs: the stand-in peer sends a stated list or ends its declarations; two tests, each open before and after, and never past its delay."
+      ],
+      "verification_bullets": [
+        "The tests were written first: 2 of the 5 start-condition tests failed on the old code.",
+        "cargo test -p wz-capi-coop --all-features --lib start_conditions: 6 ran and passed on the merged tip. wz-router-core's two named tests passed before the merges with main.",
+        "cargo clippy with -D warnings, 18 forms at rc 0: three on the merged tip (wz-capi-pico host, wz-ap-demo, zenoh on the cooperative engine), the rest of wz-capi-coop, wz-router-core and wz-capi-c on the branch before the last merges with main.",
+        "One form of wz-capi-coop is red on main too, in decl_watch.rs, a file this change does not touch; its repair is on another branch.",
+        "Images nostd, pdef and api: flash 0, RAM 0.",
+        "Not run: the forms of the other dependents, and the end-to-end scouting test against a real router, which lands with the next tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a_node_with_no_endpoint_finds_a_router_by_scouting must turn green on this change; it is held by the scouting tip."
+      ]
+    },
+    "Round 7861": {
+      "decision_summary": "The door says the processor seconds each gate used beside the seconds it took, and the selftest of leg_forms.py, the longest arm of two submissions, asks each build script and each package once.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: a second line says the processor seconds of each gate and of what it waited for, read of the ended process before its status is taken; a loaded machine moves what a gate took and hardly what it used",
+        "scripts/lib/derived_merge.py: the imports of a source are held by its digest and not by its text, which held 13 MB of sources to the end of the door",
+        "scripts/lib/leg_forms.py: the package of a leg is resolved once for the legs that name it, and the compiler is asked of itself once a process",
+        "scripts/lib/leg_forms.py: in its selftest a build script of one content is compiled once and run once for what it is given, whatever tree it is of"
+      ],
+      "verification_bullets": [
+        "processor seconds of leg_forms.py --selftest on one machine: 36.1 with the packages resolved once, 11.7 with the scripts asked once too",
+        "the selftests of land_preflight.py, derived_merge.py and leg_forms.py pass; that of land_preflight.py passed its 128 MB by 2 MB before the sources were let go, and its row is as it was",
+        "ten static gates pass",
+        "land_preflight.py --tip ends 0 with nothing left unjudged"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the selftest of pico_windows_package.py is the next long arm of the door, and that of land_preflight.py itself after it",
+        "compare the processor seconds of gate arms and gate scopes over the submissions after this one, and not the seconds they took"
+      ]
+    },
+    "Round 7862": {
+      "decision_summary": "Three test cases ask where Fragments meet their sequence numbers and the channels beside them. TP-FRAG-12 has a Frame of the priority 2 between the two Fragments of a message of the priority 5: both are to be read. TP-FRAG-13 has a message whose first Fragment has the largest sequence number and whose last has 0. TP-FRAG-14 has the first Fragment of a message twice, with one sequence number: the second is to be discarded and the message read whole. B-SN-2 said the rule of a Frame alone; it says it of a Fragment too, by the line of zenoh's receiver that holds a Fragment to it. zenoh, zenoh-c and wz's library of each pass all three. zenoh-pico and wz's build of it pass TP-FRAG-13 and fail TP-FRAG-14: they drop the message under way with the Fragment that repeats, and zenoh-pico then ends the session.",
+      "changes_bullets": [
+        "TP-FRAG-12, TP-FRAG-13 and TP-FRAG-14: cases, components, configurations, expected verdicts and records.",
+        "B-SN-2 is of a Frame or a Fragment, with the line of zenoh's receiver; the purposes that ask it quote the new words.",
+        "expected/TP-FRAG-14.toml: fail for zenoh-pico and wz-pico, with why."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: every answer is the one tabled, those of TP-FRAG-14 on the two pico libraries by the table as it was changed after that run. The two of TP-FRAG-11 on wz's zenoh libraries are the ones tabled before it.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The default of stale-sn-chain for wz-pico moves to keep in the repair of the rejoin; the line of wz-pico is pass then.",
+        "Fragments of two sessions, at once and one after the other, are the next step."
+      ]
+    },
+    "Round 7863": {
+      "decision_summary": "A build of the session core without its storage profile compiled a method nothing in it calls: the read of the keys held back for a peer's match, which the observer of the session's tables alone asks. The crates that take the core without that feature, checked by themselves, were refused for dead code. The method now carries the feature its one caller carries.",
+      "changes_bullets": [
+        "wz-session-core: held_back_reached is compiled with storage-profile, as its caller is."
+      ],
+      "verification_bullets": [
+        "cargo check of wz-session-control with its tests, and of wz-session-core in its default form: exit 0. Before the change the first was refused for the dead method."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-7-declare-flow"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7864": {
+      "decision_summary": "A red lane of upstream's tests brings back all its failed tests wrote\n\nLayer Z8c runs upstream's own tests on the cooperative engine. A red of it printed the last twelve\nlines of each failed test, and with a backtrace on those are the end of the backtrace: the two\nsides of an assertion and the engine's trace stayed on the machine that ran the lane. The reading of\n2026-12-26 failed five tests of the regions file and four of them could not be told apart from\nits answer. Each failed test's whole run is now a member of one gzip file, which comes back with the\nlane's answer beside its report, and the printed lines hold each panic's message without its\nbacktrace. The run logs, which hold the tests that passed too, stay where they were.",
+      "changes_bullets": [
+        "scripts/lib/z8_upstream_suite.py: show_failure keeps the whole run of a failed test in report/failed.log.gz and prints its panics; measure begins the file empty.",
+        "scripts/lib/postsubmit_forms.py: a unit of Z8c leaves that file beside its report."
+      ],
+      "verification_bullets": [
+        "z8_upstream_suite.py --selftest and postsubmit_forms.py --selftest pass.",
+        "Four mutations, each red once: a run kept in part, a backtrace taken with the message, a second failure written over the first, and another file asked for than the one written.",
+        "Not run: the lane itself. The next red of it shows whether the file comes back."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four of the five failures of the reading of 2026-12-26 are not explained: two getque tests of scenario 1 that ran out of time, and two tests of scenario 5. The next red reads them."
+      ]
+    },
+    "Round 7865": {
+      "decision_summary": "A dictionary of key ids is one counted block, in a place of the library's own",
+      "changes_bullets": [
+        "The rows, the text, the order by key and the count of holders of a KeyIds lie in one block; the Arc around it is gone.",
+        "A dictionary's row is twelve bytes; a key longer than 65,535 bytes is refused by name at the open.",
+        "The pico library's region has one place of 12,352 bytes for the dictionary a document states; a second one, or a wider one, is the heap's.",
+        "An open whose dictionary finds no memory answers the code of an allocation refused, not that of a wrong document.",
+        "Deleted: Arc<KeyIds> with its alias SharedKeyIds, LinkKeys::shared_ids, the three blocks of text, rows and order, and the weak reference to the live dictionary with KeyIds' Drop."
+      ],
+      "verification_bullets": [
+        "wz-session-core key_ids: 68 passed (shared-key-ids, process-runtime); wz-capi-pico process_pool::tests:: 58 passed and dictionary 8 passed; wz-capi-coop dictionary 20 passed with every feature.",
+        "Seen red by a fault put in: ten tests, those of the block, the place lent twice, a refusal of the heap and a key too long among them.",
+        "MEASURED by a weighed test at 24 rows and a list of 745 bytes: 4 blocks of 1,183 bytes before, 1 block of 1,097 after, and no block of the heap in the pico library.",
+        "COMPUTED, not printed by a test: 1,186 to 1,114 bytes at the profile's 762 bytes of text, 72 less for each dictionary of a process and none for a further session that shares it.",
+        "Size of 802d195f9f against dbbe7bbae9: nostd, pdef, api and ship are 0 in flash and in RAM, so a build without the feature pays nothing. What came after it is main's, and the dictionary's count moved within the feature's own cfg."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pages the place touches were not read on a machine; by its layout a dictionary of the profile writes 1,114 of its 12,352 bytes. Windows commits the whole place with the region.",
+        "A dictionary still costs its row's reading at the open; the rows' order and the text between two rows are the next step."
+      ]
+    },
+    "Round 7866": {
+      "decision_summary": "Defect fix with its records. The owner ruled on 2026-12-26 that the public ABI already there is always made right without being asked, and named the five policy names and values gone since 0.1.0 and the share of a history cache's rows among what the ruling covers. zext_session_set_history_queryables answers ZEXT_ERR_UNSUPPORTED for every share in a build that keeps no row for caches, as its header says; it answered Z_OK for 0 and Z_EINVAL for the rest. The five names and values, and the default of establishment-failure, are recorded as changes of meaning; the last cites the ruling of 2026-12-24 that no defect of zenoh-pico is followed.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/history_queryables.rs: a build of no kept row refuses every share after the NULL check",
+        "crates/wz-fuzz/pico-ext/src/contract.rs: the answer beside the others the header states",
+        "docs/abi/pending: seven records of change meaning"
+      ],
+      "verification_bullets": [
+        "the door's test over a real session passed in a build of no row and in one of two rows (1 of 1 each)",
+        "clippy of wz-capi-pico in the default form and in the test's form, and of the fuzz crate, exit 0",
+        "forms not run: wz-capi-pico in its other feature sets",
+        "the test was not run against the code before the fix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7867": {
+      "decision_summary": "Red of the postsubmit unit E repaid. The test of a scout's config numbers states a locator no scout can ask on, so that no window opens, and held wz's z_scout to zenoh-pico's Z_OK there. Since wz refuses such a scout with Z_ERR_CONFIG_LOCATOR_INVALID (cda474f33e6) the two answers are apart, which the cell z_scout 0 scene-locator-it-cannot-ask-on says; the test holds each library to its own answer in that cell. The library is unchanged.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs: the scouts whose numbers are taken are judged by the locator's cell, the opens as one"
+      ],
+      "verification_bullets": [
+        "the test passed against both libraries, 1 of 1",
+        "clippy of wz-integration-tests, default form, all targets, exit 0",
+        "forms not run: the crate's other feature sets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7868": {
+      "decision_summary": "The byte ceiling of a dissection now holds every byte a message is read from. Before, it held the bodies alone: a row whose body went kept its headers, its keys and its declarations under no ceiling and in no figure, so a capture of declarations grew without end. What stays of a message is now counted with the rest, may come to half the ceiling, and past that the oldest messages that hold any go whole, each counted in dropped_by_limits.frames; the key ids they declared go on naming what follows. This changes the plan the round before named as its next item: declarations are counted where they are and the row is not emptied again. The promise to a reader is now that what arrives between two calls is readable while it comes to less than half the ceiling, where it was the whole; doubling the ceiling keeps what a caller had. The retention document goes to revision 10: no key moves, body_bytes counts more. A serial row and its envelope are discarded in one body, which the ceiling and a release of containers both call.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/passive.rs and passive_messages.rs: a list counts what its rows hold beside bodies. crates/wz-capture/src/lib.rs: discard_oldest_of is the one discard of the row ceilings and the byte ceiling, discard_oldest_serial the one of the serial line. crates/wz-capture/src/retention_json.rs and doc_revision.rs: retention revision 10. crates/wz-capi-dissect/include/wz_dissect.h: what the ceiling holds and promises. tools/wz-verify discard_site_lint: its rows name the function that counts now; no row was added."
+      ],
+      "verification_bullets": [
+        "Red first: under a ceiling of 6,192 bytes the lists of a capture of declarations went from 174,335 to 357,069 bytes. On the change: 2,241 tests of wz-capture, 171 passive tests of wz-session-core, 322 of the wz-capi-dissect library and 13 of its handle memory gate passed. Among them: a capture of declarations stays inside the ceiling and what follows is read under the key its id was given last; what a row holds is recounted at every step and equals the count; a step one byte under half the ceiling loses no body after a hundred messages; a serial message left names the wire and the packet it came in. Clippy is clean in the forms run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: the history of key ids kept for rows that went is not counted under the ceiling, and a census holds four copies of it. The next item keeps one, counts it, and bounds the ids of a side by the width the wire gives them, past which an id reads as unknown and never as another key. An alias whose base another link declared is still unresolved for a reader that begins after both rows went."
+      ]
+    },
+    "Round 7869": {
+      "decision_summary": "Two forms of main refused the constructor that takes no list of key ids (a lint: a `new` with no arguments and no Default beside it). The type derives its default, which is the build's list alone, and the constructor that took nothing is gone; what takes the session's list stands.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub/placed_names.rs: KeyLists derives Default, new stands under shared-key-ids alone",
+        "crates/wz-capi-coop/src/engine/push/repeats.rs: a build whose sessions are handed no list takes the default"
+      ],
+      "verification_bullets": [
+        "clippy exit 0: wz-capi-coop in the form that was red and with every feature, wz-session-core with static-key-ids and storage-profile",
+        "tests placed_names: 3 passed with the build's list alone, 4 with the session's too",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not measured: the size of an image; the derived default is what the constructor said"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

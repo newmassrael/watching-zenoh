@@ -695,7 +695,7 @@ declaration-sync-lose-link = ["alloc"]
 # keys on each link as `key-wire-forms` does, which it turns on. The dictionary is held on the
 # heap and shared between a session's links. Without it an open is given no dictionary, so
 # `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
-shared-key-ids = ["key-wire-forms"]
+shared-key-ids = ["key-wire-forms", "dep:wz-own"]
 
 # `static-key-ids` compiles in the key ids the build is made with (`static_key_ids`): a table of
 # read-only data, placed at build time by `scripts/lib/wz_config.py --static-key-ids` from the list

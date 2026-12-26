@@ -5384,7 +5384,7 @@ fn admit_key<P: Storage>(
             .key
     });
     let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
-    let id = match ids.as_deref() {
+    let id = match ids.as_ref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
     };
@@ -6102,6 +6102,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Whether a peer's declaration of `kind` on `key` reaches a held-back declaration
     /// ([`reaches_from`](crate::declare::remote::reaches_from)): a subscriber or a queryable, the
     /// two a put and a get are sent for.
+    #[cfg(feature = "storage-profile")]
     pub(crate) fn held_back_reached(
         &self,
         kind: crate::declare::remote::DeclKind,

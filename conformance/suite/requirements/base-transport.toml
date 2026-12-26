@@ -797,13 +797,14 @@ kind = "dynamic"
 aspect = "procedure"
 binds = "receiver"
 text = '''
-A receiver discards a Frame whose sequence number does not come after the last one it accepted
-on the same channel, where b comes after a when (b - a) is not zero and is less than half of how
-many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
+A receiver discards a Frame or a Fragment whose sequence number does not come after the last one
+it accepted on the same channel, where b comes after a when (b - a) is not zero and is less than
+half of how many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `let gap = value.wrapping_sub(self.value) & self.mask;`',
     '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `let precedes = guard.sn.roll(sn)?;`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`',
 ]
 issue = '''
 The definition states no receiver rule for sequence numbers; the half-window rule is the pinned

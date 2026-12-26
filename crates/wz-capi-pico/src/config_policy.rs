@@ -257,7 +257,7 @@ impl PolicyStatements {
     /// moves, so a door that changes a profile or a limit asks it, and composes nothing.
     fn check_key_ids(&self) -> Result<(), ZResult> {
         #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
-        if let Some(ids) = self.document.key_ids.ids.as_deref() {
+        if let Some(ids) = &self.document.key_ids.ids {
             let quota = self
                 .document
                 .limits
@@ -1325,6 +1325,7 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
                 self.rows.key_ids = wz_session_core::shared_key_ids::read_member_in(
                     lex,
                     DocumentRows::EXT_MEMBER_DEPTH,
+                    crate::key_ids::DICTIONARY_DOOR,
                     wz_session_core::shared_key_ids::form_in_domain,
                 )?;
                 Ok(())
@@ -2808,7 +2809,7 @@ mod tests {
             use wz_session_core::shared_key_ids::KeyIds;
             let two = KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("two keys");
             let document = &mut config.state_mut().policies.document;
-            document.key_ids.ids = Some(alloc::sync::Arc::new(two));
+            document.key_ids.ids = Some(two);
             document
                 .limits
                 .admit("MAX_SHARED_KEY_IDS", LimitValue::Integer(1))
