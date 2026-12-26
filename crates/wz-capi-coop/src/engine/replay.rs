@@ -380,32 +380,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) ->
     }
 }
 
-/// An answer to a query as the operation's own message, which reaches the query's link or the
-/// group it came in on: `link` sends it over the link's actions, `group` through the group's
-/// send part.
-#[cfg(all(feature = "group", feature = "queryable"))]
-pub(super) struct Answer<F, G> {
-    pub(super) link: F,
-    pub(super) group: G,
-}
-
-#[cfg(all(feature = "group", feature = "queryable"))]
-impl<
-        C: ClockSource + 'static,
-        D: ?Sized + DynSink,
-        F: Fn(&LinkActions<C, D>) -> bool,
-        G: Fn(&super::group::GroupTx<D, C>),
-    > SendTo<C, D> for Answer<F, G>
-{
-    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        (self.link)(actions)
-    }
-
-    fn answer_group(&self, push: &super::group::GroupTx<D, C>) {
-        (self.group)(push)
-    }
-}
-
 /// The interest id the envelope of each declaration of a link's push carries
 /// ([`Replay::push_id`]): the initial interest's (`INITIAL_INTEREST_ID`, where the build ends a
 /// push with its `DeclareFinal`) or none, as the session's envelope rule settled it once for the
