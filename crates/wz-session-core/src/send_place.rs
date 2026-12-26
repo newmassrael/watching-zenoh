@@ -696,6 +696,21 @@ struct Lane {
     reliable: bool,
 }
 
+/// The fragments a chain is still to send (`PlaceState::chain_from`).
+#[cfg(all(
+    feature = "transport-fragmentation",
+    any(feature = "transport-tx-lend", feature = "alloc"),
+    wz_data_send
+))]
+struct ChainWalk {
+    /// The stop fragment sent before the plan's first (`PlaceState::lead_of`).
+    lead: Option<crate::frame_encode::FragmentSpan>,
+    plan: crate::frame_encode::FragmentPlan,
+    /// Whether the bytes the next fragment is written in are claimed: they are for the first of a
+    /// chain, in the bytes of the frame its message did not fit.
+    claimed: bool,
+}
+
 /// The lane of a frame or fragment the batch holds, and its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameHead {
@@ -775,6 +790,11 @@ struct PlaceState {
         wz_data_send
     ))]
     stop: Option<FrameHead>,
+    /// The channels, a bit each (`PlaceSn::channel`), whose last chain ended before its last
+    /// fragment toward a peer that reads no marker of a chain, and still holds what came of it:
+    /// the next chain there begins with a stop fragment (`Self::lead_of`).
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    broken: u16,
     /// The chain kept for the sender that comes back for it (`PushDeadline::keeps_chain`): no
     /// other message is written on the place until that sender goes on with it or lets it go.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
@@ -1021,6 +1041,8 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                     wz_data_send
                 ))]
                 stop: None,
+                #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+                broken: 0,
                 #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
                 kept: None,
                 #[cfg(any(feature = "transport-batching", wz_place_loss))]
@@ -1299,6 +1321,10 @@ impl PlaceState {
         ))]
         {
             self.stop = None;
+        }
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        {
+            self.broken = 0;
         }
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         {
@@ -2272,7 +2298,9 @@ impl PlaceState {
     /// what it staged then and not at the next chain. A sender that may not wait and comes back
     /// for its message (`PushDeadline::keeps_chain`) has the chain kept there instead
     /// (`Self::resume_chain`). The chain is measured by its first fragment, and admitted by the
-    /// link before that fragment leaves.
+    /// link before that fragment leaves. Behind a chain its peer was told no end of, a stop
+    /// fragment goes first (`Self::lead_of`), in the bytes claimed for the frame the message did
+    /// not fit.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -2290,13 +2318,48 @@ impl PlaceState {
         deadline: PushDeadline,
         body: WireWriter<'_>,
     ) -> Result<PushOutcome, SendWireError> {
+        let lead = self.lead_of(sns, lane);
+        let next = sns.next(lane.priority, lane.reliable);
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
             self.batch(io),
-            sns.next(lane.priority, lane.reliable),
+            if lead.is_some() {
+                crate::sn::increment(sns.ring(), next)
+            } else {
+                next
+            },
             sns.ring(),
             ext_qos(lane.priority),
         );
-        self.chain_from::<KEEPS, _, _, _>(io, sns, lane, deadline, body, plan)
+        let walk = ChainWalk {
+            lead,
+            plan,
+            claimed: true,
+        };
+        self.chain_from::<KEEPS, _, _, _>(io, sns, lane, deadline, body, walk)
+    }
+
+    /// The stop fragment the next chain on `lane` begins with, where the last one there ended
+    /// before its last fragment and its peer was told no end of it (`Self::broken`); `None`
+    /// otherwise. A number is left out before it: the peer lets go of what it staged at a number
+    /// missing alone, and drops the fragment that shows it the gap, so that fragment is one that
+    /// carries none of the message.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn lead_of<S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+        &mut self,
+        sns: &mut PlaceSn<S>,
+        lane: Lane,
+    ) -> Option<crate::frame_encode::FragmentSpan> {
+        let channel = sns.channel(lane.priority, lane.reliable);
+        if self.broken & channel == 0 {
+            return None;
+        }
+        self.broken &= !channel;
+        let _ = sns.mint(lane.priority, lane.reliable);
+        let sn = sns.next(lane.priority, lane.reliable);
+        Some(crate::frame_encode::FragmentSpan::stop(sn))
     }
 
     /// The chain kept on the place for its sender (`KeptChain`), gone on with where that sender
@@ -2338,9 +2401,18 @@ impl PlaceState {
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
-            return Some(
-                self.chain_from::<true, _, _, _>(io, sns, lane, *deadline, body, kept.plan),
-            );
+            return Some(self.chain_from::<true, _, _, _>(
+                io,
+                sns,
+                lane,
+                *deadline,
+                body,
+                ChainWalk {
+                    lead: None,
+                    plan: kept.plan,
+                    claimed: false,
+                },
+            ));
         }
         #[cfg(wz_chain_to_end)]
         if !its_sender && kept.to_end {
@@ -2372,8 +2444,8 @@ impl PlaceState {
         None
     }
 
-    /// [`Self::chain`] by its `plan`: from the plan's first fragment, or from the fragment a
-    /// chain kept for its sender found no room for, where that sender goes on with it
+    /// [`Self::chain`] by its `walk`: from its lead or its plan's first fragment, or from the
+    /// fragment a chain kept for its sender found no room for, where that sender goes on with it
     /// (`Self::resume_chain`).
     #[cfg(all(
         feature = "transport-fragmentation",
@@ -2391,21 +2463,26 @@ impl PlaceState {
         lane: Lane,
         mut deadline: PushDeadline,
         body: WireWriter<'_>,
-        mut plan: crate::frame_encode::FragmentPlan,
+        walk: ChainWalk,
     ) -> Result<PushOutcome, SendWireError> {
         use crate::frame_encode::FragmentBody;
 
+        let ChainWalk {
+            mut lead,
+            mut plan,
+            mut claimed,
+        } = walk;
         let covered = KEEPS && deadline.is_covered();
         let probing = KEEPS && deadline.is_probe();
         let message = FragmentBody::Encoded(body);
-        while let Some(span) = plan.next_span() {
+        while let Some(span) = lead.take().or_else(|| plan.next_span()) {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
             // there; a link whose writer went takes no more of it. The first is written in the
-            // bytes claimed for the frame the message did not fit. The span says which it is, so
-            // the first's steps are not compiled twice over.
-            if span.first {
+            // bytes claimed for the frame the message did not fit. The walk says whether they are
+            // still there, so the first's steps are not compiled twice over.
+            if core::mem::take(&mut claimed) {
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.reopened(BatchFor {
                     priority: lane.priority,
@@ -2430,7 +2507,7 @@ impl PlaceState {
                 match room {
                     Reserved::Claimed => {}
                     Reserved::Unlent => {
-                        self.cut_chain(io, sns, lane, !probing);
+                        self.cut_chain(io, sns, lane, !probing && !span.first);
                         return io.lend.unlent(io.wire);
                     }
                     Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
@@ -2457,7 +2534,7 @@ impl PlaceState {
                     // A probe waited for nothing, so its cut is not the message's expiry: the
                     // message is its caller's, whose own wait for room bounds it.
                     Reserved::NoRoom(_) => {
-                        self.cut_chain(io, sns, lane, !probing);
+                        self.cut_chain(io, sns, lane, !probing && !span.first);
                         return Ok(if deadline.droppable() || probing {
                             PushOutcome::Congested
                         } else {
@@ -2469,8 +2546,8 @@ impl PlaceState {
                 // one; one that cannot cuts the chain, outside the budget, as one with no room,
                 // its stop written in the bytes the fragment was claimed.
                 #[cfg(feature = "tx-fragment-credit")]
-                if deadline.credits_fragments() && !io.wire.take_fragment() {
-                    self.cut_chain(io, sns, lane, !probing);
+                if !span.first && deadline.credits_fragments() && !io.wire.take_fragment() {
+                    self.cut_chain(io, sns, lane, !probing && !span.first);
                     self.release(io);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
@@ -2485,7 +2562,8 @@ impl PlaceState {
             // The plan, not the span, says whether this write measured the message: only the first
             // fragment is written while the plan waits on one. Asked of the span, the test the
             // steps before the write already made would have the write compiled once for each.
-            if plan.awaits_measure() {
+            // A stop fragment carries none of the message, so it measures nothing.
+            if plan.awaits_measure() && !span.drop_marker {
                 // Only a sender that does not wait, or a budget of fragments, refuses a chain.
                 if KEEPS || cfg!(feature = "tx-fragment-credit") {
                     let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
@@ -2503,8 +2581,11 @@ impl PlaceState {
             self.len = written;
             self.head = Some(FrameHead { lane, sn: span.sn });
             self.open = false;
+            let begins = span.first || span.drop_marker;
             #[cfg(wz_place_loss)]
-            self.loss.fragment(span.first, span.more);
+            if !span.drop_marker {
+                self.loss.fragment(span.first, span.more);
+            }
             let may_wait = deadline.ask().wait_us() > 0;
             // Nothing of a chain goes out behind a fragment of it its link lost, or its socket had
             // no room for and the place gave up: the receiver lets go of what it staged at the
@@ -2514,12 +2595,12 @@ impl PlaceState {
             // ends it as a chain cut for want of room does, its message its sender's drop, but
             // with no stop: its number was taken, and the gap tells a member to let go. A chain
             // none of which left is the caller's, as one that found no room for its first is.
-            if self.send_batch(io, may_wait, 1) {
-                #[cfg(feature = "link-loss-detail")]
-                if !span.first && !probing {
-                    self.tell_cut(io, lane);
-                }
-                return Ok(if span.first || deadline.droppable() || probing {
+            let given_up = self.send_batch(io, may_wait, u32::from(!span.drop_marker));
+            if given_up || self.lost {
+                self.end_short(io, sns, lane, given_up && !begins && !probing);
+            }
+            if given_up {
+                return Ok(if begins || deadline.droppable() || probing {
                     PushOutcome::Congested
                 } else {
                     PushOutcome::ChainExpired
@@ -2578,15 +2659,11 @@ impl PlaceState {
     /// That fragment's number is the lane's next, since nothing of it left.
     ///
     /// Toward a peer that reads the markers of a chain (`PlaceWire::reads_markers`) the number is
-    /// the next fragment's or frame's, so its channel has no gap. A peer that reads none tells the
-    /// end of a chain by a number missing alone, and appends the next chain to the part it staged
-    /// where none is: toward it the number is taken and nothing leaves on it, as zenoh-pico numbers
-    /// a fragment before it writes it (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `sn = _z_transport_tx_get_sn(ztc, reliability);`).
-    ///
-    /// Such a queue owes the stop fragment at the number that is next then ([`Self::owe_stop`]),
-    /// which empties what a peer of either kind staged; the zenoh-pico preset sends none: its
-    /// chain ends where it was cut
+    /// the next fragment's or frame's, so its channel has no gap, and the next chain's start marker
+    /// ends what it staged. A peer that reads none is told at the next chain's start
+    /// (`Self::end_short`), and at once by such a queue, which owes the stop fragment for either
+    /// peer ([`Self::owe_stop`]): one number past the missing one toward a peer that reads no
+    /// marker. The zenoh-pico preset sends none here: its chain ends where it was cut
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(`;
     /// `chain_cut_without_a_stop_fragment::a_chain_cut_for_room_ends_where_it_was_cut`).
     #[cfg(all(
@@ -2594,9 +2671,11 @@ impl PlaceState {
         any(feature = "transport-tx-lend", feature = "alloc"),
         wz_data_send
     ))]
-    // Out of line: a chain is cut from each place that finds it no room, none of them a path a
-    // frame that leaves takes.
-    #[inline(never)]
+    // Out of line where it sends the stop: a chain is cut from each place that finds it no room,
+    // none of them a path a frame that leaves takes. Elsewhere it is the one call of
+    // `Self::end_short`, which is out of line itself.
+    #[cfg_attr(feature = "tx-fragment-credit", inline(never))]
+    #[cfg_attr(not(feature = "tx-fragment-credit"), inline(always))]
     fn cut_chain<
         L: BatchLend<W>,
         W: PlaceWire + ?Sized,
@@ -2608,16 +2687,51 @@ impl PlaceState {
         lane: Lane,
         lost: bool,
     ) {
+        self.end_short(io, sns, lane, lost);
+        #[cfg(feature = "tx-fragment-credit")]
+        {
+            let channel = sns.channel(lane.priority, lane.reliable);
+            if self.broken & channel != 0 {
+                let _ = sns.mint(lane.priority, lane.reliable);
+            }
+            if self.owe_stop(io, sns, lane) {
+                self.broken &= !channel;
+            }
+        }
+    }
+
+    /// The chain on `lane` ended before its last fragment, some of it gone: its message is
+    /// `lost`, and a peer that reads no marker still holds what came of it. That peer appends
+    /// whatever fragment carries the number it waits for, zenoh and zenoh-pico alike, and drops the
+    /// first one past a gap with what it held, so the next chain there begins with a fragment that
+    /// carries nothing (`Self::lead_of`).
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    // Out of line: no path a frame that leaves takes.
+    #[inline(never)]
+    fn end_short<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
+        &mut self,
+        io: &IoOf<'_, L, W>,
+        sns: &PlaceSn<S>,
+        lane: Lane,
+        lost: bool,
+    ) {
         #[cfg(feature = "link-loss-detail")]
         if lost {
             self.tell_cut(io, lane);
         }
+        #[cfg(not(feature = "link-loss-detail"))]
+        let _ = lost;
         if !io.wire.reads_markers(lane.priority, lane.reliable) {
-            let _ = sns.mint(lane.priority, lane.reliable);
+            self.broken |= sns.channel(lane.priority, lane.reliable);
         }
-        #[cfg(feature = "tx-fragment-credit")]
-        self.owe_stop(io, sns, lane);
-        let _ = (&self, lost);
     }
 
     /// The chain being sent on `lane` was cut with some of it gone: its message, where it is data,
@@ -2643,7 +2757,7 @@ impl PlaceState {
     /// queue sends it in a batch outside its pool for every chain cut once its first fragment left
     /// (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `// Otherwise, an ephemeral batch is created to send the stop fragment`). Behind a kept
-    /// datagram it is owed, and leaves once that does.
+    /// datagram it is owed, and leaves once that does. Whether it left or is owed.
     #[cfg(all(
         feature = "tx-fragment-credit",
         all(
@@ -2661,7 +2775,7 @@ impl PlaceState {
         io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
-    ) {
+    ) -> bool {
         let stop = FrameHead {
             lane,
             sn: sns.next(lane.priority, lane.reliable),
@@ -2670,13 +2784,15 @@ impl PlaceState {
         if self.held() {
             let _ = sns.mint(lane.priority, lane.reliable);
             self.stop = Some(stop);
-            return;
+            return true;
         }
         // A stop no slot is lent for takes no number, so the channel's next frame follows the
         // fragment that left with no gap in its sequence.
-        if self.send_stop(io, stop) {
+        let sent = self.send_stop(io, stop);
+        if sent {
             let _ = sns.mint(lane.priority, lane.reliable);
         }
+        sent
     }
 
     /// Write the stop fragment `stop` names into the empty batch and send it without waiting:
@@ -3957,45 +4073,78 @@ mod tests {
         );
     }
 
-    /// The number of the fragment that did not leave is the next frame's toward a peer that reads
-    /// the markers of a chain, and is taken toward one that reads none, which tells the end of a
-    /// chain by it; the stop fragment, where the build sends one, is on the number after that. The
-    /// other channel's number stands. Turned red by a cut that treats the two peers alike.
+    /// What a chain that ended before its last fragment leaves for the next one on its channel. A
+    /// peer that reads the markers of a chain reads the next chain's start marker, so the number of
+    /// a fragment that did not leave is the next one's. A peer that reads none is shown a number
+    /// missing and then a stop fragment, on which it drops what it staged, before any fragment of
+    /// the next chain: at the cut where the build sends a stop there, else as the next chain
+    /// begins, and as it begins in every build where the link lost a fragment. Turned red by a cut
+    /// that treats the two peers alike, or a next chain that begins on the number that shows the
+    /// gap.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
-    fn a_cut_takes_the_number_a_peer_that_reads_no_markers_is_to_miss() {
+    fn a_peer_that_reads_no_markers_is_told_the_end_of_a_short_chain_before_the_next() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
-        let stops = u8::from(cfg!(feature = "tx-fragment-credit"));
-        for (reads_none, missing) in [(false, 0), (true, 1)] {
+        let stops = cfg!(feature = "tx-fragment-credit");
+        for (reads_none, fails) in [(false, false), (true, false), (false, true), (true, true)] {
             let socket = Socket::with_room(64);
             socket.reads_no_markers.set(reads_none);
-            socket
-                .rooms
-                .borrow_mut()
-                .extend([LinkRoom::Free, LinkRoom::Congested]);
+            if fails {
+                socket.fail_offers.borrow_mut().push(1);
+            } else {
+                socket
+                    .rooms
+                    .borrow_mut()
+                    .extend([LinkRoom::Free, LinkRoom::Congested]);
+            }
             let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
-            assert_eq!(
+            let mut send = || {
                 ride_within(
                     &mut place,
                     &socket,
                     message(true, false),
                     LONG,
                     ALONE,
-                    &waits(0)
-                ),
-                Ok(PushOutcome::ChainExpired)
-            );
-            let numbers: Vec<u8> = socket.seen().iter().map(|unit| unit[1]).collect();
-            let stop = (stops == 1).then_some(1 + missing);
+                    &waits(0),
+                )
+            };
+            let short = send();
+            if !fails {
+                assert_eq!(short, Ok(PushOutcome::ChainExpired), "CONTROL: a cut chain");
+            }
+            let of_short = socket.seen().len();
             assert_eq!(
-                numbers,
-                core::iter::once(0).chain(stop).collect::<Vec<u8>>(),
-                "the first fragment, and the stop where one is sent"
+                of_short,
+                1 + usize::from(stops && !fails),
+                "CONTROL: the first fragment, and the stop of a cut"
             );
-            assert_eq!(
-                advertised(&place),
-                (u64::from(1 + missing + stops), 0),
-                "the numbers of the reliable channel and the other"
+            assert_eq!(send(), Ok(PushOutcome::Pushed), "the next chain, whole");
+            let seen = socket.seen();
+            let numbers: Vec<u8> = seen.iter().map(|unit| unit[1]).collect();
+            // The one the link lost, and the one left out for a peer that reads no marker.
+            let missing = u8::from(fails) + u8::from(reads_none);
+            let after: Vec<u8> = (1 + missing..).take(seen.len() - 1).collect();
+            assert_eq!(numbers, [&[0], &after[..]].concat(), "{reads_none} {fails}");
+            let told = reads_none || (stops && !fails);
+            let next = 1 + usize::from(told);
+            assert!(
+                seen.len() > next + 1,
+                "CONTROL: the next chain is of fragments"
+            );
+            if told {
+                assert_eq!(
+                    seen[1],
+                    crate::frame_encode::build_fragment_drop_wire(
+                        u64::from(numbers[1]),
+                        true,
+                        None
+                    ),
+                    "a fragment that carries nothing"
+                );
+            }
+            assert!(
+                seen[next].len() > seen[1].len() || !told,
+                "the next chain's first fragment carries some of it"
             );
         }
     }

@@ -468,6 +468,17 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         }
     }
 
+    /// The bit of `(priority, reliable)`'s channel in a set of a place's channels: one of two for
+    /// a place that sends on one conduit, and two a conduit, at most eight, for one that sends on
+    /// each.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    #[inline(always)]
+    pub fn channel(&self, priority: crate::qos::Priority, reliable: bool) -> u16 {
+        let row = Self::row(self.counts.as_ref().len(), priority);
+        1u16.wrapping_shl(u32::from(reliable))
+            .wrapping_shl(u32::try_from(row).unwrap_or(0).wrapping_mul(2))
+    }
+
     /// The ring the counts are read on: the one its sender stated last.
     #[inline(always)]
     pub fn ring(&self) -> Sn {

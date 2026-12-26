@@ -6836,8 +6836,8 @@ mod tests {
             assert_eq!(claims_left(&chains), 4);
         }
 
-        /// A table states what its rows claim: two buffers for each member where the rows hold
-        /// them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
+        /// A table states what its rows claim: a buffer for each channel of each member where the
+        /// rows hold them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
         /// red by a claim that does not read the row's type (`ChainClaims`).
         #[test]
         fn a_table_claims_what_its_rows_hold() {
@@ -6848,7 +6848,7 @@ mod tests {
             >;
             assert_eq!(
                 <MulticastDispatcher<3, FixedTable, Row> as ChainClaims>::AT_ONCE,
-                Some(6)
+                Some(3 * crate::sn::PEER_CHANNELS)
             );
             assert_eq!(<MulticastDispatcher<3> as ChainClaims>::AT_ONCE, Some(0));
             #[cfg(feature = "alloc")]
