@@ -17,10 +17,8 @@
 //! and calls `collect_garbage(wall_clock_ntp64(), lifespan)`. Dropping the
 //! collector aborts the task (RAII teardown), so its lifetime is the handle's
 //! lifetime — the caller MUST hold the returned handle for the storage's
-//! lifetime (a dropped handle stops collecting). This mirrors the
-//! [`DigestPublisher`](crate::storage_replication_service::DigestPublisher)
-//! caller-driven periodic-driver pattern; the `StorageService` itself does
-//! not own the timer.
+//! lifetime (a dropped handle stops collecting). The `StorageService` itself
+//! does not own the timer.
 //!
 //! ## zenoh anchor
 //!
@@ -32,7 +30,7 @@
 //! ## Clock split (deliberate, each correct for its role)
 //!
 //! - the PERIOD uses the session's monotonic-ms [`TimeSource::sleep`] — an
-//!   interval must not wobble on an NTP step (same as `DigestPublisher`);
+//!   interval must not wobble on an NTP step;
 //! - the CUTOFF `now` uses the wall-clock NTP64 SSOT
 //!   ([`wall_clock_ntp64`]) — a
 //!   registry entry's age is measured against its wall-clock stamp, not a
