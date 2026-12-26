@@ -1388,6 +1388,7 @@ pub unsafe extern "C" fn z_open(
                 options,
                 #[cfg(feature = "open-declared")]
                 false,
+                #[cfg(feature = "open-declared")]
                 None,
             ),
             Err(code) => code,
@@ -1403,26 +1404,27 @@ pub unsafe extern "C" fn z_open(
 /// (`zext_open`): the declarations each link's first replay then carries, and their
 /// undoing when the open fails after them. The cooperative engine's alone: the tokio engine opens
 /// no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes).
+#[cfg(feature = "open-declared")]
 pub(crate) trait BeforeLinks {
-    /// Declare into `session`, made and not yet linked; anything but `Z_OK` has undone what it
-    /// declared.
+    /// Declare into the session of `handle`, which is prepared and whose engine the open makes once
+    /// this has answered. Anything but `Z_OK` ends the open, and what was declared before it stands
+    /// for [`Self::undo`].
     ///
     /// # Safety
-    /// `session` is the loan of the session the open made.
-    unsafe fn declare(&mut self, session: *const z_loaned_session_t) -> ZResult;
+    /// The engine `handle` names is prepared and not made, and nothing else reaches the session.
+    unsafe fn declare(&mut self, handle: &PicoSessionHandle) -> ZResult;
 
     /// Undo what [`Self::declare`] declared, the last first, before the open drops the session.
     ///
     /// # Safety
-    /// The session [`Self::declare`] declared into is still live.
+    /// The session [`Self::declare`] declared into is still live, its engine made.
     unsafe fn undo(&mut self);
 }
 
 /// The one call every door that opens a session makes: the session placed in `zs` in a frame of
 /// its own ([`place_session`]), which reads the config `of` lends once and has returned, the
-/// config's place given back, before the steps past the place (`open_placed`): what `before`
-/// declares into the session, then its links opened, so each link's first replay carries what it
-/// declared. A plan (`zs` null) ends at the session's memory, which gives none and refuses it.
+/// config's place given back, before the steps past the place (`open_placed`), which open its links.
+/// What `before` declares is in the session by then, so each link's first replay carries it. A plan (`zs` null) ends at the session's memory, which gives none and refuses it.
 ///
 /// The session is dialled over the sockets of the system the build runs on (`crate::coop_host`),
 /// and with `peer` it listens on the endpoint of its `listen` key as well, opened on this thread
@@ -1444,7 +1446,7 @@ unsafe fn open_of(
     of: OpenOf,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
-    before: Option<&mut dyn BeforeLinks>,
+    #[cfg(feature = "open-declared")] mut before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
     match place_session(
         zs,
@@ -1452,8 +1454,15 @@ unsafe fn open_of(
         options,
         #[cfg(feature = "open-declared")]
         start_later,
+        #[cfg(feature = "open-declared")]
+        &mut before,
     ) {
-        Ok(opening) => open_placed(zs, opening, before),
+        Ok(opening) => open_placed(
+            zs,
+            opening,
+            #[cfg(feature = "open-declared")]
+            before,
+        ),
         Err(code) => code,
     }
 }
@@ -1472,11 +1481,12 @@ pub(crate) unsafe fn plan_open(of: OpenOf) -> ZResult {
         core::ptr::null(),
         #[cfg(feature = "open-declared")]
         false,
+        #[cfg(feature = "open-declared")]
         None,
     )
 }
 
-/// [`z_open`] with `before` run on the session before its links are opened, which wait for the
+/// [`z_open`] with `before` run on the session before its engine is made, its links to wait for the
 /// program's start where `start_later` says so (`zext_open`'s `ZEXT_OPEN_START_LATER`).
 ///
 /// # Safety
@@ -6388,6 +6398,9 @@ struct Opening {
     /// The links and the read task wait for the program's start (`zext_session_start`).
     #[cfg(feature = "open-declared")]
     start_later: bool,
+    /// What the declarations made into the session as it was opened answered ([`BeforeLinks`]).
+    #[cfg(feature = "open-declared")]
+    declared: ZResult,
     /// The admin space starts with the open.
     #[cfg(feature = "admin-space")]
     start_admin_space: bool,
@@ -6402,18 +6415,6 @@ impl Opening {
         let later = false;
         later
     }
-}
-
-/// Where an open past its session's place ended short, and what the step it ended at answered: the
-/// open's one account of its failure, which says what the steps before it did and so what is
-/// undone.
-enum OpenShort {
-    /// What `before` declares was refused, and it undid what it had declared.
-    Declarations(ZResult),
-    /// A step after the declarations ended the open: the engine refused the session's links,
-    /// answered as the open's purpose answers a refusal, or the read task or the admin space did
-    /// not start. What `before` declared stands, to be undone.
-    Declared(ZResult),
 }
 
 /// What the open holds beside its engine's input while the engine is assembled: the
@@ -6874,6 +6875,7 @@ unsafe fn place_session(
     placed: OpenOf,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
+    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<Opening, ZResult> {
     let open = open_config(&placed);
     #[cfg(wz_open_ahead)]
@@ -6893,6 +6895,8 @@ unsafe fn place_session(
             options,
             #[cfg(feature = "open-declared")]
             start_later,
+            #[cfg(feature = "open-declared")]
+            before,
             places,
         )
     })
@@ -7054,6 +7058,7 @@ unsafe fn place_in(
     open: &Result<OpenConfig<'_>, ZResult>,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
+    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
     places: wz_capi_coop::open_ahead::ReadPlaces<'_, OpenRoom>,
 ) -> Result<Opening, ZResult> {
     let wz_capi_coop::open_ahead::ReadPlaces {
@@ -7122,6 +7127,8 @@ unsafe fn place_in(
         stated,
         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
         e2e,
+        #[cfg(feature = "open-declared")]
+        before,
     )
 }
 
@@ -7480,6 +7487,8 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
         // does.
         #[cfg(feature = "open-declared")]
         start_later,
+        #[cfg(feature = "open-declared")]
+        declared: Z_OK,
         #[cfg(feature = "admin-space")]
         start_admin_space,
     };
@@ -7519,6 +7528,7 @@ unsafe fn assemble_stated(
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
         alloc::sync::Arc<crate::config_e2e::SessionE2e>,
     >,
+    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<Opening, ZResult> {
     let OpenStated {
         #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
@@ -7540,6 +7550,8 @@ unsafe fn assemble_stated(
         #[cfg(feature = "object-pool-region")]
             region_claim: _region_claim,
     } = stated.take();
+    #[cfg(feature = "open-declared")]
+    let mut opening = opening;
     let policy = snapshots.policy();
     let mut prepared =
         match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
@@ -7583,7 +7595,13 @@ unsafe fn assemble_stated(
     // The tables are made here for a session that waits for its start too: made at the first door
     // that came to one, every door of every session would ask whether they are, a program's step of
     // it among them, on each turn.
-    let drive = wz_capi_coop::Session::into_drive(prepared.build().engine);
+    #[cfg(not(feature = "open-declared"))]
+    let engine = prepared.build().engine;
+    // SAFETY: the holder goes into the handle, whose place says it holds nothing until the engine is
+    // made below; until then its address and its reach alone are read, and weak holders taken.
+    #[cfg(feature = "open-declared")]
+    let engine = unsafe { prepared.first_holder() };
+    let drive = wz_capi_coop::Session::into_drive(engine);
     // The handle is made where it lies, in the place of it the session's memory holds: never a
     // value in this frame.
     // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
@@ -7625,7 +7643,17 @@ unsafe fn assemble_stated(
                     opening.start_later && opening.start_read_task
                 },
                 reading.passed_over,
-            )
+            );
+            // What `before` declares goes into the session's tables before its engine is made,
+            // which takes them as they stand.
+            #[cfg(feature = "open-declared")]
+            {
+                let handle = at.as_ref();
+                if let Some(before) = before.as_mut() {
+                    opening.declared = before.declare(handle);
+                }
+                prepared.build_held(engine_held(handle));
+            }
         })
     };
     *zs = z_owned_session_t {
@@ -7637,57 +7665,42 @@ unsafe fn assemble_stated(
 
 /// The steps of an open past its session's place (`place_session`), each a frame of its own that
 /// has returned before the next is made, so the open's deepest stack is its deepest step's and not
-/// the sum of them: what `before` declares, then the links opened, or held back to the program's
-/// start or the session's first step, then the read task and the admin space started. A step
-/// that ends the open short says where and why ([`OpenShort`]), and the session is dropped, what
-/// `before` declared undone first where it stands.
+/// the sum of them: the links opened, or held back to the program's start or the session's first
+/// step, then the read task and the admin space started. An open ended short, by a declaration of
+/// `before`'s refused as the session was placed or by one of these, drops the session, what `before`
+/// declared undone first.
 ///
 /// # Safety
 /// `zs` holds the session `place_session` placed there and answered `opening` of.
 unsafe fn open_placed(
     zs: *mut z_owned_session_t,
     opening: Opening,
-    mut before: Option<&mut dyn BeforeLinks>,
+    #[cfg(feature = "open-declared")] before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
-    let short = match steps_past_place(zs, &opening, &mut before) {
-        Ok(()) => return Z_OK,
-        Err(short) => short,
-    };
-    let code = match short {
-        OpenShort::Declarations(code) => code,
-        OpenShort::Declared(code) => {
-            undo_before(&mut before);
-            code
-        }
-    };
+    let code = steps_past_place(zs, &opening);
+    if code == Z_OK {
+        return code;
+    }
+    #[cfg(feature = "open-declared")]
+    if let Some(before) = before {
+        before.undo();
+    }
     z_session_drop(z_session_move(zs));
     code
 }
 
-/// [`open_placed`]'s steps, the first that ends the open short answering where and why.
+/// [`open_placed`]'s steps: the code of the first that ends the open short.
 ///
 /// # Safety
 /// As [`open_placed`]'s.
-unsafe fn steps_past_place(
-    zs: *mut z_owned_session_t,
-    opening: &Opening,
-    before: &mut Option<&mut dyn BeforeLinks>,
-) -> Result<(), OpenShort> {
-    // What `before` declares goes into the session before any link of it is opened, so each
-    // link's first replay carries it.
-    if let Some(hooks) = before.as_mut() {
-        let code = hooks.declare(z_session_loan(zs));
-        if code != Z_OK {
-            return Err(OpenShort::Declarations(code));
-        }
+unsafe fn steps_past_place(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
+    #[cfg(feature = "open-declared")]
+    if opening.declared != Z_OK {
+        return opening.declared;
     }
     match open_session_links(zs, opening) {
-        Z_OK => {}
-        code => return Err(OpenShort::Declared(code)),
-    }
-    match start_session(zs, opening) {
-        Z_OK => Ok(()),
-        code => Err(OpenShort::Declared(code)),
+        Z_OK => start_session(zs, opening),
+        code => code,
     }
 }
 
@@ -8084,16 +8097,6 @@ fn host_links(
         let links = crate::coop_host::with_quic(links, quic).waited_by_owner();
         // SAFETY: the caller's place for the links.
         unsafe { at.as_ptr().write(links) };
-    }
-}
-
-/// Undo what `before` declared into a session the open is about to drop.
-///
-/// # Safety
-/// The session `before` declared into is still live.
-unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
-    if let Some(hooks) = before.as_mut() {
-        hooks.undo();
     }
 }
 
@@ -11492,36 +11495,41 @@ mod open_step_tests {
         world.end(opened.ok());
     }
 
-    /// What `before` declared is undone when the links are refused after it, and nothing is
-    /// undone when the declarations themselves were refused, which undid their own; either way
-    /// the placed session is dropped and the open answers the step that ended it. Turned red by
-    /// an undo left out of the links' end, or added to the declarations' (`open_placed`).
+    /// What `before` declared is undone when the links are refused after it and when a declaration
+    /// of its own is, over the engine made since, once either way; the placed session is dropped
+    /// and the open answers the step that ended it. The declarations refused, no link is dialled.
+    /// Turned red by an undo left out of either end (`open_placed`), by one run before the engine is
+    /// made, or by links opened past a refused declaration (`steps_past_place`).
     #[cfg(feature = "open-declared")]
     #[test]
-    fn an_open_ended_short_undoes_the_declarations_only_where_they_stand() {
+    fn an_open_ended_short_undoes_the_declarations_over_the_engine_made_since() {
         struct Counting {
             answer: ZResult,
-            declared: usize,
+            engine: Option<EngineWeak>,
             undone: usize,
         }
         impl BeforeLinks for Counting {
-            unsafe fn declare(&mut self, _session: *const z_loaned_session_t) -> ZResult {
-                self.declared += 1;
+            unsafe fn declare(&mut self, handle: &PicoSessionHandle) -> ZResult {
+                let engine = EngineHold::weak(engine_held(handle));
+                assert!(engine.hold().is_none(), "declared before the engine");
+                assert!(self.engine.replace(engine).is_none(), "declared once");
                 self.answer
             }
             unsafe fn undo(&mut self) {
+                let engine = self.engine.as_ref().and_then(EngineWeak::hold);
+                assert!(engine.is_some(), "undone over the engine");
                 self.undone += 1;
             }
         }
         let refused_declaration = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        for (answer, undone, code) in [
+        for (answer, dials, code) in [
             (Z_OK, 1, Z_ERR_TRANSPORT_OPEN_FAILED),
             (refused_declaration, 0, refused_declaration),
         ] {
             let world = World::new();
             let mut before = Counting {
                 answer,
-                declared: 0,
+                engine: None,
                 undone: 0,
             };
             let mut left_empty = None;
@@ -11539,8 +11547,8 @@ mod open_step_tests {
                 Some(&code),
                 "the declarations answered {answer}"
             );
-            assert_eq!(before.declared, 1, "declared into the placed session");
-            assert_eq!(before.undone, undone, "the declarations answered {answer}");
+            assert_eq!(world.dials(), dials, "the declarations answered {answer}");
+            assert_eq!(before.undone, 1, "the declarations answered {answer}");
             assert_eq!(left_empty, Some(true), "the placed session was dropped");
             world.end(opened.ok());
         }

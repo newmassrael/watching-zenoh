@@ -106,6 +106,17 @@ fn prepared_in(
     memory: &'static dyn ArenaMemory,
     walked: bool,
 ) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
+    let policy = wz_session_core::policy::SessionPolicy::defaults();
+    prepared_under(sim, memory, walked, &policy)
+}
+
+/// [`prepared_in`] under `policy`.
+fn prepared_under(
+    sim: &Sim,
+    memory: &'static dyn ArenaMemory,
+    walked: bool,
+    policy: &wz_session_core::policy::SessionPolicy,
+) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
     use crate::open_source::OpenSource;
 
     let config = sim.config();
@@ -124,7 +135,7 @@ fn prepared_in(
                 sim.clock(),
                 sim.entropy(),
                 input.written_at(&mut core::mem::MaybeUninit::uninit()),
-                &wz_session_core::policy::SessionPolicy::defaults(),
+                policy,
                 crate::OpenKeyIds::none(),
                 OpenStorage { memory, plan },
             )
@@ -170,40 +181,141 @@ fn the_build_of_a_prepared_session_takes_no_memory() {
     }
 }
 
-/// A session parked where it was prepared is held by nobody until it is built there, and is built of
-/// what its prepare was told: it waits for the start it was given, which opens its links, and its
-/// block goes back with its last holder. The memory and the heap are asked for nothing. Turned red
-/// by a promised holder counted before the build (the weak holder reaches an engine with no
-/// tables), by a parked place left with what lay there (the runtime made over it), or by a build
-/// that forgets what the prepared session's links wait for.
+/// What is declared into a prepared session stands in it as its engine is made, before anything else
+/// it declares: each subscriber's row and its key's declaration in the order they were declared. The
+/// session is held by nobody until then, waits for the start it was given, and gives its block back
+/// with its last holder; the build asks neither the memory nor the heap for anything. A declaration
+/// the session refuses leaves its order with the caller. Turned red by a holder counted before the
+/// build (the weak holder reaches an engine with no tables), by a build that makes the application's
+/// tables over, or one that forgets what the prepared session's links wait for.
 #[test]
-fn a_parked_session_is_held_by_nobody_until_it_is_built_where_it_was_prepared() {
-    use super::{redial_heap::counted, CatchAll};
+fn a_prepared_session_is_built_of_what_was_declared_into_it() {
+    use super::{own_key, redial_heap::counted, CatchAll};
     use crate::{AfterStart, OpenUntil};
+    use wz_capi_port::{ListenerAsk, OwnPrefix, SubscriberSink};
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::session_tables::own_key::RowAsk;
+    use wz_session_core::sink::SampleRef;
 
+    let ask = || {
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        Some(ListenerAsk::subscriber(Locality::Any, sink))
+    };
     for walked in [false, true] {
         let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
         let sim = Sim::new(0x5eed_9e72);
         let _router = sim.stand_in(CatchAll::None);
         let mut prepared = prepared_in(&sim, memory, walked);
         prepared.hold_links_to_start(AfterStart::Open(OpenUntil::LinkUp));
-        // SAFETY: the holder is read through below only once the session is built, and is let go of
+        // SAFETY: the holder is read through below only once the engine is made, and is let go of
         // after that; the weak holder is the one taken of it before.
-        let engine = unsafe { prepared.park() };
+        let engine = unsafe { prepared.first_holder() };
         let weak = EngineHold::weak(&engine);
-        assert!(weak.hold().is_none(), "walked {walked}: not built");
-        // SAFETY: what `park` answered, handed once, by the one thread that has it.
-        let allocations = counted(|| unsafe { IpEngine::build_parked(&engine) });
+        let declared = |key: &str| {
+            let mut order = ask();
+            // SAFETY: the engine is not made until every declaration below returned.
+            let made = unsafe {
+                IpEngine::declare_prepared(
+                    &engine,
+                    key,
+                    own_key(OwnPrefix::Whole, None),
+                    EntityLinks::ANY,
+                    RowAsk::Listener(&mut order),
+                )
+            };
+            (made.map(|(row, _)| row), order.is_some())
+        };
+        let (first, _) = declared("demo/first");
+        let (second, _) = declared("demo/second");
+        let (refused, left) = declared(&"k".repeat(1 << 17));
+        assert!(refused.is_err(), "walked {walked}: a key past every bound");
+        assert!(left, "walked {walked}: a refused order stays its caller's");
+        assert!(weak.hold().is_none(), "walked {walked}: no engine yet");
+
+        // SAFETY: what this session answered, handed once, by the one thread that has it.
+        let allocations = counted(|| unsafe { prepared.build_held(&engine) });
         assert_eq!(allocations, 0, "walked {walked}: the heap");
         assert_eq!(memory.counts(), (1, 0), "walked {walked}: the memory");
-        assert!(weak.hold().is_some(), "CONTROL: walked {walked}: built");
+        assert!(weak.hold().is_some(), "CONTROL: walked {walked}: made");
+        let mut order = ask();
+        let (third, _) = engine
+            .declare_row(
+                "demo/third",
+                own_key(OwnPrefix::Whole, None),
+                EntityLinks::ANY,
+                RowAsk::Listener(&mut order),
+            )
+            .expect("CONTROL: the made session declares");
+        let texts: Vec<String> = engine
+            .keyexpr_declarations()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(texts, ["demo/first", "demo/second", "demo/third"]);
+        let first = first.expect("a session prepared takes a subscriber");
+        let second = second.expect("and another");
+        assert!(first != second && second != third && first != third);
+
         assert!(engine.waits_for_start(), "walked {walked}: held back");
         engine.start_held_links().expect("the session starts");
         assert!(!engine.waits_for_start(), "walked {walked}: started");
+        for row in [third, second, first] {
+            engine.undeclare_entity(row);
+        }
+        assert!(
+            engine.keyexpr_declarations().is_empty(),
+            "walked {walked}: each declaration went with its entity"
+        );
         drop(engine);
         assert!(weak.hold().is_none(), "walked {walked}: one holder");
         drop(weak);
         assert_eq!(memory.counts(), (1, 1), "walked {walked}: given back once");
+    }
+}
+
+/// A prepared session is ruled by its policy before anything is declared into it: an entity limited to
+/// a set of links is declared where `entity-link-restriction` honours one, and refused at the set
+/// where it does not. Turned red by tables ruled as the session's links are opened, which refuse
+/// every set an open declares.
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
+    use super::{link_sets, own_key};
+    use wz_capi_port::{ListenerAsk, OwnPrefix, SubscriberSink};
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::{EntityLinkRestriction, SessionPolicy};
+    use wz_session_core::session_tables::own_key::RowAsk;
+    use wz_session_core::sink::SampleRef;
+
+    let mut refuses = SessionPolicy::defaults();
+    refuses
+        .select_entity_link_restriction(EntityLinkRestriction::Off)
+        .expect("the test build's domain holds every value");
+    for (policy, honoured) in [(link_sets::sets_policy(), true), (refuses, false)] {
+        let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
+        let sim = Sim::new(0x5eed_9e73);
+        let prepared = prepared_under(&sim, memory, false, &policy);
+        // SAFETY: the holder is read through by nothing until the engine is made.
+        let engine = unsafe { prepared.first_holder() };
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
+        // SAFETY: the engine is made below.
+        let declared = unsafe {
+            IpEngine::declare_prepared(
+                &engine,
+                "demo/set",
+                own_key(OwnPrefix::Whole, None),
+                EntityLinks::of(link_sets::slots([1])),
+                RowAsk::Listener(&mut order),
+            )
+        };
+        assert_eq!(declared.is_ok(), honoured);
+        // SAFETY: what this session answered, handed once.
+        unsafe { prepared.build_held(&engine) };
+        drop(engine);
+        assert_eq!(memory.counts(), (1, 1), "given back once");
     }
 }
 
