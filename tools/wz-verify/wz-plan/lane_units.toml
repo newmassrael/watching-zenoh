@@ -37,7 +37,7 @@ needs = ["actionlint", "shellcheck"]
 
 [[lane]]
 # Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)" (scripts/verify.sh,
-# which installs the nightly crates/wz-fuzz pins through it). Vcov, Vtsan, Vasan: the C library's feature set is the
+# which asks it for the nightly crates/wz-fuzz pins and the components of it the lane needs). Vcov, Vtsan, Vasan: the C library's feature set is the
 # profile the pinned Kconfig interpreter resolves (scripts/lib/verify_plan.py), which scripts/verify.sh provisions.
 id = "Vcov"
 needs = ["rustup"]

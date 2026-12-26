@@ -1729,8 +1729,8 @@ jobs:
   # the C library and the MCU kit images build them in (scripts/lib/verify_plan.py). A job each
   # because each builds every crate again under its own flags, on the nightly crates/wz-fuzz pins:
   # nothing another job compiles is reusable here, and one red does not hide another. No cargo
-  # cache, for the reason ci.yml's fuzz-regress job gives; scripts/verify.sh installs the nightly and the
-  # components it needs. The workspace's own toolchain resolves the feature sets (`cargo tree`).
+  # cache, for the reason ci.yml's fuzz-regress job gives; a step of each installs that nightly with the
+  # components its lane reads. The workspace's own toolchain resolves the feature sets (`cargo tree`).
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor and alarm are
   # derived from measured runs and these jobs have none. The first hosted run is the measurement;
@@ -1772,6 +1772,13 @@ jobs:
             target/zenohd
             target/zenohd-build/zenoh-src
           key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component llvm-tools --no-self-update
 
       - name: Prerequisites ready
         id: ready
@@ -1882,6 +1889,13 @@ jobs:
       - name: Address space randomisation the race detector's layout fits
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rust-src --no-self-update
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -1975,6 +1989,13 @@ jobs:
             target/zenohd-build/zenoh-src
           key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rust-src --no-self-update
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -2025,6 +2046,13 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component miri --component rust-src --no-self-update
 
       - name: Prerequisites ready
         id: ready

@@ -319,6 +319,24 @@ prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
 install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix} rust-toolchain.toml"
 install_inputs = ["scripts/install-rust-toolchain.sh", "rust-toolchain.toml"]
 
+# THE NIGHTLY the fuzz targets and the verification lanes (Vcov, Vtsan, Vasan, Vmiri) build with, and
+# the components of it those lanes read: llvm-tools for the coverage's export, rust-src for a standard
+# library built under a sanitizer or the interpreter, miri. A run reads the place of a toolchain and
+# cannot write there, so a lane installs none of them (`toolchain` of scripts/lib/verify-units.sh names
+# what the machine lacks and measures nothing). A component a lane comes to need is named here first.
+#
+# Its `check` holds no version: a nightly's compiler prints its release and the day before its own, not
+# the channel. The channel is in `path`, and the entry linked there is the one this install made.
+[platform.linux.tools.rust-nightly]
+version_file = "crates/wz-fuzz/rust-toolchain.toml"
+version_pattern = '^channel = "(nightly-[0-9]+-[0-9]+-[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
+check = "-nightly"
+prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
+install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix} --component llvm-tools miri rust-src"
+install_inputs = ["scripts/install-rust-toolchain.sh"]
+needed_by = ["--layer Fz", "--layer Vasan", "--layer Vcov", "--layer Vmiri", "--layer Vtsan", "scripts/fuzz.sh", "scripts/verify-coverage.sh", "scripts/verify-miri.sh", "scripts/verify.sh"]
+
 [platform.linux.tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
 version_pattern = 'pin = "([0-9a-f]{40})"'
