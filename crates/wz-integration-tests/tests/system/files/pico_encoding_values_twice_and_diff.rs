@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `api-compat-pico` - the well-known encodings zenoh-pico's header declares as data
-//! (`ZP_ENCODING_TEXT_PLAIN` and the others), named by one C program that is linked with wz's library
-//! and with the real one, and what it reads of each on both.
+//! (`ZP_ENCODING_TEXT_PLAIN` and the others), and the empty id its inlined `_z_id_check` reads, named by
+//! one C program that is linked with wz's library and with the real one, and what it reads of each on
+//! both.
 //!
 //! The names are read from the header the program includes, so one it gains is asked of both
 //! libraries, and one wz's library does not export stops the program at its link.
@@ -42,6 +43,10 @@ static void say(const char *when, const char *name, const z_owned_encoding_t *en
     say("dropped", #name, &name, accessor());
 
 int main(void) {
+    z_id_t id = {{0}};
+    printf("an id of zeros is one: %d\n", _z_id_check(id));
+    id.id[15] = 1;
+    printf("an id of one bit is one: %d\n", _z_id_check(id));
 "#;
 
 /// The names of the constants upstream's header declares, in its order.
@@ -84,8 +89,8 @@ fn said_with(dir: &Path, libdir: &Path, name: &str, text: &str) -> String {
 
 /// Every well-known encoding zenoh-pico's header declares links from wz's library, reads as it does on
 /// the real one and is the one its accessor lends, and a drop handed it leaves it so. Turned red by a
-/// name the library does not export, one paired with another id, the default id read as set, or a drop
-/// that writes a constant.
+/// name the library does not export, one paired with another id, the default id read as set, a drop
+/// that writes a constant, or an empty id that is not all zeros.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a program against both libraries, the real libzenohpico.so among them; run by \
@@ -107,7 +112,7 @@ fn every_encoding_the_header_declares_links_and_reads_as_on_the_real_pico() {
         &text,
     );
     let pico: Vec<&str> = pico.lines().collect();
-    assert_eq!(pico.len(), 2 * names.len(), "two lines a constant");
+    assert_eq!(pico.len(), 2 + 2 * names.len(), "two lines a constant");
     lines_agree(&wz.lines().collect::<Vec<_>>(), &pico);
 }
 
