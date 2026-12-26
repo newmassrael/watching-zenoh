@@ -183,7 +183,7 @@ fn the_last_to_close_lets_go_of_the_sessions_closed_before_it() {
         let sim = Sim::new(seed);
         sim.close_as_tcp();
         let listener = listener(&sim);
-        let dialler = dialled(&sim, &listener, memory);
+        let dialler = dialled(&sim, &listener, AnyMemory::of(memory));
         SessionDrive::close(&*dialler);
         drop(dialler);
         assert!(
@@ -238,16 +238,16 @@ fn an_open_waits_for_the_block_of_a_session_whose_peer_is_still_read() {
         let sim = Sim::new(seed);
         sim.close_as_tcp();
         let listener = listener(&sim);
-        let first = dialled(&sim, &listener, memory);
+        let first = dialled(&sim, &listener, AnyMemory::of(memory));
         let endpoint = super::listened(&listener).pop().expect("one port is bound");
         assert!(
-            open_of(&sim, memory, endpoint).is_err(),
+            open_of(&sim, AnyMemory::of(memory), endpoint).is_err(),
             "CONTROL seed {seed:#x}: the block is an open session's"
         );
         SessionDrive::close(&*first);
         drop(first);
         let waited = sim.waits_on_one_stream();
-        let second = dialled(&sim, &listener, memory);
+        let second = dialled(&sim, &listener, AnyMemory::of(memory));
         assert!(
             sim.waits_on_one_stream() > waited,
             "seed {seed:#x}: the open waited for the closed session's peer"
@@ -271,7 +271,7 @@ fn a_session_in_memory_the_program_uses_again_ends_as_it_is_dropped() {
         let sim = Sim::new(seed);
         sim.close_as_tcp();
         let listener = listener(&sim);
-        let dialler = dialled(&sim, &listener, memory);
+        let dialler = dialled(&sim, &listener, AnyMemory::of(memory));
         let waited = sim.waits_on_one_stream();
         SessionDrive::close(&*dialler);
         assert_eq!(
