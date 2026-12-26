@@ -13309,6 +13309,63 @@
         "About 11 of the 18.8 processor seconds left are the test layer gate's own reading, which gate 1g makes a second time; it can be kept by file and by target the same way",
         "A change of a document under tools/wz-verify makes the gates' binary again, though no build reads it"
       ]
+    },
+    "Round 7909": {
+      "decision_summary": "Two reds of the gates' first turn with the units of APART. gates:baselines: the selftest of capi_abi_baseline_gate lays a tree of every file its own MACRO_TREE_RE names, 427 of which the unit's row left out; the row names the same patterns now. pico_upstream_programs.selftest: it takes each path of the router's cache entry out of the workflows and expects to be told, and the save that nightly.yml's capi-c-arms gained was read by nothing. A job's save of the router is held to the paths of its own restore.",
+      "changes_bullets": [
+        "scripts/lib/gate_turn.py: gates:baselines reads **/Cargo.toml, scripts/lib/*.py and *.toml, and two lib.rs",
+        "scripts/lib/pico_upstream_programs.py: `unlike` tells a router saved under other paths than it was restored by"
+      ],
+      "verification_bullets": [
+        "gate_turn.py --selftest (80 cases) and --check, pico_upstream_programs.py --selftest (495 arms): rc 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: the unit gates:baselines itself; the files outside the old row, counted by the source, are 426 of the 427 told"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7910": {
+      "decision_summary": "Three static gates were red after landings that their change path did not judge: doc_revision_consumer_pin, workflow_cache_save_gate and limit_read_gate answered only for the whole tree. Each answers a change now, so the commit hook and the door name what a change brings. limit_read_gate screens the moved sources by their text and judges what the screen finds with the whole reading, which knows the files only tests build.",
+      "changes_bullets": [
+        "the three gates of tools/wz-verify implement Gate::change, limit_read_gate also change_whole",
+        "workflow_cache_save_gate answers for the workflows and the registry; a script's move is left to the whole reading",
+        "scripts/lib/change-gates.sh names the three"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify change: 31 passed, 0 failed; clippy of wz-verify, all targets, -D warnings: exit 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0, its change gate 5.5 processor s for the whole tip",
+        "not measured: the seconds of each of the three alone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7911": {
+      "decision_summary": "A dictionary's first reading compares lengths, whole words and rows alike",
+      "changes_bullets": [
+        "shared_key_ids orders its keys by (length, bytes); key_rank, the one body that reads the order, compares the length held in the row and reads a text only where the lengths are one (KI-5)",
+        "place judges a key with is_canon, a word at a time; validate_keyexpr is asked only to name the fault of a refused list (KEY)",
+        "json5_rows::read_more_rows steps over the text around a row's values where it is the last row's, and reads any other row token by token from its brace (OD-10)"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --features shared-key-ids --lib key_ids:: 67 passed, json5_rows:: 10 passed",
+        "cargo clippy -p wz-session-core rc 0 in the default form, --all-features and shared-key-ids",
+        "every three of eighteen row shapes read together answer as each alone, and a list cut at any byte is refused"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the instructions saved are estimates until the official cells are read on this commit",
+        "the frame of read_more_rows holds 112 bytes more on a 64-bit machine"
+      ]
     }
   },
   "inventory_entries": {
