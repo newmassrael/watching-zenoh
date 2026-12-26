@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session of several pays its warm calls in the lines the other sessions turned out of the cache, and each session's block starts at a page, so a line at one offset lies in one set for all of them. The words a step and a send read lay among words an open writes once, in the compiler's order. The structures of a face, of its link's actions and send place, of the read's record and of the engine are laid out as declared now, their hot ends turned to each other: what a step that finds nothing reads is one run of the engine and one of the face. No structure grew. This is the step AO-step-lines of the structural replacement AO-one-place. What it is worth in misses is replayed over an earlier record of accesses and is not measured.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs, engine/direct.rs: the words a quiet step reads are one run past the session's state, its length held by an assertion (Session::STEP_WORDS); a face's words in the order a step, a send and the rest read them
+- crates/wz-session-core/src/session_actions.rs, transport_tx.rs, send_place.rs, session_init_params.rs, unicast_rx.rs, unicast_transport.rs, shared_key_ids.rs: the link's actions, its send place and its keys laid out as declared, their hot ends toward the face's words
+- crates/wz-runtime-coop/src/faces.rs, transport/state.rs: the face's place and its site the same
+- crates/wz-capi-pico/src/session.rs: the handle's drive beside the word its place is held by; a test counts the lines of a quiet step and the cache's sets they fall in, off an open session
+- crates/wz-capi-pico/tests/system/files/region_pages.rs: the pages two joined sessions hold are counted by a test that is judged, once open and once each did its first work
+- docs/size/steps/listener-face-at-open.md 8.21, deploy/size-steps/register/AO-step-lines.toml: the step
+'''
+verification = '''
+- wz-capi-pico, the test of a quiet step's lines and sets, 1 ran and passed at 7700e8e4907 (app-transport, session-step, config-drive, connectivity and time-base among its features) and 1 at f448f8a50f4 in the host build of every feature
+- wz-capi-pico system tests, two_sessions_hold_no_more_pages_than_counted, 1 ran and passed at 7700e8e4907, and with app-transport alone at f448f8a50f4
+- clippy with warnings denied, exit 0, at c8049b22c45: wz-session-core default and with every feature, wz-capi-coop with every feature, wz-capi-pico default and in the host build of every feature, wz-runtime-coop with every feature; that last again at 595c772703b, after a type of it was renamed
+- Images at 7700e8e4907 against fb28b0110a: nostd +256, pdef +24, api -88 bytes, RAM +0 in each; ship not measured
+- The rows of two sessions, printed at c66121c74be and at 49f65dbddbc: the session's state 5,635 against 5,651 bytes, a face's row 5,072 in both, and 6,672 in both in a build of one thread
+- The landing preflight answered 0 at 595c772703b onto 5d748e2ed62
+'''
+carry = '''
+- The step owes nostd 256 and pdef 24 bytes at the finished replacement, beside the 60 and the 16 owed before it
+- What the order is worth in misses is not measured
+- A build with gossip writes its three tables of nodes, faces and owed links whole at each session's open: twelve pages a session, read by the page test and not repaired
+'''
