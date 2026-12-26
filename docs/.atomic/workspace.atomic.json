@@ -12578,6 +12578,35 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7874": {
+      "decision_summary": "A query is answered under the frames it needs: its callback stands over 544 bytes less in the api image. The room of a composed key lies only under a query whose key is composed, and what the program is lent holds each part once.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: a Request with a composed key is handed under a frame of its own",
+        "crates/wz-capi-coop/src/engine/queries.rs: each callback is shown the query by a body that returns before the call",
+        "crates/wz-capi-pico/src/query.rs: the marshal of a query holds each part once",
+        "crates/wz-capi-pico/src/callbacks.rs: a queryable of the library's own is asked in a body of its own",
+        "crates/wz-session-core/src/wireexpr_resolve.rs: a key that lies whole is resolved with no buffer",
+        "crates/wz-session-core/src/query/in_place.rs: a Request says whether its key lies whole",
+        "docs/size/steps/session2-stack.md: section 9.18"
+      ],
+      "verification_bullets": [
+        "the tip is eaf6ca880ee, merged with main 66f2250d54d",
+        "frames of the api image, f1819ba6b45 to 040ed41f3d7: run_peer_queryable 672 to 320, a Request's hand 656 to 464 with request_in, a composed key 272 of its own",
+        "images over f1819ba6b45, read before the merge: nostd -48, pdef +144, api -32, static RAM 0; S2R-8 is to pay the pdef's 144",
+        "wz-capi-coop tests:: with the full set of features at the tip: 1,827 passed, 0 failed, 10 ignored",
+        "before the merge: wz-capi-coop narrow form 57 passed, wz-capi-pico query 27 passed, wz-session-core whole 133 with all features and 113 in each of two lend forms",
+        "the lines the new tests hold were changed and seen red: DirectSink::request taking a composed key for a whole one, QueryMarshal::bind pointing nothing, KeyParts::lies_whole admitting a suffix; a query shown with no link peer does not compile",
+        "clippy rc 0: wz-session-core, wz-capi-coop and wz-capi-port with all features, wz-capi-pico with its default features",
+        "the static gates 0; land_preflight rc 0",
+        "not run: the images after the merge, the narrow forms after the merge, wz-session-core for i686, the peak and the instructions of the cells"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The session's peak was read as 4,968 at S2Q-17 and is to come under 3,096; send_reply, reply_query, dispatch and call_pinned are the frames left under a query's callback."
+      ]
     }
   },
   "inventory_entries": {
