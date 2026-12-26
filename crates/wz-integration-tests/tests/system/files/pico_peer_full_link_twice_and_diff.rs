@@ -7,14 +7,13 @@
 //! One C program per library opens a session of mode peer to this test, which answers the handshake
 //! and then reads nothing. The puts are more than the kernel's buffers of the two ends of a loopback
 //! connection take. zenoh-pico's never wait, so this test reads once they have all returned; wz's
-//! wait for the link, so it reads once no more of them return, within the time a put waits, past
-//! which the session gives its link up: a third of the ten seconds of zenoh-pico's lease.
+//! wait for the link, so it reads once the program says that one does, within the time a put waits,
+//! past which the session gives its link up: a third of the ten seconds of zenoh-pico's lease.
 
 use std::io::{ErrorKind, Read as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
@@ -31,16 +30,48 @@ use super::pico_node_lists_twice_and_diff::compiled;
 /// grows the buffers of one loopback connection to (`tcp_wmem` and `tcp_rmem`).
 const PUTS: usize = 40_000;
 
-/// How long no more puts return before this test takes them to wait for its reading. A pause of the
-/// host taken for one only starts the reading early.
-const AT_A_STAND: Duration = Duration::from_millis(500);
-
-/// The puts, each with its number between two `#`, and a dot for every hundred that returned.
+/// The puts, each with its number between two `#`, beside a thread that says once the link takes no
+/// more and the thread that puts sleeps. One taken asleep for another reason only starts the reading
+/// early.
 const PROGRAM: &str = r##"
+#include <arpa/inet.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include "zenoh-pico.h"
+
+/* The socket of the session's link: the one whose other end is the port `port`. */
+static int link_to(int port) {
+    for (int fd = 0; fd < 1024; fd++) {
+        struct sockaddr_in at;
+        socklen_t size = sizeof(at);
+        if (getpeername(fd, (struct sockaddr *)&at, &size) == 0 && at.sin_family == AF_INET &&
+            ntohs(at.sin_port) == port) return fd;
+    }
+    return -1;
+}
+
+/* Whether the first thread, which puts, sleeps: the state in the process's own line. */
+static int putting_sleeps(void) {
+    char line[512];
+    FILE *stat = fopen("/proc/self/stat", "r");
+    if (stat == NULL) return 0;
+    size_t read = fread(line, 1, sizeof(line) - 1, stat);
+    fclose(stat);
+    line[read] = 0;
+    char *name_end = strrchr(line, ')');
+    return name_end != NULL && name_end[1] == ' ' && name_end[2] == 'S';
+}
+
+static void *watch(void *link) {
+    struct pollfd room = {.fd = *(int *)link, .events = POLLOUT};
+    while (poll(&room, 1, 0) != 0 || !putting_sleeps()) z_sleep_ms(1);
+    printf("full\n");
+    return NULL;
+}
 
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
@@ -54,6 +85,9 @@ int main(int argc, char **argv) {
     if (z_open(&session, z_config_move(&config), NULL) != Z_OK) return 1;
     z_view_keyexpr_t key;
     z_view_keyexpr_from_str(&key, "demo/full");
+    int link = link_to(atoi(strrchr(argv[1], ':') + 1));
+    pthread_t watcher;
+    if (link < 0 || pthread_create(&watcher, NULL, watch, &link) != 0) return 1;
     int refused = 0;
     for (int i = 0; i < puts_to_make; i++) {
         char payload[513];
@@ -66,9 +100,8 @@ int main(int argc, char **argv) {
         z_put_options_default(&options);
         options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
         if (z_put(z_session_loan(&session), z_view_keyexpr_loan(&key), z_bytes_move(&bytes), &options) != Z_OK) refused++;
-        if (i % 100 == 99) printf(".");
     }
-    printf("\nrefused=%d;\n", refused);
+    printf("refused=%d;\n", refused);
     z_session_drop(z_session_move(&session));
     return 0;
 }
@@ -76,6 +109,8 @@ int main(int argc, char **argv) {
 
 /// What the program says once its puts have all returned.
 const RETURNED: &str = "refused=";
+/// What it says once a put waits for the link.
+const FULL: &str = "full";
 
 /// What the puts answered, and what reached the peer of them.
 #[derive(Debug, PartialEq)]
@@ -91,8 +126,8 @@ struct Puts {
 enum Reads {
     /// Once every put returned.
     OnceReturned,
-    /// Once no more puts return, with some still to.
-    OnceAtAStand,
+    /// Once a put waits for the link, with some still to return.
+    OnceFull,
 }
 
 /// The numbers between two `#` in `stream`, in its order.
@@ -137,20 +172,13 @@ fn heard(exe: &Path, reads: Reads) -> Puts {
 
     match reads {
         Reads::OnceReturned => says(&mut program, &mut capture, RETURNED),
-        Reads::OnceAtAStand => {
-            says(&mut program, &mut capture, ".");
-            let mut last = (String::new(), Instant::now());
-            until("the puts to stand still", || {
-                let said = read_captured(&mut capture);
-                assert!(
-                    !said.contains(RETURNED),
-                    "every put returned with nothing read, so the link was never full:\n{said}"
-                );
-                if said != last.0 {
-                    last = (said, Instant::now());
-                }
-                last.1.elapsed() > AT_A_STAND
-            });
+        Reads::OnceFull => {
+            says(&mut program, &mut capture, FULL);
+            let said = read_captured(&mut capture);
+            assert!(
+                !said.contains(RETURNED),
+                "every put returned with nothing read, so none waited for the link:\n{said}"
+            );
         }
     }
     let numbers = numbers(&rest_of(&mut link));
@@ -208,7 +236,7 @@ fn a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone() {
             },
         },
         Answer {
-            said: heard(&on_wz, Reads::OnceAtAStand),
+            said: heard(&on_wz, Reads::OnceFull),
             own: Puts {
                 refused: 0,
                 every_one_heard: true,

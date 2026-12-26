@@ -16,6 +16,7 @@
 //! and only then states a congestion control the enum does not name.
 
 use std::net::TcpListener;
+use std::os::fd::AsRawFd as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -91,6 +92,14 @@ int main(int argc, char **argv) {
 }
 "#;
 
+/// Refuse every dial to `listener` from now on, its port still held: one let go is another
+/// process's to take, which would answer the program.
+fn refuse_dials(listener: &TcpListener) {
+    // SAFETY: the descriptor is the listener's, open while the listener is borrowed.
+    let rc = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+    assert_eq!(rc, 0, "shutdown: {}", std::io::Error::last_os_error());
+}
+
 /// What the program compiled against `library` of `libdir` prints once its link is lost.
 fn said(dir: &Path, libdir: &Path, library: &str) -> String {
     let exe = compiled(dir, libdir, library, PROGRAM);
@@ -109,7 +118,7 @@ fn said(dir: &Path, libdir: &Path, library: &str) -> String {
         .unwrap_or_else(|status| panic!("the program on {library} never dialled ({status})"));
     says(&mut program, &mut capture, "open=");
     // The listener first: a client that dials again finds nobody.
-    drop(listener);
+    refuse_dials(&listener);
     drop(link);
     let status = until("the program's end", || {
         program
