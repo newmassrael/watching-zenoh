@@ -359,7 +359,7 @@ pub struct MadeRows<const ROWS: usize> {
     /// Whether a peer declared what meets the key of the write filter the operation declares
     /// ([`SessionTables::peers_meet`]).
     pub met: bool,
-    /// Whether the write filter's own key is one no face lacks once these rows are told
+    /// Whether the write filter's key is one no face lacks once these rows are told
     /// ([`own_key::Made::named`](super::own_key::Made::named)), so its Interest names it by its id
     /// with no row asked.
     pub named: bool,

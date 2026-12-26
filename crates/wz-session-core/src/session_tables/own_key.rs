@@ -498,8 +498,9 @@ pub struct Made {
     /// the session holds a key for that alone ([`SessionTables::holds_for_match`]), so a build that
     /// holds none compiles the asking out.
     pub waits: bool,
-    /// Whether no link that stands may lack the entity's own declaration once those of `told` are
-    /// told: not where it was told before, to the links that matched it alone. Read as `waits` is.
+    /// Whether no link that stands may lack a declaration the entity's key is named by, its own or
+    /// the one the caller named it by, once those of `told` are told: not where one was told
+    /// before, to the links that matched it alone. Read as `waits` is.
     pub named: bool,
 }
 
@@ -602,6 +603,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             true => own_row.map(|(handle, _, told)| (handle, told)),
             false => self.keyexpr_row_at(named).map(|(handle, row)| {
                 let told = !self.holds_local() || row.told();
+                in_part |= row.told_in_part(held_by_peers);
                 (handle, self.told_for(handle, told, filters))
             }),
         };
