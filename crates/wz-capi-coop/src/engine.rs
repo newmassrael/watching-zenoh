@@ -12470,7 +12470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line, for the stack: each endpoint's statement is read in this frame, and not in the one
+    // the open's first look is made under.
     #[cfg(feature = "link-times")]
+    #[inline(never)]
     fn settle_first_open(&mut self) -> bool {
         let transport = &self.engine.transport;
         let endpoints = &transport.endpoints;

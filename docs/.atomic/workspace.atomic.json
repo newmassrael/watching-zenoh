@@ -11605,6 +11605,70 @@
       "carry_forward_bullets": [
         "The stop came of two items that each compiled alone, and only a form built on the merged tree shows such a one."
       ]
+    },
+    "Round 7827": {
+      "decision_summary": "Three static gates of main were red. The one that asks for a decided arm and a witness for each cause a link drops a write for had lost its witnesses with the old engine's session tests: it still read their file. The four causes now have one test beside the transmit state that decides them, run by a leg in a form another leg builds already, and the gate reads that file. A module of the cooperative engine's tests was documented both at its declaration and in its file, which rustdoc reads as one text; its file says it. The selftest of the upstream programs held that a Linux machine shows a socket's default receive buffer, which one in a network namespace of its own may not; the words are now made of given numbers.",
+      "changes_bullets": [
+        "bundle_tests.rs: a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone, over a link that drops every write for one cause",
+        "link_drop_disposition_gate reads the witnesses in the session core's bundle tests",
+        "removed.toml: the two gate tests that left name the test that holds what they held",
+        "pico_upstream_programs.py: machine_gives says the numbers it is given; the run alone reads them"
+      ],
+      "verification_bullets": [
+        "The witness runs in its leg's form, 1 passed; it ran nothing in the form first tried, which hands no frame as bytes, so it has a leg",
+        "The gate's own tests: 6 passed, 1 ignored; pico_upstream_programs.py --selftest passes 495 arms",
+        "clippy with -D warnings passes for the crates touched, in the forms touched"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Another test named by removed.toml, a send through a stale handle, is named by no recorded run; its lane is asked to pair it again"
+      ]
+    },
+    "Round 7828": {
+      "decision_summary": "A listener is made in its own frame, after the program's open call has returned\n\nOne step of the replacement of the frames an open holds. The place of a listener used to be made inside the frame of the row that opens it, twice, while the program's own open call was still under it. It is now made in a frame of its own once that call has returned, and written into the row from there; the receive path runs in the frame of its own stack kind. The seat of the faces beside the first, and the arm of a session that ended, stand outside the frames of a look and of the session's turn; the settling of the first open and the refusal of an open that waits stand outside the open's own frames. A listener of a stack that wraps another, and one of a host socket, is still made by its own stack and returned. What is opened, what is refused and in which order are as they were.",
+      "changes_bullets": [
+        "The function SessionLinks::open_listener_on and the two copies of a listener inside listen_row are gone; listen_in, listen_on_in, keep_port, listen_on_side, end_at_look and why_the_open_ended stand in their place.",
+        "The size register names what the replacement OC still owes, nostd +352, pdef +400, api +320 and ship +284 bytes, and two of its rows no longer claim a removal that did not happen."
+      ],
+      "verification_bullets": [
+        "The tests of wz-runtime-coop pass in four registered forms (app_link 56, either_links 39, faces 146 and 154), and the tests of wz-capi-coop with all features pass, 318 with 5 marked ignored. A new test holds that a refused port is not handed to its keeper and that a port its keeper refuses is closed.",
+        "The tests and the clippy runs of wz-capi-coop ran on b2d4eb7f440; what changed after it is one import of a test, documents and the register.",
+        "Clippy passed for wz-capi-coop with all features and by default and for wz-runtime-coop by default. The static gates and the landing preflight of the tip passed.",
+        "Not run: the single-thread host form, listen-set, tls, lwip and zephyr forms. The images, the stack peaks and the instruction counts are not measured yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the frame sizes, the two stack peaks and the four images of this step, read after the landing and written in the register",
+        "the bytes the replacement OC owes, paid back by its end; the first candidate is one call site of write_face in write_lane"
+      ]
+    },
+    "Round 7829": {
+      "decision_summary": "An item whose generated code nobody has made is no longer waited for by the call that submits it. The making runs in a process of the item's own, which has bx derive the commit on main as the landing queue's integrator does and submits the item once that took it.",
+      "changes_bullets": [
+        "scripts/lib/land_making.py makes what the landing derives of a commit, keeps its state by commit, and submits the item on success",
+        "scripts/lib/apart.py holds the start of a program that outlives its caller, which queue_forms.py and land_making.py share",
+        "land_preflight.py asks bx's preview of the landing in place of a run of its own, and the worktree it kept for that run is gone",
+        "land_preflight.py --tip begins the making for the lane, and --check --making leaves it to scripts/land.sh with exit 3",
+        "scripts/land.sh waits for a making for 30 seconds, then ends with LAND_MAKING=<commit>; --wait <commit> and --status read it",
+        "a program its caller gave up on before it was loaded is ended, so what was called not started does not go on"
+      ],
+      "verification_bullets": [
+        "the selftests of land_making.py, land_preflight.py and queue_forms.py pass; scripts/land.sh runs in the second against a stand-in for bx",
+        "the arms hold that an item is submitted once, that a refused or unanswered preview submits nothing and says why, and that a wait goes on to the item",
+        "land_preflight.py --tip refuses nothing on the merge with main",
+        "bx's own preview was not run by these checks; the first landing that moves a generator's input runs it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the seconds of a submission that moves a generator's input, before and after, are to be read from the landings' records",
+        "an item stacked on one ahead that changes the same inputs is derived again by the integrator in its turn"
+      ]
     }
   },
   "inventory_entries": {

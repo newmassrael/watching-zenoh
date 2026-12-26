@@ -10143,6 +10143,14 @@
 "wz-session-core:serde_format:::1940528c ext-pubsub-serde-codec" = ""
 "wz-session-core:serde_format:::1940528c serialize-quota" = ""
 
+# What each cause a link drops a write for leaves of its send gate, in the build of the count of
+# the frames a link did not write below.
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone|"
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone:9102cf10 session-unicast" = ""
+
 # Two Finals on one conduit, one of them blocking, in every schedule of the two senders under the
 # model checker (`model`); the form of the crate's other searches.
 "wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a" = "wz-session-core|hook|session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit|"

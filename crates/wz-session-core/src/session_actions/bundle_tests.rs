@@ -1297,6 +1297,54 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// A link that dropped a write because its writer is gone is closed to the session's data sends, as
+/// every later write would be dropped alike, and one that dropped it for any other cause stays
+/// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
+/// that drops every write for the one cause. Turned red by an arm of the disposition
+/// (`TransportTx::told`) that closes the gate for another cause, or by one of a gone writer that
+/// leaves it open.
+#[cfg(wz_emits_bytes)]
+#[test]
+fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
+    struct Dropping(LinkDropCause);
+    impl BoxedLinkDriver for Dropping {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Dropped(self.0)
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {}
+    }
+
+    for (cause, stays_open) in [
+        (LinkDropCause::WriterGone, false),
+        (LinkDropCause::Oversize, true),
+        (LinkDropCause::NoTxSlot, true),
+        (LinkDropCause::NoRoom, true),
+    ] {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Dropping(cause));
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.open_without_handshake();
+        actions.tx.emit_on_link(
+            &actions.link.tx,
+            &[0x04],
+            None,
+            Reliability::Reliable,
+            crate::qos::Priority::Data,
+            crate::transport_tx::Handover::Queued,
+            crate::transport_tx::RouteGroup::default(),
+        );
+        assert_eq!(
+            actions.link.tx.transport_available.is_open(),
+            stays_open,
+            "{cause:?}"
+        );
+    }
+}
+
 /// What a client's bundle under `send-without-link = value`, or that of a session of role
 /// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
 /// stop of a window that holds one, an interest asked once and one that stands.
