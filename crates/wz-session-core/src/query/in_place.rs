@@ -554,9 +554,10 @@ impl QueryPeer {
     /// the key resolved through `peer_keyexpr_table` and borrowed where it lies, the frame or the
     /// peer's literal, and composed into `room`, an empty buffer, only where an alias and a suffix
     /// join or the alias is ours; a caller that asked first whether the key lies whole
-    /// ([`InPlaceRecord::asks_by_whole_key`]) lends none. Every other part read where the frame lies. The query borrows the frame and what
-    /// `record` asks, and nothing of its view. It so borrows the peer's space: a caller that walks with the session's lock let go of keeps the peer's tables unwritten while
-    /// it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
+    /// ([`InPlaceRecord::asks_by_whole_key`]) lends none. Every other part is read where the frame
+    /// lies. The query borrows the frame and what `record` asks, and nothing of its view. It so
+    /// borrows the peer's space: a caller that walks with the session's lock let go of keeps the
+    /// peer's tables unwritten while it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
     /// dispatch stages it, for a record that is no Query (a publication's Final staged where its
     /// key resolves), one the table has no room to owe a Final for, one whose key does not resolve and one past the bounds the face holds queries to. The
     /// query handed back owes its Final once the walk is over, which stages nothing here. Refused
