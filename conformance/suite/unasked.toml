@@ -200,14 +200,6 @@ why = "No case agrees on what these extensions carry on."
 
 [[unasked]]
 requirement = "B-CLOSE-1"
-text = "clear, only the link"
-because = "unwritten"
-why = '''
-No case sends a Close that leaves S clear, and no configuration has a session of two links.
-'''
-
-[[unasked]]
-requirement = "B-CLOSE-1"
 text = "then the extensions when Z is set."
 because = "unwritten"
 why = "No case sends a Close with an extension, or judges one it reads."
@@ -244,12 +236,6 @@ why = '''
 The case reads that the link ends: none asks what the implementation still does with the
 session.
 '''
-
-[[unasked]]
-requirement = "B-CLOSE-5"
-text = "The reason changes nothing of this."
-because = "unwritten"
-why = "The Close the case sends is of one reason."
 
 [[unasked]]
 requirement = "B-KA-2"
@@ -441,16 +427,15 @@ why = "No case sends or reads one of them."
 requirement = "B-REQ-2"
 text = "0 best matching"
 because = "unwritten"
-why = "No case sends or reads another target than all."
+why = "The targets the cases send are all and all complete."
 
 [[unasked]]
 requirement = "B-REQ-2"
 text = '''
-2 all complete; a Request without the target extension is best matching, and a receiver refuses
-another value
+a Request without the target extension is best matching, and a receiver refuses another value
 '''
 because = "unwritten"
-why = "No case sends or reads another target than all."
+why = "No case rests on what a Request without the extension asks for, or sends another value."
 
 [[unasked]]
 requirement = "B-RESP-1"
@@ -577,51 +562,22 @@ The key expressions the cases have the implementation write are in canon form as
 '''
 
 [[unasked]]
-requirement = "B-KE-3"
-text = 'and "$*" within a chunk matches any text within that chunk'
-because = "unwritten"
-why = "No key expression of the cases holds one."
-
-[[unasked]]
-requirement = "B-KE-3"
-text = "one includes another when every key of the other is in it"
-because = "unwritten"
-why = "No case rests on whether one key expression includes another."
-
-[[unasked]]
-requirement = "B-ROUTE-1"
-text = "to each other face"
-beside = ["TP-ROUTE-1", "TP-ROUTE-3"]
-because = "unwritten"
-why = "The configuration has one other face: no case has a router send a Push on to two."
-
-[[unasked]]
 requirement = "B-ROUTE-2"
-text = "all of them (all)"
-beside = ["TP-ROUTE-2"]
+text = "or the best matching one (best matching)"
 because = "unwritten"
-why = "One face has a queryable the Request matches: no case has a router send one on to two."
-
-[[unasked]]
-requirement = "B-ROUTE-2"
-text = '''
-those that declared themselves complete and include the Request's key expression (all complete),
-or the best matching one (best matching)
-'''
-because = "unwritten"
-why = "The Request the case sends is of the target all."
-
-[[unasked]]
-requirement = "B-ROUTE-2"
-text = "once each face it sent the Request to has ended it"
-beside = ["TP-ROUTE-2"]
-because = "unwritten"
-why = "The Request is sent on to one face: no case has a router wait for the last of two."
+why = "The Requests the cases send are of the targets all and all complete."
 
 [[unasked]]
 requirement = "B-ROUTE-3"
+text = ", queryables and tokens"
 because = "unwritten"
-why = "No case sends a router an Interest."
+why = "The Interest the case sends a router asks for subscribers."
+
+[[unasked]]
+requirement = "B-ROUTE-3"
+text = "and B-INT-3"
+because = "unwritten"
+why = "No case has a face declare something after another sent a router its Interest."
 
 [[unasked]]
 requirement = "B-BODY-1"

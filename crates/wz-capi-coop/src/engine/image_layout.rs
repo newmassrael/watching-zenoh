@@ -292,6 +292,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
         "answers_current_once",
         offset_of!(Engine, answers_current_once),
     ));
+    #[cfg(all(feature = "queryable", feature = "node-clock"))]
+    engine.push(("stamps_replies", offset_of!(Engine, stamps_replies)));
     #[cfg(any(feature = "query", feature = "queryable"))]
     engine.push(("reply_keys", offset_of!(Engine, reply_keys)));
     #[cfg(any(feature = "query", feature = "queryable"))]
