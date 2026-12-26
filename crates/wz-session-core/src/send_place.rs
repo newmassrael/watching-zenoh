@@ -2981,6 +2981,7 @@ mod tests {
         /// What the link answers each ask for a frame's room, in turn; room once they run out.
         rooms: RefCell<VecDeque<LinkRoom>>,
         /// Whether the far end reads no marker of a chain.
+        #[cfg(feature = "transport-fragmentation")]
         reads_no_markers: Cell<bool>,
         room_asks: Cell<usize>,
         /// The wait of each ask for a frame's room, in turn.

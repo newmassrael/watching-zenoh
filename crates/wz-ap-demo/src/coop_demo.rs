@@ -321,26 +321,6 @@ impl ConnectPhase {
     }
 }
 
-/// Whether `features`, as `zenoh::FEATURES` lists them, run the sessions on the cooperative
-/// engine: it is on and the tokio one is not, the one form in which the zenoh crate opens on it
-/// (its `build.rs`, `select_engine`).
-fn runs_the_cooperative_engine(features: &str) -> bool {
-    let on = |feature: &str| features.split_whitespace().any(|word| word == feature);
-    on("zenoh/engine-coop") && !on("zenoh/engine-tokio")
-}
-
-/// Why a run asked of the cooperative engine is refused by this build: its zenoh crate runs the
-/// tokio engine, which another feature turned on beside the cooperative one.
-pub(crate) fn tokio_engine_refusal() -> Option<String> {
-    (!runs_the_cooperative_engine(zenoh::FEATURES)).then(|| {
-        format!(
-            "this build runs the zenoh API on the tokio engine (zenoh::FEATURES ={}); \
-             the cooperative run refuses it",
-            zenoh::FEATURES
-        )
-    })
-}
-
 /// The endpoints a session of the run opens with: the one it listens on, or those it dials.
 #[derive(Debug, Clone, Copy)]
 enum Endpoints<'a> {
@@ -737,9 +717,6 @@ async fn reached(session: &Session) -> bool {
 
 /// Run the single session `run` asks, as the tokio run does on its own engine.
 pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
-    if let Some(why) = tokio_engine_refusal() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-    }
     let refused = run.refused();
     if !refused.is_empty() {
         return Err(io::Error::new(
@@ -1779,42 +1756,6 @@ mod tests {
         );
     }
 
-    /// Only a build whose features turn the cooperative engine on and the tokio one off runs on
-    /// it. Turned red by a check that reads `engine-coop` alone, which would let a build whose
-    /// features also turn the tokio engine on run there while it says it runs here.
-    #[test]
-    fn only_the_cooperative_engine_alone_is_read_as_running() {
-        assert!(runs_the_cooperative_engine(" zenoh/engine-coop"));
-        assert!(runs_the_cooperative_engine(
-            " zenoh/transport_tcp zenoh/engine-coop"
-        ));
-        assert!(!runs_the_cooperative_engine(
-            " zenoh/engine-tokio zenoh/engine-coop"
-        ));
-        assert!(!runs_the_cooperative_engine(
-            " zenoh/engine-tokio zenoh/default"
-        ));
-        assert!(!runs_the_cooperative_engine(""));
-        assert!(!runs_the_cooperative_engine(" zenoh/engine-coop-extra"));
-    }
-
-    /// The test build of `engine-coop` is one whose features run on it, but where
-    /// `preset-ap-full` asks the zenoh crate for its default engine too (`wz/api-compat-rust`):
-    /// that build runs the tokio one, and the cooperative run is refused there by its reason.
-    /// Turned red by a build of the preset that opens on the cooperative engine, one without it
-    /// that does not, or a refusal given where the run is not refused.
-    #[test]
-    fn this_build_runs_the_cooperative_engine_unless_the_full_preset_asks_for_tokio() {
-        let tokio_asked = cfg!(not(coop_sessions));
-        assert_eq!(
-            runs_the_cooperative_engine(zenoh::FEATURES),
-            !tokio_asked,
-            "{}",
-            zenoh::FEATURES
-        );
-        assert_eq!(tokio_engine_refusal().is_some(), tokio_asked);
-    }
-
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
     }
@@ -2757,9 +2698,7 @@ mod tests {
     }
 
     /// What two sessions of a run do once they reached each other, asked in a simulated world: no
-    /// socket and no clock of the host's. A build of the full preset runs the tokio engine, and
-    /// has no world.
-    #[cfg(coop_sessions)]
+    /// socket and no clock of the host's.
     mod met {
         use super::*;
         #[cfg(feature = "advanced")]

@@ -524,6 +524,7 @@ pub enum ArenaPart {
     LinkBufferRoom,
     GossipNodes,
     GossipFaces,
+    GossipHeard,
     GossipOwed,
     LinkCells,
     /// The records of the ABI's tables of places ([`ArenaPlan::holding_places`]), one for each
@@ -615,6 +616,7 @@ impl ArenaPart {
             | Self::KeptRequests
             | Self::GossipNodes
             | Self::GossipFaces
+            | Self::GossipHeard
             | Self::GossipOwed
             | Self::PeerAliasPool
             | Self::PeerDeclarationPools
@@ -701,6 +703,7 @@ impl ArenaPart {
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
+            Self::GossipHeard => (c"gossip heard", c"HEARD"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCells => (c"link cells", LINK_BASIS),
             Self::AbiPlaceRecords => (c"ABI place records", c""),
@@ -3338,6 +3341,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 faces,
                 core::mem::size_of::<gossip_rows::FaceRowOf>(),
             );
+            self.put(
+                ArenaPart::GossipHeard,
+                wz_router_core::heard_again::HEARD,
+                core::mem::size_of::<wz_router_core::heard_again::HeardCell>(),
+            );
             self.put(ArenaPart::GossipOwed, gossip_rows::OWED_BYTES, 1);
         }
         // The waits the session's read makes at once, held in the image where it holds the
@@ -4970,7 +4978,8 @@ pub fn ports_of(config: &CoopConfig) -> usize {
 }
 
 /// The rows a session's gossip is lent where it is held in rows (`wz_gossip_rows`): its node rows,
-/// its face rows and the bytes of the span it owes in. All zero for a session that does not
+/// its face rows and the bytes of the span it owes in, beside the ring of what it heard, which is of
+/// one size ([`wz_router_core::heard_again::HEARD`]). All zero for a session that does not
 /// gossip.
 #[cfg(wz_gossip_rows)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
