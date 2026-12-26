@@ -1103,15 +1103,17 @@ impl Held {
         }
     }
 
-    /// [`Self::send_datagram`], answered as a datagram socket's send is: a datagram goes whole or
-    /// not at all, and one the program cannot take now is dropped, as a socket whose buffer is
-    /// full drops it.
+    /// [`Self::send_datagram`], answered as a datagram socket's send is ([`whole`]): one the
+    /// program cannot take now is dropped, as a socket whose buffer is full drops it.
     fn send_whole(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
-        match self.send_datagram(datagram)? {
-            taken if taken == datagram.len() => Ok(()),
-            0 => Err(AppLinkError::WouldBlock),
-            _ => Err(AppLinkError::Failed),
-        }
+        whole(datagram, self.send_datagram(datagram)?)
+    }
+
+    /// [`Self::send_whole`] of a link that keeps the datagram the program did not take: one offered
+    /// from a thread that may not call the program is not counted, the drive thread's next step
+    /// offering it.
+    fn send_kept(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
+        whole(datagram, self.send_once(datagram)?)
     }
 
     /// [`Self::send_whole`], made again each time the program has room until it takes the datagram.
@@ -1181,6 +1183,16 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         self.transport.release(self.handle);
+    }
+}
+
+/// A datagram socket's answer to a send of `datagram` the program took `taken` bytes of: a
+/// datagram goes whole or not at all.
+fn whole(datagram: &[u8], taken: usize) -> Result<(), AppLinkError> {
+    match taken {
+        taken if taken == datagram.len() => Ok(()),
+        0 => Err(AppLinkError::WouldBlock),
+        _ => Err(AppLinkError::Failed),
     }
 }
 
@@ -1681,10 +1693,8 @@ where
             held,
             peer,
             reads_sources: on.is_none(),
-            #[cfg(wz_room_promises)]
-            holds: AtomicBool::new(false),
         };
-        Opening::datagram(socket, Some(peer))?
+        Opening::datagram(socket, Some(peer))?.holding()
     } else {
         Opening::stream(AppStreamSocket {
             held,
@@ -1760,7 +1770,9 @@ where
     const NAMES_ANSWER: bool = true;
 }
 
-/// A datagram link over the program's transport: this engine's [`DatagramSocket`] over a link.
+/// A datagram link over the program's transport: this engine's [`DatagramSocket`] over a link. Its
+/// send answers at once: a datagram the program has no room for is refused, and the link over the
+/// socket keeps it and offers it again (`Opening::holding`).
 pub struct AppDatagramSocket {
     held: Held,
     /// Where each datagram is said to come from when the program names no source.
@@ -1769,10 +1781,6 @@ pub struct AppDatagramSocket {
     /// reads it; a source the program accepted on a listener is one link alone, so each of its
     /// datagrams is `peer`'s whatever the program names.
     reads_sources: bool,
-    /// Whether the next send waits until the program takes its datagram
-    /// (`DatagramSocket::hold_next_send`).
-    #[cfg(wz_room_promises)]
-    holds: AtomicBool,
 }
 
 impl AppDatagramSocket {
@@ -1817,9 +1825,8 @@ impl DatagramSocket for AppDatagramSocket {
         }
     }
 
-    /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
-    /// and the link takes the next once the program has room (`send_to` below); a closed or
-    /// failed link is the writer's end.
+    /// A datagram the program does not take now found no room, which a link that keeps such a
+    /// datagram offers again and any other loses; a closed or failed link is the writer's end.
     fn lost_datagram(error: &AppLinkError) -> Option<DatagramLoss> {
         matches!(error, AppLinkError::WouldBlock).then_some(DatagramLoss::NoRoom)
     }
@@ -1839,22 +1846,15 @@ impl DatagramSocket for AppDatagramSocket {
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
-        #[cfg(wz_room_promises)]
-        if self.holds.swap(false, Ordering::Relaxed) {
-            return self.held.send_held(bytes);
-        }
-        self.held.send_whole(bytes)
+        self.held.send_kept(bytes)
     }
 
-    #[cfg(wz_room_promises)]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         self.held.room_within(timeout_us)
     }
 
-    #[cfg(wz_room_promises)]
-    fn hold_next_send(&self) {
-        let holds = !self.held.transport.waits_are_looks();
-        self.holds.store(holds, Ordering::Relaxed);
+    fn send_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::AppLink(self.held.handle))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -2165,7 +2165,9 @@ impl DatagramSocket for AppGroupSocket {
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
-        if self.waits.swap(false, Ordering::Relaxed) {
+        if self.holds {
+            self.held.send_kept(bytes)
+        } else if self.waits.swap(false, Ordering::Relaxed) {
             self.held.send_held(bytes)
         } else {
             self.held.send_whole(bytes)
@@ -3147,8 +3149,6 @@ mod tests {
                 held: link_up(transport, waits, AppLinkKind::Datagram, Locator::udp(to))?,
                 peer: to,
                 reads_sources: true,
-                #[cfg(wz_room_promises)]
-                holds: AtomicBool::new(false),
             })
         }
     }
@@ -3474,8 +3474,10 @@ mod tests {
         );
     }
 
+    /// The socket's send takes a datagram whole or refuses it whole, and is made of no program
+    /// that said it would block until it says it is writable.
     #[test]
-    fn a_datagram_goes_whole_or_is_dropped() {
+    fn a_datagram_goes_whole_or_is_refused() {
         let (script, transport) = transport();
         let mut socket = AppDatagramSocket::dial(
             &session(&transport, 64),
@@ -3510,11 +3512,11 @@ mod tests {
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
     }
 
-    /// A datagram the program does not take now is lost alone, which the link's driver answers as
-    /// a full buffer and not as its writer's end; a send on a link the program closed is the
-    /// writer's end. Turned red by a `lost_datagram` that reads every refused send alike.
+    /// A datagram the program does not take now found no room, which is not its writer's end; a
+    /// send on a link the program closed is. Turned red by a `lost_datagram` that reads every
+    /// refused send alike.
     #[test]
-    fn a_datagram_the_program_does_not_take_now_is_lost_and_ends_nothing() {
+    fn a_datagram_the_program_does_not_take_now_ends_nothing() {
         let (script, transport) = transport();
         let socket = AppDatagramSocket::dial(
             &session(&transport, 64),
@@ -3542,6 +3544,47 @@ mod tests {
             None,
             "{closed:?}"
         );
+    }
+
+    /// The program answers a datagram that it would block: the link keeps it, answers its sender
+    /// that it was sent, has no room for the next, and calls the program for nothing until it says
+    /// it is writable; told the time then, it sends the same bytes, once. Turned red by a link that
+    /// loses what the program refuses (`Opening::holding`).
+    #[test]
+    fn a_datagram_link_sends_the_same_bytes_once_the_program_has_room() {
+        use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};
+        use wz_session_core::reliability::Reliability;
+        let (script, transport) = transport();
+        let links = AppLinks::new(session(&transport, 64)).woken();
+        let udp = links
+            .open_initiator(Locator::udp(PEER))
+            .expect("a datagram link");
+        let handle = port_of(&script, AppLinkKind::Datagram);
+        let link = &**udp.sink();
+        let sent = || script.sent.lock().unwrap().clone();
+        let room = || {
+            let wait = RoomWait::Drop { wait_us: 0 };
+            link.wait_for_room(wz_session_core::qos::Priority::Data, wait)
+                .room
+        };
+        link.pace_to(1_000);
+        assert_eq!(room(), LinkRoom::Free, "CONTROL: nothing kept yet");
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        assert_eq!(
+            link.send_blocking(b"kept", Reliability::BestEffort),
+            LinkSendOutcome::Sent
+        );
+        assert!(link.paced_due_us().is_some(), "the link asks for the time");
+        assert_eq!(room(), LinkRoom::Congested);
+        link.pace_to(5_000);
+        assert!(sent().is_empty(), "the program did not say it is writable");
+        transport.event(handle, ProgramEvent::Writable).unwrap();
+        link.pace_to(6_000);
+        assert_eq!(sent(), b"kept");
+        assert_eq!(link.paced_due_us(), None, "nothing kept");
+        assert_eq!(room(), LinkRoom::Free);
+        link.pace_to(9_000);
+        assert_eq!(sent(), b"kept", "once");
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the
@@ -4198,8 +4241,6 @@ mod tests {
             held,
             peer,
             reads_sources: false,
-            #[cfg(wz_room_promises)]
-            holds: AtomicBool::new(false),
         };
         // The program names another source, and then none: both are the accepted source's.
         transport
@@ -5898,61 +5939,6 @@ mod tests {
             }
         }
 
-        /// The socket of a datagram link, on a program that has no room: it says so, and holds the
-        /// one send made under a promise until the program takes the datagram or ends the link,
-        /// and no send after it. Turned red by a promised send that is lost as any other
-        /// (`hold_next_send` left at the provided form), or by a hold that outlives its send.
-        #[cfg(wz_room_promises)]
-        #[test]
-        fn a_datagram_links_socket_holds_the_send_it_promised_room() {
-            for ends in [false, true] {
-                check(move || {
-                    let (script, transport) = transport();
-                    let socket = AppDatagramSocket::dial(
-                        &session(&transport, 64),
-                        &AppWaits::new(transport.clone()),
-                        PEER,
-                    )
-                    .unwrap();
-                    let handle = socket.held.handle;
-                    assert_eq!(socket.wait_to_send(0), (true, 0), "room to begin with");
-                    *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-                    assert_eq!(
-                        socket.send_to(PEER, b"another's"),
-                        Err(AppLinkError::WouldBlock),
-                        "the room goes before the promised send"
-                    );
-                    assert_eq!(socket.wait_to_send(0), (false, 0));
-                    socket.hold_next_send();
-                    let sent = scope(|threads| {
-                        let sender = threads.spawn(|| socket.send_to(PEER, b"promised"));
-                        let event = if ends {
-                            ProgramEvent::Closed
-                        } else {
-                            ProgramEvent::Writable
-                        };
-                        transport.event(handle, event).unwrap();
-                        sender.join()
-                    });
-                    if ends {
-                        let ended = sent.expect_err("the end");
-                        assert!(
-                            AppDatagramSocket::lost_cause_of(&ended).is_some(),
-                            "{ended:?}"
-                        );
-                        return;
-                    }
-                    assert_eq!(sent, Ok(()));
-                    assert_eq!(script.sent.lock().unwrap().as_slice(), b"promised");
-                    *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-                    assert_eq!(
-                        socket.send_to(PEER, b"after"),
-                        Err(AppLinkError::WouldBlock)
-                    );
-                });
-            }
-        }
-
         /// A group's wait for input, made from outside the group's loop: it is waited out while nothing is queued, returns once the program
         /// hands in a datagram from another thread, and returns at once while one is queued and once
         /// the group was left. A group that was left gives no wait.
@@ -6802,11 +6788,49 @@ mod tests {
             });
         }
 
-        /// On a transport bound to the test's thread, a datagram sent on another thread is not sent and
-        /// is counted; the drive thread's is sent. Turned red by a datagram dropped with no count, and
-        /// by one sent off the drive thread.
+        /// A sender that waits for room behind the datagram its link keeps is woken once the program
+        /// says it is writable, and that datagram leaves before the sender's own.
         #[test]
-        fn a_datagram_off_the_drive_thread_is_counted_not_sent() {
+        fn a_sender_behind_a_kept_datagram_waits_until_the_program_is_writable() {
+            use wz_session_core::link::{BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomWait};
+            use wz_session_core::reliability::Reliability;
+            check(|| {
+                let (script, transport) = transport();
+                let links = AppLinks::new(session(&transport, 64)).woken();
+                let udp = links
+                    .open_initiator(Locator::udp(PEER))
+                    .expect("a datagram link");
+                let handle = port_of(&script, AppLinkKind::Datagram);
+                let link = &**udp.sink();
+                let sends = |bytes: &[u8]| {
+                    assert_eq!(
+                        link.send_blocking(bytes, Reliability::Reliable),
+                        LinkSendOutcome::Sent
+                    );
+                };
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                sends(b"kept,");
+                scope(|threads| {
+                    let program = threads.spawn(|| {
+                        transport.event(handle, ProgramEvent::Writable).unwrap();
+                    });
+                    let wait = RoomWait::Block {
+                        wait_us: 10_000_000,
+                    };
+                    let answer = link.wait_for_room(wz_session_core::qos::Priority::Data, wait);
+                    assert_eq!(answer.room, LinkRoom::Free);
+                    sends(b"next");
+                    program.join();
+                });
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"kept,next");
+            });
+        }
+
+        /// On a transport bound to the test's thread, a datagram offered on another thread is not
+        /// sent there, and is refused for its link to keep and not counted as lost; the drive
+        /// thread's is sent. Turned red by a count of what the link keeps (`Held::send_kept`).
+        #[test]
+        fn a_datagram_off_the_drive_thread_is_refused_for_its_link_to_keep() {
             check(|| {
                 let (script, transport) = bindable();
                 let socket = AppDatagramSocket::dial(
@@ -6819,14 +6843,43 @@ mod tests {
                 let sent = scope(|threads| threads.spawn(|| socket.send_to(PEER, b"x")).join());
                 assert_eq!(sent, Err(AppLinkError::WouldBlock));
                 assert!(script.sent.lock().unwrap().is_empty());
-                assert_eq!(transport.take_sends_not_made(), 1);
+                assert_eq!(transport.take_sends_not_made(), 0, "its link keeps it");
                 assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
-                assert_eq!(
-                    transport.take_sends_not_made(),
-                    0,
-                    "CONTROL: the drive thread's datagram is not counted"
+                transport.release_drive(word);
+            });
+        }
+
+        /// A group's datagram sent off the drive thread is counted where the group's link does not
+        /// keep it, and not where it does, the drive thread's next step sending it there. CONTROL:
+        /// the drive thread's own is sent and not counted. Turned red by a count of what the link
+        /// keeps.
+        #[test]
+        fn a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost() {
+            check(|| {
+                let (script, transport) = bindable();
+                let held = Arc::new(
+                    link_up(
+                        &session(&transport, 64),
+                        &AppWaits::new(transport.clone()),
+                        AppLinkKind::Datagram,
+                        Locator::udp(PEER),
+                    )
+                    .expect("the program answers up"),
                 );
+                let word = transport.bind_drive().expect("the test's thread binds");
+                for (keeps, counted) in [(false, 1), (true, 0)] {
+                    let socket = AppGroupSocket::new(Arc::clone(&held), keeps);
+                    let off =
+                        scope(|threads| threads.spawn(|| socket.send_to(UNNAMED, b"x")).join());
+                    assert_eq!(off, Err(AppLinkError::WouldBlock));
+                    assert!(script.sent.lock().unwrap().is_empty());
+                    assert_eq!(transport.take_sends_not_made(), counted, "keeps {keeps}");
+                }
+                let socket = AppGroupSocket::new(held, false);
+                assert_eq!(socket.send_to(UNNAMED, b"y"), Ok(()));
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
+                assert_eq!(transport.take_sends_not_made(), 0, "CONTROL");
                 transport.release_drive(word);
             });
         }
