@@ -841,7 +841,8 @@ impl BindingHistory {
     /// What the id was bound to at `at`: the last thing that happened to it up to
     /// there.
     fn at(&self, at: KeyPlace) -> Option<&str> {
-        let (_, binding) = self.0.iter().rev().find(|(anchor, _)| *anchor <= at)?;
+        let after = self.0.partition_point(|(anchor, _)| *anchor <= at);
+        let (_, binding) = &self.0[after.checked_sub(1)?];
         binding.as_deref()
     }
 }
@@ -1447,9 +1448,8 @@ impl KeyexprSpaces {
 }
 
 /// The `Declare`s `frame` carries, each with its place in the batch, in their
-/// order: none of a frame with no batch
-/// that was read. Without `network-codecs` no `Declare` is told from another
-/// record, and there is none to say.
+/// order: none of a frame with no batch that was read. Without `network-codecs` no
+/// `Declare` is told from another record, and there is none to say.
 pub(crate) fn declares_in(
     frame: &PassiveFrame,
 ) -> impl Iterator<
