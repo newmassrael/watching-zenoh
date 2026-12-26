@@ -99,6 +99,10 @@
 //! the moment its stream lets go of them, so `stream_bytes` alone no longer says
 //! what the bodies cost.
 //!
+//! Since retention revision 10 it also counts what a message leaves when its body
+//! goes (its headers and keys, and its declarations whole), which the ceiling
+//! holds since then too: before, those bytes were held and in no figure.
+//!
 //! # Not in it
 //!
 //! `scout_askers`: the set that ceiling bounds is private to the scouting
@@ -327,7 +331,7 @@ mod tests {
         let doc = retention_json(&Dissection::new());
         assert_eq!(
             doc,
-            "{\"document\":{\"name\":\"retention\",\"revision\":9},\
+            "{\"document\":{\"name\":\"retention\",\"revision\":10},\
              \"held\":{\"frames\":0,\"scouting\":0,\"serial_frames\":0,\"skipped\":0,\
              \"stream_bytes\":0,\"body_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
              \"fullest_window\":{\"messages\":0,\"stream_bytes\":0},\"oldest_ts_ns\":null},\
@@ -942,6 +946,48 @@ mod tests {
         );
         let doc = retention_json(&d);
         assert_eq!(value(&scope_holding(&doc, "containers"), "messages"), "3");
+    }
+
+    /// THE BYTE CEILING TAKES A SERIAL MESSAGE WITH ITS ENVELOPE: a byte short of
+    /// what the line holds, the oldest body goes, what it leaves is past the half
+    /// that may stay, and its message goes whole and counted. Every one left still
+    /// names the wire, the header and the packet it came in.
+    #[test]
+    fn the_byte_ceiling_takes_a_serial_message_with_its_envelope() {
+        use crate::serial::{line_packets, FIXTURE_LINK_TYPE};
+
+        let read = |ceiling: Option<usize>| {
+            let mut d = Dissection::with_limits(DissectionLimits {
+                stream_bytes_total: ceiling,
+                ..DissectionLimits::default()
+            });
+            d.declare_serial_linktypes(&[FIXTURE_LINK_TYPE]);
+            for (index, (interface, _, bytes)) in line_packets(2, true).iter().enumerate() {
+                d.push_packet_on(FIXTURE_LINK_TYPE, index, *interface, None, bytes);
+            }
+            d
+        };
+        let origins = |d: &Dissection| -> Vec<(u32, u8, usize)> {
+            d.serial_messages()
+                .map(|(origin, _)| (origin.interface, origin.header, origin.packet_index))
+                .collect()
+        };
+        let whole = read(None);
+        let all = origins(&whole);
+        let ceiling = Retention::of(&whole).body_bytes - 1;
+        let kept = read(Some(ceiling));
+        let left = origins(&kept);
+        assert!(!left.is_empty() && left.len() < all.len(), "{left:?}");
+        let gone = all.len() - left.len();
+        let wires = |of: &[(u32, u8, usize)]| -> Vec<u32> { of.iter().map(|o| o.0).collect() };
+        assert_ne!(
+            wires(&all[..left.len()]),
+            wires(&all[gone..]),
+            "the fixture must tell an envelope left behind from its message's own"
+        );
+        assert_eq!(left, all[gone..]);
+        assert_eq!(kept.drops().frames, gone);
+        assert!(Retention::of(&kept).body_bytes <= ceiling);
     }
 
     /// A RELEASE TAKES A QUIC STREAM'S MESSAGES BY THE PACKET THEIR FIRST BYTE

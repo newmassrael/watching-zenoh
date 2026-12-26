@@ -1337,7 +1337,7 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         order: ListenerAsk<wz_capi_port::OrderCallback<crate::session::Callbacks>>,
     ) -> Result<EntityRow, HostError> {
         let facts = facts_of(role);
-        crate::door::declare_by(
+        crate::door::declare_part(
             &facts,
             engine,
             self.keys,
@@ -1348,7 +1348,6 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
             crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
             core::ptr::null(),
-            false,
         )
         .map(|(row, _)| row)
         .map_err(|code| {
@@ -3100,7 +3099,6 @@ mod tests {
     /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
         feature = "entity-link-table",
-        feature = "key-set-closed",
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",

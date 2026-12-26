@@ -8145,7 +8145,7 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * fragments' bytes, and is a copy of its own only once the row of one of its
  * fragments is gone.
  *
- * PAST IT THE OLDEST BODIES GO, AND NOTHING ELSE. "Oldest" is by the packet that
+ * PAST IT THE OLDEST BODIES GO FIRST. "Oldest" is by the packet that
  * brought it, whichever flow or list has it, and within one packet a fixed order.
  * The message keeps its record, its rows and everything already said of it: its
  * names, keys, sizes and headers read on, its verdicts stand, and what a census
@@ -8168,15 +8168,28 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  *   census           what it folded before stands; a payload first read
  *                    afterwards is counted under `retired` in the payload plane.
  *
+ * WHAT STAYS OF A MESSAGE COUNTS TOO: its headers and keys, and a declaration
+ * whole, which has no body to let go of. That may come to half the ceiling. Past
+ * it the oldest messages that hold any go whole, with their records and rows, and
+ * are counted in `dropped_by_limits.frames` as those a message ceiling takes are.
+ * A key id such a message declared goes on naming its key for what follows.
+ * (Before retention-document revision 10 those bytes were held under no ceiling
+ * and were in no figure.)
+ *
  * WHAT ARRIVES IS READABLE FIRST. The newest bodies go last, so when what arrived
- * between two of your calls comes to less than the ceiling, every one of those
- * bodies is there for the second call, however much the handle had held before.
- * When MORE than the ceiling arrives between two calls, the oldest of it has gone
- * before you could ask: those rows are issued, numbered and written like any
- * other, with the answers above, and `dropped_by_limits.bodies` moves by as many.
- * A message larger than the whole ceiling is one of those: it is decoded and has
- * its record and rows, and its body is gone as it completes. Set the ceiling
- * above what arrives between two of your calls, or call more often.
+ * between two of your calls comes to less than HALF the ceiling, every one of
+ * those bodies is there for the second call, however much the handle had held
+ * before; the other half may be what older messages left. When more than that
+ * arrives between two calls, the oldest of it may have gone before you could ask:
+ * those rows are issued, numbered and written like any other, with the answers
+ * above, and `dropped_by_limits.bodies` moves by as many. A message larger than
+ * the whole ceiling is one of those: it is decoded and has its record and rows,
+ * and its body is gone as it completes. Only where what stays of the messages that
+ * arrived is itself past half does a message go before it is issued, and
+ * `dropped_by_limits.frames` moves by it. Set the ceiling above twice what arrives
+ * between two of your calls, or call more often. (Before retention-document
+ * revision 10 the promise was for the whole ceiling: a caller that sized it by
+ * that keeps what it had by doubling the figure.)
  *
  * Each body it takes is counted in `dropped_by_limits.bodies` and its bytes in
  * `body_bytes`, and the ceiling is echoed as
@@ -11054,7 +11067,8 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *   - held.body_bytes (retention revision 9) is every byte held that a message is
  *     read from, held.stream_bytes among them: the streams, the plaintext of what
  *     this handle opened, the datagrams it was pushed and what it keeps of the
- *     messages a stream has let go of. The figure to read against
+ *     messages a stream has let go of; from revision 10 also what a message leaves
+ *     when its body goes. The figure to read against
  *     caps.stream_bytes_total, and one that ceiling never lets past itself, but
  *     for the bytes a held TLS record still covers.
  *   - held.serial_frames is the part of held.frames that is a serial line. No

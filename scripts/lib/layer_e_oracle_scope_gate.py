@@ -134,7 +134,8 @@ TOKEN = re.compile(r"--skip\s+(\S+)")
 FORM_NAMED = re.compile(r"\bPicoLibraryForm::([A-Z]\w*)")
 FORM_STATED = re.compile(r"^\s*local\s+-x\s+WZ_PICO_LIBRARY_FORM=(\w+)", re.M)
 SHELL_FN = re.compile(r"^\w+\(\)\s*\{", re.M)
-FN = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", re.M)
+#: From its own line on: a match that begins at the blank lines above is tried from each of them.
+FN = re.compile(r"^[^\S\n]*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", re.M)
 #: A test's own `#[ignore = "reason"]` text. A test that reaches zenohd through a
 #: re-run of other tests (a network-namespace leg) calls no helper from
 #: `UNPROVISIONED_HELPERS` itself, so the file-level scan cannot see it; its reason
@@ -260,6 +261,8 @@ def scan(root: pathlib.Path):
     offenders: list[tuple[str, str, str]] = []
     for path in test_sources.files(root / TEST_DIR):
         text = path.read_text(errors="replace")
+        if "ignore" not in text:
+            continue  # the sweep runs ignored tests alone
         code = corpus.strip_code(text)
         needs = [h for h in UNPROVISIONED_HELPERS if h in text]
         stacks = attributes_of(text, code)

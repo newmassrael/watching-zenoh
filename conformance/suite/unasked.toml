@@ -157,9 +157,8 @@ It is read in what the implementation sends: no case sends it an Init that leave
 [[unasked]]
 requirement = "B-INIT-4"
 text = '''
-QoS id 0x1 unit, QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence,
-authentication id 0x3 byte sequence, multilink id 0x4 byte sequence, low latency id 0x5 unit,
-compression id 0x6 unit
+QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence, authentication id 0x3 byte
+sequence, multilink id 0x4 byte sequence, low latency id 0x5 unit, compression id 0x6 unit
 '''
 because = "unwritten"
 why = "No case agrees on what these extensions offer."
@@ -199,20 +198,6 @@ because = "unwritten"
 why = "No case agrees on what these extensions carry on."
 
 [[unasked]]
-requirement = "B-CLOSE-1"
-text = "clear, only the link"
-because = "unwritten"
-why = '''
-No case sends a Close that leaves S clear, and no configuration has a session of two links.
-'''
-
-[[unasked]]
-requirement = "B-CLOSE-1"
-text = "then the extensions when Z is set."
-because = "unwritten"
-why = "No case sends a Close with an extension, or judges one it reads."
-
-[[unasked]]
 requirement = "B-CLOSE-2"
 text = "unsupported 0x01"
 because = "unwritten"
@@ -246,12 +231,6 @@ session.
 '''
 
 [[unasked]]
-requirement = "B-CLOSE-5"
-text = "The reason changes nothing of this."
-because = "unwritten"
-why = "The Close the case sends is of one reason."
-
-[[unasked]]
 requirement = "B-KA-2"
 because = "waits"
 purpose = "TP-KA-1"
@@ -282,16 +261,15 @@ why = "No case judges the bit in a Frame it reads, or sets it in one it sends."
 
 [[unasked]]
 requirement = "B-FRAME-2"
+text = "(0 control to 7 background)"
 because = "unwritten"
-why = '''
-No case agrees on channels of priorities, so none sends or reads the extension.
-'''
+why = "The cases of priorities have Frames and Fragments of the priorities 2 and 5 alone."
 
 [[unasked]]
-requirement = "B-SN-1"
-text = "and one priority"
+requirement = "B-FRAME-2"
+text = "its other bits are reserved."
 because = "unwritten"
-why = "No case agrees on channels of priorities."
+why = "No case judges the bits in an extension it reads, or sets them in one it sends."
 
 [[unasked]]
 requirement = "B-SN-1"
@@ -311,14 +289,6 @@ because = "unobservable"
 why = '''
 It is asked of what the implementation takes. It chooses the first number of what it sends
 itself, and a run does not hold the Frames from there to the largest.
-'''
-
-[[unasked]]
-requirement = "B-FRAG-2"
-text = "QoS id 0x1 64-bit integer with M = 1 (B-FRAME-2)"
-because = "unwritten"
-why = '''
-No case agrees on channels of priorities, so none sends or reads the extension.
 '''
 
 [[unasked]]
@@ -474,24 +444,6 @@ requirement = "B-DECL-1"
 text = "(QoS 0x1, timestamp 0x2, node id 0x3)"
 because = "unwritten"
 why = "No case sends or judges one of them."
-
-[[unasked]]
-requirement = "B-DECL-2"
-text = "and its undeclaration 0x01"
-because = "unwritten"
-why = "No case sends or reads one."
-
-[[unasked]]
-requirement = "B-DECL-3"
-text = "(B-NET-2, without the flag M: the scope is always the sender's own)"
-because = "unwritten"
-why = "No case declares a key expression after the id of another."
-
-[[unasked]]
-requirement = "B-DECL-3"
-text = "Its undeclaration carries the expression id alone."
-because = "unwritten"
-why = "No case undeclares a key expression."
 
 [[unasked]]
 requirement = "B-DECL-4"

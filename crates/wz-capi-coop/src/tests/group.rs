@@ -9386,19 +9386,33 @@ mod member_interest {
 
     /// A member that asks for keyexprs is answered with the session's held keys only where the
     /// group is told them (`GroupDeclarations::Mapped`), ahead of the entities; with `Entities`
-    /// the keys are not answered and the entities are. Turned red by keys answered in a dialect
-    /// that tells the group none (`GroupDeclarations::declares_keyexprs` not read), or after
-    /// the entities.
+    /// the keys are not answered and the entities are, and one that asks for either alone is
+    /// answered with those alone. Turned red by keys answered in a dialect that tells the group
+    /// none (`GroupDeclarations::declares_keyexprs` not read), or after the entities, or by a kind
+    /// the answer's walk reads though it was not asked for (`replay::answer_member`).
     #[test]
     fn keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them() {
         const INTEREST: u64 = 8;
-        for (told, answered) in [
+        let both = InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS;
+        for (told, kinds, answered) in [
             (
                 GroupDeclarations::Mapped,
+                both,
                 &[Said::Keyexpr, Said::Subscriber, Said::Final][..],
             ),
             (
+                GroupDeclarations::Mapped,
+                InterestKinds::KEYEXPRS,
+                &[Said::Keyexpr, Said::Final][..],
+            ),
+            (
+                GroupDeclarations::Mapped,
+                InterestKinds::SUBSCRIBERS,
+                &[Said::Subscriber, Said::Final][..],
+            ),
+            (
                 GroupDeclarations::Entities,
+                both,
                 &[Said::Subscriber, Said::Final][..],
             ),
         ] {
@@ -9411,7 +9425,7 @@ mod member_interest {
             let since = network.datagrams.lock().unwrap().len();
             let interest = build_interest_exact(
                 INTEREST,
-                InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                kinds,
                 true,
                 false,
                 Some((0, Some("demo/keys/**"))),
@@ -9424,7 +9438,7 @@ mod member_interest {
             assert_eq!(
                 declarations(&said(&network, since, Some(INTEREST))),
                 answered,
-                "{told:?}"
+                "{told:?} asked {kinds:?}"
             );
             held.release(&*session);
             SessionDrive::close(&*session);

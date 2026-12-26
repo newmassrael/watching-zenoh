@@ -167,10 +167,12 @@ engine-coop = [
     "wz-capi-coop/queryable",
     "wz-capi-coop/local-queryable",
     # A liveliness token, a liveliness subscriber with its history and a liveliness get, the
-    # session's own tokens told and answered to itself, as upstream's session does.
+    # session's own tokens told and answered to itself and a key told once however many hold it, as
+    # upstream's session does.
     "wz-capi-coop/liveliness",
     "wz-capi-coop/liveliness-get",
     "wz-capi-coop/liveliness-to-self",
+    "wz-capi-coop/liveliness-by-key",
     # Where the session's listeners are reached once bound, a port named 0 by the one the stack
     # chose, as upstream's runtime lists them after binding.
     "wz-capi-coop/host-locators",

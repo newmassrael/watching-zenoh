@@ -557,7 +557,7 @@ impl CoopSession {
             wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
             // its own liveliness gets with them.
-            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
             // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task

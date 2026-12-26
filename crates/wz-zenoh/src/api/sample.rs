@@ -186,6 +186,78 @@ pub(crate) fn admit_atomic(_atomic: Atomic, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
 
+/// What a publication states of the links it goes on, each member wz's own: the ones it may use, the
+/// retry for the case where none had room, and whether it reaches every one or none. A publisher
+/// keeps what its declaration stated, for every write of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkTerms {
+    pub(crate) links: Links,
+    pub(crate) retry: Retry,
+    pub(crate) atomic: Atomic,
+}
+
+impl LinkTerms {
+    /// What a publication that states nothing has, as upstream's does.
+    pub(crate) const UNSTATED: Self = Self {
+        links: ANY_LINKS,
+        retry: NO_RETRY,
+        atomic: NOT_ATOMIC,
+    };
+
+    /// These terms, where the session whose snapshot is `policy` lets a publication state each: the
+    /// refusal is the first policy's own that does not.
+    pub(crate) fn admitted(self, policy: &Policy) -> ZResult<Self> {
+        admit_links(self.links, policy)?;
+        admit_retry(self.retry, policy)?;
+        admit_atomic(self.atomic, policy)?;
+        Ok(self)
+    }
+}
+
+/// What becomes of the writes of a publisher that state a time of their own, settled when the
+/// publisher is declared: the `entity-timestamp-opt-in` policy is bound to it there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TimedWrites {
+    /// Each is sent with the time it states: the policy is off, or the publisher was declared to
+    /// stamp (`advanced_host::declare_stamping`).
+    Sent,
+    /// Each is refused: the policy is on, and the publisher was not declared to stamp.
+    #[cfg(wz_engine)]
+    Refused,
+}
+
+impl TimedWrites {
+    /// Those of a publisher that is not declared to stamp, on the session whose snapshot is
+    /// `policy`.
+    #[cfg(wz_engine)]
+    pub(crate) fn unasked(policy: &Policy) -> Self {
+        use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
+        if HIDES && !exposed_by(policy) {
+            Self::Refused
+        } else {
+            Self::Sent
+        }
+    }
+
+    /// A build with no engine opens no session, so no publisher is declared.
+    #[cfg(not(wz_engine))]
+    pub(crate) fn unasked(_policy: &Policy) -> Self {
+        Self::Sent
+    }
+
+    /// Whether a write that states `time` is sent: one that states none always. The refusal is the
+    /// policy's own text, as an error of the write that stated the time.
+    pub(crate) fn admit(self, time: Option<&uhlc::Timestamp>) -> ZResult<()> {
+        match (self, time) {
+            #[cfg(wz_engine)]
+            (Self::Refused, Some(_)) => {
+                Err(zerror!("{}", wz_capi_port::StatementNotHonoured::StampedPut).into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// The identity the engine names the node `zid` by, at the size it has.
 #[cfg(wz_engine)]
 pub(crate) fn peer_zid(zid: ZenohId) -> wz_session_core::session_zid::SessionZid {

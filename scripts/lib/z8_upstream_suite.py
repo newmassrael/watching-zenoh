@@ -73,6 +73,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -127,6 +128,7 @@ def part_rows(part: str, names: list[str], examples: bool, weights: dict[str, in
     planned = set(census_shard_plan.plan([(n, "") for n in names], weights, shards, notes)[shard])
     return [n for n in names if n in planned]
 from artifact_root import artifact  # noqa: E402
+# lane-digest: builds in . -- upstream's packages are of a checkout outside the tree, over those of crates/
 
 TAG = ufc.UPSTREAM_VERSION
 REMOTE = "https://github.com/eclipse-zenoh/zenoh"
@@ -203,10 +205,17 @@ FILE_RUN_BOUND_S = {"regions": 1800}
 #: past this is not waiting on one of them (`Z8_TEST_BOUND_S`).
 TEST_BOUND_S = int(os.environ.get("Z8_TEST_BOUND_S", "180"))
 
-#: The last lines of each failed test printed into the run (`Z8_SHOW_FAILS`; 0 prints none): the
-#: report keeps only a failure's message. The whole run is `report/<file>.run.log`, which the hosted
-#: lane keeps as an artifact for a week.
+#: The last lines of each failed test printed into the run (`Z8_SHOW_FAILS`; 0 prints none), beside
+#: what its panics say: the report keeps only the first line of a message. All a failed test wrote is
+#: in `FAILED_RUNS`.
 SHOW_FAILS = int(os.environ.get("Z8_SHOW_FAILS", "12"))
+#: What each failed test of a measurement wrote, whole, in the report's directory: a member of the gzip
+#: file for each, headed by the test's name, so `zcat` reads it. A measurement in which none failed
+#: leaves it empty. It comes back with a lane's answer (`postsubmit_forms.LEFT`), where the run logs,
+#: which hold the passed tests too, stay on the machine that ran them.
+FAILED_RUNS = "failed.log.gz"
+#: The most lines of one panic's message a failed test's print holds (`panics`).
+SHOW_PANIC = 20
 #: The most samples heard twice that a failed test's print names (`heard_twice`).
 SHOW_TWICE = 20
 
@@ -1688,7 +1697,7 @@ def isolated_run(
                 rc = 1
             fh.write(text)
             if rc != 0:
-                show_failure(test, text)
+                show_failure(test, text, log.with_name(FAILED_RUNS))
             one.unlink()
             if rc is None:
                 return None
@@ -1697,11 +1706,22 @@ def isolated_run(
     return status
 
 
-def show_failure(test: str, text: str) -> None:
-    """Print the last `SHOW_FAILS` lines of what a failed test wrote."""
+def panics(text: str) -> list[str]:
+    """Each panic of a run once, in the order of the first: where it was and its whole message, at most
+    `SHOW_PANIC` lines, without the backtrace. The two sides of an `assert_eq` are in it."""
+    said = re.finditer(r"^thread '.*panicked at .*:\n((?:(?!stack backtrace:|note: ).*\n?)*)", text, re.M)
+    return list(dict.fromkeys("\n".join(m.group(0).splitlines()[:SHOW_PANIC]) for m in said))
+
+
+def show_failure(test: str, text: str, kept: pathlib.Path) -> None:
+    """Add what a failed test wrote to `kept` (`FAILED_RUNS`), and print its panics and its last
+    `SHOW_FAILS` lines."""
+    with gzip.open(kept, "at", encoding="utf-8") as fh:
+        fh.write(f"=== failed run of {test}\n{text}\n")
     if SHOW_FAILS <= 0:
         return
-    print(f"--- failed run of {test} (last {SHOW_FAILS} lines)")
+    print(f"--- failed run of {test} (its panics and last {SHOW_FAILS} lines; whole in {kept.name})")
+    print("\n".join(panics(text)))
     print("\n".join(text.splitlines()[-SHOW_FAILS:]))
     twice = heard_twice(text)
     for line in twice[:SHOW_TWICE]:
@@ -1811,7 +1831,7 @@ def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
     else:
         rc = run([*base, "--", "--test-threads=1"], cwd, rlog, run_bound(name), env)
         for test, wrote in failure_texts(rlog.read_text(encoding="utf-8", errors="replace")):
-            show_failure(f"{name} {test}", wrote)
+            show_failure(f"{name} {test}", wrote, report / FAILED_RUNS)
     text = rlog.read_text(encoding="utf-8", errors="replace")
     passed, failed, ignored = counts(text)
     ran = f"ran={passed + failed} passed={passed} ignored={ignored}"
@@ -1838,6 +1858,7 @@ def report_head(features: str, control: bool) -> list[str]:
 def measure(names: list[str], out: pathlib.Path, control: bool) -> int:
     report = out / "report"
     report.mkdir(exist_ok=True)
+    (report / FAILED_RUNS).write_bytes(b"")
     features = os.environ.get("Z8_FEATURES", DEFAULT_FEATURES)
     rows = [measure_row(name, row_build(name, out, features), report) for name in names]
     text = "\n".join([*report_head(features, control), *rows])
@@ -1934,6 +1955,11 @@ def selftest_one_hung_test() -> None:
         assert status not in (0, None) and counts(text) == (2, 1, 0), (status, text)
         assert failed_tests(log) == ["m::hangs"], text
         assert "failed run of m::hangs" in told.getvalue(), told.getvalue()
+        # Red if a failed test's run is kept in part, or one that passed is kept.
+        with gzip.open(log.with_name(FAILED_RUNS), "rt", encoding="utf-8") as fh:
+            kept = fh.read()
+        assert kept.startswith("=== failed run of m::hangs\nrunning 1 test\ntest m::hangs ... waiting\n"), kept
+        assert "m::first" not in kept and "m::last" not in kept, kept
         # The bound of the whole file still ends it: a test cut by what is left of that is no verdict.
         with contextlib.redirect_stdout(io.StringIO()):
             assert isolated(5) is None
@@ -1944,6 +1970,31 @@ def selftest_one_hung_test() -> None:
     assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
     # Red if a name is cut or the names left out are not counted.
     assert named(["m::a", "m::b"], 2) == "m::a, m::b" and named(["m::a", "m::b", "m::c"], 1) == "m::a, and 2 more"
+
+
+def selftest_panics() -> None:
+    # Red when a side of an `assert_eq` is left out, the backtrace is taken with it, or one panic is told
+    # twice; and when a second failure takes the place of the first in what is kept.
+    told = ("thread 'm::a' (42) panicked at tests/m.rs:5:9:\nassertion `left == right` failed\n  left: 1\n right: 2\n")
+    trace = "stack backtrace:\n   0: begin\nnote: Some details are omitted\n"
+    other = "thread 'main' panicked at src/x.rs:1:2:\nboom\n"
+    text = f"running 1 test\n{told}{trace}{other}note: run with\n{told}{trace}test m::a ... FAILED\n"
+    assert panics(text) == [told.strip("\n"), other.strip("\n")], panics(text)
+    assert panics("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
+    long = "thread 'main' panicked at src/x.rs:1:2:\n" + "line\n" * 100
+    assert len(panics(long)[0].splitlines()) == SHOW_PANIC, panics(long)
+    with tempfile.TemporaryDirectory() as made, contextlib.redirect_stdout(io.StringIO()) as printed:
+        kept = pathlib.Path(made) / FAILED_RUNS
+        kept.write_bytes(b"")
+        show_failure("m::a", text, kept)
+        show_failure("m::b", other, kept)
+        with gzip.open(kept, "rt", encoding="utf-8") as fh:
+            whole = fh.read()
+    # Red if a lane's answer is asked for another file than the one written here.
+    asked = (pathlib.Path(__file__).parent / "postsubmit_forms.py").read_text(encoding="utf-8")
+    assert f'"target/z8-suite-coop/report/{FAILED_RUNS}"' in asked, FAILED_RUNS
+    assert whole == f"=== failed run of m::a\n{text}\n=== failed run of m::b\n{other}\n", whole
+    assert "  left: 1\n right: 2\n" in printed.getvalue(), printed.getvalue()
 
 
 def selftest_heard_twice() -> None:
@@ -1990,6 +2041,7 @@ def selftest() -> int:
     selftest_parts()
     selftest_argv()
     selftest_one_hung_test()
+    selftest_panics()
     selftest_heard_twice()
     # A name with spaces and parentheses: the fields are read after the last `)`.
     stat = "4242 (wz-capi (r) x) S 17 4242 4242 0 -1 4194560 10 0 0 0 7 5 0 0 20 0 3 0 99 0 0"

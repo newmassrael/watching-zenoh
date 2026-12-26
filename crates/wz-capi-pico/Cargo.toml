@@ -427,8 +427,13 @@ query = ["wz-capi-coop?/query"]
 # the engine and in the port's order of an entity (`wz-capi-port`'s `queryable`).
 queryable = ["wz-capi-port/queryable", "wz-capi-coop?/queryable"]
 # `liveliness`: the token and the subscriber, both kinds turned on in the port's order
-# (`wz-capi-port`'s `liveliness`).
-liveliness = ["wz-capi-port/liveliness", "wz-capi-coop?/liveliness"]
+# (`wz-capi-port`'s `liveliness`), and the session's own tokens told to its own subscribers and
+# gets beside its peers' (the engine's `liveliness-to-self`), each token told.
+liveliness = [
+    "wz-capi-port/liveliness",
+    "wz-capi-coop?/liveliness",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # `liveliness-get`: the snapshot get of the liveliness plane. It is a query, so it needs the
 # requesting end of one, whose deadline the engine's every step sweeps. It holds the
 # get's cancellation token, which needs no `std`, as `query`'s does not.
@@ -724,10 +729,11 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `entity-link-table`: `zext_config_set_link_sets` and a config document's `zext/link-sets`
 # (with `config-document`), a config's numbered sets of links, which an entity of its closed key
 # set (`key-set-closed`) names in its own row; an entity declared with no set takes the one its row
-# names. wz's own and part of the unstable surface; a set is `switch-doors`', which it implies.
+# names. wz's own and part of the unstable surface; a set is `switch-doors`' and the rows that name
+# one are `key-set-closed`'s, which it implies: with no key set the open would refuse every table.
 # The set is read by this ABI when the entity is declared, before the declaration reaches the
 # engine, which carries nothing of its own for it.
-entity-link-table = ["switch-doors"]
+entity-link-table = ["switch-doors", "key-set-closed"]
 # `named-link-sets`: a set of a config document's `zext/link-sets` that names group rows by their
 # ids (`groups`) beside its slots, and bears a name of its own (`name`) that only the document and
 # the program composing it read. The open reads each id as the slot of its row's group, so a session

@@ -149,16 +149,6 @@ once named the run each came from, and keeps the copy that says less.
     python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
                                                    merge three copies into A (above), a text
                                                    merge left with markers of N characters (7)
-    python3 scripts/lib/row_table.py --forms PATH... SET [BASE]
-                                                   the forms of SET (`forms`) in the tables
-                                                   PATH (each ends in `.toml`), one a line: the
-                                                   member, a tab, and its feature list
-    python3 scripts/lib/row_table.py --form PATH... SET MEMBER
-                                                   the feature list of one form (`form`)
-    python3 scripts/lib/row_table.py --hold PATH... SET MEMBER ACTUAL WHAT
-                                                   0 when the form's row says ACTUAL, else 1 and
-                                                   the sentence of `hold`, WHAT naming where
-                                                   ACTUAL was read
 """
 
 from __future__ import annotations
@@ -183,8 +173,8 @@ from typing import Callable, Sequence
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {
     "--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv", "deploy/**", "docs/**",
-                "tools/wz-verify/retired-scripts.tsv", "scripts/host-bench/op_stages.tsv", "bx.toml",
-                ".gitattributes", "crates/*/Cargo.toml", "crates/*/tests/**"),
+                "scripts/host-bench/op_stages.tsv", "bx.toml", ".gitattributes",
+                "crates/*/Cargo.toml", "crates/*/tests/**"),
 }
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -230,9 +220,9 @@ LINE_TABLES = {
     "scripts/lib/c1cf_member_weights.tsv": _WORD,
     "scripts/lib/c1cn_census_weights.tsv": _WORD,
     "scripts/lib/c1cs_case_weights.tsv": _WORD,
+    "scripts/lib/retired-scripts.tsv": _COLUMNS,
     "scripts/lib/verdict_leg_killers.tsv": LineShape(cells=2),
     "scripts/lib/z8_row_weights.tsv": _WORD,
-    "tools/wz-verify/retired-scripts.tsv": _COLUMNS,
 }
 #: Each tracked `.tsv` file whose rows have no key, and why.
 UNKEYED_TSV = {
@@ -1440,9 +1430,6 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--new-legs", metavar="BASE..HEAD")
-    mode.add_argument("--forms", nargs="+", metavar="ARG", help="PATH... SET [BASE]")
-    mode.add_argument("--form", nargs="+", metavar="ARG", help="PATH... SET MEMBER")
-    mode.add_argument("--hold", nargs="+", metavar="ARG", help="PATH... SET MEMBER ACTUAL WHAT")
     mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
                       help="the ancestor's, our and their copy, and the table's path")
     parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
@@ -1459,34 +1446,6 @@ def main(argv: list[str]) -> int:
         if why:
             print(f"row_table: FAIL {why}", file=sys.stderr)
         return status
-    for mode_name, words, rest, usage in (
-            ("--forms", args.forms, (1, 2), "PATH... SET [BASE]"),
-            ("--form", args.form, (2,), "PATH... SET MEMBER"),
-            ("--hold", args.hold, (4,), "PATH... SET MEMBER ACTUAL WHAT")):
-        if not words:
-            continue
-        paths = list(itertools.takewhile(lambda word: word.endswith(".toml"), words))
-        tail = words[len(paths):]
-        if not paths or len(tail) not in rest:
-            print(f"row_table: FAIL {mode_name} takes {usage}", file=sys.stderr)
-            return 1
-        try:
-            texts = [(path, pathlib.Path(path).read_text(encoding="utf-8")) for path in paths]
-            tables = [parse(text) for _, text in texts]
-            if mode_name == "--forms":
-                for member, features in forms(tables, *tail):
-                    print(f"{member}\t{features}")
-            elif mode_name == "--form":
-                print(form(tables, *tail))
-            else:
-                why = hold(texts, *tail)
-                if why is not None:
-                    print(f"row_table: FAIL {why}", file=sys.stderr)
-                    return 1
-        except (OSError, ValueError) as err:
-            print(f"row_table: FAIL {' '.join(paths)}: {err}", file=sys.stderr)
-            return 1
-        return 0
     if args.new_legs:
         try:
             findings = range_findings(ROOT, args.new_legs)

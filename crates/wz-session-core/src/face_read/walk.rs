@@ -102,9 +102,12 @@ pub trait FaceRx {
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
-    /// Whether the link holds input the next take reads with no wait: what it already took from
-    /// its stack, or the rest of a unit its stack holds behind a read that filled its buffer. Asked
-    /// once after each take, and the walk's end tells the last answer ([`Walked`]), so what a wait is told of the link is no second ask.
+    /// Whether the link held input as the last take ended, which the next one reads with no wait: what
+    /// it already took from its stack, or the rest of a unit its stack holds behind a read that filled
+    /// its buffer. Asked once after each take, and by a walk that serves its face's time and takes
+    /// nothing, whose answer is the link's as it stands; the walk's end tells the last answer
+    /// ([`Walked`]), so what a wait is told of the link is no second ask. Input that came in behind
+    /// the take is the next walk's, which the link's own word of it makes due.
     fn holds_input(&self) -> bool;
 
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of

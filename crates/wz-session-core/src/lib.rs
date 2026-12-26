@@ -372,6 +372,11 @@ pub mod process_limits;
 // the reader of a JSON5 tree needs `alloc`. Documented from inside.
 pub mod policy_document;
 
+// What a config states of its session's policies, held as the snapshot an open reads and composed as
+// each layer states it. Unconditional, no_std and no_alloc, like `policy_document`; documented from
+// inside.
+pub mod stated_policies;
+
 // The profiles a build holds beside those the declaration states (an original's, and those the
 // build declares from a file outside the tree) and the checks the build makes of them when it is
 // compiled. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
@@ -452,10 +457,9 @@ pub mod link_settings;
 pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
-// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
-// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
-// no_alloc.
+// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), and
+// the entity's own option ([`timestamp_visibility::ExposeTimestamp`]). Unconditional, no_std
+// and no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]

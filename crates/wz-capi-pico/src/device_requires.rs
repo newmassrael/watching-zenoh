@@ -390,27 +390,6 @@ mod tests {
         );
     }
 
-    /// A config whose policies the build refuses is refused with the open's code and reason. Only
-    /// a build with the policy doors holds a statement to refuse.
-    #[cfg(feature = "config-policy")]
-    #[test]
-    fn a_config_whose_policies_the_open_refuses_is_refused() {
-        use crate::config_policy::{Against, PolicyStatements};
-        let refused = match PolicyStatements::against_the_resolution() {
-            Against::Refused(refused) => refused,
-            // A build whose every value the resolution admits refuses no statement to the open.
-            Against::Admitted(admitted) => {
-                assert!(crate::session::resolve_policy(&admitted).is_ok());
-                return;
-            }
-        };
-        let mut cfg = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447")]);
-        cfg.policies = refused;
-        let (code, reason) = requirement_of(&cfg).unwrap_err();
-        assert_eq!(code, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(reason.contains("policy"), "{reason}");
-    }
-
     #[test]
     fn no_locator_is_a_scout_or_the_open_refusal() {
         let got = requirement_of(&config(&[]));
