@@ -26461,8 +26461,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        // The declaration a new key was made in, which a refusal at a plan's write takes back.
-        let mut made = None;
+        // Whether a client's link refused a key that stood (`Replays::declared_again`).
+        let mut refused_again = false;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
             let set = core.engine.entity_links(links);
             let mut evicted = None;
@@ -26482,18 +26482,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     core.hand_gone(row, legs);
                     return Err(Declined::ExceedsCapacity);
                 }
-                made = Some(declared.handle);
-            } else if declared.told {
-                if tables(&core.app).tells_again() {
-                    core.announce_again(row, legs);
+            } else {
+                if declared.told {
+                    refused_again = core.declared_again(row, legs);
+                    if tables(&core.app).tells_again() {
+                        core.announce_again(row, legs);
+                    }
+                } else if tables_mut(&mut core.app)
+                    .tell_held_keyexpr(declared.handle)
+                    .is_some()
+                {
+                    // Held back while a subscriber's history is handed: the program's from here on,
+                    // told as one it declares is. No client holds one back, so its refusal fails
+                    // nothing.
+                    core.announce(row, false, legs);
                 }
-            } else if tables_mut(&mut core.app)
-                .tell_held_keyexpr(declared.handle)
-                .is_some()
-            {
-                // Held back while a subscriber's history is handed: the program's from here on, told
-                // as one it declares is. No client holds one back, so its refusal fails nothing.
-                core.announce(row, false, legs);
             }
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
@@ -26505,12 +26508,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A client's one link refused the new key at the plan's write, after the lock: it fails
         // whole, as one refused under the lock does, its hold given back as a holder's is, which
-        // retracts it where the decision told it unless another hold took it since.
-        if let (true, Some(handle), Ok(_)) = (refused_at_write, made, &held) {
-            wz_capi_port::KeyHolds::release_keyexpr(self, handle);
+        // retracts it where the decision told it unless another hold took it since. One that stood
+        // keeps its other holders'.
+        let hold = held?;
+        if refused_at_write || refused_again {
+            hold.release(self);
             return Err(Declined::ExceedsCapacity);
         }
-        held
+        Ok(hold)
     }
 
     /// The session's [`SessionApi::key_arena`].
