@@ -11989,9 +11989,7 @@ layer_c1pc_capi_pico_engines() {
         --target-dir "$WZ_ARTIFACTS/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
-        a_refused_statement_fails_the_open_and_opens_nothing \
-        a_config_whose_policies_the_open_refuses_is_refused \
-        a_scout_refuses_a_config_whose_policies_the_open_refuses \
+        a_statement_the_build_refuses_reaches_no_open \
         a_key_deeper_than_the_build_relates_is_refused_where_it_is_made
     # The library of each host profile (`RELEASE_PROFILES` of
     # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
