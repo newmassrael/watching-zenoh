@@ -212,6 +212,8 @@ fn a_router_hands_what_one_client_puts_to_the_other() {
             1,
         ),
         ("a peer that states no south", vec![], answers),
+        // The peer above is the CONTROL of a build that answers none, which has no value to state.
+        #[cfg(feature = "interest-answer")]
         (
             "a peer that answers no Interest",
             vec![(
