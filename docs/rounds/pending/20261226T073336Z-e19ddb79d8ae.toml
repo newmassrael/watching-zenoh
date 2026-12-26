@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A verification lane installs the pinned nightly without letting rustup update itself. A toolchain install also looks for a newer rustup and replaces the one it runs from, so a lane on a shared machine changed the machine's own tool, and where it had no right to it failed at its first step: the first run of Layer Vcov by its own program ended there. The installs of the verification lanes and of the fuzz build now refuse the update, as Layer Z's install of the nightly its rustdoc comparison reads already did.
+'''
+changes = '''
+- scripts/lib/verify-units.sh: toolchain(), which every V lane reads, installs with --no-self-update
+- scripts/fuzz.sh: the same
+'''
+verification = '''
+- the static gates of the tip pass; no lane was run
+- the failure is read from the log of Layer Vcov on a shared machine, which ended at the downloaded rustup-init
+'''
+carry = '''
+- the hosted workflows install their toolchains with the update allowed, on machines that end with the job
+'''
