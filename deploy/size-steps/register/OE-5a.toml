@@ -9,6 +9,7 @@ cases = ["*"]
 owner = "one-drive-1220"
 # For the stack of the two sessions, not for the images: a call for each body that lies apart.
 estimate = [-100, 300]
+measured = ["nostd=+64", "pdef=-80", "api=-48", "ship=+164"]
 deletes = [
     "SessionLinks::open_listener_on",
     "the two copies of a listener in TransportState::listen_row",
