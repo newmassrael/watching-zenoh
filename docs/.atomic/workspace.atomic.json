@@ -14724,6 +14724,44 @@
         "a face whose fragments the Router's pool stages has two chains, whatever the priorities (docs/design/reassembly-pool.md)",
         "comments of wz-runtime-tokio's multicast_glue.rs still name FrameOutOfOrder"
       ]
+    },
+    "Round 7974": {
+      "decision_summary": "The codec engine moves from 0c8f36b6b00 to d4389ae22f6, which carries the three commits on the role of a whole-field tag: each flag of such a tag has the tag's role, a flag derived in a carrier that is a length whole is refused, and a C11 group's gate reads the tag its decode derived. No image, RAM, stack or cell can move, since what the images are built of is the same in every byte. What moves for the tree is the engine's mesh crate, which the images do not hold: its session pool, outbox, committer, health and HTTPS server. The tree calls its inbox and its conformance kit, and neither they nor the hand-written modules they use changed.",
+      "changes_bullets": [
+        "vendor/sce: SCE d4389ae22f6"
+      ],
+      "verification_bullets": [
+        "The generated tree made again at the new pin: 263 files, the same in every byte, as are the engine's forge-runtime, runtime and portable-bytes crates and the lock",
+        "The tree of dependencies of every workspace member with all features: wz-mesh-client and wz-integration-tests alone use the mesh crate, and no crate an image or a library is built of does",
+        "Between the two pins the mesh crate's commit, health, https/server, outbox and pool changed; endpoint, link, inbox, inbound, outbound, reconnect, router and conformance did not",
+        "Clippy with warnings denied on 22f8754abd0: wz-mesh-client in its default form and with all features",
+        "Lane E7m on 22f8754abd0, the mesh client held to the kit against a real router: pass, 15 tests run, none failed",
+        "Not run: images, stack and cells, whose inputs are the same bytes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The mesh crate's own generated code is made in its build by the new engine and was not compared; the lane of the mesh client runs it"
+      ]
+    },
+    "Round 7975": {
+      "decision_summary": "The conformance suite expects of wz's library for zenoh-pico's API that a get's consolidation goes out as the base numbers it. The suite's file said that the library fails TP-QUERY-3, as zenoh-pico does, from the time when it wrote zenoh-pico's own number, one lower. The change that numbers every get as the protocol does closed that failure and left the file, so the live run of the suite's cases was red on main: it holds each verdict to the file, a pass where a failure is expected too. Which known failure of a test a change of the product closes is for a machine to know and not for the one who makes the change: nothing named this file to that change, and its own tests passed.",
+      "changes_bullets": [
+        "TP-QUERY-3 is expected to pass on wz's library for zenoh-pico's API; zenoh-pico is still expected to fail it, for the reason and by the sources the file already gave"
+      ],
+      "verification_bullets": [
+        "the cases of the suite on zenoh-pico and on wz's library for its API, live in a network namespace: TP-QUERY-3 ends as its file now says, in each of two runs",
+        "one other case differed in one of the two runs: TP-JOIN-2 on zenoh-pico was inconclusive on a host short of cores, its sample never indicated, and passed in the other",
+        "the suite's own tests of its expectations pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "why TP-JOIN-2 on zenoh-pico gave no sample in that run is not known yet",
+        "a change of the product is not told which expected failures of the live runs it closes: the red is seen only where the live runs are made, after the change landed"
+      ]
     }
   },
   "inventory_entries": {
