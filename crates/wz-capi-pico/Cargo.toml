@@ -2461,11 +2461,11 @@ path = "tests/system/open_takes_no_clock_bound_from_the_environment.rs"
 name = "subscriber_bound"
 required-features = ["peer"]
 
-# The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
-# the full build to talk to. It asks queries and answers them, so the build has both ends of one.
+# The node that listens which upstream's own programs dial (`wz-integration-tests`'
+# `pico_dials_a_wz_listener`), publishing, subscribing and answering queries.
 [[example]]
 name = "hold_a_listener"
-required-features = ["peer", "query", "queryable", "liveliness"]
+required-features = ["peer", "queryable"]
 
 # The program that dials a node that listens, for a foreign node (upstream's CLI in `peer`
 # mode with a `listen` endpoint) to be the node. The reverse of the example above, and built for

@@ -1577,6 +1577,7 @@
 "wz-capi-coop:open_plan::tests:::0b8d3072 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8" = "wz-capi-coop|hook|open_plan::tests::|"
 "wz-capi-coop:open_plan::tests:::2a1042a8 listen" = ""
+"wz-capi-coop:open_plan::tests:::2a1042a8 listen-in-background" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 region-name" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 routing-namespace" = ""
@@ -3932,6 +3933,15 @@
 # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
+
+# How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
+# (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
+# resolver answers late, retried in the open and behind it.
+"wz-capi-coop:tests::retry_budget:::6f03227c" = "wz-capi-coop|hook|tests::retry_budget::|"
+"wz-capi-coop:tests::retry_budget:::6f03227c link-times" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c listen-host-names" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c listen-in-background" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c retry-schedule" = ""
 
 # A node's group as a face of its router (`tests::router_group::`): a node that listens for a
 # client and joins a group routes a put each way between them over the program's transport, and
@@ -9321,6 +9331,15 @@
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 session-unicast" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 storage-profile" = ""
 
+# The ids a link's peer was told, where the session keeps the table and a link may be under
+# `on-use` (`keyexpr-declare-on-use`): a row for each in the link itself, so none takes memory.
+"wz-session-core:declared_keyexprs:::8dc2b187" = "wz-session-core|hook|declared_keyexprs::|"
+"wz-session-core:declared_keyexprs:::8dc2b187 declare-keyexpr" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 declare-undeclare" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 keyexpr-declare-on-use" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 session-keeps-keyexprs" = ""
+"wz-session-core:declared_keyexprs:::8dc2b187 session-unicast" = ""
+
 # The key expressions a session declared, kept on the session for every link
 # (`session-keeps-keyexprs`, a selector the C library's cooperative engine names): a link of such
 # a build has no room for a table and records nothing it is told, where the default build's link
@@ -10375,6 +10394,17 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 session-unicast" = ""
+
+# A link under `on-use` with no row left to note a declaration it told, in the build whose session
+# keeps the table (`session-keeps-keyexprs`).
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole|"
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 keyexpr-declare-on-use" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-keeps-keyexprs" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 storage-profile" = ""
 
 # What a retraction names on a link under `on-use` (`keyexpr-declare-on-use`), in the heap
 # session's build with every declaration kind, where the link holds the key expressions it

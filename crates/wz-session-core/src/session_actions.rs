@@ -16224,12 +16224,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         mapping_id: crate::wire_id::ExprId,
         sent: Result<(), E>,
     ) -> Result<(), E> {
+        #[cfg(any(
+            not(feature = "session-keeps-keyexprs"),
+            feature = "keyexpr-declare-on-use"
+        ))]
         if sent.is_ok() {
             self.with_facts(|facts| {
+                // Where the session keeps the table, only a link under `on-use` reads this: every
+                // other is told each declaration as it is made.
+                #[cfg(feature = "session-keeps-keyexprs")]
+                if !facts.link_keys.declares_on_use() {
+                    return;
+                }
                 let keys = &mut facts.own_keyexprs;
                 keys.told_declaration(mapping_id)
             });
         }
+        #[cfg(all(
+            feature = "session-keeps-keyexprs",
+            not(feature = "keyexpr-declare-on-use")
+        ))]
+        let _ = mapping_id;
         sent
     }
 
@@ -17368,6 +17383,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.asked_for_on_link(declared) {
             return crate::named_key::NamedKey::literal(text).unwrap_or(key);
         }
+        // Nor is a declaration sent that the link has no row left to note as told.
+        if !self.with_facts(|facts| facts.own_keyexprs.can_tell()) {
+            return crate::named_key::NamedKey::literal(text).unwrap_or(key);
+        }
         // Told by the send itself, where its frame went (`Self::told_if_sent`): a declaration a
         // replay under way keeps for its turn is not told yet, and the key goes whole meanwhile.
         if self.send_declare_keyexpr(id, declared).is_ok() && self.told_on_link(id) {
@@ -17439,7 +17458,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keep_no_keyexprs(&self) {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
-            *keys = crate::declared_keyexprs::LinkKeyexprs::kept_by_session()
+            keys.leave_to_session()
         });
     }
 
