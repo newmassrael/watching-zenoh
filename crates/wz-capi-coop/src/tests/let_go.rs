@@ -383,6 +383,75 @@ fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
     assert_eq!(engine.verdict_published(first), (None, true));
 }
 
+/// The session's own subscriber that came while no write filter stood is counted by the filter
+/// declared after it, and its going is too: a hold that finds no filter judges none, and leaves
+/// nothing the filter declared next is judged without. The CONTROL is a filter on a key the
+/// subscriber does not reach, held back. Turned red by a let-go that keeps what the verdicts stand
+/// at as it was where no filter stands (`Declarations::write_verdicts_at`), or by one that leaves
+/// by the words alone, none of which a new filter has yet (`FilterVerdicts::names_none`).
+#[cfg(all(feature = "push", feature = "local-subscriber"))]
+#[test]
+fn a_filter_counts_the_own_subscriber_that_came_while_none_stood() {
+    use wz_capi_port::{ListenerAsk, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
+
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_delivering();
+    let subscribe = || {
+        engine
+            .declare_entity_on_wire(
+                FIRST,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a row is free")
+            .id
+    };
+    let filter = |key: &'static str| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                Locality::Any,
+                None,
+            )
+            .expect("a row is free")
+            .id
+    };
+    let own = subscribe();
+    let (first, second) = (filter(FIRST), filter(SECOND));
+    assert_eq!(engine.verdict_published(first), (Some(false), true));
+    assert_eq!(
+        engine.verdict_published(second),
+        (Some(true), true),
+        "CONTROL"
+    );
+    engine.undeclare_entity(own);
+    assert_eq!(
+        engine.verdict_published(first),
+        (Some(true), true),
+        "its going is judged while the filter stands"
+    );
+    let again = subscribe();
+    assert_eq!(engine.verdict_published(first), (Some(false), true));
+    engine.undeclare_write_filter(first);
+    engine.undeclare_write_filter(second);
+    engine.undeclare_entity(again);
+    assert_eq!(engine.verdict_published(first), (None, true));
+    assert_eq!(
+        engine.verdict_published(filter(FIRST)),
+        (Some(true), true),
+        "gone while none stood"
+    );
+}
+
 /// The key of the filter whose opening is the barrier before `writes_marked_with` counts.
 const FIRST: &str = "demo/let-go/first";
 /// The key of the filter whose opening ends what `writes_marked_with` counts.
