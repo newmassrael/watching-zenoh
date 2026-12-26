@@ -160,6 +160,7 @@ fn a_lock_a_deadlocked_run_keeps_fails_its_next_taker_with_the_deadlock() {
     assert!(said(&*failure).contains("deadlock: every thread"));
 
     let takers = std::thread::spawn(|| {
+        let _expected = wz_test_panics::expected();
         let outside = catch_unwind(|| *LOCK.lock() += 1);
         let searched = catch_unwind(|| model::check(|| *LOCK.lock() += 1));
         [("a thread outside", outside), ("a later search", searched)]

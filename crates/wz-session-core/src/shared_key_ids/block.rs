@@ -7,11 +7,7 @@
 //! ([`BlockDoor`]), so one that holds memory for its objects already lends it there.
 
 use core::alloc::Layout;
-#[cfg(feature = "process-runtime")]
-use core::any::TypeId;
 use core::fmt;
-#[cfg(feature = "process-runtime")]
-use core::mem::MaybeUninit;
 use core::mem::{align_of, size_of};
 use core::ops::Range;
 use core::ptr::NonNull;
@@ -22,6 +18,8 @@ use wz_own::{CountLayout, DynCount, Owed};
 
 use super::Entry;
 use crate::caps;
+#[cfg(feature = "process-runtime")]
+use crate::kept_text;
 
 /// The alignment of the block a [`BlockDoor`] answers.
 pub const BLOCK_ALIGN: usize = align_of::<Head>();
@@ -206,21 +204,14 @@ impl IdsBlock {
         let head = self.head();
         // SAFETY: that many bytes past the text lie in the block, changed only by its one holder,
         // and none is read as more than room.
-        let mut beside = ReadBesideList(unsafe {
+        let beside = unsafe {
             core::slice::from_raw_parts(
                 self.text_at().add(head.text as usize).cast().as_ptr(),
                 head.stated as usize,
             )
-        });
-        // SAFETY: `Making::keep_beside` alone puts anything there, the type of its value first.
-        if unsafe { beside.next::<TypeId>() }? != TypeId::of::<T>() {
-            return None;
-        }
-        // SAFETY: the value of that type follows it.
-        let value = unsafe { beside.next::<T>() }?;
-        // SAFETY: numbers alone follow the value.
-        let numbers = core::iter::from_fn(move || unsafe { beside.next::<usize>() });
-        Some((value, numbers))
+        };
+        // SAFETY: `Making::keep_beside` alone puts anything there, and says how many bytes.
+        unsafe { kept_text::kept(beside) }
     }
 
     /// How many bytes a text beside the rows may be and take no more memory than the block is: what
@@ -386,21 +377,22 @@ impl Making {
     pub(super) fn keep_beside<T: Copy + Send + Sync + 'static>(
         &mut self,
         value: &T,
-        mut numbers: impl Iterator<Item = usize>,
+        numbers: impl Iterator<Item = usize>,
     ) {
-        if self.0.head().list_at == 0 {
+        let head = self.0.head();
+        if head.list_at == 0 {
             return;
         }
-        let mut beside = BesideList {
-            block: self,
-            bytes: 0,
+        // SAFETY: the room past the text lies in the block, and this is its one holder, so `value`
+        // is none of it.
+        let room = unsafe {
+            core::slice::from_raw_parts_mut(
+                self.0.text_at().add(head.text as usize).cast().as_ptr(),
+                head.text_room.saturating_sub(head.text) as usize,
+            )
         };
-        let kept = beside
-            .put(&TypeId::of::<T>())
-            .and_then(|()| beside.put(value))
-            .and_then(|()| numbers.try_for_each(|number| beside.put(&number)));
-        if kept.is_some() {
-            let bytes = beside.bytes;
+        let kept = kept_text::keep(room, value, numbers);
+        if let Some(bytes) = kept.and_then(|bytes| u32::try_from(bytes).ok()) {
             self.head_mut().stated = bytes;
         }
     }
@@ -465,60 +457,6 @@ impl Making {
             }
         }
         self.0
-    }
-}
-
-/// What a document states beside its list, put where it lies: past the document's text, in the room
-/// its block has there.
-#[cfg(feature = "process-runtime")]
-struct BesideList<'b> {
-    block: &'b mut Making,
-    bytes: u32,
-}
-
-#[cfg(feature = "process-runtime")]
-impl BesideList<'_> {
-    /// Put `value` after what was put before it; `None` where the block has no room for it.
-    fn put<T: Copy + Send + Sync + 'static>(&mut self, value: &T) -> Option<()> {
-        let head = self.block.0.head();
-        let from = head.text.checked_add(self.bytes)?;
-        let bytes = self
-            .bytes
-            .checked_add(u32::try_from(size_of::<T>()).ok()?)?;
-        if head.text.checked_add(bytes)? > head.text_room {
-            return None;
-        }
-        // SAFETY: the room holds the value past the text and what was put before it, and this is the
-        // block's one holder, so `value` is none of it.
-        unsafe {
-            let at = self.block.0.text_at().add(from as usize);
-            core::ptr::copy_nonoverlapping(
-                core::ptr::from_ref(value).cast::<MaybeUninit<u8>>(),
-                at.cast().as_ptr(),
-                size_of::<T>(),
-            );
-        }
-        self.bytes = bytes;
-        Some(())
-    }
-}
-
-/// What a document states beside its list, read where it was put, in the order it was
-/// ([`BesideList::put`]).
-#[cfg(feature = "process-runtime")]
-struct ReadBesideList<'b>(&'b [MaybeUninit<u8>]);
-
-#[cfg(feature = "process-runtime")]
-impl ReadBesideList<'_> {
-    /// The value put after the ones read; `None` past the last.
-    ///
-    /// # Safety
-    /// That value was put as a `T`.
-    unsafe fn next<T: Copy + Send + Sync + 'static>(&mut self) -> Option<T> {
-        let (value, rest) = self.0.split_at_checked(size_of::<T>())?;
-        self.0 = rest;
-        // SAFETY: the caller's contract: the bytes of a `T`, at whatever place they lie.
-        Some(unsafe { value.as_ptr().cast::<T>().read_unaligned() })
     }
 }
 

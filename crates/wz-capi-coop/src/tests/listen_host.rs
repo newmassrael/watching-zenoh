@@ -4484,7 +4484,7 @@ fn listening_on_a_path_under(
         policy,
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
@@ -5154,7 +5154,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
         reading_concurrently(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
