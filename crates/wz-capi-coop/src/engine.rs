@@ -10984,23 +10984,20 @@ impl GetSend<'_> {
 /// links are not asked for (`zenoh/src/net/routing/dispatcher/interests.rs` @
 /// `hats[region].send_current_tokens(`): each face passed over, whose peer the link carries no
 /// Interest to among them, as a client held south, and the session's own leg. None of a face whose
-/// link refused the snapshot; and none at all where a refusal is what the call answers, of one of
-/// `given_back` or of a face its hold owed nothing (`unsent`), no leg having gone out and the
-/// session answering nothing itself, so a refused snapshot is handed no token.
+/// link refused the snapshot; and none at all where a refusal is what the call answers
+/// (`get_outcome`), of one of `given_back` or of a face its hold owed nothing (`unsent`), no leg
+/// having been `issued`, so a refused snapshot is handed no token.
 #[cfg(feature = "liveliness-get")]
 fn answered_by_tables(
     notes: &registry::LinkNotes,
     given_back: &registry::LinkLegs,
+    issued: bool,
     unsent: bool,
 ) -> registry::LinkLegs {
     use wz_session_core::get_legs::LegColumn;
     let refused = given_back.less(&notes.passed());
-    let known = given_back.less(&refused);
-    let answers = !notes.took().is_empty() || (refused.is_empty() && !unsent);
-    #[cfg(wz_own_snapshot)]
-    let answers = answers || known.owes(registry::LOCAL_PLACE);
-    if answers {
-        known
+    if issued || (refused.is_empty() && !unsent) {
+        given_back.less(&refused)
     } else {
         registry::LinkLegs::NONE
     }
@@ -11168,7 +11165,8 @@ fn a_snapshots_unasked_legs_are_answered_by_the_tables_unless_it_is_refused() {
         let mut notes = registry::LinkNotes::NONE;
         took.iter().for_each(|&at| notes.note(LegNote::Took, at));
         gone.iter().for_each(|&at| notes.note(LegNote::Gone, at));
-        answered_by_tables(&notes, &notes.given_back(&of(planned)), unsent)
+        let given_back = notes.given_back(&of(planned));
+        answered_by_tables(&notes, &given_back, !took.is_empty(), unsent)
     };
     let judged = |took: &[usize], gone: &[usize], planned: &[usize]| {
         judged_beside(false, took, gone, planned)
@@ -11201,15 +11199,17 @@ fn a_snapshots_unasked_legs_are_answered_by_the_tables_unless_it_is_refused() {
         "CONTROL: the same beside a leg that went out"
     );
     #[cfg(wz_own_snapshot)]
-    assert_eq!(
-        judged(
-            &[],
-            &[1, registry::LOCAL_PLACE],
-            &[1, 0, registry::LOCAL_PLACE]
-        ),
-        of(&[1, registry::LOCAL_PLACE]),
-        "refused, and answered by the session itself"
-    );
+    for own in [&[1][..], &[1, registry::LOCAL_PLACE]] {
+        let mut notes = registry::LinkNotes::NONE;
+        own.iter().for_each(|&at| notes.note(LegNote::Gone, at));
+        let mut planned = of(own);
+        let _ = planned.owe(0, LegOwes::Final);
+        assert_eq!(
+            answered_by_tables(&notes, &notes.given_back(&planned), true, false),
+            of(own),
+            "refused, and answered by the session itself, whether or not it holds a token"
+        );
+    }
 }
 
 /// Each face a get's message was told of is settled in the caller's report as its link made of it:
@@ -13970,8 +13970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     #[cfg(feature = "liveliness")]
     fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
         #[cfg(feature = "liveliness-to-self")]
-        if self.engine.config.liveliness_to_self.is_some()
-            && tables(&self.app).tokens().iter().next().is_some()
+        if self.engine.config.liveliness_to_self.is_some() && !tables(&self.app).tokens().is_empty()
         {
             return true;
         }
@@ -18428,7 +18427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "liveliness"))]
     pub(crate) fn tokens_left(&self) -> usize {
         let core = self.lock();
-        tables(&core.0.app).tokens().iter().count()
+        tables(&core.0.app).tokens().len()
     }
 
     /// The three counts a write filter's plan stands on (`PlanInputs`): the links' changes, the
@@ -22193,7 +22192,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             use wz_session_core::get_legs::LegColumn;
             // The places of the links the request is owed to once the first hold let go of the session.
             let mut planned = registry::LinkLegs::NONE;
-            // Whether the session's own tokens answer the get before its links are asked.
+            // Whether the session answers the get itself, and whether its own tokens do before its links
+            // are asked.
+            #[cfg(wz_own_snapshot)]
+            let mut answers_itself = false;
             #[cfg(wz_own_snapshot)]
             let mut own_first = false;
             // Whether groups are asked after the links: a query's of the peers, in a session that joined
@@ -22551,12 +22553,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A snapshot of a session that answers itself owes a leg on the session's own tokens,
                 // noted passed over: its tables answer it, as they do for a face it does not ask.
-                // One asked of another node owes none: the session's tokens are its own node's.
+                // One asked of another node owes none: the session's tokens are its own node's. Nor does
+                // one of a session that holds no token as it asks, whose walk would hand none.
                 #[cfg(wz_own_snapshot)]
-                if query.is_none()
-                    && core.engine.config.liveliness_to_self.is_some()
-                    && reach.takes_own(self.zid.as_slice())
                 {
+                    answers_itself = query.is_none()
+                        && core.engine.config.liveliness_to_self.is_some()
+                        && reach.takes_own(self.zid.as_slice());
+                }
+                #[cfg(wz_own_snapshot)]
+                if answers_itself && !tables(&core.app).tokens().is_empty() {
                     let _ = owing.owe(registry::LOCAL_PLACE, leg);
                     let mut legs = send.legs.get();
                     legs.note(LegNote::Gone, registry::LOCAL_PLACE);
@@ -22671,11 +22677,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`answered_by_tables`), once the links were asked.
             #[cfg(feature = "liveliness-get")]
             if query.is_none() {
-                let known = answered_by_tables(&notes, &given_back, unsent.is_some());
                 #[cfg(wz_own_snapshot)]
-                if known.owes(registry::LOCAL_PLACE) {
+                if answers_itself {
                     issued = issued.saturating_add(1);
                 }
+                let known = answered_by_tables(&notes, &given_back, issued > 0, unsent.is_some());
                 if !known.is_empty() {
                     // Its legs there stay among those the round below gives back, which ends them
                     // with the others in its one hold.
