@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a look does under the session's lock has returned before the link's replay
+
+The deepest call of both sessions was the first turn of a new link's replay, made at the end of a look
+over everything the look had held to judge the link's life. That part now lies in a body of its own,
+which returns before the replay runs. What is taken, in which order, and what the peer is told
+first did not change. The step is for the stack; it grows the images, and the replacement it belongs
+to is judged when it is finished.
+'''
+changes = '''
+- Session::look calls look_held, which takes the places and the session's lock and hands back what is left to carry out
+- The settings of a new link and the face of one taken off a port are read in frames of their own
+- The step is filed in the size register and in the design's section 8.7
+'''
+verification = '''
+- Before the merge of main, all exit 0: 9, 93, 61 and 91 tests in four feature forms (one thread, several threads, router, groups); clippy with all targets in three forms
+- Sizes of b3f90f8fcee against dbbe7bbae9b: nostd +144, pdef +224, api +176, ship +284 bytes of flash; RAM 0 in all four
+- The merged tree was judged by the tip check, exit 0, and not built again; the stack is not measured yet
+'''
+carry = '''
+- The peak of both sessions after this step is to be measured, single-threaded and by phase
+'''
