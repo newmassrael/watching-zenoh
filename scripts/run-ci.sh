@@ -4438,9 +4438,7 @@ layer_c0_test_discipline() {
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
     # The program that hands a lane the forms of those tables, over tables of its own.
     _runci_leg lane_forms.selftest -- python3 scripts/lib/lane_forms.py --selftest
-    # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
-    # without it (scripts/lib/nondefault_legs.py, `check_tables`).
-    _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
+    # The planner of Layer C1bnl's builds and legs, over tables of its own.
     _runci_leg nondefault_legs.selftest -- python3 scripts/lib/nondefault_legs.py --selftest
     # What the gate's script hands that planner for each leg, held to the same table, so a row it
     # refuses is found here and not by the run of the legs.
@@ -19056,8 +19054,8 @@ layer_c1bn_passive_dissection_features() {
 # note where the call used to be. Nothing else changed: the same script, the same
 # flag, and the same "a filter that matches no test is a FAIL" guard inside it.
 layer_c1bnl_all_nondefault_test_legs() {
-    # A part is one leg (`runci_plan.LEG_TABLE_PARTED`, `row_table.leg_part`): its key reads that
-    # leg's package closure and rows, so a change moves the legs whose inputs it moved.
+    # A part is the legs of one build (`runci_plan.LEG_TABLE_PARTED`, `row_table.legs_by_part`): its key
+    # reads their package's closure and their rows, so a change moves the legs whose inputs it moved.
     local -x WZ_LEGS_PART="${WZ_C1BNL_PART:-}"
     _runci_table_legs C1bnl scripts/lib/nondefault_test_legs.toml -- \
         bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1

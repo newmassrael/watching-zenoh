@@ -80,8 +80,8 @@ use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
-    BodyPlace, IpLocator, KeepDial, LentRows, LinkHolds, LinkListener, LinkProto, LinkWait,
-    LinkWaits, Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LOOK_US,
+    BodyPlace, IpLocator, KeepDial, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits,
+    Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LOOK_US,
 };
 use crate::session_runtime::{LinksEntropy, NoEntropy};
 use crate::stream_link::{
@@ -1474,16 +1474,8 @@ impl LinkWaits for AppWaits {
 
     const TELLS: bool = true;
 
-    // By the link's mark, which its input, a link accepted on it, the answer to its open and its
-    // end raise and only a read that leaves it with none lowers (`AppTransport::marked`).
-    fn holds(&self, on: WaitOn) -> LinkHolds {
-        match on {
-            WaitOn::AppLink(handle) if self.transport.marked(handle) => LinkHolds::Something,
-            WaitOn::AppLink(_) => LinkHolds::Nothing,
-            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => LinkHolds::Untold,
-        }
-    }
-
+    // The link's mark, which its input, a link accepted on it, the answer to its open and its end
+    // raise and only a read that leaves it with none lowers (`AppTransport::marked`).
     fn mark_of(&self, on: WaitOn) -> Option<u32> {
         match on {
             WaitOn::AppLink(handle) => Some(self.transport.mark_of(handle)),
@@ -5647,27 +5639,27 @@ mod tests {
         assert!(link.pump().lost().is_some());
     }
 
-    /// The stack's waits tell what a link holds by its mark: something while bytes wait on it, and
-    /// nothing again once a read took them; and tell nothing of what is no link of the transport's.
-    /// The CONTROL is the read that takes the bytes. Turned red by an answer that does not read the
-    /// link's own mark, or one that answers for another stack's entry, whose input a step would
-    /// then never look for.
+    /// The stack's waits mark a link while bytes wait on it, and no more once a read took them; and
+    /// name no bit for what is no link of the transport's. The CONTROL is the read that takes the
+    /// bytes. Turned red by a bit that is not the link's own, or one named for another stack's entry,
+    /// whose input a step would then never look for.
     #[test]
-    fn the_waits_tell_what_a_link_holds_by_its_mark() {
+    fn the_waits_mark_a_link_while_its_bytes_wait() {
         let (_script, transport) = bindable();
         let (mut stream, waits) = (dialled(&transport), AppWaits::new(transport.clone()));
         let on = WaitOn::AppLink(stream.held.handle);
         let mut buf = [0u8; 8];
         assert!(matches!(stream.try_read(&mut buf), Ok(None)));
-        assert_eq!(waits.holds(on), LinkHolds::Nothing, "a read left it so");
+        let bit = waits.mark_of(on).expect("the transport's link");
+        assert_eq!(waits.marks() & bit, 0, "a read left it so");
         transport
             .received(stream.held.handle, b"abc", None)
             .expect("taken");
-        assert_eq!(waits.holds(on), LinkHolds::Something, "bytes wait on it");
+        assert_ne!(waits.marks() & bit, 0, "bytes wait on it");
         assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))), "CONTROL");
-        assert_eq!(waits.holds(on), LinkHolds::Nothing, "the read took them");
+        assert_eq!(waits.marks() & bit, 0, "the read took them");
         for other in [WaitOn::Socket(3), WaitOn::Event(3), WaitOn::Wake(0)] {
-            assert_eq!(waits.holds(other), LinkHolds::Untold, "{other:?}");
+            assert_eq!(waits.mark_of(other), None, "{other:?}");
         }
     }
 

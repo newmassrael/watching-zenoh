@@ -2080,7 +2080,10 @@ fn read_open_in<'r, 'cfg>(
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    if let Some(tables) = &mut tables {
+    if let Some(tables) = tables
+        .as_mut()
+        .filter(|_| crate::session_groups::states_a_row(cfg))
+    {
         tables.groups = or_refuse!(
             crate::session_groups::admit_at_open(cfg, group, stated.limits, |endpoint| {
                 crate::session_groups::rides_program(cfg, endpoint)

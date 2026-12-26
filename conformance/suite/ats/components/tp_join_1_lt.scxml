@@ -33,7 +33,7 @@
     <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
     <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
     <data id="T_BATCH_MCAST" sce:type="uint16" sce:module-parameter="true"/>
-    <data id="T_LEASE" sce:type="uint64" sce:module-parameter="true"/>
+    <data id="T_LEASE" sce:type="uint32" sce:module-parameter="true"/>
     <data id="seq" sce:type="uint64" expr="0"/>
     <data id="session" sce:type="uint64" expr="1"/>
     <data id="resolution" sce:type="uint8" expr="0"/>
