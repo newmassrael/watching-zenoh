@@ -15,14 +15,17 @@ use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t, z_owned_keyexpr_t};
 use crate::app_transport::{
     zext_link_result_t, ZEXT_LINK_CLOSED, ZEXT_LINK_FAILED, ZEXT_LINK_OK, ZEXT_LINK_WOULD_BLOCK,
 };
-use crate::keyexpr::{z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move};
+use crate::keyexpr::{
+    z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move, z_undeclare_keyexpr,
+};
 use crate::pubsub::{
     z_declare_publisher, z_delete, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
-    z_publisher_put,
+    z_publisher_put, z_undeclare_publisher, z_undeclare_subscriber,
 };
 use crate::querier::{
     z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_get,
     z_querier_get_options_default, z_querier_get_options_t, z_querier_loan, z_querier_move,
+    z_undeclare_querier,
 };
 use crate::result::{
     ZResult, Z_ERR_GENERIC, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
@@ -39,7 +42,7 @@ use crate::{
 };
 
 /// How the program's stack answers the send a write makes, or what it told the link before it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     /// `ZEXT_LINK_OK`, saying it took one byte more than it was handed.
     TookMore,
@@ -799,6 +802,10 @@ enum Linked {
     Lost,
     /// Driven by the application, whose steps have not brought its link up yet.
     NeverUp,
+    /// Its link up, and failing the declaration's first send so.
+    Fails(Failure),
+    /// Its link up, and failing the first send of the undeclaration of what was declared so.
+    FailsAfter(Failure),
 }
 
 /// What zenoh-pico's client answers `declaration` once its link is lost and its transport
@@ -823,12 +830,43 @@ fn ruled_declaration(linked: Linked, declaration: Declaration, accept: bool) -> 
     if accept || linked != Linked::Lost {
         return Z_OK;
     }
+    match ruled_unsent(declaration) {
+        #[cfg(feature = "liveliness")]
+        unsent if declaration == Declaration::LivelinessSubscriberOnDeclared => unsent,
+        Z_ERR_TRANSPORT_TX_FAILED => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        ruled => ruled,
+    }
+}
+
+/// What zenoh-pico's client answers `declaration` whose first send its link fails: the failed send
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`), where the
+/// declaration sends one; the generic error where that send is a filter's Interest
+/// (`vendor/zenoh-pico/src/net/filtering.c` @ `_Z_ERROR_RETURN(_Z_ERR_GENERIC);`), its key
+/// declared whole before.
+fn ruled_unsent(declaration: Declaration) -> ZResult {
     match declaration {
         Declaration::KeyexprAgain => Z_OK,
         Declaration::PublisherOnDeclared | Declaration::QuerierOnDeclared => Z_ERR_GENERIC,
-        #[cfg(feature = "liveliness")]
-        Declaration::LivelinessSubscriberOnDeclared => Z_ERR_TRANSPORT_TX_FAILED,
-        _ => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
+    }
+}
+
+/// What zenoh-pico's client answers the undeclaration of `declaration`, made on `key`, whose first
+/// send its link fails: the failed send (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), but `Z_OK` for a publisher's and a querier's, which read no
+/// answer of their filter's end (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `_z_remove_interest(_Z_RC_IN_VAL(&s), filter->_interest_id);`), and for a key another
+/// declaration of the session still holds, which sends nothing
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `} else if (ret > 0) {`).
+fn ruled_undeclared(declaration: Declaration, key: &str) -> ZResult {
+    match declaration {
+        Declaration::Keyexpr if key == KEY => Z_OK,
+        Declaration::KeyexprAgain
+        | Declaration::Publisher
+        | Declaration::PublisherOnDeclared
+        | Declaration::Querier
+        | Declaration::QuerierOnDeclared => Z_OK,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -842,31 +880,35 @@ unsafe fn sample_closure() -> z_owned_closure_sample_t {
     closure
 }
 
-/// Make `declaration` on `zs` on the key `on`, what it answered, and the entity it declared let
-/// go of (a refused one is left null).
+/// Make `declaration` on `zs` on the key `on` and, past `between`, undeclare what it declared (a
+/// refused one is left null): what the two answered.
 unsafe fn declare(
     declaration: Declaration,
     zs: *const z_loaned_session_t,
     on: *const z_loaned_keyexpr_t,
-) -> ZResult {
+    between: &dyn Fn(),
+) -> [ZResult; 2] {
     match declaration {
         Declaration::Keyexpr | Declaration::KeyexprAgain => {
             let mut declared: z_owned_keyexpr_t = core::mem::zeroed();
             let code = z_declare_keyexpr(zs, &mut declared, on);
-            z_keyexpr_drop(z_keyexpr_move(&mut declared));
-            code
+            between();
+            [code, z_undeclare_keyexpr(zs, z_keyexpr_move(&mut declared))]
         }
         Declaration::Publisher | Declaration::PublisherOnDeclared => {
             let mut publisher: z_owned_publisher_t = core::mem::zeroed();
             let code = z_declare_publisher(zs, &mut publisher, on, core::ptr::null());
-            z_publisher_drop(z_publisher_move(&mut publisher));
-            code
+            between();
+            [
+                code,
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+            ]
         }
         Declaration::Querier | Declaration::QuerierOnDeclared => {
             let mut querier: z_owned_querier_t = core::mem::zeroed();
             let code = z_declare_querier(zs, &mut querier, on, core::ptr::null_mut());
-            z_querier_drop(z_querier_move(&mut querier));
-            code
+            between();
+            [code, z_undeclare_querier(z_querier_move(&mut querier))]
         }
         Declaration::Subscriber | Declaration::SubscriberOnDeclared => {
             let mut closure = sample_closure();
@@ -878,14 +920,18 @@ unsafe fn declare(
                 z_closure_sample_move(&mut closure),
                 core::ptr::null(),
             );
-            z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            code
+            between();
+            [
+                code,
+                z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),
+            ]
         }
         #[cfg(feature = "queryable")]
         Declaration::Queryable => {
             use crate::query::{
                 z_closure_query, z_closure_query_move, z_declare_queryable,
-                z_owned_closure_query_t, z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+                z_owned_closure_query_t, z_owned_queryable_t, z_queryable_move,
+                z_undeclare_queryable,
             };
             let mut answer: z_owned_closure_query_t = core::mem::zeroed();
             assert_eq!(
@@ -900,19 +946,25 @@ unsafe fn declare(
                 z_closure_query_move(&mut answer),
                 core::ptr::null(),
             );
-            z_queryable_drop(z_queryable_move(&mut queryable));
-            code
+            between();
+            [
+                code,
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+            ]
         }
         #[cfg(feature = "liveliness")]
         Declaration::Token => {
             use crate::liveliness::{
-                z_liveliness_declare_token, z_liveliness_token_drop, z_liveliness_token_move,
+                z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
                 z_owned_liveliness_token_t,
             };
             let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
             let code = z_liveliness_declare_token(zs, &mut token, on, core::ptr::null());
-            z_liveliness_token_drop(z_liveliness_token_move(&mut token));
-            code
+            between();
+            [
+                code,
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+            ]
         }
         #[cfg(feature = "liveliness")]
         Declaration::LivelinessSubscriber | Declaration::LivelinessSubscriberOnDeclared => {
@@ -925,15 +977,19 @@ unsafe fn declare(
                 z_closure_sample_move(&mut closure),
                 core::ptr::null_mut(),
             );
-            z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            code
+            between();
+            [
+                code,
+                z_undeclare_subscriber(z_subscriber_move(&mut subscriber)),
+            ]
         }
     }
 }
 
 /// What `declaration` answers on a client of a new world that stands as `linked`, which declared
-/// [`KEY`] whole as it opened, under `send-without-link = accept` where `accept`.
-fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
+/// [`KEY`] whole as it opened, under `send-without-link = accept` where `accept`, and what the
+/// undeclaration after it answers. One not on the declared key names `text`.
+fn declared_on(linked: Linked, declaration: Declaration, accept: bool, text: &str) -> [ZResult; 2] {
     let world = World::new();
     // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
     // owned value starts null and is let go of before the world ends.
@@ -954,12 +1010,13 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
         assert!(!accept, "a build without config-policy states no policy");
         let client = match linked {
             Linked::NeverUp => world.driven(),
-            Linked::Up | Linked::Lost => world.dialling(),
+            Linked::Up | Linked::Lost | Linked::Fails(_) | Linked::FailsAfter(_) => {
+                world.dialling()
+            }
         };
         let zs = z_session_loan(client.place());
-        let view = key();
         let mut whole: z_owned_keyexpr_t = core::mem::zeroed();
-        assert_eq!(z_declare_keyexpr(zs, &mut whole, &view), Z_OK);
+        assert_eq!(z_declare_keyexpr(zs, &mut whole, &key()), Z_OK);
         if linked != Linked::NeverUp {
             world.turns_to_rest();
         }
@@ -968,18 +1025,31 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
             world.fault(&client, Fault::Closed);
             world.turns_until("the loss", || faces_up(&client) == 0);
         }
+        let view = z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
         let on: *const z_loaned_keyexpr_t = if declaration.on_declared() {
             z_keyexpr_loan(&whole)
         } else {
             &view
         };
-        let code = declare(declaration, zs, on);
+        if let Linked::Fails(failure) = linked {
+            world.fail_next_write(&client, failure);
+        }
+        let answers = declare(declaration, zs, on, &|| {
+            if let Linked::FailsAfter(failure) = linked {
+                world.fail_next_write(&client, failure);
+            }
+        });
         z_keyexpr_drop(z_keyexpr_move(&mut whole));
         world.end([client, listening]);
-        code
+        answers
     }
 }
 
+/// What `declaration` answers as [`declared_on`] makes it, on a view of [`KEY`].
+fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
+    let [code, _] = declared_on(linked, declaration, accept, KEY);
+    code
+}
 /// Every declaration of the table on a client whose link was lost, its dial again refused,
 /// answers what zenoh-pico's client answers it once its transport is cleared, the table of
 /// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
@@ -1007,6 +1077,68 @@ fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {
         "{} of {} declarations did not answer as ruled:\n{}",
         differ.len(),
         3 * declarations().len(),
+        differ.join("\n")
+    );
+}
+
+/// A key no session of the world has declared.
+const FRESH: &str = "demo/fresh";
+
+/// Every declaration of the table whose first send its client's link fails, by every answer of the
+/// program's stack the table holds, answers what zenoh-pico's client answers the send it made in
+/// the call, and so does its undeclaration whose first send is failed
+/// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`): on a key the session
+/// has not declared, and on the text of one it has. The CONTROL is each on a link that takes both,
+/// `Z_OK` twice. Turned red by a send of the session's own whose link's failure is not its answer
+/// (`OutboundMessage::told`), which a key and the entity on it in one frame show, as no second
+/// send of the call meets the link's closed gate; by an operation that reads no refusal of the
+/// rows it tells once it has decided (`Session::planned_whole`); or by a filter's failed Interest
+/// answered as a table past its room (`refusal_code`).
+#[test]
+fn a_declaration_or_undeclaration_whose_link_fails_its_send_answers_the_failed_send() {
+    let on_keys = || {
+        declarations().into_iter().flat_map(|declaration| {
+            let texts: &[&str] = if declaration.on_declared() {
+                &[KEY]
+            } else {
+                &[FRESH, KEY]
+            };
+            texts.iter().map(move |text| (declaration, *text))
+        })
+    };
+    for (declaration, text) in on_keys() {
+        assert_eq!(
+            declared_on(Linked::Up, declaration, false, text),
+            [Z_OK; 2],
+            "CONTROL: {declaration:?} on {text} with a link that takes both"
+        );
+    }
+    let mut differ = Vec::<String>::new();
+    for failure in FAILURES {
+        for (declaration, text) in on_keys() {
+            let [declared, _] = declared_on(Linked::Fails(failure), declaration, false, text);
+            let [_, undeclared] =
+                declared_on(Linked::FailsAfter(failure), declaration, false, text);
+            for (what, code, want) in [
+                ("declared", declared, ruled_unsent(declaration)),
+                (
+                    "undeclared",
+                    undeclared,
+                    ruled_undeclared(declaration, text),
+                ),
+            ] {
+                if code != want {
+                    differ.push(format!(
+                        "{declaration:?} on {text} {what} after {failure:?}: {code} (want {want})"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} answers differ from zenoh-pico's:\n{}",
+        differ.len(),
         differ.join("\n")
     );
 }
@@ -1098,7 +1230,7 @@ fn a_view_past_the_bound_is_kept_by_no_row_and_cut_by_no_message() {
             for declaration in declarations() {
                 if !declaration.on_declared() {
                     assert_eq!(
-                        declare(declaration, zs, on),
+                        declare(declaration, zs, on, &|| ())[0],
                         crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
                         "{declaration:?} on a key of {len} bytes"
                     );
