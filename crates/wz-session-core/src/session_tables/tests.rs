@@ -4140,8 +4140,9 @@ fn a_matching_listener_is_told_each_change_once() {
 
 /// The status of the one filter a listener is declared on is read by the listener's own handle, the
 /// new one recorded as owed; another filter's change is left for its own reading, and a listener
-/// undeclared reads none. Turned red by a reading that walks to another filter's row, or that
-/// records nothing.
+/// undeclared reads none. The change is told of where another listener of the filter is owed it: a
+/// lone one's is its own to begin. Turned red by a reading that walks to another filter's row, that
+/// records nothing, or that tells of a lone listener's change.
 #[test]
 fn a_listeners_own_filter_is_read_by_its_handle() {
     let mut tables = of_build::<Calls>();
@@ -4158,13 +4159,23 @@ fn a_listeners_own_filter_is_read_by_its_handle() {
     assert!(!tables.read_listened(listener, &peers), "nothing declared");
     peers.declares.set(true);
     peers.written.set(1);
-    assert!(tables.read_listened(listener, &peers));
-    assert!(!tables.read_listened(listener, &peers), "read once");
-    let matching = |filter| tables.write_filters().get(filter).unwrap().matching();
-    assert_eq!((matching(one), matching(other)), (true, false));
-    let _ = tables.undeclare_matching_listener(listener);
+    assert!(!tables.read_listened(listener, &peers), "its own to begin");
+    let matching = |tables: &Tables, filter| tables.write_filters().get(filter).unwrap().matching();
+    assert_eq!(
+        (matching(&tables, one), matching(&tables, other)),
+        (true, false)
+    );
+    tables.declare_matching_listener(one, 5).unwrap();
     peers.declares.set(false);
     peers.written.set(2);
+    assert!(
+        tables.read_listened(listener, &peers),
+        "another is owed it too"
+    );
+    assert!(!tables.read_listened(listener, &peers), "read once");
+    let _ = tables.undeclare_matching_listener(listener);
+    peers.declares.set(true);
+    peers.written.set(3);
     assert!(!tables.read_listened(listener, &peers), "undeclared");
 }
 
@@ -4199,9 +4210,10 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
 /// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
-/// listener a pin. Turned red by a pin that hands a verdict twice (`PinReach::reaches`
-/// recording no `told`), that hands a change undone before it was handed, or that begins a call
-/// beside one that runs (`SessionTables::owed_status` reading no `running`).
+/// listener a pin, and a pin that leaves none owed says so. Turned red by a pin that hands a
+/// verdict twice (`PinReach::reaches` recording no `told`), that hands a change undone before it
+/// was handed, that begins a call beside one that runs, or that leaves that call untold of it
+/// (`SessionTables::owed_status` asking no `leave`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let mut tables = latched_tables();
@@ -4218,6 +4230,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         let reach = PinReach::Verdict {
             now: &mut matching,
             taken: false,
+            more: false,
         };
         let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
         assert!(
@@ -4227,7 +4240,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
             "a verdict pins a matching listener alone"
         );
         let taken = numbers(&calls);
-        assert_eq!(whole, taken.is_empty(), "one listener a pin");
+        assert!(whole, "no other listener is owed");
         assert!(!end_all(&mut calls), "a standing row is not let go");
         taken.first().map(|&number| (matching, number))
     };
@@ -4240,7 +4253,9 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     );
     let running = begun(&tables, listener).unwrap();
     assert_eq!(owed(&mut tables), None, "a call of it runs");
-    assert!(!ended(running), "a standing row is not let go");
+    // SAFETY: the row stands where the call was begun on it, and the call is ended once.
+    let end = unsafe { running.finish() };
+    assert_eq!(end, crate::row_callback::Finish::Again, "left to its call");
     assert_eq!(
         owed(&mut tables),
         Some((true, 3)),
@@ -4299,6 +4314,7 @@ fn a_listener_declared_on_a_matching_filter_begins_its_own_first_call() {
         let reach = PinReach::Verdict {
             now: &mut false,
             taken: false,
+            more: false,
         };
         tables.pin(reach, &mut calls, |callback| callback.begin());
         let taken = numbers(&calls);
@@ -4309,6 +4325,49 @@ fn a_listener_declared_on_a_matching_filter_begins_its_own_first_call() {
     assert_eq!(pinned(&mut tables), [0_u32; 0], "the second was told");
     let _ = tables.undeclare_matching_listener(second);
     assert!(tables.begin_owed(second).is_none(), "undeclared");
+}
+
+/// A verdict's pin takes the first listener owed and says whether another is owed after it, so the
+/// last listener's pin is the walk's last. The CONTROL is a listener of another filter, which moved
+/// nothing. Turned red by a pin that ends the walk at its first listener, or one that asks for a
+/// walk that finds none.
+#[test]
+fn a_verdicts_pin_says_whether_another_listener_is_owed() {
+    let mut tables = latched_tables();
+    let mut filter = |key| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let (moves, stands) = (filter("k"), filter("other"));
+    for (filter, number) in [(moves, 3), (stands, 4), (moves, 5), (stands, 6)] {
+        tables
+            .declare_matching_listener(filter, latched(number))
+            .unwrap();
+    }
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((moves, true)),
+        "the other filter is not read"
+    );
+    let mut pinned = || {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let reach = PinReach::Verdict {
+            now: &mut false,
+            taken: false,
+            more: false,
+        };
+        let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
+        let taken = numbers(&calls);
+        end_all(&mut calls);
+        (taken, whole)
+    };
+    assert_eq!(pinned(), (std::vec![3], false));
+    assert_eq!(pinned(), (std::vec![5], true));
+    assert_eq!(pinned(), (Vec::new(), true), "CONTROL: none is owed");
 }
 
 #[test]

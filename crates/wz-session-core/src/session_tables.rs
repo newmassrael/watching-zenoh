@@ -8445,8 +8445,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.matching.replace(now) != now
     }
 
-    /// [`Self::matching_moved`] of the filter the matching listener `listener` is declared on: what
-    /// a listener declared now is owed is read of its filter's status now.
+    /// Read the status of the filter the matching listener `listener` is declared on
+    /// ([`Self::matching_moved`]): what a listener declared now is owed is read of its filter's
+    /// status now. Whether it changed for another listener of that filter, which is owed it too:
+    /// `listener`'s own first call is begun by its handle ([`Self::begin_owed`]).
     pub fn read_listened(
         &self,
         listener: MatchingListenerHandle,
@@ -8455,20 +8457,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.matching_listeners()
             .get(listener)
             .and_then(|listener| self.kept_write_filter(listener.filter))
-            .is_some_and(|row| self.matching_moved(row, peers))
+            .is_some_and(|row| self.matching_moved(row, peers) && row.listeners > 1)
     }
 
     /// The status the matching listener `row` is owed, `None` for a row of another kind, one owed
     /// nothing, or one a call of which runs: owed is its filter's status (the one
     /// [`Self::matching_moved`] recorded) when it is not the one it was last told. A
-    /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
-    /// find, so two calls of one never overlap and each is told the status it is owed last.
+    /// listener whose call runs stays owed, left to that call ([`Latched::leave`]), whose end
+    /// has its caller walk again: two calls of one never overlap, and each is told the status it
+    /// is owed last.
+    ///
+    /// [`Latched::leave`]: crate::row_callback::Latched::leave
     fn owed_status<'r>(&self, row: &'r Subscriber<F, P>) -> Option<(&'r Matching<F>, bool)> {
         let listener = listener_of::<F, P>(row)?;
         let now = self
             .kept_write_filter(listener.filter)
             .is_some_and(|filter| filter.matching.get());
-        (listener.told.get() != now && !row.callback.running()).then_some((listener, now))
+        (listener.told.get() != now && !row.callback.leave()).then_some((listener, now))
     }
 
     /// Begin the call the matching listener `listener` is owed, if it is owed one
@@ -9250,7 +9255,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
     /// `begin` answers none for a row it passes. Whether the pin reached the table's end; `false`
     /// when `calls` had no room for a row reached, where `reach` is left so that the next pin
-    /// begins with that row, or when a verdict's listener was taken. The calls are what the record
+    /// begins with that row, or when a verdict found a second listener owed. The calls are what the record
     /// is handed to once the tables are let go: a row declared after this pin is not among them,
     /// and a row undeclared after it keeps its slot until its call here has ended. A walk that stops
     /// at a full room is fenced there, at the last entity id the tables handed out, and its later
@@ -10859,8 +10864,10 @@ pub enum PinReach<'w, 'k> {
     Verdict {
         /// The status the listener taken is owed.
         now: &'w mut bool,
-        /// Whether this pin took a listener: the next looks for the next listener owed.
+        /// Whether this pin took a listener.
         taken: bool,
+        /// Whether it found another owed after the one it took, for the next pin.
+        more: bool,
     },
 }
 
@@ -10876,10 +10883,10 @@ impl PinReach<'_, '_> {
         }
     }
 
-    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
-    /// listener is pinned again, for the next listener owed.
+    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that found
+    /// a second listener owed is pinned again for it.
     fn whole(&self) -> bool {
-        !matches!(self, Self::Verdict { taken: true, .. })
+        !matches!(self, Self::Verdict { more: true, .. })
     }
 
     /// Whether the walk reaches `row` of the table of `tables`: a fan's a row that takes
@@ -10919,13 +10926,14 @@ impl PinReach<'_, '_> {
                 }
                 query.key()
             }
-            Self::Verdict { now, taken } => {
-                if *taken {
-                    return false;
-                }
+            Self::Verdict { now, taken, more } => {
                 let Some((listener, owed)) = tables.owed_status(row) else {
                     return false;
                 };
+                if *taken {
+                    *more = true;
+                    return false;
+                }
                 listener.told.set(owed);
                 **now = owed;
                 *taken = true;

@@ -1954,3 +1954,30 @@ answer this way.
 
 The estimate for the scene above is 448 instructions less for the two walks and 70 more for the marks. A session with one
 filter loses one walk of about 110. The step itself is not measured.
+
+## 39. A listener's verdict is walked for once: DRX-43
+
+A matching listener is told a change of its status by a walk of the entities' table that takes the first listener owed one.
+After the call the engine took the session again and walked the whole table once more, in case another listener was owed or
+the status had moved while the call ran. A session with one listener found nothing there every time. The same scene as in
+section 38 (f428329359f, threads, profile build, instructions, measured for the two walks together):
+
+| what the walks run | instructions |
+|---|---:|
+| `pin_walk` | 220 |
+| `PinReach::reaches` | 85 |
+| taking the session and letting it go, for each walk | about 77 |
+
+The reference library calls its listener once and reads nothing after it.
+
+The walk already goes on to the table's end after it took a listener, so it now says whether it saw another one owed. A status
+that moves while the call runs is the other reason. The walk that finds it cannot begin a second call of the same listener, so
+it leaves a mark in the word the listener's calls are counted in, in the one atomic step that reads a call running there. The
+end of the call takes the count down and reads the mark in one step too. Whichever comes first, the change is told once: the
+end sees the mark and walks again, or the walk sees no call and begins its own. The end of every other call tests one mask
+where it compared two values.
+
+A listener told as it is declared is followed by a walk only where the same change left another listener of its filter owed.
+
+The estimate is 273 instructions less for each status told, with the walk's share of the table's steps in it. The step itself
+is not measured.
