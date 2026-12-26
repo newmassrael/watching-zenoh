@@ -925,7 +925,6 @@
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-session-core::slot_map::Chunked",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-decl",
@@ -1004,7 +1003,6 @@
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-session-core::reply_hold::HeldReplies",
         "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-query",
