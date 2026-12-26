@@ -551,6 +551,37 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     });
 }
 
+/// A session's no-progress window reaches its group: a blocking put behind a held frame, nothing of
+/// it leaving, ends at the window and not at the whole wait, dropped and counted, and the group
+/// stands. The CONTROL is the same put of a session that states no window, which waits its whole
+/// wait. Turned red by a group's wait for room that reads the whole wait alone.
+#[cfg(feature = "multicast-send-hold")]
+#[test]
+fn a_blocking_put_on_a_full_group_ends_at_the_sessions_no_progress_window() {
+    const WINDOW: u64 = CLOSE_WAIT / 3;
+    for (window, waits) in [(None, CLOSE_WAIT), (Some(WINDOW), WINDOW)] {
+        each_seed(|seed| {
+            let (sim, member) = open_filling_with(
+                seed,
+                |config| config.tx_queue.no_progress_us = window,
+                |policy| {
+                    policy
+                        .select_multicast_send_hold(MulticastSendHold::On)
+                        .expect("a build carrying multicast-send-hold admits it on");
+                },
+            );
+            sim.fill_group(GROUP_AT);
+            put_with(&sim, &member, CongestionControl::Drop);
+
+            let took = put_with(&sim, &member, CongestionControl::Block);
+            assert_eq!(took, waits, "a session whose window is {window:?}");
+            assert_eq!(member.group_congestion_drops(), counted(1));
+            assert!(!SessionDrive::is_closed(&*member), "the session is open");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// Under the policy on, a declaration the group is told, whose frame the full socket refused,
 /// marks the group's row due at once, in either form of the engine's calls, so the read offers the
 /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: the socket
