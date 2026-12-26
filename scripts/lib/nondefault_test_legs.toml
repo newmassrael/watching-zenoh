@@ -2124,6 +2124,15 @@
 "wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
 "wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
+# The same calls where each face's send place is its own (`face-send-places`), beside a put whose
+# link is lost as it waits for room and one lost in the pause of its retry (`admission-retry`).
+# Scope `lane`: its tests ran 41 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 face-send-places" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::3de47024 model" = ""
+
 # The program's calls beside the read that drops a lost link, under the model checker (`model`) in
 # the pico C library's form: a send takes that form's send lock and the link's place, which the
 # default build's calls do not. Scope `lane`: its tests ran 32 s (2026-12-26).
@@ -2148,6 +2157,26 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 scout" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 std" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 threads" = ""
+
+# The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), whose puts wait for room with
+# that lock let go of. Scope `lane`: its tests ran 16 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 model" = ""
+
+# The same calls where the faces share the send lock and a put waits for room by passes under it.
+# Scope `lane`: its tests ran 40 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 admission-retry" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 listen" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 model" = ""
+
+# The same calls where the dial role's face is the only one, whose put waits for room by passes of
+# that face's place. Scope `lane`: its tests ran 16 s (2026-12-26).
+"wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
+"wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -6796,6 +6825,12 @@
 "wz-capi-pico:process_pool:::a031b592" = "wz-capi-pico|hook|process_pool::|"
 "wz-capi-pico:process_pool:::a031b592 log-sink" = ""
 "wz-capi-pico:process_pool:::a031b592 object-pool" = ""
+
+# The place of a document's dictionary in the process's pools (`process_pool::tests::`), which only
+# a build that reads one lays out.
+"wz-capi-pico:process_pool::tests:::a6e132d1" = "wz-capi-pico|hook|process_pool::tests::|"
+"wz-capi-pico:process_pool::tests:::a6e132d1 config-document" = ""
+"wz-capi-pico:process_pool::tests:::a6e132d1 shared-key-ids" = ""
 
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
 # options struct, and a hub's writes to sets of the nodes that dialled it (`publication::sessions::`).

@@ -2177,6 +2177,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let mut tables: Tables = of_build();
         tables.rule(&ruled(announce));
