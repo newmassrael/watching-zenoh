@@ -6651,14 +6651,19 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A chain cut once some of it left is never joined with the chain after it by a peer that reads
-    /// no start marker (patch level 0), which staged the first chain's part and appends whatever
-    /// fragment carries the next number, as zenoh does
+    /// no start marker, which staged the first chain's part and appends whatever fragment carries the
+    /// next number, as zenoh does
     /// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`) and
     /// zenoh-pico (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
     /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`): two puts of one key and one length would read
     /// as one of a value neither carries. A number is left out and a fragment that carries nothing
     /// comes before the next chain, so the peer drops the part it staged on that one and reads the
-    /// next chain whole. Turned red by a cut that gives the number back.
+    /// next chain whole. What the peer said of itself decides nothing: a listening zenoh-pico answers
+    /// the patch level it was offered and reads its peer's fragments without the markers
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `iam._body._init._patch = tmsg._body._init._patch;`). CONTROL: a peer that reads the markers
+    /// reads the same value. Turned red by a cut that gives the number back, or gives it back toward
+    /// a peer that said it reads the markers.
     #[cfg(all(
         feature = "session-unicast",
         feature = "reassembly",
@@ -6666,23 +6671,31 @@ mod chain_cut_without_a_stop_fragment {
     ))]
     #[test]
     fn a_peer_that_reads_no_start_marker_joins_no_two_chains() {
-        let link = CuttingLink::new(1, usize::MAX);
-        let actions = session_at(&link, crate::extpatch::NO_PATCH);
-        let long = chain_len(&actions);
-        put_filled(&actions, 0x5a, long, Priority::DEFAULT);
-        let cut = link.held();
-        assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
-        link.free();
-        put_filled(&actions, 0xa5, long, Priority::DEFAULT);
-        assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
+        use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
 
-        let (peer, mut engine) = open_peer(&actions);
-        peer.kernel_peer().read_chains_at(crate::extpatch::NO_PATCH);
-        let sent = link.sent.lock().expect("the sends").clone();
-        assert!(
-            values_read(&peer, &mut engine, &sent) == [alloc::vec![0xa5; long]],
-            "the next chain's value alone"
-        );
+        for (said, reads) in [
+            (NO_PATCH, NO_PATCH),
+            (CURRENT_PATCH, NO_PATCH),
+            (CURRENT_PATCH, CURRENT_PATCH),
+        ] {
+            let link = CuttingLink::new(1, usize::MAX);
+            let actions = session_at(&link, said);
+            let long = chain_len(&actions);
+            put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+            let cut = link.held();
+            assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
+            link.free();
+            put_filled(&actions, 0xa5, long, Priority::DEFAULT);
+            assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
+
+            let (peer, mut engine) = open_peer(&actions);
+            peer.kernel_peer().read_chains_at(reads);
+            let sent = link.sent.lock().expect("the sends").clone();
+            assert!(
+                values_read(&peer, &mut engine, &sent) == [alloc::vec![0xa5; long]],
+                "the next chain's value alone, said {said} and read at {reads}"
+            );
+        }
     }
 
     /// A `Frame` or a `Fragment` whose number is behind its channel's is dropped alone: the message
