@@ -1482,3 +1482,23 @@ A step here is stated in lines run.
 
 The querier's own row is still read where a querier asks, in a body past the rest. The count of a
 kind's gets is made as before once the table holds as many rows as the kind's bound.
+
+### 9.22 S2V-1: an operation's own message is one of a closed list
+
+The write that carries an operation's own message to a face took it as a `&dyn SendTo`, so the
+library kept a table of five calls (64 bytes of data with its header, relocated as it is loaded) for
+each type handed so: the reply of an answer, the end of an answer's turn and the judge of the
+keep-alives a turn beside the read sends. The three are 192 bytes of the library's data, which is
+64 bytes over the line it must be under (1,824 for 1,760).
+
+| what | before | after |
+|---|---|---|
+| the message | a `&dyn SendTo`: two words, each call through the table | `&OwnMsg`: one word, the kind read and its body called by name |
+| the reply, the end of a turn | a closure each, and `replay::Answer` around it for a group, a type each | `AnswerReply` and `AnswerEnd`, records with a body for a link and one for a group |
+| a leg's outcome | `Noted`, a message around the message, handed by its own table | the entries' write answers it |
+| tables a build that writes plans keeps | 64 for each of the reply, the end, the lease, the paced windows, the keep-alive and `Noted` | none |
+
+A build that writes no plan tells its faces through `Legs`, which carries a message with those of
+the declarations: there the list is handed as one `&dyn SendTo`, so one table stands where each
+kind had its own. A get's request is on the list only where the take that decides it tells the faces
+(`Through`); elsewhere it is written after its take and is none of these.
