@@ -931,7 +931,7 @@
 # feature) starts the provider's own arena and so runs in a binary of its own.
 # A session's own tokens are told to its own liveliness subscribers and answer its own
 # liveliness get as zenoh's do (`liveliness-to-self`, `tests::liveliness::`,
-# `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
+# `tests::snapshot::`), token by token and key by key (`liveliness-by-key`).
 "wz-capi-coop:*:7ceb4a1c" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:7ceb4a1c advanced" = ""
 "wz-capi-coop:*:7ceb4a1c connectivity" = ""
@@ -941,6 +941,7 @@
 "wz-capi-coop:*:7ceb4a1c link-takeover" = ""
 "wz-capi-coop:*:7ceb4a1c listen" = ""
 "wz-capi-coop:*:7ceb4a1c liveliness" = ""
+"wz-capi-coop:*:7ceb4a1c liveliness-by-key" = ""
 "wz-capi-coop:*:7ceb4a1c liveliness-get" = ""
 "wz-capi-coop:*:7ceb4a1c liveliness-to-self" = ""
 "wz-capi-coop:*:7ceb4a1c local-queryable" = ""
@@ -3384,10 +3385,12 @@
 
 # A subscriber's history handed on one thread while another reads the session, under the model
 # checker (`model`): each token told once, the session's own among them (`liveliness-to-self`), and
+# each key once where a session is told of keys (`liveliness-by-key`), and
 # where a neighbour takes the place another left (`listen`, with the query plane its stand-ins speak).
 "wz-capi-coop:tests::liveliness::searches:::e7a8461d" = "wz-capi-coop|lane|tests::liveliness::searches::|"
 "wz-capi-coop:tests::liveliness::searches:::e7a8461d listen" = ""
 "wz-capi-coop:tests::liveliness::searches:::e7a8461d liveliness" = ""
+"wz-capi-coop:tests::liveliness::searches:::e7a8461d liveliness-by-key" = ""
 "wz-capi-coop:tests::liveliness::searches:::e7a8461d liveliness-to-self" = ""
 "wz-capi-coop:tests::liveliness::searches:::e7a8461d model" = ""
 "wz-capi-coop:tests::liveliness::searches:::e7a8461d query" = ""

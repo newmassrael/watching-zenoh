@@ -1550,11 +1550,13 @@ liveliness = [
 # the requesting end (the one plane that delivers and ends a get's legs), so it brings `query`.
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # The session's own tokens told to its own liveliness subscribers and answering its own liveliness
-# gets, as zenoh's session tells and answers them, where the ABI states it
-# (`CoopConfig::liveliness_to_self`), its liveliness subscribers told of keys: with `liveliness-get`, a snapshot holds a leg on the session
-# beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
-# and asks its peers alone, so the pico ABI names none and its engine carries neither.
-liveliness-to-self = ["liveliness", "wz-session-core/liveliness-by-key"]
+# gets, where the ABI states it (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot
+# holds a leg on the session beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`).
+liveliness-to-self = ["liveliness"]
+# The liveliness subscribers of such a session told of keys, as zenoh's tables tell a session, where
+# the ABI states it (`LivelinessToSelf::EachKey`): a key's `Put` as the first token on it comes and
+# its `Delete` as the last goes. zenoh-pico's session tells each token, so the pico ABI names none.
+liveliness-by-key = ["liveliness-to-self", "wz-session-core/liveliness-by-key"]
 # The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
 # writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
 push = [
@@ -2082,6 +2084,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."
 callback-waits = "use: A callback that blocks for a reply another link brings gets it, and one whose wait would leave no thread to read any link is refused with the number that may wait, instead of hanging the session."
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."

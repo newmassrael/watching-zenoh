@@ -509,7 +509,7 @@ mod aggregation;
 mod faces_added;
 #[cfg(feature = "listen")]
 use faces_added::AddedFaces;
-#[cfg(feature = "liveliness-to-self")]
+#[cfg(feature = "liveliness-by-key")]
 use pinned::HeldKeys;
 // A peer's gossip: the session's core under its lock, and what its answers are carried out by;
 // its rows are laid out by the session's plan (`crate::arena`).
@@ -965,13 +965,11 @@ pub struct CoopConfig {
     /// Whether the session's own tokens are told to its own liveliness subscribers, as they are
     /// declared and retracted and in a history, and answer its own liveliness gets, where a
     /// snapshot holds a leg on the session itself beside its legs to the peers, which hands it each
-    /// token of the session's that its key meets. Upstream zenoh's session does both, its routing tables counting the
-    /// session's own face among those whose tokens answer
+    /// token of the session's that its key meets. Upstream zenoh's session does both, its routing
+    /// tables counting the session's own face among those whose tokens answer
     /// (`zenoh/src/net/routing/hat/broker/interests.rs` @
-    /// `we don't exclude inbound tokens from the src face as the API includes`); zenoh-pico's asks
-    /// its peers alone (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`). The ABI states it, as it states
-    /// the tokio engine's `SessionResources::liveliness_to_self`. `None` for a session that asks
+    /// `we don't exclude inbound tokens from the src face as the API includes`). The ABI states it,
+    /// and whether a subscriber is told each token or each key. `None` for a session that asks
     /// its peers alone, and always in a build without `liveliness-to-self`, whose
     /// [`LivelinessToSelf`] has no value, so neither the telling nor the leg is in the text.
     pub liveliness_to_self: Option<LivelinessToSelf>,
@@ -1631,13 +1629,20 @@ pub struct NodeAsk {
 pub enum NodeAsk {}
 
 /// What [`CoopConfig::liveliness_to_self`] holds: the session's own tokens are told to its own
-/// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`), and a
-/// subscriber is told of a key once however many faces hold a token on it, as zenoh's tables tell a
-/// session: its `Put` when the first comes and its `Delete` when the last goes. zenoh-pico's
-/// session, which states none, tells each token a peer declares.
+/// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`), and what a
+/// subscriber is told of a key several tokens are held on.
 #[cfg(feature = "liveliness-to-self")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LivelinessToSelf;
+pub enum LivelinessToSelf {
+    /// Each token on it, as it comes and as it goes: what zenoh-pico's header states of a liveliness
+    /// subscriber (`vendor/zenoh-pico/include/zenoh-pico/api/liveliness.h` @
+    /// `called each time a liveliness token status is changed`).
+    EachToken,
+    /// The key, as zenoh's tables tell a session: its `Put` as the first token on it comes and its
+    /// `Delete` as the last goes, whoever holds them.
+    #[cfg(feature = "liveliness-by-key")]
+    EachKey,
+}
 
 /// What [`CoopConfig::liveliness_to_self`] holds in a build without `liveliness-to-self`: the
 /// session's gets ask its peers alone, so the type has no value and the field is `None`, as
@@ -3385,6 +3390,12 @@ pub struct Session<
     /// it not once; written before the step reads which faces are up, under that lock, so a link
     /// either is among them or is brought up after the write and reads it.
     batching: AtomicBool,
+    /// Whether a liveliness subscriber was declared in a session told its own tokens
+    /// (`CoopConfig::liveliness_to_self`): until one is, no token of the session's own is looked at
+    /// for who hears it. Written under the session's lock, and read under it or past a hold of it
+    /// that declared a token, which a subscriber the read misses was declared after.
+    #[cfg(feature = "liveliness-to-self")]
+    hears_own: AtomicBool,
     held_drop: HeldDrop,
     /// The queue's `droppable` policy (`TxQueueConf::droppable`), read with no take of the
     /// session's lock by a send that judges whether it may be dropped ([`Self::drops`]).
@@ -13508,7 +13519,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         C: Clone;
 
     /// Whether the history of the liveliness subscriber `handle` is walked before the peers are
-    /// asked: a face its links admit holds a token. On which key is the walk's to read, so no key
+    /// asked: a face its links admit holds a token, or the session itself in one told its own. On which key is the walk's to read, so no key
     /// is met twice, and a walk that finds none asks where it ends.
     #[cfg(feature = "liveliness")]
     fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool;
@@ -13947,6 +13958,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[cfg(feature = "liveliness")]
     fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
+        #[cfg(feature = "liveliness-to-self")]
+        if self.engine.config.liveliness_to_self.is_some()
+            && tables(&self.app).tokens().iter().next().is_some()
+        {
+            return true;
+        }
         let subscribers = tables(&self.app).liveliness_subscribers();
         subscribers
             .get(handle)
@@ -17259,6 +17276,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).batching).write(AtomicBool::new(false));
+            #[cfg(feature = "liveliness-to-self")]
+            addr_of_mut!((*at).hears_own).write(AtomicBool::new(false));
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
@@ -17466,6 +17485,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                     groups_rest_owed: _,
                 batching: _,
+                #[cfg(feature = "liveliness-to-self")]
+                    hears_own: _,
                 state: _,
                 lock: _,
                 #[cfg(feature = "threads")]
@@ -21103,13 +21124,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut refused = None;
         // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
         let mut matched = false;
-        // The id of the session's own token this declares, told to its own liveliness subscribers
-        // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
-        #[cfg(feature = "liveliness-to-self")]
-        let mut own_token = None;
+        // Whether the session's own token this declares is counted with the router's, which tell of it.
+        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+        let mut counted = false;
+        #[cfg(all(feature = "liveliness-to-self", not(feature = "router")))]
+        let counted = false;
+        // What holds the key of that token beside it, in a session told of keys.
+        #[cfg(feature = "liveliness-by-key")]
+        let mut holders = wz_session_core::link_restriction::KeyHolders::default();
         // The keys alive that a liveliness subscriber with history is declared among, where the
         // session is told of keys (`Self::tell_history`).
-        #[cfg(feature = "liveliness-to-self")]
+        #[cfg(feature = "liveliness-by-key")]
         let mut known = None;
         // Whether a liveliness subscriber is handed tokens before the peers are asked for the rest,
         // and the declarations of its key the peers are told with that ask.
@@ -21211,15 +21236,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(again) = made.again.filter(|_| heard) {
                 core.announce_again(DeclaredRow::of(again), legs);
             }
+            // From here a token of the session's own is news to a subscriber.
             #[cfg(feature = "liveliness-to-self")]
+            if interest && core.engine.config.liveliness_to_self.is_some() {
+                self.hears_own.store(true, Ordering::Relaxed);
+            }
+            #[cfg(feature = "liveliness-by-key")]
             if interest && history {
                 known = core.known_keys(u64::from(declared.id));
             }
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && history) {
-                #[cfg(not(feature = "liveliness-to-self"))]
+                #[cfg(not(feature = "liveliness-by-key"))]
                 let knows = || core.walks_history(handle);
-                #[cfg(feature = "liveliness-to-self")]
+                #[cfg(feature = "liveliness-by-key")]
                 let knows = || match &known {
                     Some(known) => known.len() > 0,
                     None => core.walks_history(handle),
@@ -21301,16 +21331,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 return Err(why);
             }
-            #[cfg(feature = "liveliness-to-self")]
-            if row.table == DeclaredTable::Tokens && core.engine.config.liveliness_to_self.is_some()
-            {
+            #[cfg(all(
+                feature = "liveliness-to-self",
+                any(feature = "router", feature = "liveliness-by-key")
+            ))]
+            if row.table == DeclaredTable::Tokens {
                 let id = u64::from(declared.id);
                 #[cfg(feature = "router")]
-                let counted = self.counts_own_token(id, Some(key));
-                #[cfg(not(feature = "router"))]
-                let counted = false;
-                if !counted {
-                    own_token = Some((id, core.key_holders(key, Some(registry::TokenAt::Own(id)))));
+                {
+                    counted = core.engine.config.liveliness_to_self.is_some()
+                        && self.counts_own_token(id, Some(key));
+                }
+                #[cfg(feature = "liveliness-by-key")]
+                if self.hears_own() && !counted {
+                    holders = core.key_holders(key, Some(registry::TokenAt::Own(id)));
                 }
             }
             #[cfg(all(feature = "liveliness", feature = "router"))]
@@ -21385,16 +21419,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if made.0.table == DeclaredTable::Tokens {
             self.hand_own_token_counted();
         }
+        // The session's own token is told to its own liveliness subscribers now that it stands.
         #[cfg(feature = "liveliness-to-self")]
-        if let Some((token_id, holders)) = own_token {
-            self.hand_own_token(
-                LivelinessSample {
-                    kind: LivelinessSampleKind::Put,
-                    keyexpr: key,
-                    token_id,
-                },
+        if made.0.table == DeclaredTable::Tokens && self.hears_own() && !counted {
+            let token = pinned::OwnToken {
+                id: u64::from(made.1),
+                #[cfg(feature = "liveliness-by-key")]
                 holders,
-            );
+            };
+            self.hand_own_token(LivelinessSampleKind::Put, key, token);
         }
         if self.counted_locally(made.0.table) {
             self.tell_matching(matched);
@@ -21405,7 +21438,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.liveliness_subscriber_declared(
                 handle,
                 held_back,
-                #[cfg(feature = "liveliness-to-self")]
+                #[cfg(feature = "liveliness-by-key")]
                 known,
             )?;
         }
@@ -21438,7 +21471,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
     #[inline(always)]
     fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
-        self.undeclare_row_as::<false>(row, None)
+        self.undeclare_row_as::<false>(
+            row,
+            None,
+            #[cfg(feature = "liveliness-to-self")]
+            None,
+        )
+    }
+
+    /// Whether a token of the session's own may have a liveliness subscriber of the session to hear
+    /// it (`hears_own`).
+    #[cfg(feature = "liveliness-to-self")]
+    #[inline(always)]
+    fn hears_own(&self) -> bool {
+        self.hears_own.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::undeclare_row_as`] of the session's own token `row`, told gone to its own liveliness
+    /// subscribers once it is.
+    // Out of line: the token's key stands in this frame, and no undeclaration of a session no
+    // subscriber of its own hears keeps the room.
+    #[cfg(feature = "liveliness-to-self")]
+    #[inline(never)]
+    fn undeclare_heard_token<const DETACHED: bool>(
+        &self,
+        row: DeclaredRow,
+        word: Option<u64>,
+    ) -> wz_capi_port::Retraction {
+        let mut gone = pinned::OwnGone::default();
+        let retraction = self.undeclare_row_as::<DETACHED>(row, word, Some(&mut gone));
+        if let (
+            Some(token),
+            wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent,
+        ) = (gone.token, retraction)
+        {
+            self.hand_own_token(LivelinessSampleKind::Delete, gone.key.as_str(), token);
+        }
+        retraction
     }
 
     /// [`Self::undeclare_row`], which with `DETACHED` waits for none of the row's calls in flight
@@ -21457,6 +21526,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: DeclaredRow,
         word: Option<u64>,
+        // Where the session's own token this retracts is written for its own subscribers
+        // (`Self::undeclare_heard_token`); with `None` one that has them is left to that call.
+        #[cfg(feature = "liveliness-to-self")] mut told: Option<&mut pinned::OwnGone>,
     ) -> wz_capi_port::Retraction {
         let joins = !DETACHED && self.joins();
         // The router hands the row nothing more once it no longer hosts it. It names the row by its
@@ -21475,18 +21547,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
         let mut matched = false;
-        // The session's own token this retracts, by id and key, told to its own liveliness
-        // subscribers once the lock is let go where the ABI tells them (`Self::hand_own_token`).
-        #[cfg(feature = "liveliness-to-self")]
-        let mut own_token = None;
-        // Whether that token was counted with the router's, which tell of its going.
+        // Whether the token this retracts was counted with the router's, which tell of its going.
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         let mut counted = false;
-        #[cfg(all(feature = "liveliness-to-self", not(feature = "router")))]
-        let counted = false;
+        // Whether the row is a token its session's own subscribers hear, left as it stands.
         #[cfg(feature = "liveliness-to-self")]
-        let mut own_key =
-            wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
+        let mut heard = false;
         // The aggregates the row's going retired, which the router hosted for it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut retired: Vec<DeclaredRow> = Vec::new();
@@ -21500,23 +21566,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let found = loop {
             let found = match self.planned(|core, legs| {
                 #[cfg(feature = "liveliness-to-self")]
-                if core.engine.config.liveliness_to_self.is_some() {
-                    let token = row
-                        .handle()
-                        .and_then(|handle| tables(&core.app).tokens().get(handle));
-                    // A key past the buffer's bound is no token's: none is held.
-                    if let Some(token) =
-                        token.filter(|token| own_key.push_str(token.key().as_str()).is_ok())
-                    {
-                        let id = u64::from(token.id());
-                        let but = Some(registry::TokenAt::Own(id));
-                        own_token = Some((id, core.key_holders(own_key.as_str(), but)));
-                    }
+                if row.table == DeclaredTable::Tokens && self.hears_own() {
+                    let Some(told) = told.as_deref_mut() else {
+                        heard = true;
+                        return Err(StaleWord::Unknown);
+                    };
+                    told.read(core, row);
                 }
+                #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+                let own_id = row
+                    .handle()
+                    .filter(|_| {
+                        row.table == DeclaredTable::Tokens
+                            && core.engine.config.liveliness_to_self.is_some()
+                    })
+                    .and_then(|handle| tables(&core.app).tokens().get(handle))
+                    .map(|token| u64::from(token.id()));
                 let removed = core.undo(row, word, Going::Told, joins, &mut taken, legs);
                 #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
-                if let (Some((id, _)), Some(_)) = (&own_token, &taken) {
-                    counted = self.counts_own_token(*id, None);
+                if let (Some(id), Some(_)) = (own_id, &taken) {
+                    counted = self.counts_own_token(id, None);
                 }
                 unsent = legs.retraction_unsent(core.engine.config.whatami);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -21546,7 +21615,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // takes its callbacks with it.
             match found {
                 Some(Ok(Err(listener))) => {
-                    let _ = self.undeclare_row_as::<DETACHED>(DeclaredRow::of(listener), None);
+                    let _ = self.undeclare_row_as::<DETACHED>(
+                        DeclaredRow::of(listener),
+                        None,
+                        #[cfg(feature = "liveliness-to-self")]
+                        None,
+                    );
                 }
                 found => break found,
             }
@@ -21581,7 +21655,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
-                Some(_) => wz_capi_port::Retraction::Unknown,
+                Some(_) => {
+                    #[cfg(feature = "liveliness-to-self")]
+                    if heard {
+                        return self.undeclare_heard_token::<DETACHED>(row, word);
+                    }
+                    wz_capi_port::Retraction::Unknown
+                }
                 // The close took the session's rows of the one table of entities: this one is out of
                 // its table once the close's walk reached it, and let go of once its last call ended.
                 // Out of its table, the row is dropped by whoever took it, after the lock: settled, no
@@ -21610,23 +21690,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         if counted {
             self.hand_own_token_counted();
-        }
-        #[cfg(feature = "liveliness-to-self")]
-        if let Some((token_id, holders)) = own_token.filter(|_| {
-            !counted
-                && matches!(
-                    retraction,
-                    wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
-                )
-        }) {
-            self.hand_own_token(
-                LivelinessSample {
-                    kind: LivelinessSampleKind::Delete,
-                    keyexpr: own_key.as_str(),
-                    token_id,
-                },
-                holders,
-            );
+            if let Some(told) = told {
+                told.token = None;
+            }
         }
         if self.counted_locally(row.table) {
             self.tell_matching(matched);
@@ -22121,6 +22187,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             use wz_session_core::get_legs::LegColumn;
             // The places of the links the request is owed to once the first hold let go of the session.
             let mut planned = registry::LinkLegs::NONE;
+            // Whether the session's own tokens answer the get before its links are asked.
+            #[cfg(wz_own_snapshot)]
+            let mut own_first = false;
             // Whether groups are asked after the links: a query's of the peers, in a session that joined
             // one, unless it is limited to a set that names no group's slot, or addressed to one node
             // with no fallback to the groups that hold it. The get is then held standing by a leg of the
@@ -22483,6 +22552,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let mut legs = send.legs.get();
                     legs.note(LegNote::Gone, registry::LOCAL_PLACE);
                     send.legs.set(legs);
+                    own_first = core.engine.config.liveliness_to_self
+                        == Some(LivelinessToSelf::EachToken);
+                    #[cfg(feature = "get-to-peer")]
+                    tables_mut(&mut core.app).answer_by_own_tokens(get);
                 }
                 // The legs the write and the session's tables settle, before the others the session
                 // itself answers are owed beside them.
@@ -22510,6 +22583,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let decided = self.decided(decide);
             #[cfg(not(wz_request_after_take))]
             let decided = self.planned_with(send_through, decide);
+            // The own tokens of a session told each token answer a snapshot before its links are asked,
+            // so a peer's answer on a key of theirs is no second one (`replies::own_answered`). Their
+            // leg stays owed with the others the issue gives back. A session told of keys answers once
+            // its links were asked, as upstream's tables do
+            // (`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_tokens(`).
+            #[cfg(wz_own_snapshot)]
+            if let (Some(Ok(get)), true) = (&decided, own_first) {
+                let mut own = registry::LinkLegs::NONE;
+                let _ = own.owe(
+                    registry::LOCAL_PLACE,
+                    wz_session_core::get_legs::LegOwes::Final,
+                );
+                self.hand_known_tokens(*get, send.rid.get(), keyexpr, &own, false);
+            }
             // The request leaves once the take is let go of, its wait for its links' room made with
             // nothing of the session held, as a put's legs are.
             #[cfg(any(wz_request_passes, wz_request_after_take))]
@@ -22576,14 +22663,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness-get")]
             if query.is_none() {
                 let known = answered_by_tables(&notes, &given_back, unsent.is_some());
+                #[cfg(wz_own_snapshot)]
+                if known.owes(registry::LOCAL_PLACE) {
+                    issued = issued.saturating_add(1);
+                }
                 if !known.is_empty() {
-                    #[cfg(wz_own_snapshot)]
-                    if known.owes(registry::LOCAL_PLACE) {
-                        issued = issued.saturating_add(1);
-                    }
                     // Its legs there stay among those the round below gives back, which ends them
                     // with the others in its one hold.
-                    self.hand_known_tokens(get, u64::from(send.rid.get()), keyexpr, &known);
+                    self.hand_known_tokens(
+                        get,
+                        send.rid.get(),
+                        keyexpr,
+                        &known,
+                        #[cfg(wz_own_snapshot)]
+                        own_first,
+                    );
                 }
             }
             let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty();
@@ -23640,10 +23734,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
-    /// was asked for, on this thread: those the peers of the faces at `places` declared, and the
-    /// session's own where `places` holds the session itself (`registry::LOCAL_PLACE`). Its legs
-    /// there are the issue's to end, once every token was handed. Each token is read as a history's
-    /// is (`registry::KnownWalk`): under the session's lock its key is copied into a buffer on this
+    /// was asked for, on this thread: the session's own where `places` holds the session itself
+    /// (`registry::LOCAL_PLACE`), then those the peers of the faces at `places` declared. A
+    /// snapshot the session's own answer is handed each key once, of the tokens that stood as it
+    /// was asked; one they answered before its links were asked (`past_own`) reads on past them.
+    /// Its legs there are the issue's to end, once every token was handed. Each token is read as a
+    /// history's is (`registry::KnownWalk`): under the session's lock its key is copied into a buffer on this
     /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
     /// next is looked for past the last, so a token declared or retracted meanwhile is handed or
     /// passed over in its turn; a snapshot that ended meanwhile admits none, and a session closed
@@ -23655,18 +23751,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn hand_known_tokens(
         &self,
         get: PendingGetHandle,
-        interest_id: u64,
+        interest_id: u32,
         keyexpr: &str,
         places: &registry::LinkLegs,
+        #[cfg(wz_own_snapshot)] past_own: bool,
     ) {
         #[cfg(wz_own_snapshot)]
-        use wz_session_core::get_legs::LegColumn;
+        let own = {
+            use wz_session_core::get_legs::LegColumn;
+            places.owes(registry::LOCAL_PLACE)
+        };
         let known = registry::KnownTokens {
             places: Some(places),
             #[cfg(wz_own_snapshot)]
-            own: places.owes(registry::LOCAL_PLACE),
+            own,
+            #[cfg(wz_own_snapshot)]
+            keys_once: own,
+            #[cfg(wz_own_snapshot)]
+            given: if own { interest_id } else { EntityId::MAX },
             ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
         };
+        let interest_id = u64::from(interest_id);
+        #[cfg(wz_own_snapshot)]
+        let mut walk = registry::KnownWalk::at_cursor(if past_own {
+            registry::HistoryCursor::PAST_OWN
+        } else {
+            registry::HistoryCursor::START
+        });
+        #[cfg(not(wz_own_snapshot))]
         let mut walk = registry::KnownWalk::new();
         while let Some(mut held) = self.live() {
             let core = &mut held.0;
@@ -24590,7 +24702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         handle: LivelinessSubscriberHandle,
         held_back: HeldBack,
-        #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
+        #[cfg(feature = "liveliness-by-key")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
         // The subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
@@ -24599,7 +24711,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
         self.tell_history(
             handle,
-            #[cfg(feature = "liveliness-to-self")]
+            #[cfg(feature = "liveliness-by-key")]
             known,
         );
         // A subscriber its own history's callback undeclared has no row left: it asks nothing.
@@ -25760,7 +25872,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 } =>
             {
-                self.undeclare_row_as::<DETACHED>(named, Some(word))
+                self.undeclare_row_as::<DETACHED>(
+                    named,
+                    Some(word),
+                    #[cfg(feature = "liveliness-to-self")]
+                    None,
+                )
             }
             _ => wz_capi_port::Retraction::Unknown,
         }
