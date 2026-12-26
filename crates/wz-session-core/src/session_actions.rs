@@ -112,7 +112,7 @@ use crate::wire::ResponseOwned;
 use crate::action_trace::ActionTrace;
 use crate::close_reason::CloseReason;
 #[cfg(wz_ext_chains)]
-use crate::ext_chain::ExtChainBuf;
+use crate::ext_chain::{ExtChainBuf, OneDrop};
 // The union of its readers' gates: the lend-only control sends (`holds_answer`,
 // `send_init_lent`, `send_open_lent`), the owned encoders (`encode_init_with_role`,
 // `encode_open_with_role`) and the staged chains (`ext_chain_slot`, gated as
@@ -820,12 +820,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// (e.g. mid-handshake auth-step rotation can rewrite the
     /// OpenSyn chain without touching the InitSyn record).
     ///
-    /// One field of four and not four fields, whose drops were each laid out.
+    /// One body drops each of them (`OneDrop`): laid out in place, it was four.
     ///
     /// Absent from a build that stages no handshake extension (`ext_chain`): each of its
     /// handshake messages carries what its parameters and facts name, written from them.
     #[cfg(wz_ext_chains)]
-    ext_chains: [R::Mutex<ExtChainBuf>; ExtChainRole::ALL.len()],
+    ext_chains: [OneDrop<R::Mutex<ExtChainBuf>>; ExtChainRole::ALL.len()],
     /// R3b — the Z_EXT_AUTH dispatch (`session-extauth`). Holds the negotiated
     /// auth methods (usrpwd, ...) and mux/demuxes their per-stage sub-exts into
     /// the four handshake ext chains above. Default empty (no auth ext, admits
@@ -4955,12 +4955,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // citation and the foreign-interop failure mode this
                 // closes.
                 #[cfg(wz_ext_chains)]
-                ext_chains => |field: *mut [R::Mutex<ExtChainBuf>; ExtChainRole::ALL.len()]| {
+                ext_chains => |field: *mut [OneDrop<R::Mutex<ExtChainBuf>>; ExtChainRole::ALL.len()]| {
                     let first = field.cast::<R::Mutex<ExtChainBuf>>();
                     for role in ExtChainRole::ALL {
                         let patch = matches!(role, ExtChainRole::InitSyn | ExtChainRole::InitAck);
                         // SAFETY: each role is an index of the field's array, whose places are
-                        // valid for writes and hold no live value.
+                        // valid for writes, hold no live value and are laid as the mutex they keep
+                        // (`OneDrop` is `repr(transparent)`).
                         unsafe { Self::init_ext_chain(first.add(role as usize), patch) }
                     }
                 },
@@ -7498,6 +7499,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ExtChainRole::OpenSyn => open_syn,
             ExtChainRole::OpenAck => open_ack,
         }
+        .get()
     }
 
     /// R3b — install the configured Z_EXT_AUTH dispatch. The AP layer builds it
