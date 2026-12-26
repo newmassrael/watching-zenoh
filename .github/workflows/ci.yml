@@ -548,9 +548,9 @@ jobs:
         # R3009 — the reason moved, the tool stayed. The SCE pin of that round
         # took the XML codegen toolchain out of the forge runtime's build
         # script, so `libxml` is no longer in the `crates` workspace and only
-        # `xtask` (a workspace of its own) reaches it. `libxml2-dev` is
-        # therefore on the jobs that run `xtask` and on no other; the census's
-        # excess arm enforces that direction. `pkg-config` stays here for the
+        # SCE's generator (built by `scripts/build-sce.sh`) reaches it.
+        # `libxml2-dev` is therefore on the jobs that build it and on no other;
+        # the census's excess arm enforces that direction. `pkg-config` stays here for the
         # reason R311y865 gave: a second of apt against not knowing which lane
         # reads a `.pc`.
         run: |
@@ -906,9 +906,7 @@ jobs:
   # lane builds wz-capture and its dependencies only, all of them already in that
   # entry, and nothing it needs is a system package, so it installs none and saves
   # nothing. No disk prune either: one crate's tests are a fraction of the
-  # workspace build `ci` prunes for. Layer C1zen, the shard of `zenoh` and
-  # `zenoh-ext`, runs beside it on the same terms: their dependencies outside the
-  # workspace are in that entry.
+  # workspace build `ci` prunes for.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor
   # and alarm are derived from measured runs and this job has none. Expected from
@@ -916,7 +914,7 @@ jobs:
   # 45 s, the binary 330 s to 470 s, its compile on top): well under half of the 30
   # minutes. The first hosted run is the measurement.
   capture-shard:
-    name: workspace tests, the wz-capture and zenoh shards (Layers C1cap, C1zen)
+    name: workspace tests, the wz-capture shard (Layer C1cap)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
@@ -959,10 +957,6 @@ jobs:
       - name: Layer C1cap — wz-capture's tests at Layer C1's features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1cap') }}
         run: bash scripts/run-ci.sh --layer C1cap
-
-      - name: Layer C1zen — zenoh's and zenoh-ext's tests at Layer C1's features
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1zen') }}
-        run: bash scripts/run-ci.sh --layer C1zen
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()
@@ -1443,7 +1437,7 @@ jobs:
         # What `sce-codegen` and `xtask` need, as `validate-codegen` recorded it
         # before the peel: cmake + libclang-dev for the toolchain, perl for
         # verify-codegen.sh's include sort, libxml2-dev + pkg-config because
-        # `xtask` links SCE's XML toolchain.
+        # `sce-codegen` links SCE's XML toolchain.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -4485,20 +4479,15 @@ jobs:
   # R311y25 "a new artifact must get a CI lane in the same round — local-only is
   # the burn" rule applied to the Zephyr deploy). Lane logic stays in
   # scripts/run-ci.sh (R65b SSOT); this job only provisions + invokes --layer Qz.
-  # The Zephyr ref + SDK version are pinned to the dev host's verified pair
-  # (4.4.0-6201-gdaad7c59 / SDK 1.0.1) and the workspace + SDK are cached so the
-  # ~GB west-update + SDK download is a one-time cost.
+  # The Zephyr ref + SDK version are the pair of `deploy/zephyr.pin`, read into the
+  # job's environment by its first step after the checkout, and the workspace + SDK are
+  # cached so the ~GB west-update + SDK download is a one-time cost.
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
-    env:
-      # Pinned to the exact pair the dev host booted (boot banner
-      # v4.4.0-6201-gdaad7c59b8e); the zephyr tree's SDK_VERSION = 1.0.1.
-      ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
-      ZEPHYR_SDK_VERSION: "1.0.1"
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4508,6 +4497,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Read the Zephyr pins (deploy/zephyr.pin)
+        run: grep '^ZEPHYR_' deploy/zephyr.pin >> "$GITHUB_ENV"
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # R311y881 MEASURED azure.archive.ubuntu.com at ~27 kB/s sustained on
@@ -4813,9 +4805,9 @@ jobs:
   #
   # The provisioning steps are a COPY of `zephyr-mcu`'s, not a shared composite
   # action: Layer U (`upstream_release_distance.py`) derives the Zephyr pin from
-  # the `ZEPHYR_REF` env literal and the `git clone` + `checkout "$ZEPHYR_REF"`
-  # beside it in THIS file, and a composite action would move both out of its
-  # sight. The two env literals are required to agree by that same reading.
+  # the pin file a step hands to `$GITHUB_ENV` and the `git clone` +
+  # `checkout "$ZEPHYR_REF"` beside it in THIS file, and a composite action would
+  # move both out of its sight.
   zephyr-admin:
     name: Zephyr admin node vs a stock zenohd (Layer Qza)
     runs-on: ubuntu-22.04
@@ -4826,11 +4818,6 @@ jobs:
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [plan, interop]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
-    env:
-      # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
-      # two literals to agree.
-      ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
-      ZEPHYR_SDK_VERSION: "1.0.1"
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4840,6 +4827,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Read the Zephyr pins (deploy/zephyr.pin)
+        run: grep '^ZEPHYR_' deploy/zephyr.pin >> "$GITHUB_ENV"
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # See `zephyr-mcu`: the apt archive cache is keyed per JOB, restored and
@@ -6964,8 +6954,8 @@ jobs:
         # few seconds of apt for a first-run red on a dependency this job has
         # never been observed to need or not need. The one exception is
         # `libxml2-dev` (R3009), which `apt_package_census.py` derives: the
-        # only crate that probes for it is in the `xtask` workspace, and this
-        # job does not run `xtask`.
+        # only crate that probes for it is in SCE's generator, and this job
+        # does not build it.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 

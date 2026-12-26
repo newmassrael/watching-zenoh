@@ -33,6 +33,9 @@ every file that states a number is generated from the register.
                                  (shown_summary: its last correction's words, else its own), of
                                  the checkout or of the index or a commit (S as for --check): the
                                  one reading a text outside this repository takes them by
+    abi_register.py --landed-before
+                                 print the last landing HEAD holds before itself, or `NO_LANDING`:
+                                 what a gate that is given a base by name is given in run-ci.sh
     abi_register.py --selftest   every rule on fixture trees, and two landings on a temporary
                                  git repository
 
@@ -1868,6 +1871,16 @@ def landed_before(rev: str, message: str, root: Path = ROOT) -> str | None:
     return None
 
 
+#: What is said for the last landing where the clone holds none: a name git resolves to nothing, so a gate given it as its base
+#: says it had none.
+NO_LANDING = "no-landing-in-this-clone"
+
+
+def base_name(root: Path = ROOT) -> str:
+    """The name of the last landing before the checkout of 'root'."""
+    return landed_before("HEAD", landing_message(root), root) or NO_LANDING
+
+
 def base_register(family: Family, base: str | None) -> tuple[str | None, str]:
     """The register of 'family' at the landing 'base', and what was compared."""
     if base is None:
@@ -3152,6 +3165,12 @@ def base_arms(arm) -> None:
         arm("base: it is the same whatever the clone last fetched", refs == [wanted, wanted], refs)
         (repo / "bx.toml").write_text(f'[land]\nderive_message = "{message}"\n', encoding="utf-8")
         arm("base: a landing is told by the message bx.toml gives the integrator", landing_message(repo) == message)
+        named = [base_name(repo)]
+        git("checkout", "-q", first)
+        named.append(base_name(repo))
+        unknown = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", named[1]], capture_output=True, check=False).returncode
+        arm("base: it is named for a gate that takes one, and by a name git does not know where there is none",
+            named == [second, NO_LANDING] and unknown != 0, named)
         (repo / "bx.toml").write_text("[land]\n", encoding="utf-8")
         try:
             landing_message(repo)
@@ -3606,6 +3625,14 @@ def main(argv: list[str]) -> int:
     if argv == ["--pending"]:
         for name in pending_fs(ROOT):
             print(name)
+        return 0
+    if argv == ["--landed-before"]:
+        try:
+            print(base_name())
+        except (OSError, Refusal) as err:
+            print(f"abi_register: REFUSED {err}", file=sys.stderr)
+            print(NO_LANDING)
+            return 1
         return 0
     if argv == ["--generated"]:
         try:

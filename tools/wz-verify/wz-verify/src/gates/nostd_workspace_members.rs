@@ -86,7 +86,7 @@ const EXCLUSIVE: [(&str, &str); 2] = [(TARGET, FEATURE_NODE), (LENT_TARGET, LENT
 static LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(\d+)(.*)$", pyre::NONE));
 
 /// Whether one member's inverted tree has the feature node `node`.
-pub(super) fn enables_node(tree: &str, node: &str) -> bool {
+fn enables_node(tree: &str, node: &str) -> bool {
     py::splitlines(tree)
         .iter()
         .filter_map(|raw| LINE.match_(raw))
@@ -94,7 +94,7 @@ pub(super) fn enables_node(tree: &str, node: &str) -> bool {
 }
 
 /// `str(subprocess.CalledProcessError)` of a cargo run that failed.
-pub(super) fn called_process_error(args: &[&str], code: Option<i32>) -> String {
+fn called_process_error(args: &[&str], code: Option<i32>) -> String {
     let words: Vec<String> = args.iter().map(|a| py::py_repr_str(a)).collect();
     let command = format!("[{}]", words.join(", "));
     match code {

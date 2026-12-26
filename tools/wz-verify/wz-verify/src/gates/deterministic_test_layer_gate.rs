@@ -58,14 +58,15 @@
 //! that are not UTF-8 are replaced.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::jobs::par_map;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus, Literals, SourceFile};
+use wz_corpus::{py, Corpus, Literals, ObjectId, SourceFile};
 
 use crate::base_tree;
+use crate::counts::Parts;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -749,6 +750,19 @@ pub(crate) struct Held<'c> {
     files: Kept<File<'c>>,
     modules: Kept<Module<'c>>,
     targets: Kept<Target<'c>>,
+    /// Where another run is told what a module and a target reach, by the texts of them alone.
+    parts: Parts<'c>,
+}
+
+impl<'c> Held<'c> {
+    /// What nothing was read into yet, with what `cx` keeps for this gate: another gate that asks
+    /// what a module reaches is told what this one read.
+    pub(crate) fn of(cx: &'c Context) -> Self {
+        Held {
+            parts: cx.parts(GATE.name()),
+            ..Held::default()
+        }
+    }
 }
 
 type Kept<V> = HashMap<String, Arc<V>>;
@@ -1098,23 +1112,38 @@ pub fn expand_use(tree: &str) -> Vec<Vec<String>> {
     out
 }
 
-/// One module of the population, as the reach reads it.
+/// One module of the population, as the reach reads it: each part when it is first asked for, since
+/// a run that is told what a target reaches asks for none of its items.
 struct Module<'c> {
     text: &'c str,
-    items: BTreeMap<String, Vec<(usize, usize)>>,
-    mods: Vec<(usize, usize)>,
-    /// What its own text reaches.
-    own: Sources,
+    digest: ObjectId,
+    items: OnceLock<BTreeMap<String, Vec<(usize, usize)>>>,
+    mods: OnceLock<Vec<(usize, usize)>>,
+    own: OnceLock<Sources>,
 }
 
 impl<'c> Module<'c> {
     fn read(text: &'c str) -> Self {
         Module {
             text,
-            items: items_of(text),
-            mods: inline_mods(text),
-            own: of_module(text),
+            digest: ObjectId::of_blob(text.as_bytes()),
+            items: OnceLock::new(),
+            mods: OnceLock::new(),
+            own: OnceLock::new(),
         }
+    }
+
+    fn items(&self) -> &BTreeMap<String, Vec<(usize, usize)>> {
+        self.items.get_or_init(|| items_of(self.text))
+    }
+
+    fn mods(&self) -> &[(usize, usize)] {
+        self.mods.get_or_init(|| inline_mods(self.text))
+    }
+
+    /// What its own text reaches.
+    fn own(&self) -> Sources {
+        *self.own.get_or_init(|| of_module(self.text))
     }
 }
 
@@ -1182,7 +1211,7 @@ fn refs_in(place: &Place, modules: &Modules, a: usize, b: usize) -> Vec<(ModPath
     let module = place.module;
     let part = &module.text[a..b];
     for m in USE_DECL.finditer(part) {
-        let depth = depth_at(&module.mods, a + m.start());
+        let depth = depth_at(module.mods(), a + m.start());
         for segs in expand_use(m.g(1)) {
             if let Some(hit) = resolve(&segs, place.at, depth, modules) {
                 out.push(hit);
@@ -1195,7 +1224,7 @@ fn refs_in(place: &Place, modules: &Modules, a: usize, b: usize) -> Vec<(ModPath
     {
         for m in pattern.finditer(part) {
             let segs: Vec<String> = m.g(1).split("::").map(str::to_string).collect();
-            let depth = depth_at(&module.mods, a + m.start());
+            let depth = depth_at(module.mods(), a + m.start());
             if let Some(hit) = resolve(&segs, place.at, depth, modules) {
                 out.push(hit);
             }
@@ -1282,7 +1311,7 @@ fn taken(
 ) -> Vec<(ModPath, String)> {
     let mut out = Vec::new();
     for (module, item) in refs {
-        let items = &modules[&module].items;
+        let items = modules[&module].items();
         if item == "*" {
             let all: BTreeSet<&str> = items.keys().map(String::as_str).collect();
             for n in named(text, names, &all) {
@@ -1323,11 +1352,10 @@ struct Target<'c> {
 }
 
 impl<'c> Target<'c> {
-    fn read(modules: &Modules<'c>) -> Self {
-        Target {
-            modules: modules.clone(),
-            reach: imported(modules),
-        }
+    /// All that decides what the imports of its modules reach: where each is and its text.
+    fn said(modules: &Modules) -> Option<String> {
+        let each = modules.iter().map(|(at, m)| (at, m.digest.to_string()));
+        serde_json::to_string(&each.collect::<Vec<_>>()).ok()
     }
 
     /// Whether it was read from the modules given, each at the same path.
@@ -1381,7 +1409,7 @@ fn imported(modules: &Modules) -> BTreeMap<ModPath, Sources> {
     for place in &places {
         let module = place.module;
         let imported: BTreeSet<&str> = place.imports.iter().map(|(_, i)| i.as_str()).collect();
-        for (name, spans) in &module.items {
+        for (name, spans) in module.items() {
             let key = (place.at.clone(), name.clone());
             let text = spans
                 .iter()
@@ -1395,7 +1423,7 @@ fn imported(modules: &Modules) -> BTreeMap<ModPath, Sources> {
                 out.extend(taken(hits, &text, &refs, modules));
             }
             let others: BTreeSet<&str> = module
-                .items
+                .items()
                 .keys()
                 .map(String::as_str)
                 .filter(|n| n != name)
@@ -1491,22 +1519,45 @@ pub(crate) fn reach_of<'c>(
             }
         }
     }
-    let targets = read_once(
-        &mut held.targets,
-        targets.into_iter().collect(),
-        Target::holds,
-        |modules| Ok(Target::read(modules)),
-    )?;
-    let mut reach: BTreeMap<&str, Sources> = modules
+    let targets: Vec<(String, Modules)> = targets.into_iter().collect();
+    // Kept as its entries: a path in a target is no name JSON gives a key.
+    let told = held.parts.of_each(&targets, Target::said, |name, modules| {
+        let same = held.targets.get(name).filter(|had| had.holds(modules));
+        let reach = same.map_or_else(|| imported(modules), |had| had.reach.clone());
+        Some(reach.into_iter().collect::<Vec<(ModPath, Sources)>>())
+    });
+    let mut told: HashMap<String, Vec<(ModPath, Sources)>> = told.into_iter().collect();
+    for (name, modules) in targets {
+        let reach = told.remove(&name).unwrap_or_default();
+        if held
+            .targets
+            .get(&name)
+            .is_some_and(|had| had.holds(&modules))
+        {
+            continue;
+        }
+        let target = Target {
+            modules,
+            reach: reach.into_iter().collect(),
+        };
+        held.targets.insert(name, Arc::new(target));
+    }
+    let asked: Vec<(String, Arc<Module>)> = modules
         .iter()
-        .map(|(path, module)| (path.as_str(), module.own))
+        .map(|(path, module)| (path.clone(), Arc::clone(module)))
         .collect();
+    let own = held.parts.of_each(
+        &asked,
+        |module| Some(module.digest.to_string()),
+        |_, module| Some(module.own()),
+    );
+    let mut reach: BTreeMap<String, Sources> = own.into_iter().collect();
     for (path, target, at) in &spots {
-        *reach.entry(path).or_default() |= targets[target].reach[at];
+        *reach.entry(path.to_string()).or_default() |= held.targets[target].reach[at];
     }
     Ok(reach
         .into_iter()
-        .map(|(path, sources)| (path.to_string(), source_names(sources)))
+        .map(|(path, sources)| (path, source_names(sources)))
         .collect())
 }
 
@@ -1699,7 +1750,7 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
         Ok(before) => before,
         Err(e) => return failed(e),
     };
-    let mut held = Held::default();
+    let mut held = Held::of(cx);
     let here = match Reached::of(corpus, &mut held) {
         Ok(here) => here,
         Err(e) => return failed(format!("this tree: {e}")),
@@ -3255,6 +3306,59 @@ mod tests {
         assert!(!Arc::ptr_eq(&modules[DIAL], &held.modules[DIAL]));
         let root = "crates/a/tests/it/main.rs";
         assert!(!Arc::ptr_eq(&targets[root], &held.targets[root]));
+    }
+
+    /// Red when another run is told of a module or a target what a reading of it does not give, or
+    /// reads again one whose texts stand.
+    #[test]
+    fn deterministic_test_layer_tells_a_run_what_another_read() {
+        const DIAL: &str = "crates/a/tests/it/dial.rs";
+        const HEARS: &str = "crates/a/tests/it/hears.rs";
+        const ALONE: &str = "crates/a/tests/alone.rs";
+        let tree = |dial: &'static str| {
+            Corpus::in_memory([
+                ("crates/a/Cargo.toml", "[package]\n"),
+                ("crates/a/tests/it/main.rs", "mod dial;\nmod hears;\n"),
+                (DIAL, dial),
+                (
+                    HEARS,
+                    "use super::dial::dial;\n\nfn t() {\n    dial();\n}\n",
+                ),
+                (ALONE, "fn t() {\n    std::thread::spawn(f);\n}\n"),
+            ])
+        };
+        let socket = tree("pub fn dial() {\n    std::net::UdpSocket::bind;\n}\n");
+        let quiet = tree("pub fn dial() {}\n");
+        let dir = wz_corpus::scratch::TempDir::new("wz-test-layer-").expect("a directory");
+        let kept = crate::counts::OfFiles::at(dir.path.clone());
+        let anew = || Held {
+            parts: kept.parts("g"),
+            ..Held::default()
+        };
+        // Whether a run read the module's items, and what its own text reaches.
+        let read = |held: &Held, path: &str| {
+            let module = &held.modules[path];
+            (module.items.get().is_some(), module.own.get().is_some())
+        };
+        for (corpus, hears) in [(&socket, &["socket"][..]), (&quiet, &[])] {
+            let fresh = Reached::of(corpus, &mut Held::default()).expect("read alone");
+            assert_eq!(fresh.reach[HEARS], hears);
+            let made = Reached::of(corpus, &mut anew()).expect("read and kept");
+            assert_eq!(made.reach, fresh.reach);
+            let mut held = anew();
+            let told = Reached::of(corpus, &mut held).expect("told");
+            assert_eq!(told.reach, fresh.reach);
+            for path in [DIAL, HEARS, ALONE] {
+                assert_eq!(read(&held, path), (false, false), "{path}");
+            }
+        }
+        let mut held = anew();
+        let moved = tree("pub fn dial() {\n    std::process::Command::new;\n}\n");
+        let moved = Reached::of(&moved, &mut held).expect("one module moved");
+        assert_eq!(moved.reach[HEARS], ["process"]);
+        assert_eq!(read(&held, DIAL), (true, true));
+        assert_eq!(read(&held, HEARS), (true, false));
+        assert_eq!(read(&held, ALONE), (false, false));
     }
 
     #[test]

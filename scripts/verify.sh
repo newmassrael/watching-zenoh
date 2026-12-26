@@ -3,11 +3,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # verify.sh -- the measured verification of the cooperative engine's crates (docs/verification.md):
-# line and branch coverage, the thread and address sanitizers and the Miri interpreter, each over
-# the tests of the units scripts/lib/verify_plan.py resolves: the crates in the feature sets the
-# package builds give them.
+# the thread and address sanitizers and the Miri interpreter, each over the tests of the units
+# scripts/lib/verify_plan.py resolves: the crates in the feature sets the package builds give them.
+# Its line and branch coverage, over the same plan, is a program of its own, whose header says why.
 #
-#   bash scripts/verify.sh coverage                 the units' tests instrumented; the merged export
 #   bash scripts/verify.sh tsan tests [UNIT...] [-- TEST...]
 #                                                   the units' tests under ThreadSanitizer
 #   bash scripts/verify.sh tsan programs            the C programs under ThreadSanitizer
@@ -42,8 +41,8 @@
 # bx places is given it and its call and kept verdict are keyed by it: one it did not pass ran the
 # default model and answered for the other. The run prints the flags it judged under.
 #
-# Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
-# deploy/coverage_floor.json (scripts/wz-verify.sh coverage_floor_gate).
+# Layers Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these. Vcov runs the coverage's program and
+# then holds its export to deploy/coverage_floor.json.
 #
 # Every lane builds with the nightly crates/wz-fuzz/rust-toolchain.toml pins: branch coverage, the
 # sanitizers, -Zbuild-std and the interpreter are a nightly's alone, and one pinned nightly serves
@@ -75,90 +74,6 @@ source "$here/lib/verify-units.sh"
 usage() {
     sed -n '/^#   bash/,/^#$/{/^#$/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2
     exit 2
-}
-
-coverage() {
-    toolchain llvm-tools
-    local tools
-    tools="$(rustc "+$channel" --print sysroot)/lib/rustlib/$host/bin"
-    if [[ ! -x "$tools/llvm-profdata" || ! -x "$tools/llvm-cov" ]]; then
-        echo "verify.sh: no llvm-profdata or llvm-cov in $tools (the llvm-tools component)" >&2
-        exit 2
-    fi
-    read_units coverage provision
-    local home="$out_home/coverage" target_dir="$build_home/coverage"
-    rm -rf "$home"
-    mkdir -p "$home/profiles"
-    # Branch regions need the nightly's option; the legacy mangling is what the gate's list of
-    # uncovered functions reads back into paths.
-    local -x RUSTFLAGS="-Cinstrument-coverage -Zcoverage-options=branch -Csymbol-mangling-version=legacy -Zunstable-options"
-    local -x LLVM_PROFILE_FILE
-    local line id crate cargo_args test_args unit_env harness least report listed export_to="$home/export.json"
-    local -a ca=() ue=() objects=() profiles=() object_args=() built=() left=()
-    for line in "${unit_lines[@]}"; do
-        IFS='|' read -r id crate cargo_args test_args unit_env harness least <<<"$line"
-        test_args="$test_args${harness:+ $harness}"
-        read -r -a ca <<<"$cargo_args"
-        # What the unit's build is run with besides its arguments (`Unit.env`, the library's limits).
-        read -r -a ue <<<"$unit_env"
-        report="$home/build-$id-$crate.json"
-        # A unit's profiles in a directory of its own, so those of one that failed are left out whole.
-        LLVM_PROFILE_FILE="$home/profiles/$id-$crate/%m-%p.profraw"
-        # The unit's test executables, from cargo's own report of the build the run below reuses.
-        if ! (cd "$repo_root/crates" && env "${ue[@]}" cargo "+$channel" test --locked --no-run \
-            --message-format=json-render-diagnostics --target "$host" --target-dir "$target_dir" \
-            -p "$crate" "${ca[@]}") >"$report"; then
-            echo "verify.sh: FAIL coverage $id $crate -- the build failed" >&2
-            left+=("$id/$crate")
-            continue
-        fi
-        if ! listed="$(python3 "$plan_py" --executables "$report")"; then
-            left+=("$id/$crate")
-            continue
-        fi
-        if ! run_unit "$home/test-$id-$crate.log" "coverage $id $crate" "$crate" "$cargo_args" "$test_args" "$least" \
-            env "${ue[@]}" cargo "+$channel" test --locked --target "$host" --target-dir "$target_dir"; then
-            left+=("$id/$crate")
-            continue
-        fi
-        mapfile -t built <<<"$listed"
-        objects+=("${built[@]}")
-        shopt -s nullglob
-        profiles+=("$home/profiles/$id-$crate"/*.profraw)
-        shopt -u nullglob
-    done
-    # What the units that passed reach is a measurement all the same: it is exported under another
-    # name, which the lane's floor is never judged by, and its rows are printed to fill the table by.
-    if ((${#left[@]})); then
-        echo "verify.sh: FAIL coverage -- ${#left[@]} of ${#unit_lines[@]} unit(s) did not pass:" "${left[@]}" >&2
-        if ((${#objects[@]} == 0)); then
-            echo "verify.sh: coverage -- no unit passed, so no export is written" >&2
-            return 1
-        fi
-        export_to="$home/export-passed.json"
-    fi
-    if ((${#profiles[@]} == 0)); then
-        echo "verify.sh: FAIL coverage -- the tests wrote no profile" >&2
-        return 1
-    fi
-    "$tools/llvm-profdata" merge -sparse "${profiles[@]}" -o "$home/merged.profdata"
-    mapfile -t objects < <(printf '%s\n' "${objects[@]}" | sort -u)
-    object_args=("${objects[0]}")
-    for line in "${objects[@]:1}"; do
-        object_args+=(-object "$line")
-    done
-    # The sources of other trees (the registry, the toolchain, the vendored SCE, generated code
-    # under a target directory) are left out here; the gate keeps each measured crate's own.
-    "$tools/llvm-cov" export -format=text -skip-expansions -instr-profile="$home/merged.profdata" \
-        -ignore-filename-regex='(/\.cargo/|/\.rustup/|^/rustc/|/vendor/|/target/)' \
-        "${object_args[@]}" >"$export_to"
-    echo "verify.sh: coverage -- $((${#unit_lines[@]} - ${#left[@]})) unit(s) of ${#unit_lines[@]}," \
-        "${#objects[@]} test executable(s), ${#profiles[@]} profile(s); export $export_to"
-    if ((${#left[@]})); then
-        (cd "$repo_root" && plain bash scripts/wz-verify.sh coverage_floor_gate --fill "$export_to") \
-            | tee "$home/rows-passed.txt" || true
-        return 1
-    fi
 }
 
 # The C programs of verify_plan.py --programs, each built against the library made with the
@@ -298,7 +213,6 @@ sanitized() {
 }
 
 case "${1:-}" in
-    coverage) coverage ;;
     tsan | asan)
         (($# >= 2)) || usage
         sanitized "$@"

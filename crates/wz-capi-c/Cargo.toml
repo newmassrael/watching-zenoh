@@ -529,11 +529,12 @@ queryable = [
 ]
 # The liveliness token and subscriber, which the engine declares through the port. zenoh's
 # session tells its own subscribers its own tokens, which the engine carries as
-# `liveliness-to-self`.
+# `liveliness-to-self`, and tells a key once however many hold it (`liveliness-by-key`).
 liveliness = [
     "wz-capi-port/liveliness",
     "wz-capi-coop?/liveliness",
     "wz-capi-coop?/liveliness-to-self",
+    "wz-capi-coop?/liveliness-by-key",
 ]
 # The snapshot get of the liveliness plane; it is a query, which the engine asks through the
 # port. zenoh's session answers it with its own tokens too.

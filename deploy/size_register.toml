@@ -1004,6 +1004,10 @@ path = "docs/size/steps/tables-at-open.md"
 about = "ALLOC-open: the tables' memory at the open and at no other moment, the on-use form retired (replacement ALLOC-open)"
 
 [[document]]
+path = "docs/size/steps/chain-in-place.md"
+about = "A4: the chain of a token's retraction read in its codec's own read, its cost and what pays it back"
+
+[[document]]
 path = "docs/size/steps/one-declaration-take.md"
 about = "ODT: a program's declaration in one body and one take of its session, its cells and its steps (replacement ODT)"
 

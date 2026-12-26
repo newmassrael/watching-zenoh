@@ -1199,18 +1199,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "consolidation-numbering": {
-              "description": "How the Request of a get numbers the consolidation mode its asker states.",
-              "enum": [
-                "none-at-zero",
-                "auto-at-zero"
-              ],
-              "default": "none-at-zero",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "liveliness-interest-qos": {
               "description": "Whether the Interest of a liveliness subscriber carries the QoS extension.",
               "enum": [

@@ -1236,7 +1236,7 @@ impl QueryReply {
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
                 attachment: attachment.map(|attachment| attachment.to_vec()),
-                source_info: source_info.map(crate::sample::SourceRef::to_info),
+                source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: parts.ts_stack.cloned(),
@@ -5922,7 +5922,7 @@ mod tests {
                     b"v",
                     None,
                     (&ts_cb).into(),
-                    Some(si_cb.view()),
+                    Some(&si_cb),
                 ))
                 .unwrap();
         })
@@ -5970,7 +5970,7 @@ mod tests {
         let si_cb = si.clone();
         let mut reg = QueryableRegistry::new();
         reg.register("demo/data", move |_q, responder| {
-            let _ = responder.send(AnswerParts::del_sourced(Some(si_cb.view())));
+            let _ = responder.send(AnswerParts::del_sourced(Some(&si_cb)));
         })
         .expect("no quota is stated on this table");
         let mut replies = KeptReplies::new();
@@ -6121,7 +6121,7 @@ mod tests {
                 .send(AnswerParts::keyed_del_sourced(
                     "demo/data",
                     (&ts_cb).into(),
-                    Some(si_cb.view()),
+                    Some(&si_cb),
                 ))
                 .unwrap();
         })

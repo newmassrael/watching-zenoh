@@ -42,9 +42,30 @@ holder.
 | KI-1 (landed, 98fd073e542) | one dictionary a process, known by its list | a dictionary for each session |
 | KI-2 (landed, bb552e4492a) | the last holder lets go of it, its rows taken at once | the reference the process kept |
 | KI-3 (landed, 01ea6b82028) | an entry read by its place | the search of a link that remembers |
-| KI-4 (this) | the one block, its place in the pico library | `Arc<KeyIds>` and `SharedKeyIds`, the text, rows and order of their own, the weak reference of the live dictionary |
-| KI-5 | the rows in the order of (length, bytes), and the text between two values stepped over where it is the row before's | the order by bytes, a member's name read again in each row |
+| KI-4 (landed, 94bc0e7570c) | the one block, its place in the pico library | `Arc<KeyIds>` and `SharedKeyIds`, the text, rows and order of their own, the weak reference of the live dictionary |
+| KI-5 (this) | the rows in the order of (length, bytes) | the order by bytes, the look at the last key |
+| KEY (this) | a row's key judged a word at a time | the walk for a fault's place in a list with none |
+| OD-10 (this) | the text between two values stepped over where it is the row before's | a member's name read again in each row |
 | RL-10's step on KI-4 | a document known whole | the second session's reading of its document |
+
+What KI-5 and OD-10 rest on:
+
+- One body reads the order by key, `key_rank`, for the placing and the search alike, and nothing
+  hands it out: `iter` is in the order of the ids, and the build's own table (`static_key_ids`)
+  is found by its probe. So the order is changed in that body alone.
+- A row's text before a value ends where the value begins, past every space and comment. What the
+  reader knows after a value is then the same for a row stepped over and one read: which members
+  were stated. A row whose text differs anywhere, or a value of which is refused, is read again
+  from its `{` token by token, so no refusal is the shorter way's own.
+- A row's key is judged by `is_canon`, which reads a word at a time; `validate_keyexpr`, which
+  reads a byte at a time to say where a fault is, is asked for a list with a fault alone. Tests
+  hold both to the canonizer's answer over every text of seven bytes of the six that matter.
+- Neither takes memory a session keeps. The last row's shape is 112 bytes of the reader's frame.
+
+| instructions, a dictionary of 24 | before | after |
+|---|---:|---:|
+| a key's place found once | 347 **M** | 170 **E** |
+| the 24 rows read | 1,808 a row **E** | 1,680 a row **E** |
 
 ## 4. Whether the cells win
 

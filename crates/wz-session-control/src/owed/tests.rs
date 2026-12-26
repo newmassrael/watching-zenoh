@@ -52,7 +52,7 @@ const FACE: ToldFace = ToldFace::of(FaceLink::UNNAMED);
 /// of their links took.
 fn owe(tables: &mut Tables, row: DeclaredRow) {
     let up = tables.up_faces();
-    tables.owe_declared(row, &up);
+    tables.owe(Owed::Declared(row), &up);
 }
 
 /// An empty value at zero bytes in memory of its own, never a value on a stack: tables that hold

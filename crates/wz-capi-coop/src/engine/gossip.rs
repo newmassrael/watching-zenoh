@@ -760,7 +760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's next turn; one to a face that is not up is owed no more.
     #[cfg(wz_told_at_once)]
     pub(super) fn carry_lists(&self) {
-        let _ = self.planned(|core, legs| {
+        let _ = self.planned_with(None, |core, legs| {
             let Some(gossip) = core
                 .engine
                 .gossip

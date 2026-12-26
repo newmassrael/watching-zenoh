@@ -1,8 +1,16 @@
-// SCE-MAP: transport_message:27 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 3d858945b3b79e7d3274ad3208c042b385531f3ee8fc32f8a98714dee66e1dfc
+// source: transport_message.scxml
+// SCE-MAP: transport_message.scxml:27 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x3d858945b3b79e7d;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -7674,8 +7682,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportMessageWalk {
 
 impl<'f, H: TransportMessageHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportMessageWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportMessageView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportMessageView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -7875,9 +7883,27 @@ impl<'a> TransportMessageView<'a> {
             4u8 => _out.body = TransportMessageViewVariant::CodecZenohTransportKeepAlive(TransportKeepAliveView::read_with(cursor, _hook)),
             #[cfg(not(feature = "codec-keep-alive"))]
             4u8 => cursor.fail(CodecError::VariantArmNotBuilt),
-            5u8 => _out.body = TransportMessageViewVariant::CodecZenohTransportFrameHeader(TransportFrameHeaderView::read_with(cursor, _hook)),
+            5u8 => {
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, TransportMessageViewVariant::CodecZenohTransportFrameHeader(_)) {
+                    _out.body = TransportMessageViewVariant::CodecZenohTransportFrameHeader(TransportFrameHeaderView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let TransportMessageViewVariant::CodecZenohTransportFrameHeader(_b) = &mut _out.body {
+                    TransportFrameHeaderView::read_into_with(cursor, _b, _hook);
+                }
+            }
             #[cfg(feature = "codec-fragment")]
-            6u8 => _out.body = TransportMessageViewVariant::CodecZenohTransportFragmentHeader(TransportFragmentHeaderView::read_with(cursor, _hook)),
+            6u8 => {
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, TransportMessageViewVariant::CodecZenohTransportFragmentHeader(_)) {
+                    _out.body = TransportMessageViewVariant::CodecZenohTransportFragmentHeader(TransportFragmentHeaderView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let TransportMessageViewVariant::CodecZenohTransportFragmentHeader(_b) = &mut _out.body {
+                    TransportFragmentHeaderView::read_into_with(cursor, _b, _hook);
+                }
+            }
             #[cfg(not(feature = "codec-fragment"))]
             6u8 => cursor.fail(CodecError::VariantArmNotBuilt),
             #[cfg(feature = "codec-join")]
@@ -8281,6 +8307,13 @@ impl<'f> TransportMessageRecords<'f> {
         self.0.verdict()
     }
 
+    /// The ordinal of the `<sce:refuse>` that refused a tag of a record read,
+    /// or of the body of an entry of its chains (docs/adr/0100 §2.2); `None`
+    /// where no rule refused one.
+    pub const fn refused_rule(&self) -> Option<u8> {
+        self.0.refused_rule()
+    }
+
     /// The next record, of the arm its tag names; `None` at the end of the
     /// bytes, at a tag no arm names and once a record was refused.
     // A record borrows the sequence it was read from, which `Iterator::next`
@@ -8345,8 +8378,10 @@ impl<'f> TransportMessageRecords<'f> {
 
 /// What a read of a frame of `TransportMessage` hands the arm its tag names to
 /// (docs/adr/0202): one method per arm, handed the arm's view, read whole, and
-/// the hook each chain entry of it was shown to. What the method answers is
-/// what [`TransportMessageView::dispatch_with`] answers.
+/// the hook each chain entry of it was shown to, which
+/// [`TransportMessageView::dispatch_by`] shows as a `JudgedBy` of the admission
+/// it reads by. What the method answers is what
+/// [`TransportMessageView::dispatch_with`] answers.
 #[allow(dead_code)]
 pub trait TransportMessageVisitor<'f, H = ()> {
     /// What each method answers.
@@ -8470,6 +8505,17 @@ impl<'a> TransportMessageView<'a> {
                 Ok(visitor.other(TransportMessageUnknownTag(other), view, hook))
             }
         }
+    }
+
+    /// [`Self::dispatch_with`] by `admission`, a type the caller names
+    /// (docs/adr/0202, amendment of 2026-12-25): the chains of the arm are
+    /// judged by the set the admission states, whatever set `cursor` carries,
+    /// and it carries its own again after the read. The arm is read with `hook`
+    /// shown as a `JudgedBy` of the admission, as `SceCursor::read_frame_by`
+    /// shows it, and the arm's method is handed the hook so shown, so what the
+    /// method reads further with it is walked by the same admission.
+    pub fn dispatch_by<'f, 'h, S: ::sce_forge_runtime::codec::Admission, H: ?Sized + TransportMessageHook<'f>, V: TransportMessageVisitor<'f, ::sce_forge_runtime::codec::JudgedBy<'h, S, H>>>(admission: S, cursor: &mut SceCursor<'f>, hook: &'h mut H, visitor: &mut V) -> Result<V::Out, CodecError> {
+        cursor.judged_by(admission, hook, |cursor, hook| Self::dispatch_with(cursor, hook, visitor))
     }
 }
 

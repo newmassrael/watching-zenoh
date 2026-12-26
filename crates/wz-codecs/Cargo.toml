@@ -60,6 +60,9 @@ alloc = ["sce-forge-runtime/alloc", "sce-portable-bytes/alloc"]
 # participant built without shared memory. wz-session-core's `transport-shm`
 # turns it on.
 shm = []
+# A zero byte after each text of the encodings' id table, which a C door hands out as a string where it
+# lies (wz-capi-pico's `encoding-parts`). Off by default: a build with no such door has no byte of it.
+encoding-names-ended = []
 codec-init-body = []
 codec-open-body = []
 # R311c — `codec-close` gates the SCXML codegen + `pub mod close` and
@@ -259,13 +262,17 @@ sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", d
 # R3009 — the chain is gone. The SCE pin of that round dropped the toolchain
 # from the forge runtime's build script, so this crate no longer pulls
 # `sce-build` (hence libxml2) into the build graph, and the old clause is true
-# for the reason it always gave. The two names now live only in the `xtask`
-# workspace.
+# for the reason it always gave. The two names now live only in SCE's own
+# workspace, where the generator is built.
 
 [dev-dependencies]
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
 wz-test-panics = { path = "../wz-test-panics" }
+
+# Why a value of this crate stands, for each that upstream has none like (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+encoding-names-ended = "use: A program reads the MIME type of an encoding as a C string where the library keeps it, with no copy and no length to carry."
 
 [lints]
 workspace = true

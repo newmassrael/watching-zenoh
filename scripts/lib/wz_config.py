@@ -447,13 +447,31 @@ def _decl_kept(text: str) -> bytes:
     return pickle.dumps(read_decl_toml(text), pickle.HIGHEST_PROTOCOL)
 
 
+#: The declarations this process found nothing wrong with, by their text: the ABIs whose lib.rs each was held to
+#: (`rider_findings`, the one rule that reads beside the declaration), and what those held.
+_JUDGED: collections.OrderedDict[str, tuple[list[str], dict[str, str]]] = collections.OrderedDict()
+JUDGED_KEPT = 4
+
+
 def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
     """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
-    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
-    data = pickle.loads(_decl_kept(path.read_text(encoding="utf-8")))
+    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set. A declaration that passed is
+    judged again only once its text or what it was held to is another."""
+    text = path.read_text(encoding="utf-8")
+    data = pickle.loads(_decl_kept(text))
     if validate is None:
         validate = not os.environ.get(UNJUDGED_ENV)
-    return decl_of(data) if validate else decl_shape(data)
+    if not validate:
+        return decl_shape(data)
+    held = _JUDGED.get(text)
+    if held is None or abi_lib_sources(held[0]) != held[1]:
+        decl = decl_of(data)
+        abis = sorted({abi for cap in data["capability"] if "rides_on_any" in cap for abi in cap["abis"]})
+        _JUDGED[text] = (abis, abi_lib_sources(abis))
+        if len(_JUDGED) > JUDGED_KEPT:
+            _JUDGED.popitem(last=False)
+        return decl
+    return decl_shape(data)
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
@@ -5689,11 +5707,11 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "each domain bundle of the facade",
             {bundle: bundle for bundle in bundles}),
         "zenoh-examples": (
-            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the cooperative arm of the Rust examples",
-             "# builds it (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
+            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the Rust examples build it over the family",
+             "# (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
              "# `--resolve-stand-in-env` gives that build (C1cn)."),
-            "the family's zenoh as the Rust examples build it on an engine its default does not name",
-            {"coop": ",".join(z8_upstream_suite.examples_zenoh_features("coop"))}),
+            "the family's zenoh as the Rust examples build it",
+            {"wz": ",".join(z8_upstream_suite.examples_zenoh_features())}),
     }
     # A set with no form is left out, not written empty: a lane that reads it fails on a set the
     # tables do not hold (`row_table.forms`), where an empty one would build nothing and pass.
@@ -8387,7 +8405,8 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
     for pol in pols:
         out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
     out += ["}", "", "impl SnapshotField {",
-            "    /// The policy's id, then each value's after a NUL: its part of `POLICY_NAMES`.",
+            "    /// The policy's id, then each value's after a byte of its length: its part of",
+            "    /// `POLICY_NAMES`.",
             "    pub(crate) const fn names(self) -> &'static str {",
             "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
             "    }", "",
@@ -8515,9 +8534,10 @@ def statable_names_rust(pols: list[dict]) -> list[str]:
     statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     return ["",
             "/// The names of every policy a profile or a document may state, whether or not the build",
-            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
-            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
-            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            "/// carries its capability: its id, then each of its values after a byte of its length, as",
+            "/// its value type keeps them (`NAMES`). What a profile the build declares may state for a",
+            "/// build that has the policy (`crate::profile_table::check_when_built`); read as the build",
+            "/// compiles."
             ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
                                   [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
@@ -8961,10 +8981,11 @@ def rust_domain_keeping(pol: dict, index: str, carrier: str | None) -> list[str]
 
 
 def rust_policy_names(pid: str, values: list[str]) -> list[str]:
-    """`const NAMES`, the policy's id and then each of its values after a NUL, the text its row
-    of the table keeps its names in; as rustfmt lays it out: on one line when it fits, else the
-    literal on a line of its own."""
-    literal = '"' + "\\0".join(rust_word(word)[1:-1] for word in [pid, *values]) + '"'
+    """`const NAMES`, the policy's id and then each of its values after a byte of its length, the
+    text its row of the table keeps its names in; as rustfmt lays it out: on one line when it fits,
+    else the literal on a line of its own."""
+    named = "".join(f"\\x{len(value.encode()):02x}{rust_word(value)[1:-1]}" for value in values)
+    literal = f'"{rust_word(pid)[1:-1]}{named}"'
     one = f"    const NAMES: &'static str = {literal};"
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
@@ -10083,6 +10104,11 @@ def tool_table_text(text: str, name: str) -> str | None:
     return None
 
 
+def tool_table_part(name: str) -> str:
+    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
+    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
+
+
 def tool_entry(text: str, name: str) -> dict | None:
     """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
     the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
@@ -10114,7 +10140,7 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
+    entry = tool_entry(decl_toml.read_part(BX_TOML, tool_table_part(tool)), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
@@ -10583,11 +10609,11 @@ def stand_in_domain_findings(decl: dict, abi: str, carries: set[str], env: dict[
 
 def stand_in_builds() -> list[tuple[str, str, list[str]]]:
     """The builds a lane resolves with `--resolve-stand-in-env`, as (ABI, crate, features): the
-    family's zenoh of the cooperative arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
+    family's zenoh of the wz arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
     with the features its examples package builds (`z8_upstream_suite.examples_zenoh_features`)."""
     import z8_upstream_suite
 
-    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features("coop"))]
+    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features())]
 
 
 def stand_in_build_findings(decl: dict) -> list[str]:
@@ -12603,7 +12629,7 @@ def cmd_selftest() -> int:
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
-               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "coop").split(","))]
+               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "wz").split(","))]
                == stand_in_builds())
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
@@ -14229,10 +14255,10 @@ Close early.
            and "impl PolicyValue for EagerFlush {" in rpolicies
            and "    const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];\n" in rpolicies
            and '    const IDS: &\'static [&\'static str] = &["off", "on"];\n' in rpolicies
-           and '    const NAMES: &\'static str = "eager-flush\\0off\\0on";\n' in rpolicies
+           and '    const NAMES: &\'static str = "eager-flush\\x03off\\x02on";\n' in rpolicies
            and rust_policy_names("p" * 60, ["v" * 20, "w" * 20])
            == ["    const NAMES: &'static str =",
-               '        "' + "p" * 60 + "\\0" + "v" * 20 + "\\0" + "w" * 20 + '";']
+               '        "' + "p" * 60 + "\\x14" + "v" * 20 + "\\x14" + "w" * 20 + '";']
            and "    const DOMAIN: Domain<Self> = Domain::from_stated(\n        &[\n"
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF"),\n'
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
@@ -15140,13 +15166,11 @@ Close early.
            "keeps none, without its defaults",
            ("y", "g") in fixture_on(["named"]) and ("y", "default") not in fixture_on(["named"]))
     coop_examples = features_turned_on("wz-zenoh", ["", "engine-coop", "transport_tcp", "transport_udp"])
-    expect("the family's zenoh on the cooperative engine does not carry what only its tokio "
-           "engine's crate turns on, through a weak edge of its transports; its default does",
+    expect("the family's zenoh does not carry a feature of the session core that none of its "
+           "crates turns on, and carries what its own manifest does",
            (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask") not in coop_examples
            and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "tls-material-at-link") not in coop_examples
-           and (SESSION_CORE, "original-zenoh") in coop_examples
-           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask")
-           in features_turned_on("wz-zenoh", ["", "default"]))
+           and (SESSION_CORE, "original-zenoh") in coop_examples)
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
     expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
            "session core, with what the entry turns on",
@@ -16194,6 +16218,33 @@ Close early.
                {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
            and any("never one it brings" in f for f in rider_findings(
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
+    # Red when a declaration that passed is taken at its old verdict though it, or the source it was held to, is
+    # another; or when one that did not change is judged at each load.
+    judged_anew: list[int] = []
+    judge_of, pico_manifest = validate_decl, MANIFESTS["pico"]
+    with tempfile.TemporaryDirectory(prefix="wz-config-judged-") as tmp:
+        crate, there = pathlib.Path(tmp) / "crate", pathlib.Path(tmp) / "wz-config.toml"
+        (crate / "src").mkdir(parents=True)
+
+        def load_of(text: str, lib: str) -> str:
+            there.write_text(text, encoding="utf-8")
+            (crate / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+            try:
+                return "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
+            except DeclarationRefused:
+                return "refused"
+
+        try:
+            MANIFESTS["pico"] = crate / "Cargo.toml"
+            globals()["validate_decl"] = lambda *args: judged_anew.append(1) or judge_of(*args)
+            loads = [(load_of(text, lib), len(judged_anew)) for text, lib in (
+                (riding, gated), (riding, gated), (riding, "mod m;\n"), (riding, "mod m;\n"), (riding, gated),
+                (riding.replace('rides_on_any = ["a"]', 'rides_on_any = ["z"]'), gated))]
+        finally:
+            MANIFESTS["pico"] = pico_manifest
+            globals()["validate_decl"] = judge_of
+    expect("a declaration that passed is judged again once it or the source it was held to is another, and no sooner",
+           loads == [("b", 1), ("b", 1), ("refused", 2), ("refused", 3), ("b", 3), ("refused", 4)])
     riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:
@@ -16505,6 +16556,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a tool of the form of platform tables is the Linux platform's, read as the shorthand's",
            tool_entry(tabled, "kconfiglib") == entry and tool_entry(tabled, "cmake") is None
            and bx_tools(read_decl_toml(tool_table_text(tabled, "zig") or "")) == {"zig": {"path": "z"}})
+    # Red where a run that reads one tool's table sees another table than the whole file's reader does, or is asked
+    # again for a change to a table beside it.
+    expect("the part of bx.toml that is a tool's table reads as the table in the whole file, in either form",
+           all(tool_table_text(decl_toml.part_of_text(text, tool_table_part(name)), name) == tool_table_text(text, name)
+               for text in (fleet, tabled, *([] if bx_text is None else [bx_text]))
+               for name in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL, "zig", "cmake")))
+    expect("and is the same text where another table changed",
+           decl_toml.part_of_text(tabled.replace('path = "z"', 'path = "y"'), tool_table_part("kconfiglib"))
+           == decl_toml.part_of_text(tabled, tool_table_part("kconfiglib")) != "")
     expect("the tool tables of a read bx.toml are the shorthand's top level or the Linux platform's",
            bx_tools({"tools": {"a": {}}}) == {"a": {}}
            and bx_tools({"platform": {"linux": {"tools": {"b": {}}}, "windows": {"tools": {"c": {}}}}}) == {"b": {}}
@@ -16800,19 +16860,18 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    _run_here("--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop")
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
-            # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
-            # default moved to that engine, transports and all (`parity_stand_in_env`), under this
-            # environment. Red when it states a policy of code that build does not carry: Cargo takes
+            # The wz arm of pico-compare's Rust examples builds the family's zenoh at its default,
+            # transports and all (`parity_stand_in_env`), under this environment. Red when it states a policy of code that build does not carry: Cargo takes
             # no weak edge (`x?/f`) into a crate the build leaves out, and a default stated outside
             # the build's domain stops it (`default_is_allowed` of the generated module).
             import z8_upstream_suite
 
-            examples_coop = z8_upstream_suite.examples_zenoh_features("coop")
-            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_coop))
-            expect("the cooperative examples arm is stated no policy whose code its build does not carry",
+            examples_feats = z8_upstream_suite.examples_zenoh_features()
+            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_feats))
+            expect("the examples' wz arm is stated no policy whose code its build does not carry",
                    "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
                    and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
-            examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
+            examples_carries = stand_in_session_core("wz-zenoh", examples_feats, "zenoh")
             over_read = examples_carries | {"keyexpr-declare-on-interest", "scout-wildcard-ask", "tls-material-at-link"}
             over_findings = stand_in_domain_findings(
                 decl, "core", examples_carries,

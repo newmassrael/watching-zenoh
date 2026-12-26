@@ -1,8 +1,16 @@
-// SCE-MAP: ext_zint:19 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 759ac6cf86d95d6cf854f0be7c870f8efa844d3f47318c24a09565c9bc2b4354
+// source: ext_zint.scxml
+// SCE-MAP: ext_zint.scxml:19 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x759ac6cf86d95d6c;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -53,7 +61,7 @@ unsafe impl ::sce_forge_runtime::table::TableType for ExtZint {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x759ac6cf86d95d6c,
                 codec: "ext_zint",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: "" },
             },
@@ -420,7 +428,7 @@ unsafe impl ::sce_forge_runtime::table::TableType for ExtZintParts {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x759ac6cf86d95d6c,
                 codec: "ext_zint",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -521,14 +529,15 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtZintWalk {
 
 impl<'f, H: ExtZintHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtZintWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtZintView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ExtZintView::read_into_with(_r, _out, _h);
     }
 }
 
-/// How the scan of a chain of `ExtZint` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `ExtZint` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct ExtZintHeldWalk;
 
@@ -548,8 +557,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtZintHeldWalk {
 
 impl<'f, H: ExtZintHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtZintHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtZintView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = ExtZintView::read_with_inline(_r, _h);
     }
 }
 

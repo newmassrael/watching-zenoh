@@ -115,7 +115,8 @@ const ANSWERS: [(SendWithoutLink, Result<usize, FanoutError>); 2] = [
 /// on it. It dials its router again rather than end with its link, and answers a put no link sent
 /// as `unsent` says.
 fn session_of(sim: &Sim, unsent: SendWithoutLink) -> (StandIn, EngineHold<IpEngine>, Declared) {
-    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    // No catch-all: a build that answers Interests would tell it, and it opens every filter.
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let config = sim
         .config()
         .dial(vec![format!("tcp/{STAND_IN_AT}")])
@@ -169,6 +170,11 @@ fn session_of(sim: &Sim, unsent: SendWithoutLink) -> (StandIn, EngineHold<IpEngi
             "CONTROL: the publisher's put is sent while the link is up"
         );
     }
+    assert_eq!(
+        engine.put_plain_filtered(unheard, b"held back", &params),
+        FilteredPut::Suppressed,
+        "CONTROL: nobody subscribes to the other publisher's key"
+    );
     let declared = Declared {
         subscriber,
         publisher,

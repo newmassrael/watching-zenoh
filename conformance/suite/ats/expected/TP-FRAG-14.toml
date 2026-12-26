@@ -23,6 +23,7 @@ sources = [
 ]
 
 [faults]
+DropsUnderWay = "fail"
 TakesRepeated = "fail"
 DropsFragments = "fail"
 GivesNoSample = "fail"

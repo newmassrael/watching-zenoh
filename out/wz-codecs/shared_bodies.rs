@@ -1,3 +1,37 @@
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 19edb8b2c7dfc41f8041559ff7080be9442bdff5e45ce40297e11feeccf2a181
+// source: decl_final.scxml
+// source: decl_kexpr.scxml
+// source: decl_queryable.scxml
+// source: decl_subscriber.scxml
+// source: decl_token.scxml
+// source: declare.scxml
+// source: err.scxml
+// source: ext_envelope.scxml
+// source: interest.scxml
+// source: msg_del.scxml
+// source: msg_put.scxml
+// source: oam.scxml
+// source: push.scxml
+// source: query.scxml
+// source: reply.scxml
+// source: request.scxml
+// source: response.scxml
+// source: response_final.scxml
+// source: scouting_hello.scxml
+// source: scouting_scout.scxml
+// source: transport_close.scxml
+// source: transport_fragment_header.scxml
+// source: transport_frame_header.scxml
+// source: transport_init.scxml
+// source: transport_join.scxml
+// source: transport_keep_alive.scxml
+// source: transport_oam.scxml
+// source: transport_open.scxml
+// source: undecl_kexpr.scxml
+// source: undecl_queryable.scxml
+// source: undecl_subscriber.scxml
+// source: undecl_token.scxml
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Do not edit — regenerate from the source SCXML files.
 //
@@ -123,17 +157,16 @@ impl ::sce_forge_runtime::codec::ChainTables for SetChains {
             ::sce_forge_runtime::codec::Span::range(4, 1),
         ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(2, 1),
     ];
-    const PLACES: &'static [u8] = &::sce_forge_runtime::codec::places_of::<32>(&[
-        &Self::ADMITS[Self::ADMIT_8EF318CAB46A01D7 as usize].kept_by_rank::<4>(&[(0x21, 0), (0x43, 1), (0x47, 2)]),
-        &Self::ADMITS[Self::ADMIT_2C3CD7285DA73A80 as usize].kept_by_rank::<2>(&[(0x41, 0), (0x42, 1)]),
-        &Self::ADMITS[Self::ADMIT_795F7C62931A8383 as usize].kept_by_rank::<4>(&[(0x41, 0), (0x43, 1), (0x45, 2)]),
+    const PLACES: &'static [u8] = &::sce_forge_runtime::codec::places_of::<31>(&[
+        &Self::ADMITS[Self::ADMIT_795F7C62931A8383 as usize].kept_by_rank::<4>(&[(0x43, 0), (0x45, 1)]),
         &Self::ADMITS[Self::ADMIT_A9D604339FF1D44B as usize].kept_by_rank::<4>(&[(0x21, 0), (0x47, 1)]),
+        &Self::ADMITS[Self::ADMIT_2C3CD7285DA73A80 as usize].kept_by_rank::<2>(&[(0x42, 0)]),
         &Self::ADMITS[Self::ADMIT_E7985DEEFBD9FB7E as usize].kept_by_rank::<1>(&[(0x31, 0)]),
         &Self::ADMITS[Self::ADMIT_4EB85A5500FD997A as usize].kept_by_rank::<7>(&[(0x21, 0), (0x34, 1), (0x47, 2)]),
+        &Self::ADMITS[Self::ADMIT_8EF318CAB46A01D7 as usize].kept_by_rank::<4>(&[(0x21, 0), (0x47, 1)]),
         &Self::ADMITS[Self::ADMIT_6E70C7A5983F78A0 as usize].by_rank::<3>(&[(0x12, 0)]),
-        &Self::ADMITS[Self::ADMIT_FDA2BA25135BC110 as usize].kept_by_rank::<1>(&[(0x5f, 0)]),
         &Self::ADMITS[Self::ADMIT_357F8A2C0447F00A as usize].kept_by_rank::<3>(&[(0x31, 0), (0x2, 1), (0x3, 2)]),
-        &Self::ADMITS[Self::ADMIT_6E70C7A5983F78A0 as usize].kept_by_rank::<3>(&[(0x41, 0), (0x43, 1)]),
+        &Self::ADMITS[Self::ADMIT_6E70C7A5983F78A0 as usize].kept_by_rank::<3>(&[(0x43, 0)]),
     ]);
 }
 
@@ -178,25 +211,23 @@ impl SetChains {
     /// The place of what a chain admits in the table of admissions.
     pub const ADMIT_FDA2BA25135BC110: u16 = 16;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_106E578B5F72C42E: u16 = 0;
+    pub const PLACES_14D14DE6D6CAF23C: u16 = 0;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_12C4EEE10B6FEB64: u16 = 4;
+    pub const PLACES_1D8D7EC64DC24FCF: u16 = 4;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_170EA7F5EAB774AF: u16 = 6;
+    pub const PLACES_1EBAB019EE5ECDF6: u16 = 8;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_1D8D7EC64DC24FCF: u16 = 10;
+    pub const PLACES_36CA7F5A679BF877: u16 = 10;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_36CA7F5A679BF877: u16 = 14;
+    pub const PLACES_5BCA5867EBC580FD: u16 = 11;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_5BCA5867EBC580FD: u16 = 15;
+    pub const PLACES_69242841368CD4B3: u16 = 18;
     /// Where a view's run of places starts in the table of places.
     pub const PLACES_8A61D116E100AEA0: u16 = 22;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_8A6EB8B7BFA21A93: u16 = 25;
+    pub const PLACES_9480111B3C2BA1E2: u16 = 25;
     /// Where a view's run of places starts in the table of places.
-    pub const PLACES_9480111B3C2BA1E2: u16 = 26;
-    /// Where a view's run of places starts in the table of places.
-    pub const PLACES_C3A93AFBCD16A816: u16 = 29;
+    pub const PLACES_F7E0AFC102D453A1: u16 = 28;
 }
 /// The hook of the body view of `responder_ext` of the chains of the set, read only in a
 /// build with a feature: asked for in that build, and nothing in another.
@@ -269,22 +300,84 @@ impl<'f, H: ?Sized + SetBodiesHook0<'f> + SetBodiesHook1<'f> + ::sce_forge_runti
 #[allow(dead_code)]
 pub enum SetBodies {}
 
+/// Where the views of the chains of the set keep the bodies they keep as
+/// their views (docs/adr/0180, D6, amendment of 2026-12-25): a borrow of the
+/// place of one, by the codec whose view it holds. One sum for every such
+/// view, so each hands the walk of its chain a keep of one type.
+#[cfg(any(feature = "codec-response", any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"), feature = "codec-declare"))]
+#[allow(dead_code)]
+pub enum SetBodiesKept<'n, 'f: 'n> {
+    #[cfg(feature = "codec-response")]
+    /// A body read by `responder_ext`.
+    ResponderExt(&'n mut ::sce_forge_runtime::codec::Maybe<<super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>),
+    #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+    /// A body read by `source_info_ext`.
+    SourceInfoExt(&'n mut ::sce_forge_runtime::codec::Maybe<<super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>),
+    #[cfg(feature = "codec-declare")]
+    /// A body read by `wire_expr_ext`.
+    WireExprExt(&'n mut ::sce_forge_runtime::codec::Maybe<<super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>),
+}
+
+#[cfg(any(feature = "codec-response", any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"), feature = "codec-declare"))]
+impl<'n, 'f: 'n> ::sce_forge_runtime::codec::KeptPlace for SetBodiesKept<'n, 'f> {
+    fn leave_none(&mut self) {
+        match self {
+            #[cfg(feature = "codec-response")]
+            Self::ResponderExt(at) => **at = ::sce_forge_runtime::codec::Maybe::none(),
+            #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+            Self::SourceInfoExt(at) => **at = ::sce_forge_runtime::codec::Maybe::none(),
+            #[cfg(feature = "codec-declare")]
+            Self::WireExprExt(at) => **at = ::sce_forge_runtime::codec::Maybe::none(),
+        }
+    }
+}
+
 impl ::sce_forge_runtime::codec::ChainBodies for SetBodies {
     const CODECS: &'static [&'static str] = &["responder_ext", "source_info_ext", "timestamp_ext", "wire_expr_ext"];
     const NUMBERS: &'static [u8] = &[1, ::sce_forge_runtime::codec::NO_PLACE, 3, ::sce_forge_runtime::codec::NO_PLACE, 1, ::sce_forge_runtime::codec::NO_PLACE, 1, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 1, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE, 2, 0, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE];
     const CHOSEN_BY_SETS: bool = false;
 
+    #[cfg(any(feature = "codec-response", any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"), feature = "codec-declare"))]
+    type Keeps<'n, 'f: 'n> = ::sce_forge_runtime::codec::KeptBodies<'n, SetBodiesKept<'n, 'f>>;
+    #[cfg(not(any(feature = "codec-response", any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"), feature = "codec-declare")))]
+    type Keeps<'n, 'f: 'n> = ();
+
     #[allow(unused_variables)]
     #[inline(always)]
-    fn judge(number: u8, reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) -> bool {
+    fn judge<'n, 'f: 'n>(
+        number: u8,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> bool {
         match number {
             #[cfg(feature = "codec-response")]
-            0 => ::sce_forge_runtime::codec::judge_known_body::<super::responder_ext::ResponderExtWalk>(reader),
+            0 => ::sce_forge_runtime::codec::judge_body_in_place::<super::responder_ext::ResponderExtWalk>(
+                reader,
+                match place {
+                    Some(SetBodiesKept::ResponderExt(at)) => Some(&mut **at),
+                    _ => None,
+                },
+                |reader, view| <<super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>::read_into_with(reader, view, &mut ()),
+            ),
             #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
-            1 => ::sce_forge_runtime::codec::judge_known_body::<super::source_info_ext::SourceInfoExtWalk>(reader),
+            1 => ::sce_forge_runtime::codec::judge_body_in_place::<super::source_info_ext::SourceInfoExtWalk>(
+                reader,
+                match place {
+                    Some(SetBodiesKept::SourceInfoExt(at)) => Some(&mut **at),
+                    _ => None,
+                },
+                |reader, view| <<super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>::read_into_with(reader, view, &mut ()),
+            ),
             2 => ::sce_forge_runtime::codec::judge_known_body::<super::timestamp_ext::TimestampExtWalk>(reader),
             #[cfg(feature = "codec-declare")]
-            3 => ::sce_forge_runtime::codec::judge_known_body::<super::wire_expr_ext::WireExprExtWalk>(reader),
+            3 => ::sce_forge_runtime::codec::judge_body_in_place::<super::wire_expr_ext::WireExprExtWalk>(
+                reader,
+                match place {
+                    Some(SetBodiesKept::WireExprExt(at)) => Some(&mut **at),
+                    _ => None,
+                },
+                |reader, view| <<super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>::read_into_with(reader, view, &mut ()),
+            ),
             _ => false,
         }
     }
@@ -295,26 +388,45 @@ impl<'f, H: ?Sized + SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesS
 
     #[allow(unused_variables)]
     #[inline(always)]
-    fn read(
+    fn read<'n>(
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         hook: &mut H,
         entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
         number: u8,
         body: &'f [u8],
         refuse_unread: bool,
-    ) -> Result<(), ::sce_forge_runtime::codec::Refusal> {
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> Result<(), ::sce_forge_runtime::codec::RefusedFor>
+    where
+        'f: 'n,
+    {
         match number {
             #[cfg(feature = "codec-response")]
             0 => ::sce_forge_runtime::codec::read_known_body::<super::responder_ext::ResponderExtWalk>(body, refuse_unread)
-                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+                .map(|view| {
+                    ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body);
+                    if let Some(SetBodiesKept::ResponderExt(at)) = place {
+                        at.set(view);
+                    }
+                }),
             #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
             1 => ::sce_forge_runtime::codec::read_known_body::<super::source_info_ext::SourceInfoExtWalk>(body, refuse_unread)
-                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+                .map(|view| {
+                    ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body);
+                    if let Some(SetBodiesKept::SourceInfoExt(at)) = place {
+                        at.set(view);
+                    }
+                }),
             2 => ::sce_forge_runtime::codec::read_known_body::<super::timestamp_ext::TimestampExtWalk>(body, refuse_unread)
                 .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
             #[cfg(feature = "codec-declare")]
             3 => ::sce_forge_runtime::codec::read_known_body::<super::wire_expr_ext::WireExprExtWalk>(body, refuse_unread)
-                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+                .map(|view| {
+                    ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body);
+                    if let Some(SetBodiesKept::WireExprExt(at)) = place {
+                        at.set(view);
+                    }
+                }),
             _ => Ok(()),
         }
     }

@@ -207,8 +207,6 @@ Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
 for the scenarios of the examples bridge (`examples`); each part compiles the family once.
-Layer Z8c, the same rows on the cooperative engine, is the same shards and has no part for the
-examples.
 
 Layer C1bzr is the fifth, and the first parted by what its parts read (`INPUT_PARTED`). Run
 whole it documents some 1,900 reduced configurations, about 19,000 s, which the night shards.
@@ -1607,7 +1605,6 @@ def selftest() -> int:
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
-    assert PARTED_LANES["Z8c"][0] == "WZ_Z8C_PART", PARTED_LANES
     assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
     assert PARTED_LANES["C1bz"][0] == "WZ_C1BZ_PART", PARTED_LANES
     cases += 1
@@ -1887,6 +1884,9 @@ def selftest() -> int:
             ("the two registrations will FAIL on\n  this host\n" + failed + "error[E1]: this\n" + failed + "error[E2]: later\n" + over, "error[E1]: this"),
             ("the two registrations will FAIL on\n  this host\n" + failed + failed.replace("p:t", "q:t") + over, "nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)"),
             ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nerror[E1]: later\n" + over, "error[E1]: later"),
+            # Red if a leg whose tests were ended is told by what a test before it let through.
+            ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 124)\nFAIL: ended, having stood still, in t::a\nthread 't::b' (7) panicked at its line:\n"
+             "no row\ntest t::b - should panic ... ok\n" + over, "FAIL: ended, having stood still, in t::a"),
             ("nondefault-tests: FAIL -- p:t [p:t:1]\n  no test ran\nrunning 0 tests\n" + over, "nondefault-tests: FAIL -- p:t [p:t:1] no test ran"),
             (began + "error[E0432]: no such import\n  --> its place\nerror: could not compile\n" + ended,
              "leg a: error[E0432]: no such import --> its place"),

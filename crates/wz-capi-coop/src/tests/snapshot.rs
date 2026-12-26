@@ -199,7 +199,7 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+                liveliness_to_self: to_self.then_some(crate::LivelinessToSelf::EachToken),
                 ..config
             }));
             let declare = |key: &str| {
@@ -237,6 +237,70 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
             let mut expected = own.to_vec();
             expected.push("demo/snap/peer");
             assert_eq!(keys(&leg), expected, "liveliness_to_self {to_self}");
+        }
+    });
+}
+
+/// A snapshot is handed a key the session itself and a peer both hold a token on once in a session
+/// told each token, whose own answer came first, and once from each in a session told of keys, as
+/// upstream's is. A token the session declared after the snapshot was asked answered nothing, so
+/// the peer's on its key is handed. Turned red by a peer's answer handed whatever the session
+/// answered (`replies::own_answered` answering `false`), by one dropped in a session told of keys,
+/// or by one dropped for a token of the session's the snapshot was not told.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_snapshot_is_handed_a_key_its_session_answered_once() {
+    each_seed(|seed| {
+        for (to_self, times) in [
+            (Some(crate::LivelinessToSelf::EachToken), 1),
+            #[cfg(feature = "liveliness-by-key")]
+            (Some(crate::LivelinessToSelf::EachKey), 2),
+            (None, 1),
+        ] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                liveliness_to_self: to_self,
+                ..config
+            }));
+            let declare = |key: &str| {
+                engine
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            };
+            declare("demo/snap/both");
+            router.send(Command::HoldToken(10, "demo/snap/both"));
+            router.send(Command::HoldToken(11, "demo/snap/later"));
+            sim.reads_until(&engine, "the router to hold its tokens", || {
+                router.seen(|s| s.held == 2)
+            });
+            let (_, leg) = ask(&engine, "demo/snap/**", 0, None);
+            declare("demo/snap/later");
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+            let handed = keys(&leg);
+            let of = |key: &str| handed.iter().filter(|handed| **handed == key).count();
+            assert_eq!(of("demo/snap/both"), times, "{to_self:?}: {handed:?}");
+            assert_eq!(of("demo/snap/later"), 1, "{to_self:?}: {handed:?}");
+            // Addressed to the router, which the session's own tokens do not answer, it is handed
+            // each of the router's whatever the session holds on their keys.
+            #[cfg(all(feature = "listen", feature = "get-to-peer"))]
+            {
+                let (_, leg) = ask_node(
+                    &engine,
+                    "demo/snap/**",
+                    SessionZid::from([super::ROUTER_ZID; 4]),
+                );
+                sim.reads_until(&engine, "the addressed snapshot to end", || {
+                    leg.lock().unwrap().ended
+                });
+                let handed = ["demo/snap/both", "demo/snap/later"];
+                assert_eq!(keys(&leg), handed, "{to_self:?}: addressed");
+            }
         }
     });
 }

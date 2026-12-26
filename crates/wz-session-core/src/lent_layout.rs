@@ -222,20 +222,43 @@ impl<'w> Layout<'w> {
         }));
     }
 
-    /// The body of an identity extension, a reply's responder, after its length: the nibble of the
-    /// zid's length, the zid and the entity's id (`[(zid_len - 1) << 4 | zid | VLE(eid)]`). The
-    /// length is counted from the parts first, so the body is laid out where it goes. The caller
-    /// has checked that `zid` is 1 to 16 bytes.
-    pub fn identity(&mut self, zid: &[u8], eid: u32) {
-        let eid = u64::from(eid);
-        self.vle(
-            len_of(zid.len())
-                .saturating_add(1)
-                .saturating_add(len_of(wz_codecs::vle::zint_len(eid))),
-        );
-        self.byte((zid.len() as u8).wrapping_sub(1).wrapping_shl(4));
-        self.bytes(zid);
-        self.vle(eid);
+    /// The body of an extension that names an entity, after its length: the nibble of the zid's
+    /// length, the zid and the numbers, a responder's entity id (`[eid]`) or a source's entity id
+    /// and its message's number ([`Self::source`]): `[(zid_len - 1) << 4 | zid | VLE(number)...]`.
+    /// The room is asked for once, for the longest body: a window with less left takes the body as
+    /// one store ([`Self::identity_apart`]). The caller has checked that `zid` is 1 to 16 bytes.
+    // Out of line where a source is written too: a replier's body and three messages' share it.
+    #[cfg_attr(
+        any(
+            feature = "pubsub-source-info",
+            feature = "query-source-info",
+            feature = "reply-source-info"
+        ),
+        inline(never)
+    )]
+    pub fn identity(&mut self, zid: &[u8], numbers: &[u32]) {
+        let Some(out) = self.rest.first_chunk_mut() else {
+            return self.identity_apart(zid, numbers);
+        };
+        let len = lay_identity(out, zid, numbers);
+        self.rest = core::mem::take(&mut self.rest)
+            .get_mut(len..)
+            .unwrap_or_default();
+    }
+
+    /// [`Self::identity`] laid apart and stored as one store, as [`Self::vle_apart`] does a VLE.
+    #[cold]
+    #[inline(never)]
+    fn identity_apart(&mut self, zid: &[u8], numbers: &[u32]) {
+        let mut out = [0; IDENTITY_ROOM];
+        let len = lay_identity(&mut out, zid, numbers);
+        self.bytes(out.get(..len).unwrap_or(&out));
+    }
+
+    /// The body of a source-info extension, after its length: the one writer of it.
+    #[cfg(feature = "storage-profile")]
+    pub fn source(&mut self, source: crate::source_info::SourceRef<'_>) {
+        self.identity(source.zid(), source.numbers());
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
@@ -389,6 +412,29 @@ impl<'e> Entry<'e> {
             },
         }
     }
+}
+
+/// The room [`lay_identity`] writes in: the length, the nibble, the longest zid and, for each of two
+/// numbers, the room of the one encoder.
+const IDENTITY_ROOM: usize = 2 + crate::session_zid::ZID_MAX + 2 * wz_codecs::vle::VLE_LEN;
+
+/// The length and the body [`Layout::identity`] says, at the front of `out`, and how many bytes they
+/// are. The body is laid first: at most 27 bytes, so its length is the one byte before it.
+#[inline(never)]
+fn lay_identity(out: &mut [u8; IDENTITY_ROOM], zid: &[u8], numbers: &[u32]) -> usize {
+    let mut end: usize = 2;
+    if let Some(into) = out.get_mut(end..end.saturating_add(zid.len())) {
+        into.copy_from_slice(zid);
+        end = end.saturating_add(zid.len());
+    }
+    for number in numbers {
+        if let Some(into) = out.get_mut(end..).and_then(<[u8]>::first_chunk_mut) {
+            end = end.saturating_add(wz_codecs::vle::encode_zint_out(into, u64::from(*number)));
+        }
+    }
+    out[0] = (end as u8).wrapping_sub(1);
+    out[1] = (zid.len() as u8).wrapping_sub(1).wrapping_shl(4);
+    end
 }
 
 /// A length as the VLE that writes it.
@@ -721,18 +767,46 @@ mod tests {
     /// one, or a length counted short of the number's VLE.
     #[test]
     fn an_identity_body_is_its_length_its_nibble_its_zid_and_its_numbers() {
-        let (responder, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], 0x5150));
+        let (responder, len) = each_way(|out| out.identity(&[0xa1, 0xa2, 0xa3], &[0x5150]));
         assert_eq!(
             responder[..len],
             [7, 0x20, 0xa1, 0xa2, 0xa3, 0xd0, 0xa2, 0x01]
         );
-        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], u32::MAX));
+        let (responder, len) = each_way(|out| out.identity(&[7u8; 16], &[u32::MAX]));
         assert_eq!(len, 1 + 1 + 16 + 5);
         assert_eq!(responder[..2], [22, 0xf0]);
         assert_eq!(responder[18..len], [0xff, 0xff, 0xff, 0xff, 0x0f]);
         for eid in [0, 0x7f, 0x80, 0x3fff, 0x4000, u32::MAX] {
-            let (body, len) = each_way(|out| out.identity(&[7], eid));
+            let (body, len) = each_way(|out| out.identity(&[7], &[eid]));
             assert_eq!(usize::from(body[0]), len - 1, "{eid:#x}");
+        }
+    }
+
+    /// A window with room for the longest identity takes the bytes the exact window takes, for a
+    /// zid of each length and one number or two, with what lies behind the body left as it was and
+    /// the next store right after it; one a byte short takes none of it. Turned red by an end
+    /// counted without the second number, a length that counts itself, or a body laid apart whose
+    /// first bytes reach a window it does not fit.
+    #[test]
+    fn an_identity_is_the_same_bytes_in_a_long_window_and_in_the_exact_one() {
+        let zid: [u8; 16] = core::array::from_fn(|at| at as u8 + 1);
+        for zid in (1..=zid.len()).map(|len| &zid[..len]) {
+            for numbers in [&[300][..], &[u32::MAX, 0], &[0, u32::MAX], &[7, 0x4000]] {
+                let (exact, len) = each_way(|out| out.identity(zid, numbers));
+                let mut long = [0xee; 64];
+                let mut out = Layout::window(&mut long);
+                out.identity(zid, numbers);
+                out.byte(0x5a);
+                assert_eq!(out.stored(), Ok(len + 1), "{zid:x?} {numbers:x?}");
+                assert_eq!(long[..len], exact[..len], "{zid:x?} {numbers:x?}");
+                assert_eq!(long[len], 0x5a, "{zid:x?} {numbers:x?}");
+                assert!(long[len + 1..].iter().all(|byte| *byte == 0xee));
+                let mut short = [0xee; 64];
+                let mut out = Layout::window(&mut short[..len - 1]);
+                out.identity(zid, numbers);
+                assert_eq!(out.stored(), Err(CodecError::BufferOverflow));
+                assert_eq!(short, [0xee; 64], "{zid:x?} {numbers:x?}");
+            }
         }
     }
 

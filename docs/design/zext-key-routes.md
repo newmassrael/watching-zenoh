@@ -297,7 +297,7 @@ read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind` and a `u
 out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u16`s.
 
 The `key-set` policy is honoured as the open resolved it, not as the build's default: the
-cooperative engine holds the catalogue (`CoopEngine::hold_key_set`, before its open) and the open
+cooperative engine holds the catalogue (`Prepared::hold_key_set`, before its open) and the open
 installs the gate the session's policy states on its tables, its own queryables' replies and each
 face's replies as the face comes up: open, or closed over the catalogue, or over no key where the
 program handed none. `z_open` refuses a set on a session whose `key-set` resolves open

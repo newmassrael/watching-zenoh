@@ -79,6 +79,7 @@ from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+# lane-digest: builds in . -- its probe is a package it writes over one of crates/
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The directory of the workspace's packages; the workspace's manifest and lock are the root's.

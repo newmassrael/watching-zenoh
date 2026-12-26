@@ -990,10 +990,15 @@ fn a_declaration_writes_no_leg_of_its_plan() {
 fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        for to_self in [true, false] {
+        for to_self in [
+            Some(crate::LivelinessToSelf::EachToken),
+            #[cfg(feature = "liveliness-by-key")]
+            Some(crate::LivelinessToSelf::EachKey),
+            None,
+        ] {
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+                liveliness_to_self: to_self,
                 ..config
             }));
             let token = |key: &str| {
@@ -1014,7 +1019,7 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
             let _elsewhere = token("other/self");
             engine.undeclare_entity(fresh);
 
-            let (told_live, told_history) = if to_self {
+            let (told_live, told_history) = if to_self.is_some() {
                 (
                     vec![put("demo/self/fresh"), delete("demo/self/fresh")],
                     vec![
@@ -1026,11 +1031,11 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
             } else {
                 (Vec::new(), Vec::new())
             };
-            assert_eq!(*live.lock(), told_live, "liveliness_to_self {to_self}");
+            assert_eq!(*live.lock(), told_live, "liveliness_to_self {to_self:?}");
             assert_eq!(
                 *history.lock(),
                 told_history,
-                "liveliness_to_self {to_self}"
+                "liveliness_to_self {to_self:?}"
             );
         }
     });
@@ -1051,7 +1056,7 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-            liveliness_to_self: Some(crate::LivelinessToSelf),
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             ..config
         }));
         let token = |key: &str| {
@@ -1607,14 +1612,28 @@ mod searches {
     /// own tokens, is told to the subscriber once, in every order of the two declarations: read by
     /// its history where the token stood first, and as news where the subscriber did. The CONTROL is
     /// the probe, which stood before both. Turned red by news of an own token handed to a subscriber
-    /// declared since the token was (`Session::hand_own_token`).
+    /// declared since the token was (`Session::hand_own_token`), or by a history that reads an own
+    /// token declared since its subscriber (`registry::next_known_token`).
     #[cfg(feature = "liveliness-to-self")]
     #[test]
     fn an_own_token_declared_beside_a_subscriber_with_history_is_told_once() {
-        every_schedule(|sim| {
+        an_own_token_beside_a_history(crate::LivelinessToSelf::EachToken);
+    }
+
+    /// [`an_own_token_declared_beside_a_subscriber_with_history_is_told_once`] in a session told of
+    /// keys, whose history is read as the subscriber is declared.
+    #[cfg(feature = "liveliness-by-key")]
+    #[test]
+    fn an_own_key_declared_beside_a_subscriber_with_history_is_told_once() {
+        an_own_token_beside_a_history(crate::LivelinessToSelf::EachKey);
+    }
+
+    #[cfg(feature = "liveliness-to-self")]
+    fn an_own_token_beside_a_history(told: crate::LivelinessToSelf) {
+        every_schedule(move |sim| {
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                liveliness_to_self: Some(crate::LivelinessToSelf),
+                liveliness_to_self: Some(told),
                 ..config
             }));
             let (_probe, known) = subscribe(&engine, "demo/*", false);
