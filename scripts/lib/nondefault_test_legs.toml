@@ -12232,3 +12232,15 @@
 "zenoh:links:::cb9002a0 transport_tls" = ""
 "zenoh:links:::cb9002a0 transport_udp" = ""
 "zenoh:links:::cb9002a0 unstable" = ""
+
+# The lifecycle queries a node hosts (`session-lifecycle`), in the simulated world: the policy of a
+# declaration, and what a node answers a peer that proved no key. The door builds beside a link that
+# proves one (`transport_tls`). The filter names the policy's module and the engine's test module.
+"zenoh:session_lifecycle:::2a0ca16a" = "zenoh|hook|session_lifecycle::|"
+"zenoh:session_lifecycle:::2a0ca16a app-transport" = ""
+"zenoh:session_lifecycle:::2a0ca16a internal" = ""
+"zenoh:session_lifecycle:::2a0ca16a program-driver" = ""
+"zenoh:session_lifecycle:::2a0ca16a session-lifecycle" = ""
+"zenoh:session_lifecycle:::2a0ca16a time-base" = ""
+"zenoh:session_lifecycle:::2a0ca16a transport_tls" = ""
+"zenoh:session_lifecycle:::2a0ca16a unstable" = ""

@@ -47,6 +47,11 @@
 # `zenoh_family`, behind `any(api-compat-rust, zenoh-ext-advanced)`, a compound.
 "axis_reachable wz zenoh-ext-advanced" = ""
 
+# `zenoh-session-lifecycle` joins with its OFF_AXIS row: its one site, `ext::session_lifecycle`,
+# is inside `pub mod ext` behind `all(zenoh-session-lifecycle, any(api-compat-rust,
+# zenoh-engine-coop))`, nested and compound.
+"axis_reachable wz zenoh-session-lifecycle" = ""
+
 # `zenoh-storage-host` joins with its OFF_AXIS row: it gates the crate-root `storage_host`
 # re-export and the `ext::storage_host` module under a simple cfg.
 "axis_reachable wz zenoh-storage-host" = ""
@@ -384,6 +389,10 @@
 # `zenoh-ext-advanced` adds zenoh-ext to `zenoh_family` on the cooperative engine: the subtree
 # is the `zenoh-ext` crate's own, its items upstream's.
 "off_axis wz zenoh-ext-advanced" = ""
+
+# `zenoh-session-lifecycle` re-exports the zenoh crate's `session_lifecycle` module in
+# `ext::session_lifecycle`: the items are `zenoh`'s, whose row is where they are held.
+"off_axis wz zenoh-session-lifecycle" = ""
 
 # `zenoh-storage-host` re-exports the `wz-storage-host` crate whole and opens `ext::storage_host`,
 # a re-export of the `zenoh` crate's `storage-placement` door: the subtrees are those crates', whose
@@ -1596,6 +1605,7 @@
 "off_axis zenoh open-policies" = ""
 "off_axis zenoh plugins" = ""
 "off_axis zenoh program-driver" = ""
+"off_axis zenoh session-lifecycle" = ""
 "off_axis zenoh shared-memory" = ""
 "off_axis zenoh storage-placement" = ""
 "off_axis zenoh targeted-query" = ""
