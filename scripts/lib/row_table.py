@@ -149,16 +149,6 @@ once named the run each came from, and keeps the copy that says less.
     python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
                                                    merge three copies into A (above), a text
                                                    merge left with markers of N characters (7)
-    python3 scripts/lib/row_table.py --forms PATH... SET [BASE]
-                                                   the forms of SET (`forms`) in the tables
-                                                   PATH (each ends in `.toml`), one a line: the
-                                                   member, a tab, and its feature list
-    python3 scripts/lib/row_table.py --form PATH... SET MEMBER
-                                                   the feature list of one form (`form`)
-    python3 scripts/lib/row_table.py --hold PATH... SET MEMBER ACTUAL WHAT
-                                                   0 when the form's row says ACTUAL, else 1 and
-                                                   the sentence of `hold`, WHAT naming where
-                                                   ACTUAL was read
 """
 
 from __future__ import annotations
@@ -1423,6 +1413,35 @@ def selftest() -> int:
     expect("a derived row that the build contradicts names the derivation, not the row",
            regenerated is not None and "(d.toml:4)" in regenerated and "write the table again" in regenerated,
            regenerated)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import lane_forms
+    with tempfile.TemporaryDirectory(prefix="wz-row-table-forms-") as held:
+        first, second = pathlib.Path(held) / "a.toml", pathlib.Path(held) / "b.toml"
+        first.write_text(render(lane), encoding="utf-8")
+        second.write_text(render(derived), encoding="utf-8")
+
+        def ran(*words: str) -> tuple[int, str, str]:
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = lane_forms.main([words[0], str(first), str(second), *words[1:]] if words else [])
+            return code, out.getvalue(), err.getvalue()
+        # Red if the program a lane runs answers other than the reader, or drops a table it is given.
+        for what, words, answer in (
+                ("a set on its base", ("--forms", "s", "b"), "m\tx,y,z\nn\tx,y\n"),
+                ("a set of the second table", ("--forms", "d"), "x\tp,q\n"),
+                ("one form", ("--form", "s", "m"), "z\n"),
+                ("a row the build agrees with", ("--hold", "d", "x", "p,q", "the header"), "")):
+            expect(f"lane_forms.py answers {what}", ran(*words) == (0, answer, ""), ran(*words))
+        # Red if a lane that got no answer goes on to build the defaults: each refusal is a rc that is
+        # not 0, with nothing on the output a lane reads the features from.
+        for what, words, code, word in (
+                ("a set no table has", ("--forms", "t"), 1, "no set"),
+                ("a form the set lacks", ("--form", "s", "o"), 1, "no form 'o'"),
+                ("a member that is not given", ("--form", "s"), 1, "takes PATH... SET MEMBER"),
+                ("a row the build contradicts", ("--hold", "d", "x", "p", "the header"), 1, "is 'p'"),
+                ("a mode it does not have", ("--other", "s"), 2, "usage"),
+                ("no words", (), 2, "usage")):
+            got = ran(*words)
+            expect(f"lane_forms.py refuses {what}", got[:2] == (code, "") and word in got[2], got)
     replayed = replay(json.loads((ROOT / REPLAY).read_text(encoding="utf-8")))
     for line in replayed.mismatches:
         print(f"row_table selftest: replay {line}")
@@ -1441,9 +1460,6 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--new-legs", metavar="BASE..HEAD")
-    mode.add_argument("--forms", nargs="+", metavar="ARG", help="PATH... SET [BASE]")
-    mode.add_argument("--form", nargs="+", metavar="ARG", help="PATH... SET MEMBER")
-    mode.add_argument("--hold", nargs="+", metavar="ARG", help="PATH... SET MEMBER ACTUAL WHAT")
     mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
                       help="the ancestor's, our and their copy, and the table's path")
     parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
@@ -1460,34 +1476,6 @@ def main(argv: list[str]) -> int:
         if why:
             print(f"row_table: FAIL {why}", file=sys.stderr)
         return status
-    for mode_name, words, rest, usage in (
-            ("--forms", args.forms, (1, 2), "PATH... SET [BASE]"),
-            ("--form", args.form, (2,), "PATH... SET MEMBER"),
-            ("--hold", args.hold, (4,), "PATH... SET MEMBER ACTUAL WHAT")):
-        if not words:
-            continue
-        paths = list(itertools.takewhile(lambda word: word.endswith(".toml"), words))
-        tail = words[len(paths):]
-        if not paths or len(tail) not in rest:
-            print(f"row_table: FAIL {mode_name} takes {usage}", file=sys.stderr)
-            return 1
-        try:
-            texts = [(path, pathlib.Path(path).read_text(encoding="utf-8")) for path in paths]
-            tables = [parse(text) for _, text in texts]
-            if mode_name == "--forms":
-                for member, features in forms(tables, *tail):
-                    print(f"{member}\t{features}")
-            elif mode_name == "--form":
-                print(form(tables, *tail))
-            else:
-                why = hold(texts, *tail)
-                if why is not None:
-                    print(f"row_table: FAIL {why}", file=sys.stderr)
-                    return 1
-        except (OSError, ValueError) as err:
-            print(f"row_table: FAIL {' '.join(paths)}: {err}", file=sys.stderr)
-            return 1
-        return 0
     if args.new_legs:
         try:
             findings = range_findings(ROOT, args.new_legs)
