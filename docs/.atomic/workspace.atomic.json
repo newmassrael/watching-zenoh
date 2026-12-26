@@ -15196,6 +15196,125 @@
       "carry_forward_bullets": [
         "a change of the product is not told which expected failures of the live runs it closes; TP-FRAG-11 alone still expects one of wz's libraries for zenoh's APIs"
       ]
+    },
+    "Round 7998": {
+      "decision_summary": "TP-JOIN-2 ends in a verdict on an implementation that leaves its group at a Join it refuses. zenoh-pico's read of a Join of another batch size answers an error (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `Couldn't accept peer because distant node is incompatible config wise.`), and its read task then clears the transport and opens it again (`vendor/zenoh-pico/src/transport/multicast/read.c` @ `return _zp_multicast_failed_result(ztm, executor);`). The case sent the Join it asks about, a Push, a Join of the implementation's own parameters and another Push at one instant, so where the implementation had not read the first before the last was sent, all four went with the socket it let go of, and no sample came: no verdict, on a host short of cores. A member of a group announces itself again and again, and so does the lower tester now: the second Join and its Push are sent again each second until a sample comes or the case's time ends. What is asked is the same: the first sample indicated is that of the second Push, never that of the first.",
+      "changes_bullets": [
+        "conformance/suite/ats/components/tp_join_2_lt.scxml: the member's Join and Push are sent again each second until a sample comes",
+        "conformance/suite/purposes/transport.toml: the purpose says so",
+        "the suite's made member has a fault that leaves its group for half a second at a Join it refuses, on which the case passes"
+      ],
+      "verification_bullets": [
+        "the made implementation's runs of every case and the catalog's: 67 tests pass, among them TP-JOIN-2 on a member that leaves its group at the Join it refuses",
+        "the 4 tests of the kept records pass, so what the case sends first is what it sent",
+        "the cases of the suite on zenoh-pico and on wz's library for its API, live in a network namespace: TP-JOIN-2 passes on both; the run was red by TP-FRAG-14 and TP-FRAG-17 alone, whose expectation another change sets right",
+        "clippy of the run crate with all targets, no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh-pico loses its other members and its declarations for a while at any Join of other sizes on its group: the suite does not ask of it, as no statement of the base forbids it"
+      ]
+    },
+    "Round 7999": {
+      "decision_summary": "An encoding made of a text is written where the program holds it, with no call on the way. z_encoding_from_substr finds the end of the name, looks the name up at its one place in the table, and writes the handle word and a schema of up to 32 bytes itself; a name the table does not hold whole, or a longer schema, is one body out of line that the door ends in. An encoding is read as its parts in one reading of its handle word, and a program's shorter struct is a body of its own. A name's length lies in the six bits its start leaves free in the table's entry, so a name is found by one entry and the table is no byte longer. The counts at e9f28af64ac were 278 against 262 for encoding-text and 164 against 154 for encoding-parts; the instructions of this tip are not measured yet.",
+      "changes_bullets": [
+        "wz-capi-pico: z_encoding_from_substr keeps a text in place; store_text is the way of any other",
+        "wz-capi-pico: the parts of an encoding are read by one reading of its handle word",
+        "wz-codecs: id_of_name and id_begun_by part the look-up of a whole name from that of a name's start; the names' table holds each length in its start's spare bits",
+        "Deleted: the null written before every encoding made of a text, the first reading of the handle in split_of",
+        "docs/size/steps/encoding-in-place.md section 8 and the register's row ET-4"
+      ],
+      "verification_bullets": [
+        "wz-codecs, encoding_ids and packed_names: 5 passed; wz-capi-pico with encoding-parts, publisher-metadata and publication-options, encoding, owned_rows and sized: 70 passed",
+        "wz-session-core, encoding_hint, all features: 12 passed, on the tip before main was merged in and the names' table changed",
+        "clippy with -D warnings: wz-codecs all features, wz-capi-pico default and with encoding-parts, all targets",
+        "The static gates and the landing preflight pass",
+        "size of the image nostd: +96 bytes, all of them text, RAM +0; the other three images were not read when this was written",
+        "not measured: the instructions of encoding-text and encoding-parts at this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the measuring lane reads encoding-text (at most 261) and encoding-parts (at most 153), the drop of the encoding among them"
+      ]
+    },
+    "Round 8000": {
+      "decision_summary": "One row of the conformance suite's table of verdicts expected wz's zenoh and zenoh-c libraries to fail on a defect they no longer have.\nThe table states what each library does now, so the row follows the fix.",
+      "changes_bullets": [
+        "TP-FRAG-11, whose Fragments are of two priorities and stand between each other, is expected to pass on wz-zenoh and wz-zenoh-c. The reason that named them is gone.",
+        "Its record on wz-zenoh-c is of a run that passed. The one on zenoh-c, kept while neither recorded library passed, is deleted."
+      ],
+      "verification_bullets": [
+        "The live run of every case on the six libraries passed TP-FRAG-11 on the four that select it.",
+        "The records replay to the table: 4 passed. The suite's own tests: 165 passed.",
+        "No Rust source changed. Windows and the image sizes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-FRAG-18 on wz-pico and TP-REQ-6 and TP-REQ-7 on wz-zenoh-c stay inconclusive. None of the three is a defect of the library."
+      ]
+    },
+    "Round 8001": {
+      "decision_summary": "A build of the session core with every feature no longer compiled: the marks of the channels whose last chain has not left whole took the state each send reads and writes past the one line it is held to. The field was kept where it is, since moving it before the line adds eight bytes to every place whose tail had room for it. The four bytes it needed came out of the count of what a batch's loss loses, where a word was kept for one bit: whether the message being written is data. The assertion is unchanged.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: BatchLoss::writes (u32) is writes_data (bool)"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-session-core with every feature and with none named: rc 0",
+        "cargo check of wz-capi-coop with every feature: rc 0",
+        "cargo clippy of wz-session-core with every feature and target: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8002": {
+      "decision_summary": "A size assertion of the session core that fails only with every feature on entered main. A landing that changes the core was compiled in two builds of it: the library that ships, which turns on 132 of its 274 features, and the core with none. The fields that broke the assertion stand under two features neither has, and the widest build made after a landing leaves one of the two off as well. The build before a landing is now the core with every feature on, in the place of the one with none, so a landing waits for no more builds than before. The build with none is kept and moves behind the landing, where every turn asks for it once what it is made of moved: it finds an item left without a use, which the build with every use on cannot say.",
+      "changes_bullets": [
+        "scripts/lib/land_compiles.py: the core with every feature (compile:wz-session-core.all) is asked for before a landing, its features read from the manifest; the core with none is a build of the set that no range asks for.",
+        "scripts/lib/postsubmit_forms.py: the turn after a landing asks for the core with none beside the widest build, without the widest's wait.",
+        ".githooks/pre-push, bx.toml, docs/agent-reference.md: the words say which build is before the landing and which after."
+      ],
+      "verification_bullets": [
+        "land_compiles.py --selftest (49 cases) and postsubmit_forms.py --selftest (313 cases): exit 0.",
+        "cargo check of the core with every feature, on f5e56ddd5e9, a tree before the assertion broke: exit 0, 32.6 processor seconds, 1.7 GB. The build with none was measured at 17 to 22 processor seconds.",
+        "The fourteen static gates and the four gates of tools/wz-verify a lane runs: exit 0. The landing preflight's --tip: exit 0.",
+        "Not run: the set itself in the queue. The next landing that changes the core is its first."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8003": {
+      "decision_summary": "A landing broke a lane at noon and nothing asked it again: the set that goes round the other lanes took the longest unjudged first, 152 of them never judged, so the lane stood behind all of these, and one turn stood for over five hours on parts of one lane that take over an hour each. Half of a turn's places now go to the lanes that were answered once and moved since, those that gate a landing by their declaration first and then the one longest unanswered; the other half is taken as before, so none waits without end. The units of over an hour have a set of their own, each asked a day after its last answer, so they hold no turn of the others. An order by how short a lane is was tried over the replayed landings of a day and was worse than the order it was to replace: nearly every landing moves nearly every lane, so the same short lanes were asked again and the median lane waited 26 hours, against 18 in the order taken.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: plan_rest gives half of its places to the answered lanes that moved; LONG names the units of over an hour, which plan_long and --plan-long judge as the set postsubmit-long.",
+        "bx.toml: the set postsubmit-long, and its name among those judged after a landing.",
+        "docs/verdicts-in-the-fleet.md, docs/agent-reference.md: what a turn of the two sets takes."
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest (323 cases): exit 0.",
+        "A replay of the landings of 2026-12-25 22:00 to 2026-12-26 22:36, repeated over ten days and read from the sixth, 8 places a turn, a lane's time that of its hosted step: a turn lasts at most 2.1 hours where it lasted 9.6, and the median lane is answered 18 hours after it moved where it was 25, the worst 21 where it was 32. It is a model: what moves a lane is read from the packages it names, and the wait for a machine is the one of two turns.",
+        "The fourteen static gates and the four gates of tools/wz-verify a lane runs: exit 0. The landing preflight's --tip: exit 0.",
+        "Not run: the set in the queue. The first turn after the landing is its first."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
