@@ -21,8 +21,8 @@ of its own and ends, and that process submits the item once the result is kept. 
 
 ## What is asked
 
-`bx --land-preview` (`land_preflight.previewed`): the commit put on main and derived by the integrator's own functions,
-each result kept for it by what the action read. 0 submits the item; 1 is what the queue would return it for, and 2
+`land_preflight.previewed`: the landing's own actions run on the commit put on main, each result kept for the
+integrator by what the action read. 0 submits the item; 1 is what the queue would return it for, and 2
 no answer, and neither submits. The item's gates were asked before this and are not asked again: a main that moved
 since is the integrator's to judge, as it is for an item that waits in the queue.
 
@@ -305,9 +305,11 @@ def selftest() -> int:
         fx.commit({"scripts/lib/queue_forms.py": "import pathlib, sys\nassert sys.argv[1:] == ['--start']\npathlib.Path('compiled').touch()\n"})
         commits = [fx.commit({"a": f"{n}\n"}) for n in range(9)]
         at, kept, bx = home(root), tools / "submitted", tools / "bx"
+        at.mkdir()
+        (at / "k.on").write_text(f"{commits[0]} gen\n", encoding="utf-8")
         # bx: a preview waits while the file `hold` is there and ends as `preview` says; a submission as `land` says.
         bx.write_text(f'#!/bin/sh\ncd {tools}\necho "$*" >>ran\ncase "$1" in\n'
-                      '--land-preview) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
+                      '--actions) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
                       '--land) [ ! -f slow ] || sleep 1; cat item; exit "$(cat land)" ;;\n*) exit 2 ;;\nesac\n', encoding="utf-8")
         bx.chmod(0o755)
 
@@ -339,7 +341,7 @@ def selftest() -> int:
                 return cancelled(at, commit), words.getvalue()
 
         says()
-        asks = [f"--land-preview {commits[0]} --onto {preflight.TARGET}", f"--land {commits[0]} --submit --land-after id3"]
+        asks = ["--actions -- gen", f"--land {commits[0]} --submit --land-after id3"]
         rc, words = asked(commits[0], after=("id3",))
         # Red when the item is submitted before its preview ended, or not at all.
         expect("an item whose result is kept is submitted in the same call", rc == EXIT_OK and words == "item 9 id9\n"
@@ -358,7 +360,7 @@ def selftest() -> int:
         rc, words = waited(commits[1])
         # Red when somebody has to come back for the item to be submitted, or a second call submits it twice.
         expect("it submits the item itself once made, and once", again[0] == EXIT_RUNS and rc == EXIT_OK and words == "item 9 id9\n"
-               and [ln.split()[0] for ln in ran()] == ["--land-preview", "--land"], (again, rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions", "--land"], (again, rc, words, ran()))
 
         # Red when the forms of an item submitted so are compiled by nobody.
         expect("and has the queue's tip compiled, by the tree it came from", until(lambda: (root / "compiled").exists()))
@@ -383,7 +385,7 @@ def selftest() -> int:
         ended(at, named(commits[6], False), None)
         # Red when a lane that asks before anybody lands its commit lands it.
         expect("a lane's making submits nothing", rc == EXIT_OK and "is being made apart" in words
-               and [ln.split()[0] for ln in ran()] == ["--land-preview"], (rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
         expect("and is no answer to a wait for its submission", told(at, commits[6]) == EXIT_UNKNOWN)
         keep(at, commits[6], {"v": 1, "commit": commits[6], "state": MAKING, "at": time.time(), "said": []})
         rc, words = waited(commits[6])
@@ -406,7 +408,7 @@ def selftest() -> int:
         rc, words = waited(commits[7])
         # Red when what a person was told is not submitted is submitted once made.
         expect("and is not submitted when it ends", rc == EXIT_NOT and "cancelled" in words
-               and [ln.split()[0] for ln in ran()] == ["--land-preview"], (rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
         rc, words = asked(commits[7])
         # Red when a cancel outlives the wish for it.
         expect("submitted again it is an item", rc == EXIT_OK and words == "item 9 id9\n", (rc, words))

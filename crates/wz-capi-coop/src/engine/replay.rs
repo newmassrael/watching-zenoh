@@ -112,6 +112,8 @@ use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside};
 #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
 use wz_session_core::session_tables::told::ToldFace;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+use wz_session_core::session_tables::told::ToldPasses;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
 use wz_session_core::session_tables::told::{Telling, ToldOn};
@@ -2697,15 +2699,6 @@ impl MemberAsk<'_> {
         }
     }
 
-    /// Whether it asks for the entities a group is told as `what`.
-    fn names(&self, what: GroupDeclaration) -> bool {
-        match what {
-            GroupDeclaration::Subscriber => self.subscribers,
-            GroupDeclaration::Queryable { .. } => self.queryables,
-            GroupDeclaration::Token => self.tokens,
-        }
-    }
-
     /// Whether `key` meets the key it asks about.
     fn meets(&self, key: &str) -> bool {
         self.key
@@ -2778,9 +2771,10 @@ wz_session_core::thin_fn_mut! {
 
 /// Answer an Interest from the session's tables through `to`, which goes where `reach` says: the
 /// one walk of what a peer is told of the rows that stand (`SessionTables::next_declared`), from
-/// the place `from`, the key expressions first, since an entity's answer may name one, then the entities one kind after
-/// another, each row `to` reaches handed to it in that order, then its end; the write filters'
-/// Interests answer none. So an answer and a face's replay reach the wire in one order, as
+/// the place `from`, over the tables `asked` names alone: the key expressions first, since an
+/// entity's answer may name one, then the entities one kind after another, each row `to` reaches
+/// handed to it in that order, then its end. The write filters' Interests answer none, so no ask
+/// names them. So an answer and a face's replay reach the wire in one order, as
 /// zenoh-pico's answer and its push to a new peer do. An entity numbered `made_from` or later was
 /// declared after the Interest was read and is passed over: the answer tells what the session held
 /// when it read the Interest, as a whole answer written there does, and the FUTURE half of the
@@ -2794,19 +2788,20 @@ fn answer_interest<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     reach: AnswerReach,
     mut to: InterestAnswer<'_>,
+    asked: ToldPasses,
     from: usize,
     made_from: Option<EntityId>,
 ) -> Option<usize> {
-    use wz_session_core::session_tables::told::ToldTable;
     let mut at = from;
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
         let found = tables.next_declared(
             &mut at,
+            asked,
             |on| reach.reaches(on.links()),
             Telling::AsMade,
-            |table, _| table != ToldTable::Filters,
+            |_, _| true,
             &mut said,
         );
         if found.is_none() {
@@ -2881,7 +2876,13 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     };
     let reach = AnswerReach::Group(answering.row);
     let to = InterestAnswer::over(&mut answer, MemberAnswer::step);
-    match answer_interest(tables, reach, to, progress.from, progress.made_from) {
+    let tells_keyexprs = asked.keyexprs && answering.told.declares_keyexprs();
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Keyexprs, tells_keyexprs)
+        .with(DeclaredTable::Subscribers, asked.subscribers)
+        .with(DeclaredTable::Queryables, asked.queryables)
+        .with(DeclaredTable::Tokens, asked.tokens);
+    match answer_interest(tables, reach, to, read, progress.from, progress.made_from) {
         Some(from) => {
             progress.from = from;
             false
@@ -2938,10 +2939,9 @@ impl MemberAnswer<'_, '_> {
 
     fn keyexpr(&mut self, id: ExprId, key: &str) {
         let form = self.answering.form.get();
-        let asks = self.asked.keyexprs && self.answering.told.declares_keyexprs();
         // A keyexpr the wire cannot carry is answered with nothing, as it was announced
         // (`Self::reply`).
-        let asked = core::num::NonZero::new(id).filter(|_| asks && self.asked.meets(key));
+        let asked = core::num::NonZero::new(id).filter(|_| self.asked.meets(key));
         if let Some(mapping_id) = asked {
             self.reply(MulticastReply::Declaration(
                 LentDeclaration::KeyexprReply {
@@ -2956,9 +2956,6 @@ impl MemberAnswer<'_, '_> {
 
     fn entity(&mut self, met: Met<'_>) {
         let what = met.kind.on_group(met.complete);
-        if !self.asked.names(what) {
-            return;
-        }
         let reply = self
             .answering
             .told
@@ -3065,7 +3062,12 @@ pub(super) fn answer_link<
     };
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
-    let from = answer_interest(tables, reach, to, progress.from, progress.made_from)
+    // A linked peer's answer carries each entity's key whole, so it is told no key expression.
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Subscribers, asked.subscribers)
+        .with(DeclaredTable::Queryables, asked.queryables)
+        .with(DeclaredTable::Tokens, asked.tokens);
+    let from = answer_interest(tables, reach, to, read, progress.from, progress.made_from)
         .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
     (
         answer.told_kept,
@@ -3498,8 +3500,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
 
 #[cfg(feature = "interest-answer")]
 impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_, '_, S> {
-    /// Tell `step` ([`InterestAnswer`]). A linked peer's Interest is answered with no key
-    /// expression: each entity's answer carries its key whole.
+    /// Tell `step` ([`InterestAnswer`]): no key expression is one of them (`answer_link`).
     fn step(&mut self, step: AnswerStep<'_>) -> bool {
         match step {
             #[cfg(feature = "group")]
@@ -3526,7 +3527,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
         let asked = self.asked;
         let (id, key) = (u64::from(met.id), met.key);
         match met.kind {
-            DeclaredKind::Subscriber if asked.subscribers => {
+            DeclaredKind::Subscriber => {
                 if asked.aggregate {
                     self.met.subscribers = true;
                 } else {
@@ -3535,7 +3536,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
                 }
             }
             #[cfg(feature = "queryable")]
-            DeclaredKind::Queryable if asked.queryables => {
+            DeclaredKind::Queryable => {
                 if asked.aggregate {
                     self.met.queryables = Some(met.complete || self.met.queryables == Some(true));
                 } else {
@@ -3546,7 +3547,7 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
                 }
             }
             #[cfg(feature = "liveliness")]
-            DeclaredKind::Token if asked.tokens => {
+            DeclaredKind::Token => {
                 if asked.aggregate {
                     self.met.tokens = true;
                 } else {
@@ -3554,6 +3555,8 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
                     let _ = self.took(sent);
                 }
             }
+            // A build without one of these kinds holds no row of it.
+            #[allow(unreachable_patterns)]
             _ => {}
         }
     }

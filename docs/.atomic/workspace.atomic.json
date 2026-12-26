@@ -11852,6 +11852,189 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7839": {
+      "decision_summary": "Two scenes no class of a parameter reaches are judged against zenoh-pico. A publisher or a querier declared with a congestion control the enum does not name, on a link that was lost: wz refuses the option, zenoh-pico answers of the link and never reads the option. And a put that is not to be dropped, on the link of a session of mode peer that has no room: wz waits for the link and every put is heard, zenoh-pico answers each as sent and loses what found no room, which its public header promises it does not.",
+      "changes_bullets": [
+        "cells.toml: z_declare_publisher and z_declare_querier scene-unnamed-congestion-on-lost-link are stronger, z_put scene-peer-full-link is a defect of zenoh-pico",
+        "two system tests run one C program per library against a peer the test plays; neither reads a clock, and the program itself says when a put waits for its link",
+        "the lost link's two codes are held apart: a declaration whose write fails answers one, and once the session has seen its link go the other stands, on both libraries"
+      ],
+      "verification_bullets": [
+        "the two tests passed on the tip, 2 of 2",
+        "clippy of wz-integration-tests in its default form exit 0; no other form was run, and no crate outside the tests is touched",
+        "land_preflight.py --tip rc 0; the 14 static gates and the 4 wz-verify gates exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7840": {
+      "decision_summary": "A unicast datagram link over a program's transport lost, without a word, the datagram the program answered with a would-block: the put was answered as sent. The link now keeps that datagram in its send ring, where a group's link already keeps one (stream_link/paced.rs), and offers the same bytes again once the program says the link is writable, as transport.h promises. A first handshake message is kept the same way, since a link that keeps frames is told the time from its placing and not from its establishing. A datagram offered off the drive thread is kept too, so sends_not_made counts a group's datagram that no link keeps and nothing else. An all-or-none put that meets a group whose link was lost ends before any other group is sent it, which a test now holds.",
+      "changes_bullets": [
+        "wz-runtime-coop: Opening::holding keeps a refused datagram on every unicast link over a program's transport; app-link names multicast-send-hold",
+        "wz-runtime-coop: AppDatagramSocket loses its own hold of one send (the holds field and hold_next_send), the link's ring being the one place",
+        "wz-session-core: LinkTx asks a placed link whether it keeps frames, so a handshake's first message is offered again",
+        "session.h, the two step reports and app-driven-session.md say what sends_not_made counts now",
+        "the import only a lending build reads leaves the plain app-link test"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests::app_step, tests::atomic_tx and tests::group_congested: 45 pass by default, 42 in the send-lock form, 39 in one thread, and 45 in the one-lock form once its group place import is named",
+        "wz-runtime-coop app_link: 88 pass under the model checker's form",
+        "the hold taken away reddens three app_step datagram tests, the link's test and the waiting sender's; the early telling taken away reddens the dial's; the lost group's answer taken away reddens the group's; the count put back reddens two",
+        "clippy of wz-capi-coop, wz-runtime-coop, wz-session-core, wz-capi-pico and wz-capi-c: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "While the program's stack is full a session it drives is due each millisecond, the tick a kept datagram is offered again at, though nothing is offered before WRITABLE"
+      ]
+    },
+    "Round 7841": {
+      "decision_summary": "The function that hands a listener over by value is asked by the links over a program's transport and by those over either of two stacks. A build whose sessions keep their storage in slots of their own holds neither, and two such forms were refused for a function never used. It is now built where one of the two modules is.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/session_drive.rs: the condition of listener_of is that of the modules that ask it"
+      ],
+      "verification_bullets": [
+        "clippy with -D warnings of the two forms that were red: exit 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7842": {
+      "decision_summary": "A build may declare session profiles of its own. The unit test of its table no longer compiled in such a build, since a profile holds the snapshot of its policies and not its statements, and no lane built that form. The test reads the built profile as it now is, and two test legs build and run the form. The register names the six steps the configuration side of the open still owes, with the one that repays what the last two added to the images.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/profile_table.rs: the test of each declared profile compares the built profile's statements",
+        "scripts/lib/nondefault_test_legs.toml: the policy document and profile table tests with a build's own profiles",
+        "docs/size/steps/reloc-free.md section 7.3.11, deploy/size-steps/register: OD-7 to OD-12, not started; OD-6 names OD-9 as its repayer"
+      ],
+      "verification_bullets": [
+        "wz-session-core built with the profiles of its own tests' file, the policy document, profile table and stated policy tests: 95 passed; the profile table test did not compile there before",
+        "clippy of wz-session-core in its default form, all targets, warnings denied: passes",
+        "the landing preflight: passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the six steps are estimates and none is built",
+        "the images still hold the 240 to 356 bytes OD-9 is to repay"
+      ]
+    },
+    "Round 7843": {
+      "decision_summary": "A program's entity is declared by one body of the C door, and a row of either table is written by one body of the session tables. The door read the session and the key, then handed the entity's facts through three more bodies, each of which held a copy of what was asked; it now asks and hands the engine the declaration in one frame, and a composite, which read both before its first part, declares its parts by one body apart. The tables admitted a row in one body and wrote it in another for each table; the slot, the key, its id and its hold are now taken where the row is written, so none of them crosses a call. What a key's text says of itself is read once for the entity's row that keeps it, and not for a write filter's or a refused one. The images grow by this step, which is the fourth of five of the replacement; the fifth is to pay for it.",
+      "changes_bullets": [
+        "door::declare_part declares every composite's part; door::refused_code answers a refusal for both bodies",
+        "SessionTables::write_row writes an entity's row and a write filter's, KeyFacts read only for a row that keeps them",
+        "deleted: door::declare_on, door::declare_read, EntityHandle::into_entity, SessionTables::write_listener, SessionTables::put_entity_filter",
+        "the ODT-4 and ODT-5 rows of the size register, the pending record and section 3 of its design document"
+      ],
+      "verification_bullets": [
+        "on the merge with main: wz-session-core table tests 312 passed; wz-capi-pico door tests with the switch doors, publisher metadata and token state 63 passed; wz-capi-coop declaration tests 87 passed",
+        "clippy exit 0: wz-session-core by default and in the aggregation leg, wz-capi-pico's wide host form on the merge; before it wz-capi-pico by default and in its connectivity leg, wz-session-core with no default feature",
+        "before the merge, against 48bbff801b9: nostd +176, pdef +248, api +632, ship +580, RAM 0; land_preflight --tip: exit 0",
+        "a subscriber's row is written by 229 instructions where 286 did, counted along the path in the nostd image, not measured by a run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "step 5 of ODT: the engine's bodies between the door and the row as one, which pays the bytes this step left",
+        "the reading of the declaration cells on the landed change"
+      ]
+    },
+    "Round 7844": {
+      "decision_summary": "An open wrote a free row for every place a declaration watch or a connectivity listener may take, though a session that takes neither never reads one. A row is now made by the watch or the declare that first takes it, and what walks the rows walks the ones made. The places stay reserved with the session's memory, so a declaration takes no memory it did not have.",
+      "changes_bullets": [
+        "The table of declaration watches counts the rows it has made and every walk stops at the count.",
+        "A listener's row says by its word whether its gate is unmade, being made, free or held.",
+        "One declare makes a gate, and one beside it takes the next row.",
+        "The loops that wrote every free row at the open are gone from both tables."
+      ],
+      "verification_bullets": [
+        "wz-session-core with every feature, the tests of the listener rows and the face plane: 33 passed.",
+        "wz-capi-coop with every feature, the tests of the declaration watches, the connectivity events and the face watchers: 17 passed.",
+        "Clippy of both crates with every feature, every target: exit 0.",
+        "The static gates of the tip: exit 0.",
+        "Not run: the whole suites, the two declares that race for one unmade row, and the size of the images."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The race of two declares for one unmade row is argued from the compare and swap and is not searched by the model checker."
+      ]
+    },
+    "Round 7845": {
+      "decision_summary": "Derive an item's generated code in the preflight's own worktree until bx 46 is installed: bx 45's preview writes the queue's merge drivers into the clone's info/attributes, and gate 0d then refused the merges of every worktree of the clone.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: to_preview keeps the merge and the actions of a key, and previewed runs them with bx --actions in the worktree door-generates, one at a time, in place of bx --land-preview",
+        "scripts/lib/land_preflight.py and scripts/land.sh: the option that hands an item to its maker is --apart, no longer --making, so a folder whose land_making.py still asks the preview has its item derived within the call",
+        "scripts/lib/land_making.py and docs/design/land-submit-side.md: say which run makes the code, why the preview is not asked, and that it is asked again once bx 46 is installed"
+      ],
+      "verification_bullets": [
+        "selftests of land_preflight.py and land_making.py pass, with bx written by the selftest",
+        "gate_provenance_lint, soft_job_gate, python_floor_lint, reason_citation_gate, prose_dep_graph_gate and row_table pass",
+        "land_preflight.py --tip ends 0 on main at b2afb9bc4c34, with nothing left unjudged, and the clone's info/attributes is not there after it",
+        "not run: the generators themselves through the installed bx; the call is the one the preflight made before the preview"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "once bx 46 is installed: ask bx --land-preview again, take the worktree door-generates out, and test that the merge attributes other worktrees read are the same before and after a preview"
+      ]
+    },
+    "Round 7846": {
+      "decision_summary": "An Interest names the kinds of declaration it asks for. The walk that answers it read every row a peer may be told of, and what was handed a row then dropped one of a kind not asked. The walk is told the kinds and goes past a table not asked without reading a row there. Each table keeps its place in the order, so an answer that stopped for want of room goes on from where it was, and the kinds reach the wire in the order they did. The test of the kind each answer made of what it was handed, a link's and a group's, is gone.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/told.rs: the walk of what a peer is told takes the tables it reads (`ToldPasses`), and one table maps each kind to its pass",
+        "crates/wz-capi-coop/src/engine/replay.rs, replay/at_once.rs: an Interest's answer names the kinds it was asked, a face's replay every one",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 17 and the row of the step, with its images read"
+      ],
+      "verification_bullets": [
+        "On e79ab0413b2: cargo test --lib by name with every feature, wz-session-core ran 52 and wz-capi-coop ran 346; none failed",
+        "On e79ab0413b2: wz-capi-coop by name with put, query, the queryable, the liveliness get and the shared key ids alone ran 36; none failed",
+        "On f4374e69290, before main was merged in: wz-session-core ran 41 in the declaring form and wz-capi-coop ran 38 in the default; none failed",
+        "On f4374e69290: clippy --all-targets with warnings denied, wz-session-core and wz-capi-coop each in the default and with every feature, exit 0",
+        "On e79ab0413b2: the static gates and the landing preflight, exit 0",
+        "Not run: the instruction counts"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of the step are not measured",
+        "The no-std image holds 12 bytes more; the three others 144 to 180 fewer"
+      ]
+    },
+    "Round 7847": {
+      "decision_summary": "One thread keeps a declared id's name by its place, as a list's",
+      "changes_bullets": [
+        "A kept name says by a bit that its place is the declared id itself",
+        "The text is read off the peer's row in the hold that begins the call",
+        "A turn of declared ids tells each key once, not once a message"
+      ],
+      "verification_bullets": [
+        "Tests: one thread 25, both lists 27, read team 25, core 33 passed",
+        "Clippy exit 0: engine in three forms, core in two",
+        "Land preflight on the tip: rc 0; image sizes and counts not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The default's eight gathered cells still lack L1 lines after this"
+      ]
     }
   },
   "inventory_entries": {

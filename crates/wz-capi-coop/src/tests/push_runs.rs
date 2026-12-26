@@ -450,8 +450,9 @@ fn a_frame_of_pushes_takes_the_sessions_lock_until_its_key_is_told() {
 /// A Push on another key than the last takes the session's lock once where its key is to be read off
 /// the peer's ids, and none where the rows are told to a read team's threads (`wz_pushes_apart`) and
 /// it says its key whole or on an id told before; one on the same key takes none. The CONTROL is that
-/// each was handed as a repeat. Red on a key named whole read under the lock there, and on a second
-/// take for a key.
+/// each was handed as a repeat. A link whose peer spelled every key out keeps no name, and one thread asks
+/// it for none. Red on a key named whole read under the lock there, on a second take for a key, and on a
+/// Push that asks a link that keeps no name.
 #[cfg(feature = "std")]
 #[test]
 fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
@@ -480,6 +481,8 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
             let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
             assert_eq!(ran, n, "CONTROL: each is a repeat");
             assert_eq!(took, takes, "{one:?} and {other:?}");
+            #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+            assert_eq!(engine.takes.names_asked.load(Ordering::SeqCst), 0);
         }
     });
 }
@@ -490,13 +493,13 @@ fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
     texts.into_iter().map(|text| &*text.leak()).collect()
 }
 
-/// Keys named by ids that take turns are each read with the session held once, and then handed with no
-/// take of it, as many as the names a link's read keeps (`KeptNames`), where the links are read side by
-/// side; past those, a key whose name was put out is read under the lock again, as each is where the
-/// names' texts are longer than their room together. Every Push is heard on its own key whichever way it
-/// went. A session with no list, whose links keep no name of a declared id, asks for none. The CONTROL is
-/// that each was handed as a repeat. Red on a link that knows the last key alone, on a name read off
-/// another's place or text, on a take for a key told, and on a Push that asks a link that keeps no name.
+/// Keys named by ids that take turns are each told once, and then handed off the names a link's read
+/// keeps, as many as those: with no take of the session where the links are read side by side
+/// (`KeptNames`), and else under one that tells nothing (`PlacedNames`). A key whose name was put out is
+/// told again, as each is where the names hold their texts and those are longer than their room together.
+/// Every Push is heard on its own key whichever way it went. The CONTROL is that each was handed as a
+/// repeat. Red on a link that knows the last key alone, on a name read off another's place or text, and
+/// on a take for a key told where the names hold their texts.
 #[cfg(feature = "std")]
 #[test]
 fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
@@ -515,34 +518,59 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             elsewhere
         }
     };
-    // What a peer declares, which is no more than one peer may, and the frames it sends.
+    let kept = |told: usize, elsewhere: usize| {
+        if cfg!(wz_names_kept) {
+            told
+        } else {
+            elsewhere
+        }
+    };
+    // What a peer declares, which is no more than one peer may, and the frames it sends, each with the
+    // takes of the session it makes and the keys told.
     let peers = [
         (
             numbered(&all),
             vec![
-                (all.clone(), NAMES, "each is told"),
-                (all.clone(), apart(0, NAMES), "each is known"),
+                (all.clone(), NAMES, NAMES, "each is told"),
+                (
+                    all.clone(),
+                    apart(0, NAMES),
+                    kept(0, NAMES),
+                    "each is known",
+                ),
             ],
         ),
         (
             // The one past them shares the place of the first.
             numbered(&[1, 2, 3, past]),
             vec![
-                (vec![1, 2, 3], 3, "the three are told"),
+                (vec![1, 2, 3], 3, 3, "the three are told"),
                 (
                     vec![1, past, 1, past],
                     apart(3, 4),
+                    kept(3, 4),
                     "two put each other out",
                 ),
-                (vec![2, 3, 2, 3], apart(0, 4), "the others stand"),
+                (
+                    vec![2, 3, 2, 3],
+                    apart(0, 4),
+                    kept(0, 4),
+                    "the others stand",
+                ),
             ],
         ),
         (
             (1..).zip(long).collect(),
             vec![
-                (vec![1, 2, 3, 4], 4, "the long ones are told"),
-                (vec![1, 2, 3, 4], 4, "no room holds the four"),
-                (vec![3, 4, 3, 4], apart(0, 4), "two of them fit"),
+                (vec![1, 2, 3, 4], 4, 4, "the long ones are told"),
+                // No room holds the texts of the four, which a name of a place needs none for.
+                (
+                    vec![1, 2, 3, 4],
+                    4,
+                    apart(4, kept(0, 4)),
+                    "the long ones again",
+                ),
+                (vec![3, 4, 3, 4], apart(0, 4), kept(0, 4), "two of them fit"),
             ],
         ),
     ];
@@ -559,14 +587,17 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             }
             router.send(Command::PushBatch("demo/z", 2));
             sim.reads_until(&engine, "the first two", || count() == 2);
-            for (keys, takes, why) in frames {
+            for (keys, takes, named, why) in frames {
                 let before = count();
+                let named_before = engine.takes.keys_named.load(Ordering::SeqCst);
                 let n = keys.len();
                 let frame = keys.iter().map(|id| (*id, None)).collect();
                 let sent = (Command::PushNamed(frame), n);
                 let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
                 assert_eq!(ran, n, "CONTROL: each is a repeat: {why}");
                 assert_eq!(took, *takes, "{why}");
+                let now = engine.takes.keys_named.load(Ordering::SeqCst);
+                assert_eq!(now - named_before, *named, "{why}");
                 let told: Vec<_> = keys
                     .iter()
                     .zip(0u8..)
@@ -577,9 +608,6 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
                     .collect();
                 assert_eq!(heard.lock().unwrap()[before..], told, "{why}");
             }
-            // Names of the lists alone are kept of none of these: no Push asks for one.
-            #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
-            assert_eq!(engine.takes.names_asked.load(Ordering::SeqCst), 0);
         });
     }
 }
@@ -1569,12 +1597,7 @@ pub(super) fn listed_ids_take_turns(
         ids.len(),
         "a declaration may name any of them anew"
     );
-    let again = if cfg!(wz_pushes_apart) { 0 } else { 1 };
-    assert_eq!(
-        turn(&mut told, &other),
-        again,
-        "a declared id is read by its plan"
-    );
+    assert_eq!(turn(&mut told, &other), 0, "each is known by either name");
     // A frame that learns a name ends what it stands on, its id declared a key, let go of, or both behind
     // the Pushes: the next frame's are read by what was said last. No name is kept as each but the first
     // begins, so each learns its own.

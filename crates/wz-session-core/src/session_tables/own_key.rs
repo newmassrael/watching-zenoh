@@ -28,7 +28,7 @@ use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
     KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, SessionTables, TakenRow,
+    RowCallbacks, RowWrite, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -604,7 +604,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         ask.make_untold();
                     }
                     let into = DeclaredTable::of_listener(ask.kind);
-                    self.write_listener(key, form, (ask.facts, links), make(ask.callback), left)
+                    let row = RowWrite::Listener(ask.facts, links, make(ask.callback), left);
+                    self.write_row(key, form, row)
                         .map(|declared| declared.entity_in(into))
                         .map_err(table)
                 }
@@ -671,7 +672,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 } else {
                     super::FilterNumber::Names
                 };
-                self.put_entity_filter(filter, number, form, links)
+                let row = RowWrite::Filter(&filter, number, super::FilterOwner::Entity, links);
+                self.write_row(key, form, row)
+                    .map(|declared| declared.entity_in(DeclaredTable::Interests))
                     .map_err(table)
             }
         };
