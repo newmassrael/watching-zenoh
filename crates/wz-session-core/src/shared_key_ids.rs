@@ -67,6 +67,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "shared-key-ids")]
+use core::cmp::Ordering;
 use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use core::mem::size_of;
@@ -84,9 +86,9 @@ use crate::json5_rows::{after_element, read_more_rows, Row};
 use crate::json5_rows::{
     after_member, first, open_object, read_rows, Refused, RowMember, RowValue,
 };
-#[cfg(feature = "shared-key-ids")]
-use crate::keyexpr_canon::validate_keyexpr;
 use crate::keyexpr_canon::KeyexprRefusal;
+#[cfg(feature = "shared-key-ids")]
+use crate::keyexpr_canon::{is_canon, validate_keyexpr};
 #[cfg(feature = "shared-key-ids")]
 use crate::keyexpr_match::is_wild;
 #[cfg(feature = "shared-key-ids")]
@@ -380,8 +382,8 @@ struct Entry {
     /// How many bytes past its key the entry ends in the text, where the text holds a document's
     /// list; 0 where it is the keys alone.
     tail: u16,
-    /// No fact of this entry: the place of the entry whose key is, by its bytes, the one after as
-    /// many keys as there are entries before this one.
+    /// No fact of this entry: the place of the entry whose key is, in the order of [`key_rank`],
+    /// the one after as many keys as there are entries before this one.
     by_key: u16,
 }
 
@@ -450,20 +452,21 @@ impl PartialEq for KeyIds {
 impl Eq for KeyIds {}
 
 /// The rank of the entry whose key is `key` among the entries by key, or the rank it belongs at.
+/// The keys are in the order of their lengths, those of one length in the order of their bytes: an
+/// entry's length lies in its row, so its text is read only where the lengths are one.
 #[cfg(feature = "shared-key-ids")]
 fn key_rank(text: &str, entries: &[Entry], key: &str) -> Result<usize, usize> {
-    let key_at = |ranked: &Entry| {
-        entries
-            .get(usize::from(ranked.by_key))
-            .map_or("", |entry| entry.key(text))
-    };
-    match entries.last() {
-        // A list written in the order of its keys asks one comparison an entry.
-        Some(last) if key_at(last) >= key => {
-            entries.binary_search_by(|ranked| key_at(ranked).cmp(key))
-        }
-        _ => Err(entries.len()),
-    }
+    let key = key.as_bytes();
+    entries.binary_search_by(|ranked| {
+        let Some(entry) = entries.get(usize::from(ranked.by_key)) else {
+            return Ordering::Less;
+        };
+        let len = usize::from(entry.len).cmp(&key.len());
+        len.then_with(|| {
+            let held = text.as_bytes().get(entry.at as usize..entry.key_end());
+            held.unwrap_or_default().cmp(key)
+        })
+    })
 }
 
 /// A dictionary being made, each entry put at its place in both orders as it is read.
@@ -512,7 +515,7 @@ impl<'a> Placing<'a> {
         let text = self.list.unwrap_or(ids.text());
         let key = entry.key(text);
         if entry.id == 0
-            || validate_keyexpr(key).is_err()
+            || !is_canon(key)
             || against_the_build(entry.id, key).iter().any(Option::is_some)
         {
             return None;
@@ -889,8 +892,16 @@ impl KeyIds {
     /// key, and the literal costs the fewest bytes of wireexpr, the id first and the literal last
     /// when two cost the same.
     pub fn shared_wire<'k>(&self, key: &'k str) -> KeyWire<'k> {
+        self.shared_wire_under(key, 0)
+    }
+
+    /// [`Self::shared_wire`] of a key the sender has under the id `named`, 0 where it has it under
+    /// none: a key of the dictionary is declared under the dictionary's id, so that entry is looked
+    /// at first.
+    pub fn shared_wire_under<'k>(&self, key: &'k str, named: ExprId) -> KeyWire<'k> {
         let literal = literal_cost(key);
-        if let Some(id) = self.id_of(key) {
+        let own = (named != 0 && self.key_of(named) == Some(key)).then_some(named);
+        if let Some(id) = own.or_else(|| self.id_of(key)) {
             if id_cost(id, None) <= literal {
                 return KeyWire::Shared { id, suffix: None };
             }
@@ -932,13 +943,14 @@ pub fn key_wire<'k>(
     form: KeyWireForm,
     ids: &KeyIds,
     key: &'k str,
+    named: ExprId,
     peer_is_router: bool,
 ) -> KeyWire<'k> {
     match form.in_build() {
         KeyWireForm::Declared => KeyWire::Declared,
         KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
         KeyWireForm::Shared if peer_is_router => KeyWire::Declared,
-        KeyWireForm::Shared => ids.shared_wire(key),
+        KeyWireForm::Shared => ids.shared_wire_under(key, named),
     }
 }
 
@@ -1851,6 +1863,17 @@ impl LinkKeys {
     /// With no dictionary the shared form cannot be the link's (its open refused it), so the
     /// answer is the literal or the declared form.
     pub fn key_wire<'k>(&self, key: &'k str, peer_is_router: bool) -> KeyWire<'k> {
+        self.key_wire_under(key, 0, peer_is_router)
+    }
+
+    /// [`Self::key_wire`] of a key the session has under the id `named`, 0 where it has it under
+    /// none.
+    pub fn key_wire_under<'k>(
+        &self,
+        key: &'k str,
+        named: ExprId,
+        peer_is_router: bool,
+    ) -> KeyWire<'k> {
         // Told its declarations at their first use, the link names a key outside one whole, as
         // `on-use` does.
         #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -1859,10 +1882,10 @@ impl LinkKeys {
         }
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.ids.as_ref() {
-            return key_wire(self.form, ids, key, peer_is_router);
+            return key_wire(self.form, ids, key, named, peer_is_router);
         }
         #[cfg(not(feature = "shared-key-ids"))]
-        let _ = (key, peer_is_router);
+        let _ = (key, named, peer_is_router);
         match self.form() {
             // A key `on-use` names outside a first use (a token, a get, an Interest) goes whole.
             KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
@@ -2082,6 +2105,31 @@ mod tests {
     fn dictionary() -> KeyIds {
         KeyIds::new([(17, "lab/*/beta"), (9, "lab/rig"), (3, "lab/rig/alpha")])
             .expect("a valid dictionary")
+    }
+
+    /// The id a key is held under spares the search by its text only where it is that key's own: an
+    /// id of another entry, one the dictionary does not hold and none at all answer what the text
+    /// does. Turned red by `shared_wire_under` taking the id for the key's without reading the key it
+    /// names.
+    #[test]
+    fn a_key_is_named_alike_under_its_own_id_and_by_its_text() {
+        let ids = dictionary();
+        let by_text = ids.shared_wire("lab/rig/alpha");
+        assert_eq!(
+            by_text,
+            KeyWire::Shared {
+                id: 3,
+                suffix: None
+            }
+        );
+        for named in [3, 9, 4] {
+            assert_eq!(
+                ids.shared_wire_under("lab/rig/alpha", named),
+                by_text,
+                "{named}"
+            );
+        }
+        assert_eq!(ids.shared_wire_under("lab/other", 9), KeyWire::Literal);
     }
 
     #[test]
@@ -2345,27 +2393,27 @@ mod tests {
         let ids = dictionary();
         let key = "lab/rig/alpha";
         assert_eq!(
-            key_wire(KeyWireForm::Declared, &ids, key, false),
+            key_wire(KeyWireForm::Declared, &ids, key, 0, false),
             KeyWire::Declared
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, false),
+            key_wire(KeyWireForm::Literal, &ids, key, 0, false),
             KeyWire::Literal
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, false),
+            key_wire(KeyWireForm::Shared, &ids, key, 0, false),
             KeyWire::Shared {
                 id: 3,
                 suffix: None
             }
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, true),
+            key_wire(KeyWireForm::Shared, &ids, key, 0, true),
             KeyWire::Declared,
             "a router keeps the mappings it was declared"
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, true),
+            key_wire(KeyWireForm::Literal, &ids, key, 0, true),
             KeyWire::Literal,
             "the literal reads the same at a router"
         );

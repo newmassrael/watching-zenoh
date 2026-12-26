@@ -769,7 +769,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what the session declares is asked whether it holds it, as a list is sent.
     #[cfg(wz_told_at_once)]
     pub(super) fn carry_lists(&self) {
-        let _ = self.planned(|core, legs| {
+        let _ = self.planned_with(None, |core, legs| {
             let Some(gossip) = core
                 .engine
                 .gossip

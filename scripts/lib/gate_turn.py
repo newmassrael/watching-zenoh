@@ -119,10 +119,12 @@ APART: dict[str, Bundle] = {
          "merge_keeps_parents_gate.selftest", "dll_lanes.selftest"),
         ("scripts/**", ".githooks/pre-push", ".githooks/pre-commit", ".gitattributes", ".gitignore", "bx.toml", "README.md",
          "tools/wz-verify/wz-plan/lane_units.toml", "deploy/capi-reference*.json", "crates/wz-zenoh*/**/*.rs")),
-    # What the baselines are read from is what the landing's `abi-file` writes them from (bx.toml).
+    # What the baselines are read from is what the landing's `abi-file` writes them from (bx.toml), and the selftest lays a
+    # tree of every file `MACRO_TREE_RE` of the gate names.
     f"{UNIT}:baselines": Bundle(
         ("capi_abi_baseline_gate", "capi_abi_baseline_gate.selftest"),
-        ("docs/abi/**", "crates/wz-capi-*/include/**", "crates/wz-capi-pico/Cargo.toml", "crates/wz-capi-pico/examples/c/**",
+        ("Cargo.toml", "**/Cargo.toml", "scripts/lib/*.py", "scripts/lib/*.toml", "crates/wz-capi-core/src/lib.rs",
+         "crates/wz-capi-c/src/lib.rs", "docs/abi/**", "crates/wz-capi-*/include/**", "crates/wz-capi-pico/Cargo.toml", "crates/wz-capi-pico/examples/c/**",
          "crates/wz-capi-pico/src/lib.rs", "crates/wz-capi-pico/src/revision_generated.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5",
          "configs/**", "deploy/Kconfig*", "deploy/wz-config.toml", "vendor/zenoh-pico", "bx.toml", "scripts/abi-file.sh",
          "scripts/requirements-kconfig.txt", "scripts/provision-zig.sh"),

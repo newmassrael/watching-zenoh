@@ -69,6 +69,18 @@ when = "The UT puts through the publisher with the timestamp, then deletes with 
 then = "The Put, and then the Del, that the LT reads carries the timestamp the UT gave, not one the advanced publisher made."
 
 [[purpose]]
+id = "TP-ZENC-1"
+asks = [
+    { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
+    { of = "B-PUT-1", words = ["E (bit 6, an encoding follows)", "when E is set, the encoding (B-ZENC-1);"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with the encoding text/plain;utf-8, and the LT sends on fence a Put of the encoding id and the schema it read; then the same with the encoding application/json."
+then = "The first Put the LT reads carries an encoding with a schema and the second one an encoding, each before the payload whole, and the UT indicates each sample on fence with the encoding it put with."
+
+[[purpose]]
 id = "TP-DECL-1"
 asks = [
     { of = "B-DECL-1", words = ["Declare: header flags", "and one declaration."] },
@@ -267,6 +279,66 @@ primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
 with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the key expressions and the queryables on a/**, and read the id the implementation declared a/b, or a, under."
 when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
 then = "The UT indicates one query on a/b."
+
+[[purpose]]
+id = "TP-REQ-8"
+asks = [
+    { of = "B-REQ-2", words = ["The target of a Request is 0 best matching", "a Request without the target extension is best matching"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with no extension, and then one with the target extension of the value 0."
+then = "The UT indicates one query on a/b for each."
+
+[[purpose]]
+id = "TP-REQ-9"
+asks = [
+    { of = "B-REQ-2", words = ["and a receiver refuses another value."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/**."
+when = "The LT sends a Request on a/b with the target extension of the value 3, and then one on a/c with no extension."
+then = "The UT indicates no query on a/b: the first it indicates is on a/c, or the implementation ends the link."
+
+[[purpose]]
+id = "TP-QUERY-1"
+asks = [
+    { of = "B-QUERY-1", words = ["P (bit 6, parameters follow)", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b whose Query has the parameters x=1."
+then = "The UT indicates one query, on the selector a/b?x=1."
+
+[[purpose]]
+id = "TP-QUERY-2"
+asks = [
+    { of = "B-QUERY-1", words = ["C (bit 5, a consolidation follows)", "Then the consolidation as a variable-length integer when C is set (0 auto, 1 none, 2 monotonic, 3 latest; a receiver reads any other value as auto);"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends five Requests on a/b, whose Queries have the consolidations 0, 1, 2, 3 and 9."
+then = "The UT indicates one query on a/b for each."
+
+[[purpose]]
+id = "TP-QUERY-3"
+asks = [
+    { of = "B-QUERY-1", words = ["Query: header flags C (bit 5, a consolidation follows), P (bit 6, parameters follow)", "Then the consolidation as a variable-length integer when C is set", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET"]
+with = "A session is established."
+when = "The UT gets a/b?x=1 with the consolidation monotonic."
+then = "The Query of the Request the LT reads has the consolidation 2 and the parameters x=1."
 
 [[purpose]]
 id = "TP-REPLY-1"
