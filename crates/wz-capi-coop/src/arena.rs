@@ -5613,8 +5613,13 @@ pub struct AnyMemory {
     /// The memory ([`Self::of`]).
     at: NonNull<()>,
     /// [`Self::answer`] of the memory's type.
-    answer: unsafe fn(NonNull<()>, MemoryAsk<'_>) -> Option<NonNull<u8>>,
+    answer: Answer,
 }
+
+/// [`AnyMemory::answer`]: the memory, what is asked, the ask's own place ([`MemoryAsk`]) and the
+/// layout of the block it is about. Each is passed in a register where the platform has that many,
+/// so an ask writes no record of itself.
+type Answer = unsafe fn(NonNull<()>, MemoryAsk, *mut (), Layout) -> Option<NonNull<u8>>;
 
 // SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
 // address of a function.
@@ -5624,20 +5629,22 @@ unsafe impl Sync for AnyMemory {}
 
 /// What an [`AnyMemory`] asks of its memory, each the [`ArenaMemory`] call of its name. A call
 /// that answers a yes or a no is answered by a block, which nothing reads, or by none.
-enum MemoryAsk<'a> {
-    Reserve(&'a Layout),
+#[derive(Clone, Copy)]
+enum MemoryAsk {
+    Reserve,
+    /// The ask's place is the block.
+    Release,
     ReservesZeroed,
-    /// The block's door is written there.
+    /// The block's door is written at the ask's place, an `Option<CommitDoor>`.
     #[cfg(feature = "commit-rows")]
-    ReserveLate(&'a Layout, &'a mut Option<CommitDoor>),
+    ReserveLate,
     #[cfg(feature = "host-pages")]
     TakesAhead,
-    /// The memory of the queues is written there.
+    /// The memory of the queues is written at the ask's place, an `Option<AnyQueueMemory>`.
     #[cfg(feature = "app-transport")]
-    LinkQueues(&'a mut Option<AnyQueueMemory>),
+    LinkQueues,
     #[cfg(wz_reads_out_beside)]
     GoesBackAtTheDrop,
-    Release(NonNull<u8>, &'a Layout),
 }
 
 impl AnyMemory {
@@ -5652,80 +5659,98 @@ impl AnyMemory {
     /// Answer `ask` of the memory at `at`.
     ///
     /// # Safety
-    /// `at` is an `M` that is never moved nor dropped, and an [`MemoryAsk::Release`] keeps the
-    /// contract of [`ArenaMemory::release`].
-    unsafe fn answer<M: ArenaMemory>(at: NonNull<()>, ask: MemoryAsk<'_>) -> Option<NonNull<u8>> {
+    /// `at` is an `M` that is never moved nor dropped, `place` is what `ask` says of it, writable
+    /// where the answer is written there, and an [`MemoryAsk::Release`] keeps the contract of
+    /// [`ArenaMemory::release`].
+    unsafe fn answer<M: ArenaMemory>(
+        at: NonNull<()>,
+        ask: MemoryAsk,
+        place: *mut (),
+        layout: Layout,
+    ) -> Option<NonNull<u8>> {
         // SAFETY: the caller's.
         let memory = unsafe { at.cast::<M>().as_ref() };
         let yes = match ask {
-            MemoryAsk::Reserve(layout) => return memory.reserve(*layout),
+            MemoryAsk::Reserve => return memory.reserve(layout),
             MemoryAsk::ReservesZeroed => memory.reserves_zeroed(),
             #[cfg(feature = "commit-rows")]
-            MemoryAsk::ReserveLate(layout, to) => {
-                let (block, door) = memory.reserve_late(*layout)?;
-                *to = door;
+            MemoryAsk::ReserveLate => {
+                let (block, door) = memory.reserve_late(layout)?;
+                // SAFETY: the caller's.
+                unsafe { place.cast::<Option<CommitDoor>>().write(door) };
                 return Some(block);
             }
             #[cfg(feature = "host-pages")]
             MemoryAsk::TakesAhead => memory.takes_ahead(),
             #[cfg(feature = "app-transport")]
-            MemoryAsk::LinkQueues(to) => {
-                *to = memory.link_queues();
+            MemoryAsk::LinkQueues => {
+                // SAFETY: the caller's.
+                unsafe {
+                    place
+                        .cast::<Option<AnyQueueMemory>>()
+                        .write(memory.link_queues())
+                };
                 false
             }
             #[cfg(wz_reads_out_beside)]
             MemoryAsk::GoesBackAtTheDrop => memory.goes_back_at_the_drop(),
-            MemoryAsk::Release(base, layout) => {
-                // SAFETY: the caller's.
-                unsafe { memory.release(base, *layout) };
+            MemoryAsk::Release => {
+                // SAFETY: the caller's: the place is the block, which has an address.
+                unsafe { memory.release(NonNull::new_unchecked(place.cast()), layout) };
                 false
             }
         };
         yes.then_some(NonNull::dangling())
     }
 
-    fn ask(self, ask: MemoryAsk<'_>) -> Option<NonNull<u8>> {
+    /// Whether the memory answers yes to `ask`, which has no place and no layout.
+    fn says(self, ask: MemoryAsk) -> bool {
         // SAFETY: `answer` is that of the type of the memory `at` refers to for good
-        // (`Self::of`), and the one ask with a contract is made under it (`Self::release`).
-        unsafe { (self.answer)(self.at, ask) }
+        // (`Self::of`), and the ask reads neither.
+        unsafe { (self.answer)(self.at, ask, core::ptr::null_mut(), Layout::new::<()>()) }.is_some()
     }
 
     /// See [`ArenaMemory::reserve`].
     pub fn reserve(self, layout: Layout) -> Option<NonNull<u8>> {
-        self.ask(MemoryAsk::Reserve(&layout))
+        // SAFETY: as [`Self::says`]'s; the ask reads no place.
+        unsafe { (self.answer)(self.at, MemoryAsk::Reserve, core::ptr::null_mut(), layout) }
     }
 
     /// See [`ArenaMemory::reserves_zeroed`].
     pub fn reserves_zeroed(self) -> bool {
-        self.ask(MemoryAsk::ReservesZeroed).is_some()
+        self.says(MemoryAsk::ReservesZeroed)
     }
 
     /// See [`ArenaMemory::reserve_late`].
     #[cfg(feature = "commit-rows")]
     pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
-        let mut door = None;
-        let block = self.ask(MemoryAsk::ReserveLate(&layout, &mut door))?;
+        let mut door: Option<CommitDoor> = None;
+        let place = core::ptr::from_mut(&mut door).cast();
+        // SAFETY: as [`Self::says`]'s; the place is the door's own.
+        let block = unsafe { (self.answer)(self.at, MemoryAsk::ReserveLate, place, layout) }?;
         Some((block, door))
     }
 
     /// See [`ArenaMemory::takes_ahead`].
     #[cfg(feature = "host-pages")]
     pub fn takes_ahead(self) -> bool {
-        self.ask(MemoryAsk::TakesAhead).is_some()
+        self.says(MemoryAsk::TakesAhead)
     }
 
     /// See [`ArenaMemory::link_queues`].
     #[cfg(feature = "app-transport")]
     pub fn link_queues(self) -> Option<AnyQueueMemory> {
-        let mut queues = None;
-        let _ = self.ask(MemoryAsk::LinkQueues(&mut queues));
+        let mut queues: Option<AnyQueueMemory> = None;
+        let place = core::ptr::from_mut(&mut queues).cast();
+        // SAFETY: as [`Self::says`]'s; the place is the answer's own, and no layout is read.
+        unsafe { (self.answer)(self.at, MemoryAsk::LinkQueues, place, Layout::new::<()>()) };
         queues
     }
 
     /// See `ArenaMemory::goes_back_at_the_drop`.
     #[cfg(wz_reads_out_beside)]
     pub fn goes_back_at_the_drop(self) -> bool {
-        self.ask(MemoryAsk::GoesBackAtTheDrop).is_some()
+        self.says(MemoryAsk::GoesBackAtTheDrop)
     }
 
     /// See [`ArenaMemory::release`].
@@ -5733,8 +5758,8 @@ impl AnyMemory {
     /// # Safety
     /// As that call's.
     pub unsafe fn release(self, base: NonNull<u8>, layout: Layout) {
-        // The ask's contract is the caller's.
-        let _ = self.ask(MemoryAsk::Release(base, &layout));
+        // SAFETY: as [`Self::says`]'s; the block and its contract are the caller's.
+        unsafe { (self.answer)(self.at, MemoryAsk::Release, base.as_ptr().cast(), layout) };
     }
 }
 
