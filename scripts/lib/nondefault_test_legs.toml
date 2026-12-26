@@ -8571,13 +8571,11 @@
 # build that lets groups share a port turns on: a link keeps its own group's datagram and
 # counts the one it drops, over unicast datagrams on the loopback address. The others of the
 # feature (two links on one port, a socket that joined another group) need a multicast route
-# and are ignored here (Layer M runs them). One build for the two rows.
+# and are ignored here (Layer M runs them): the two links on one port, no test of which a row
+# would run, are SKIPS rows of nondefault-tests-gate.sh.
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::a_link_|"
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3 host-multicast" = ""
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
 
 # The kernel's filter of a member's own datagrams (`group-own-source-filter`), in the same build.
 "wz-runtime-posix:net::tests:::dad002a1" = "wz-runtime-posix|hook|net::tests::|"
