@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A row of either table of a session is written without the table's rows being counted wherever fewer slots are taken than its bound, and one cold body counts them for every kind where they are not. The write counted them in its own frame, once for each table, and a queryable's bound was judged by a body of its own beside the one for the other kinds. A history cache's row past the share kept for caches counts against the common bound; every other kind's judgement is that one with no cache beside it, so the two are one. The engine's decision and the tables' declaration as one frame was built, measured and taken back: what the decision captures is laid out in memory and read back, which costs more than the call it saves. This is the fifth of six steps of the replacement ODT; the sixth is to pay what is left in the two images that hold composites.
+'''
+changes = '''
+- SessionTables::room asks the slots taken against the bound where a row is written; SessionTables::crowded_room judges every kind's bound past it, SessionTables::counted_under its one count
+- a listener of a key's matching asks the same room before it puts its write filter
+- deleted: SessionTables::entity_room, SessionTables::subscriber_kind_room, SessionTables::queryables_room, session_tables::quota_room
+- the ODT-5 and ODT-6 rows of the size register, the pending record and section 3 of its design document
+'''
+verification = '''
+- on the tip: wz-session-core table tests with subscribers and queryables declared to peers 339 passed, a queryable's kept slot among them
+- before the last test: wz-session-core table tests by default 312 passed; wz-capi-coop declaration tests 87 passed on a commit whose engine is the same
+- clippy exit 0: wz-session-core by default, with no default feature and in the form of those tests on the tip, wz-capi-coop with every feature
+- against e23edda3b1f: nostd -304, pdef -256, api -336, ship -172, RAM 0 in each; land_preflight --tip: exit 0
+- the instructions and the code lines of a declaration were not measured
+'''
+carry = '''
+- step 6 of ODT: a composite's parts declared by the door's one body, which pays the 296 and 408 bytes the api and ship images still owe
+- the reading of the declaration cells on the landed change
+'''

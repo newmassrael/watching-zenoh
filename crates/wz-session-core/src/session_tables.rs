@@ -3000,19 +3000,6 @@ mod quota_counts {
     }
 }
 
-/// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
-/// slots kept past rows that went until their retractions are told: refused as waiting on those
-/// retractions where the standing rows alone leave room, as full where they do not.
-fn quota_room(held: usize, kept: usize, bound: usize) -> Result<(), RegisterError> {
-    if held.saturating_add(kept) < bound {
-        Ok(())
-    } else if held < bound {
-        Err(RegisterError::RetractionsOwed)
-    } else {
-        Err(RegisterError::TableFull)
-    }
-}
-
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
 #[derive(Clone, Copy)]
 enum FilterNumber {
@@ -5149,6 +5136,18 @@ enum RowWrite<'a, F: RowCallbacks> {
     Filter(&'a FilterAsk<'a>, FilterNumber, FilterOwner, RowLinks),
 }
 
+impl<F: RowCallbacks> RowWrite<'_, F> {
+    /// Leave what a refused row's caller lets go of where it holds no lock.
+    // Out of line: a row is written on the way past it.
+    #[cold]
+    #[inline(never)]
+    fn leave(self) {
+        if let Self::Listener(_, _, callback, left) = self {
+            *left = Some(TakenRow::of_listener(callback));
+        }
+    }
+}
+
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
 /// filled while its table is still borrowed (`GetSlot::fill`).
 fn lower_due(get_due: &mut u64, deadline: u64) {
@@ -5715,66 +5714,95 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Whether a row of `kind`, a history cache's queryable with `cache`, finds room in the one
-    /// table of entities: under its kind's own bound ([`Self::subscriber_kind_room`]), then
-    /// under the table's rows ([`Self::table_room`]).
-    #[cfg(feature = "key-matching-listener")]
-    fn entity_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
-        self.subscriber_kind_room(kind, cache)?;
-        self.table_room(ToldTable::Entities, self.subscribers.is_full())
+    /// The rows of `kind` the open left in the one table of entities: none for a kind the tables
+    /// keep no row of.
+    fn entity_bound(&self, kind: ListenerKind) -> usize {
+        match Self::keeps(kind) {
+            true => self.subscriber_bounds.of_kind(kind),
+            false => 0,
+        }
     }
 
-    /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
-    /// its kind it holds, with the slots kept past those of its kind that went until their
-    /// retractions are told, are fewer than the bound the session's open gave. Tables that keep no
-    /// row of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
-    #[cfg(feature = "key-matching-listener")]
-    fn subscriber_kind_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
-        if !Self::keeps(kind) {
-            return Err(RegisterError::TableFull);
-        }
-        if !Self::OTHER_ROWS {
+    /// Whether a row counted under `quota`, of which the open left `bound`, finds room: the one
+    /// reading of every kind's room, in either table. What counts under a quota, a row or a slot
+    /// kept past one, has a slot of its table, so a bound past every slot taken has room whatever
+    /// kinds took them, and no row is counted.
+    #[inline(always)]
+    fn room(&self, quota: Quota, bound: usize) -> Result<(), RegisterError> {
+        // Whether the table is full is read apart from the take of a slot only where a slot may be
+        // kept past its row, which the refusal names; the take refuses a full one either way.
+        let (taken, full) = if quota.is_filter() {
+            let filters = self.write_filters_table();
+            (
+                filters.map_or(0, |filters| filters.len()),
+                Self::TOLD_KEPT && filters.is_some_and(|filters| filters.is_full()),
+            )
+        } else {
+            (
+                self.subscribers.len(),
+                Self::TOLD_KEPT && self.subscribers.is_full(),
+            )
+        };
+        if taken < bound && !full {
             return Ok(());
         }
-        let bound = self.subscriber_bounds.of_kind(kind);
-        if kind == ListenerKind::Queries {
-            return self.queryables_room(bound, cache);
-        }
-        let (held, kept) = self.counted_under(ToldTable::Entities, Quota::of_entity(kind, cache));
-        quota_room(held, kept, bound)
+        self.crowded_room(quota, bound, full)
     }
 
-    /// Whether a queryable, a history cache's with `cache`, has a row: a cache's takes one of the
-    /// share of rows kept for caches while one is free there; past it, and for an application's,
-    /// the queryables of the common rows, `MAX_QUERYABLES` (`bound`), are an application's and
-    /// every cache's past the share. The rows the open kept for caches are never an application's,
-    /// so a lowered share leaves those it no longer covers idle rather than lend them to it. A
-    /// queryable's slot kept until its retraction is told counts as the queryable did.
-    fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
-        let (_, share) = self.subscriber_bounds.history();
-        let (caches, kept_caches) =
-            self.counted_under(ToldTable::Entities, Quota::HistoryQueryables);
-        let (applications, kept_applications) =
-            self.counted_under(ToldTable::Entities, Quota::Queryables);
-        let room = |caches: usize, applications: usize| {
-            (cache && caches < share)
-                || applications.saturating_add(caches.saturating_sub(share)) < bound
+    /// [`Self::room`] where the slots taken reach the bound, or the table is `full`: the rows that
+    /// count under the quota are fewer than the bound with the slots kept past those that went
+    /// until their retractions are told, then the table has a slot. Tables that keep no row of a
+    /// kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    ///
+    /// A history cache's queryable takes one of the share of rows kept for caches while one is free
+    /// there; past it, and for an application's, the queryables of the common rows,
+    /// `MAX_QUERYABLES` (`bound`), are an application's and every cache's past the share. The rows
+    /// the open kept for caches are never an application's, so a lowered share leaves those it no
+    /// longer covers idle rather than lend them to it.
+    // Out of line: a table under its bounds never comes here, and the walks would lie in the middle
+    // of the one body that writes every row.
+    #[cold]
+    #[inline(never)]
+    fn crowded_room(&self, quota: Quota, bound: usize, full: bool) -> Result<(), RegisterError> {
+        let filter = quota.is_filter();
+        let table = match filter {
+            true => ToldTable::Filters,
+            false => ToldTable::Entities,
         };
-        if room(
-            caches.saturating_add(kept_caches),
-            applications.saturating_add(kept_applications),
-        ) {
-            Ok(())
-        } else if room(caches, applications) {
-            Err(RegisterError::RetractionsOwed)
-        } else {
-            Err(RegisterError::TableFull)
+        if filter || Self::OTHER_ROWS || bound == 0 {
+            let queryable = Self::QUERYABLE_ROWS
+                && matches!(quota, Quota::Queryables | Quota::HistoryQueryables);
+            let cache = queryable && quota == Quota::HistoryQueryables;
+            let (caches, kept_caches) = match queryable {
+                true => self.counted_under(table, Quota::HistoryQueryables),
+                false => (0, 0),
+            };
+            let common = if cache { Quota::Queryables } else { quota };
+            let (held, kept) = self.counted_under(table, common);
+            let (_, share) = self.subscriber_bounds.history();
+            let fits = |caches: usize, held: usize| {
+                (cache && caches < share)
+                    || held.saturating_add(caches.saturating_sub(share)) < bound
+            };
+            if !fits(
+                caches.saturating_add(kept_caches),
+                held.saturating_add(kept),
+            ) {
+                // Refused as waiting on the retractions where the standing rows alone leave room.
+                return Err(match fits(caches, held) {
+                    true => RegisterError::RetractionsOwed,
+                    false => RegisterError::TableFull,
+                });
+            }
         }
+        self.table_room(table, full)
     }
 
     /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
     /// stand, each under the quota its own facts name, and the slots kept past rows that went
     /// until their retractions are told. The one count every kind's bound is judged by.
+    // Out of line: a quota known where it is asked would lay the walk of the whole table there again.
+    #[inline(never)]
     fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
         #[cfg(test)]
         quota_counts::one();
@@ -6554,14 +6582,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (quota, bound, spends, form) = match &what {
             RowWrite::Listener(stated, _, callback, _) => {
                 let kind = callback.kind();
-                // A kind the tables keep no row of has no room for one.
-                let bound = match Self::keeps(kind) {
-                    true => self.subscriber_bounds.of_kind(kind),
-                    false => 0,
-                };
                 // A listener is named on no wire, so it spends none of the bounded ids.
                 let spends = kind != ListenerKind::Matching;
-                (Quota::of_entity(kind, stated.history), bound, spends, form)
+                let quota = Quota::of_entity(kind, stated.history);
+                (quota, self.entity_bound(kind), spends, form)
             }
             RowWrite::Filter(ask, number, owner, _) => {
                 // A filter's retraction is its Interest's Final, which names no key, and its row
@@ -6586,9 +6610,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (vacant, admitted, schema) = match self.admit(quota, bound, spends, key, form, &what) {
             Ok(admitted) => admitted,
             Err(why) => {
-                if let RowWrite::Listener(_, _, callback, left) = what {
-                    *left = Some(TakenRow::of_listener(callback));
-                }
+                what.leave();
                 return Err(why);
             }
         };
@@ -6739,37 +6761,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .map_err(unkept)?,
             RowWrite::Listener(..) => None,
         };
-        // Whether the table is full is read apart from the take of a slot only where a slot may be
-        // kept past its row, which the refusal names; the take refuses a full one either way.
-        let (table, taken, full) = match filter {
-            true => {
-                let filters = self.write_filters_table();
-                (
-                    ToldTable::Filters,
-                    filters.map_or(0, |filters| filters.len()),
-                    Self::TOLD_KEPT && filters.is_some_and(|filters| filters.is_full()),
-                )
-            }
-            false => (
-                ToldTable::Entities,
-                self.subscribers.len(),
-                Self::TOLD_KEPT && self.subscribers.is_full(),
-            ),
-        };
-        match quota {
-            // What counts under a quota, a row or a slot kept past one, has a slot of the table,
-            // so a bound past every slot taken has room whatever kinds took them.
-            _ if taken < bound => {}
-            Quota::Queryables | Quota::HistoryQueryables if Self::QUERYABLE_ROWS => {
-                self.queryables_room(bound, quota == Quota::HistoryQueryables)?;
-            }
-            _ if filter || Self::OTHER_ROWS || bound == 0 => {
-                let (held, kept) = self.counted_under(table, quota);
-                quota_room(held, kept, bound)?;
-            }
-            _ => {}
-        }
-        self.table_room(table, full)?;
+        self.room(quota, bound)?;
         let keyexprs = self.keyexprs_lend();
         let vacant = if filter {
             let lend = self.write_filters_lend();
@@ -7668,8 +7660,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 count_local,
                 peers,
             } => {
+                let kind = ListenerKind::Matching;
                 let filter = self
-                    .entity_room(ListenerKind::Matching, false)
+                    .room(Quota::of_entity(kind, false), self.entity_bound(kind))
                     .and_then(|()| {
                         // One that counts the peers asks them by an Interest of its own.
                         let owner = FilterOwner::KeyListener { peers };

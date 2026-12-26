@@ -1,0 +1,12 @@
+title = "a composite's parts declared by the door's one body"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 6 of 6 of the replacement ODT: it pays what ODT-4 and ODT-5 left in the two images that hold
+# composites.
+estimate = [-460, 0]
+deletes = ["door::declare_part"]
+after = ["ODT-5"]
