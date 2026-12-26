@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The door says the processor seconds each gate used beside the seconds it took, and the selftest of leg_forms.py, the longest arm of two submissions, asks each build script and each package once.
+'''
+changes = '''
+- scripts/lib/land_preflight.py: a second line says the processor seconds of each gate and of what it waited for, read of the ended process before its status is taken; a loaded machine moves what a gate took and hardly what it used
+- scripts/lib/derived_merge.py: the imports of a source are held by its digest and not by its text, which held 13 MB of sources to the end of the door
+- scripts/lib/leg_forms.py: the package of a leg is resolved once for the legs that name it, and the compiler is asked of itself once a process
+- scripts/lib/leg_forms.py: in its selftest a build script of one content is compiled once and run once for what it is given, whatever tree it is of
+'''
+verification = '''
+- processor seconds of leg_forms.py --selftest on one machine: 36.1 with the packages resolved once, 11.7 with the scripts asked once too
+- the selftests of land_preflight.py, derived_merge.py and leg_forms.py pass; that of land_preflight.py passed its 128 MB by 2 MB before the sources were let go, and its row is as it was
+- ten static gates pass
+- land_preflight.py --tip ends 0 with nothing left unjudged
+'''
+carry = '''
+- the selftest of pico_windows_package.py is the next long arm of the door, and that of land_preflight.py itself after it
+- compare the processor seconds of gate arms and gate scopes over the submissions after this one, and not the seconds they took
+'''

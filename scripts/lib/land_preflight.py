@@ -461,6 +461,9 @@ class Stages:
         self.clock = clock
         self.began = clock()
         self.took: list[tuple[str, float]] = []
+        #: The processor seconds of those that are programs (`cpu_of`): a loaded machine moves what a gate took and
+        #: hardly what it used.
+        self.used: list[tuple[str, float]] = []
 
     @contextlib.contextmanager
     def of(self, name: str) -> Iterator[None]:
@@ -472,7 +475,23 @@ class Stages:
 
     def line(self) -> str:
         parts = ", ".join(f"{name} {secs:.1f}" for name, secs in self.took)
-        return f"land preflight: took {self.clock() - self.began:.1f} s ({parts})"
+        took = f"land preflight: took {self.clock() - self.began:.1f} s ({parts})"
+        if not self.used:
+            return took
+        parts = ", ".join(f"{name} {secs:.1f}" for name, secs in self.used)
+        return f"{took}\nland preflight: used {sum(secs for _, secs in self.used):.1f} processor s ({parts})"
+
+
+def cpu_of(pid: int) -> float | None:
+    """The processor seconds of the child `pid` and of every process it waited for, once it has ended and before anyone
+    takes its status; None where that is not to be read. What another machine ran for it is not among them."""
+    try:
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        # After the name, which may hold any character: utime, stime, cutime and cstime (proc_pid_stat(5)).
+        ticks = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[11:15]
+        return sum(map(int, ticks)) / os.sysconf("SC_CLK_TCK")
+    except (OSError, AttributeError, ValueError):
+        return None
 
 
 def still() -> float:
@@ -1298,13 +1317,14 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
 
 @dataclass
 class Asked:
-    """A gate as it runs: its process, the file it prints to, and when it was started and had ended."""
+    """A gate as it runs: its process, the file it prints to, when it was started and had ended, and what it used."""
 
     gate: TipGate
     run: subprocess.Popen
     said: IO[bytes]
     began: float
     ended: float = 0.0
+    used: float | None = None
     waits: threading.Thread | None = None
 
 
@@ -1349,6 +1369,7 @@ class Gates:
             one = Asked(gate, run, said, began)
 
             def wait(one: Asked = one) -> None:
+                one.used = cpu_of(one.run.pid)
                 one.run.wait()
                 one.ended = clock()
                 self.ending.put(one)
@@ -1390,6 +1411,8 @@ class Gates:
                     self.unknown.append(f"gate {name} did not end in {self.within:.0f} s")
                 continue
             stages.took.append((f"gate {name}", one.ended - one.began))
+            if one.used is not None:
+                stages.used.append((f"gate {name}", one.used))
             one.said.seek(0)
             words = one.said.read().decode("utf-8", "replace")
             status = one.run.returncode
@@ -2704,6 +2727,18 @@ def selftest() -> int:
             begun.end()
             expect("a gate that did not judge refuses nothing, and ends no wait",
                    [g.name for g, _ in got] == ["no"] and len(unknown) == 1 and said == [], (got, said, unknown))
+            busy = "import time\nwhile time.process_time() < 0.3: pass"
+            begun = Gates(tree, start, merged, (gate("busy", f"{shlex.quote(sys.executable)} -I -c {shlex.quote(busy)}; exit 0"),
+                                                gate("idle", "sleep 0.5")))
+            stages = Stages(still)
+            begun.told(stages)
+            begun.end()
+            used = dict(stages.used)
+            if sys.platform == "linux":
+                # Red when a gate is told by its own shell's seconds and not by those of what it ran, or by the wall's.
+                expect("the seconds a gate used are those of what it ran, and not those it waited",
+                       set(used) == {"gate busy", "gate idle"} and used["gate busy"] >= 0.25 > used["gate idle"]
+                       and "land preflight: used " in stages.line().split("\n")[1], (used, stages.line()))
             begun = Gates(tree, start, merged, (waits,))
             runs = [one.run for one in begun.running]
             begun.end()
