@@ -581,6 +581,10 @@ mod tests {
     /// (`HostTls::dial_of` asking `HostChannel::roots`), or a refusal that ignores the policy.
     #[cfg(feature = "transport_tls")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the root is signed by a library of foreign code, which the interpreter does not run"
+    )]
     fn a_secure_channel_of_roots_that_hold_nothing_dials_by_the_public_authorities() {
         use wz_platform::tls_material::CapiTlsConfig;
 

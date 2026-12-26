@@ -4350,6 +4350,110 @@ pub(crate) fn start_scout(
     bail!("this build selects no engine to scout with")
 }
 
+#[cfg(all(test, feature = "engine-coop"))]
+mod record_tests {
+    use super::port_glue::sample_of;
+    use super::query_glue::reply_of;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    use wz_session_core::reply_stage::TimestampParts;
+    use wz_session_core::sample::SampleKind as EngineSampleKind;
+    use wz_session_core::sink::SampleRef;
+
+    /// `text/plain` with the schema `utf8`, as its packed id and its schema's bytes.
+    const TEXT_UTF8: (u32, Option<&[u8]>) = ((4 << 1) | 1, Some(b"utf8"));
+
+    /// A sample that holds its timestamp and its encoding only where they lie, with no hint
+    /// built over them, is given to the application with both.
+    #[test]
+    fn a_sample_holding_its_timestamp_and_encoding_as_parts_is_given_both() {
+        let mut view = SampleRef::new(
+            "demo/k",
+            b"v",
+            EngineSampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        view.timestamp = Some((0x1234, &[1, 2, 3][..]));
+        view.encoding = Some(TEXT_UTF8);
+        view.attachment = Some(b"a");
+
+        let sample = sample_of(
+            &view,
+            #[cfg(feature = "unstable")]
+            None,
+        )
+        .expect("the key is one");
+
+        assert_eq!(sample.key_expr().as_str(), "demo/k");
+        assert_eq!(sample.payload().to_bytes().as_ref(), b"v");
+        assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
+        let stamp = sample.timestamp().expect("the timestamp it holds as parts");
+        assert_eq!(stamp.get_time().as_u64(), 0x1234);
+        assert_eq!(
+            sample.attachment().map(|a| a.to_bytes().into_owned()),
+            Some(b"a".to_vec())
+        );
+    }
+
+    /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
+    fn parts_reply(kind: ReplyKind) -> ReplyRef<'static> {
+        ReplyRef {
+            encoding: (kind != ReplyKind::Del)
+                .then_some(TEXT_UTF8)
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::ReplyRun::of))),
+            timestamp: Some(TimestampParts {
+                time: 0x99,
+                zid: &[5, 6],
+            }),
+            ..ReplyRef::new(1, "demo/r", kind, b"body")
+        }
+    }
+
+    /// A Put reply's sample carries the value's encoding and the timestamp it holds as parts.
+    #[test]
+    fn a_put_replys_sample_carries_its_encoding_and_timestamp() {
+        let reply = reply_of(&parts_reply(ReplyKind::Put)).expect("the key is one");
+        let sample = reply.result().expect("a Put is a sample");
+        assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
+        assert_eq!(
+            sample.timestamp().map(|stamp| stamp.get_time().as_u64()),
+            Some(0x99)
+        );
+    }
+
+    /// An Err reply is an error with the error's encoding.
+    #[test]
+    fn an_err_reply_is_an_error_with_its_encoding() {
+        let reply = reply_of(&parts_reply(ReplyKind::Err)).expect("an error needs no key");
+        let error = reply.result().expect_err("an Err is an error");
+        assert_eq!(error.encoding().to_string(), "text/plain;utf8");
+        assert_eq!(error.payload().to_bytes().as_ref(), b"body");
+    }
+}
+
+#[cfg(all(test, feature = "engine-coop"))]
+mod encoding_tests {
+    use super::port_glue::{encoding_hint_of, encoding_of_parts};
+    use crate::api::encoding::Encoding;
+
+    /// A schema that is not UTF-8 crosses from this API into the engine and
+    /// back as its bytes, and the API shows it as zenoh 1.10.2 does
+    /// (`zenoh/src/api/encoding.rs` @ `std::str::from_utf8(schema).unwrap_or("unknown(non-utf8)")`).
+    #[test]
+    fn a_schema_that_is_not_utf8_crosses_into_the_engine_and_back_as_its_bytes() {
+        let raw = vec![0xFFu8, 0xFE, b'x'];
+        let api = Encoding::from(zenoh_protocol::core::Encoding {
+            id: 4,
+            schema: Some(zenoh_buffers::ZSlice::from(raw.clone())),
+        });
+        let hint = encoding_hint_of(&api).expect("not the default encoding");
+        assert_eq!(hint.schema.as_deref(), Some(raw.as_slice()));
+        let back = encoding_of_parts(Some((hint.packed_id, hint.schema.as_deref())));
+        assert_eq!(back.to_string(), "text/plain;unknown(non-utf8)");
+        let wire: zenoh_protocol::core::Encoding = back.into();
+        assert_eq!(wire.schema.map(|s| s.as_slice().to_vec()), Some(raw));
+    }
+}
+
 #[cfg(all(test, wz_engine))]
 mod tests {
     use std::str::FromStr;

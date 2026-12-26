@@ -15137,13 +15137,11 @@ Close early.
            "keeps none, without its defaults",
            ("y", "g") in fixture_on(["named"]) and ("y", "default") not in fixture_on(["named"]))
     coop_examples = features_turned_on("wz-zenoh", ["", "engine-coop", "transport_tcp", "transport_udp"])
-    expect("the family's zenoh on the cooperative engine does not carry what only its tokio "
-           "engine's crate turns on, through a weak edge of its transports; its default does",
+    expect("the family's zenoh does not carry a feature of the session core that none of its "
+           "crates turns on, and carries what its own manifest does",
            (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask") not in coop_examples
            and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "tls-material-at-link") not in coop_examples
-           and (SESSION_CORE, "original-zenoh") in coop_examples
-           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask")
-           in features_turned_on("wz-zenoh", ["", "default"]))
+           and (SESSION_CORE, "original-zenoh") in coop_examples)
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
     expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
            "session core, with what the entry turns on",

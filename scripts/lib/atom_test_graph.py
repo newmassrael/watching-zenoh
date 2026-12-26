@@ -723,8 +723,10 @@ def dep_ownership(atoms):
     costs, and the alternative is a pinned list that rots silently.
 
     A puller is an ATOM of the catalog the caller hands in (`atoms`): a
-    consumer crate's own feature that forwards to the crate shares no atom's
-    proof with another atom, so it does not end the owner's claim.
+    consumer crate's own feature that forwards to the crate (`wz-zenoh`'s
+    `engine-tokio` over `wz-runtime-tokio`) shares no atom's proof with
+    another atom, so it does not end the owner's claim. Measured: that one
+    forward took `runtime-tokio` to zero owned symbols and redded A3.
     """
     pulls, paths = _dep_forwards()
     owned = {}
