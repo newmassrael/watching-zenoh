@@ -38,7 +38,7 @@ use crate::{
         encoding::Encoding,
         key_expr::KeyExpr,
         publisher::{Priority, Publisher},
-        sample::{Atomic, Links, Locality, Retry, SampleKind},
+        sample::{admit_time, Atomic, Links, Locality, Retry, SampleKind},
     },
     Session,
 };
@@ -592,6 +592,7 @@ impl Wait for PublisherBuilder<'_, '_> {
         )?;
         Ok(Publisher {
             session: self.session.downgrade(),
+            takes_time: self.session.takes_time(),
             id,
             key_expr,
             encoding: self.encoding,
@@ -622,6 +623,7 @@ impl IntoFuture for PublisherBuilder<'_, '_> {
 
 impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderPut> {
     fn wait(self) -> <Self as Resolvable>::To {
+        admit_time(self.timestamp.as_ref(), self.publisher.takes_time)?;
         self.publisher.session.resolve_put(
             &self.publisher.key_expr,
             self.kind.payload,
@@ -650,6 +652,7 @@ impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderPut> {
 
 impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderDelete> {
     fn wait(self) -> <Self as Resolvable>::To {
+        admit_time(self.timestamp.as_ref(), self.publisher.takes_time)?;
         self.publisher.session.resolve_put(
             &self.publisher.key_expr,
             ZBytes::new(),

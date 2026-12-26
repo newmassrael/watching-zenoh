@@ -109,6 +109,10 @@ pub struct Publisher<'a> {
     pub(crate) links: Links,
     pub(crate) retry: Retry,
     pub(crate) atomic: Atomic,
+    /// Whether its writes may state a time, settled when it was declared: as its session's policy
+    /// says (`crate::api::sample::takes_time`), or always for one declared to stamp
+    /// (`advanced_host::declare_stamping`).
+    pub(crate) takes_time: bool,
     #[cfg(feature = "unstable")]
     pub(crate) reliability: Reliability,
     pub(crate) undeclare_on_drop: bool,
@@ -237,6 +241,11 @@ impl<'a> Publisher<'a> {
     /// attachment, etc. Some fields are pre-filled with the Publisher's configuration and can
     /// be overridden.
     ///
+    /// On a session whose `entity-timestamp-opt-in` policy is on, a put that states a timestamp is
+    /// refused and nothing is sent; one that states none, and [`Session::put`](crate::Session::put),
+    /// are as they are elsewhere. The policy is off unless the build or the configuration turns it
+    /// on.
+    ///
     /// # Examples
     /// ```
     /// # #[tokio::main]
@@ -270,7 +279,8 @@ impl<'a> Publisher<'a> {
     /// The subscribers will receive the [`Sample`] with
     /// [`kind`](crate::sample::Sample::kind) [SampleKind::Delete](crate::sample::SampleKind::Delete).
     ///
-    /// The builder allows customizing the publication: add the timestamp, attachment, etc.
+    /// The builder allows customizing the publication: add the timestamp, attachment, etc. A delete
+    /// that states a timestamp is refused where a [`put`](Publisher::put) that states one is.
     ///
     /// # Examples
     /// ```

@@ -186,6 +186,38 @@ pub(crate) fn admit_atomic(_atomic: Atomic, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
 
+/// Whether a publisher that was not declared to stamp, on the session whose snapshot is `policy`,
+/// may be given a time by its writes: while the session's `entity-timestamp-opt-in` policy is off.
+/// The policy is bound to the publisher at its declaration, so this is asked there, once.
+#[cfg(wz_engine)]
+pub(crate) fn takes_time(policy: &Policy) -> bool {
+    use wz_session_core::timestamp_visibility::{exposed_by, HIDES};
+    !HIDES || exposed_by(policy)
+}
+
+/// A build with no engine sends no write, so there is nothing to give a time.
+#[cfg(not(wz_engine))]
+pub(crate) fn takes_time(_policy: &Policy) -> bool {
+    true
+}
+
+/// Whether a publisher whose writes may state a time as `takes` says may write what states `time`:
+/// a write that states none always. The refusal is the policy's own text, as an error of the write
+/// that stated the time.
+#[cfg(wz_engine)]
+pub(crate) fn admit_time(time: Option<&uhlc::Timestamp>, takes: bool) -> ZResult<()> {
+    if takes || time.is_none() {
+        return Ok(());
+    }
+    Err(zerror!("{}", wz_capi_port::StatementNotHonoured::StampedPut).into())
+}
+
+/// A build with no engine sends no write, so there is nothing to refuse.
+#[cfg(not(wz_engine))]
+pub(crate) fn admit_time(_time: Option<&uhlc::Timestamp>, _takes: bool) -> ZResult<()> {
+    Ok(())
+}
+
 /// The identity the engine names the node `zid` by, at the size it has.
 #[cfg(wz_engine)]
 pub(crate) fn peer_zid(zid: ZenohId) -> wz_session_core::session_zid::SessionZid {

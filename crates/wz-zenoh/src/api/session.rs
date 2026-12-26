@@ -89,8 +89,9 @@ use crate::api::{
     query::{ConsolidationMode, QueryConsolidation, Reply, ReplyKeyExpr},
     queryable::Query,
     sample::{
-        admit_atomic, admit_links, admit_retry, admit_target, Atomic, Links, Locality, Policy, QoS,
-        Retry, Sample, SampleKind, TargetPeer, ANY_LINKS, NOT_ATOMIC, NO_PEER, NO_RETRY,
+        admit_atomic, admit_links, admit_retry, admit_target, takes_time, Atomic, Links, Locality,
+        Policy, QoS, Retry, Sample, SampleKind, TargetPeer, ANY_LINKS, NOT_ATOMIC, NO_PEER,
+        NO_RETRY,
     },
     selector::Selector,
     subscriber::SubscriberKind,
@@ -5920,6 +5921,11 @@ impl Session {
     ) -> ZResult<Id> {
         self.0
             .declare_publisher_inner(key_expr, destination, links, retry, atomic)
+    }
+
+    /// Whether the writes of a publisher declared here, and not to stamp, may state a time.
+    pub(crate) fn takes_time(&self) -> bool {
+        takes_time(self.0.engine.session_policy())
     }
 
     /// Obtain a [`Liveliness`] struct tied to this Zenoh [`Session`].
